@@ -397,7 +397,10 @@ fn loss_and_unattributed_points_reduce_coverage_only_for_the_poll_they_happened_
         None
     );
     let report = SensorReport::new("linux-seccheck", SensorCoverage::Reduced(reason));
-    assert_eq!(report.health_code(), "sensor-reduced");
+    assert_eq!(
+        report.coverage.health_code().map(|code| code.as_str()),
+        Some("sensor-reduced")
+    );
     assert_eq!(
         degraded_reason(std::slice::from_ref(&report)).as_deref(),
         Some("sensor-reduced:linux-seccheck:seccheck_unattributed")

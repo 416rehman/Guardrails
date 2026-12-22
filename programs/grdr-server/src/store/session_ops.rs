@@ -30,13 +30,7 @@ impl AppState {
         }
 
         let now = Timestamp::now();
-        let attempt = input.into_attempt(
-            "sess-live-eval",
-            "dev-demo-01",
-            "console-tester",
-            "Evaluated action attempt",
-            now,
-        );
+        let attempt = input.into_attempt("Evaluated action attempt", now)?;
 
         let (receipt, org_id) = {
             let mut guard = self.inner.write().await;

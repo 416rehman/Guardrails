@@ -190,6 +190,10 @@ pub(crate) fn try_build_console_router_with_federation(
             post(rpc::verdict::evaluate),
         )
         .route(
+            "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun",
+            post(rpc::verdict::evaluate_dry_run),
+        )
+        .route(
             "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
             post(rpc::verdict::evaluate_browser),
         )

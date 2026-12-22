@@ -990,7 +990,8 @@ async fn a_stored_receipt_is_verified_only_against_its_own_device_keys() {
         target: record.target.clone(),
         summary: None,
     }
-    .into_attempt("sess-test", &b.id, "b", "test", record.decided_at);
+    .into_attempt("test", record.decided_at)
+    .expect("attempt identity");
     {
         let mut data = state.inner.write().await;
         data.attempts.push(attempt);

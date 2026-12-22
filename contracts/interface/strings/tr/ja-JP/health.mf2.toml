@@ -1,0 +1,307 @@
+# Japanese (ja-JP) health messages (D-69).
+
+["health.sensor-reduced.meaning"]
+msg = "センサーの監視範囲が縮小しています"
+
+["health.sensor-reduced.cause"]
+msg = "センサーは一部のイベントしか収集できません。"
+
+["health.sensor-reduced.fix"]
+msg = "対象デバイスで grdr doctor を実行し、監視できていない範囲を確認してください。"
+
+["health.sensor-unavailable.meaning"]
+msg = "センサーを利用できません"
+
+["health.sensor-unavailable.cause"]
+msg = "センサーがイベントを収集できません。"
+
+["health.sensor-unavailable.fix"]
+msg = "対象デバイスで grdr doctor を実行し、センサーの診断結果を確認してください。"
+
+["health.adopted_listener_path_mismatch.meaning"]
+msg = "継承されたソケットが想定外のパスにあります"
+
+["health.adopted_listener_path_mismatch.cause"]
+msg = "ローカルサービスが、設定されたパスにないソケットを引き継ぎました。"
+
+["health.adopted_listener_path_mismatch.fix"]
+msg = "サービスを再起動して独自のソケットを作成させ、サービスマネージャーのソケット設定を確認してください。"
+
+["health.bpf_lsm_inactive.meaning"]
+msg = "カーネルのファイル検査が無効です"
+
+["health.bpf_lsm_inactive.cause"]
+msg = "Linux カーネルで BPF セキュリティモジュールが有効になっていないため、センサーはカーネル内でファイルアクセスを検査できません。"
+
+["health.bpf_lsm_inactive.fix"]
+msg = "カーネルで有効なセキュリティモジュールに bpf を追加し、デバイスを再起動してください。"
+
+["health.cri_listing_failed.meaning"]
+msg = "コンテナーの一覧取得に失敗しました"
+
+["health.cri_listing_failed.cause"]
+msg = "センサーがコンテナーランタイムからコンテナーを一覧取得できなかったため、コンテナーの活動をエージェントに結び付けられない場合があります。"
+
+["health.cri_listing_failed.fix"]
+msg = "サービスがコンテナーランタイムのソケットに到達できるか確認してください。"
+
+["health.dispatch_failed.meaning"]
+msg = "センサーイベントの処理に失敗"
+
+["health.dispatch_failed.cause"]
+msg = "センサーの観測情報を処理先に送信できませんでした。"
+
+["health.dispatch_failed.fix"]
+msg = "サービスの診断結果で、センサーの観測情報の転送エラーを確認してください。"
+
+["health.dns_front_failed.meaning"]
+msg = "DNS の監視を開始できませんでした"
+
+["health.dns_front_failed.cause"]
+msg = "センサーがこのデバイスで DNS 問い合わせの監視を開始できませんでした。"
+
+["health.dns_front_failed.fix"]
+msg = "サービスの診断結果で、DNS 監視の開始エラーを確認してください。"
+
+["health.endpoint_security_abi_mismatch.meaning"]
+msg = "Endpoint Security のバージョン不一致"
+
+["health.endpoint_security_abi_mismatch.cause"]
+msg = "macOS の Endpoint Security システム拡張機能から互換性のないプロトコルバージョンが報告されました。"
+
+["health.endpoint_security_abi_mismatch.fix"]
+msg = "サービスと Endpoint Security システム拡張機能のバージョンが一致するよう Guardrails を再インストールまたは更新してください。"
+
+["health.endpoint_security_degraded.meaning"]
+msg = "Endpoint Security が機能低下"
+
+["health.endpoint_security_degraded.cause"]
+msg = "macOS の Endpoint Security システム拡張機能は接続されていますが、1 つ以上のイベントクライアントがエラーを報告しています。"
+
+["health.endpoint_security_degraded.fix"]
+msg = "サービス診断でエラーが発生している Endpoint Security クライアントの状態を確認し、続く場合は拡張機能を再起動してください。"
+
+["health.endpoint_security_not_attached.meaning"]
+msg = "Endpoint Security に未接続"
+
+["health.endpoint_security_not_attached.cause"]
+msg = "macOS センサーが Endpoint Security に接続されていません。"
+
+["health.endpoint_security_not_attached.fix"]
+msg = "Endpoint Security のシステム拡張機能が有効で、フルディスクアクセスが付与されていることを確認してください。"
+
+["health.etw_providers_failed.meaning"]
+msg = "一部の Windows イベントプロバイダーで障害"
+
+["health.etw_providers_failed.cause"]
+msg = "Windows のイベントソースの一部を有効にできませんでした。"
+
+["health.etw_providers_failed.fix"]
+msg = "Windows サービスの診断で、開始できなかった ETW (Event Tracing for Windows) プロバイダーを確認してください。"
+
+["health.etw_session_degraded.meaning"]
+msg = "Windows のトレース権限が不足"
+
+["health.etw_session_degraded.cause"]
+msg = "サービスに必要な権限がないため、Windows のイベントトレースが記録する活動が少なくなっています。"
+
+["health.etw_session_degraded.fix"]
+msg = "Windows サービスアカウントに ETW (Event Tracing for Windows) の完全な監視に必要な権限があるか確認してください。"
+
+["health.etw_session_not_running.meaning"]
+msg = "Windows のトレースが停止しています"
+
+["health.etw_session_not_running.cause"]
+msg = "Windows のイベントトレースのセッションが実行されていません。"
+
+["health.etw_session_not_running.fix"]
+msg = "Windows サービスの状態と ETW (Event Tracing for Windows) の診断を確認してください。"
+
+["health.etw_start_failed.meaning"]
+msg = "Windows のトレースを開始できませんでした"
+
+["health.etw_start_failed.cause"]
+msg = "Windows のイベントトレースのセッションを開始できませんでした。"
+
+["health.etw_start_failed.fix"]
+msg = "Windows サービスの診断で ETW (Event Tracing for Windows) の起動エラーを確認してください。"
+
+["health.fanotify_failed.meaning"]
+msg = "ファイル監視を開始できませんでした"
+
+["health.fanotify_failed.cause"]
+msg = "センサーが fanotify によるファイルアクセスの監視を開始できませんでした。"
+
+["health.fanotify_failed.fix"]
+msg = "サービスに fanotify に必要な権限があるか確認し、サービスの診断結果を確認してください。"
+
+["health.fanotify_pids_unmapped.meaning"]
+msg = "ファイルイベントをホストのプロセスに結び付けられません"
+
+["health.fanotify_pids_unmapped.cause"]
+msg = "サービスがホストのプロセス名前空間の外で動作しているため、ファイルイベントをホストのプロセスに対応付けられません。"
+
+["health.fanotify_pids_unmapped.fix"]
+msg = "サービスをホストのプロセス名前空間で実行してください。"
+
+["health.kernel_object_failed.meaning"]
+msg = "カーネルセンサーを読み込めませんでした"
+
+["health.kernel_object_failed.cause"]
+msg = "Linux カーネルセンサーを読み込めなかったため、リアルタイムの活動を収集できません。"
+
+["health.kernel_object_failed.fix"]
+msg = "カーネルのバージョン、センサーの署名鍵、サービスの権限を確認し、サービスの診断結果を確認してください。"
+
+["health.kernel_programs_skipped.meaning"]
+msg = "一部のカーネルフックをスキップしました"
+
+["health.kernel_programs_skipped.cause"]
+msg = "Linux センサーが使うフックの一部がカーネルにないため、活動の一部を確認できません。"
+
+["health.kernel_programs_skipped.fix"]
+msg = "カーネルを更新するか、サービスの診断結果でスキップされたフックを確認してください。"
+
+["health.limits_unavailable.meaning"]
+msg = "センサーの制限設定を利用できません"
+
+["health.limits_unavailable.cause"]
+msg = "Linux プロセスのポーリングに必要な制限設定を読み込めませんでした。"
+
+["health.limits_unavailable.fix"]
+msg = "この環境の制限設定が読み取り可能で、有効であることを確認してください。"
+
+["health.not_started_observe_mode.meaning"]
+msg = "観察モードでは監視を開始していません"
+
+["health.not_started_observe_mode.cause"]
+msg = "この監視は、サービスがエージェントの操作を仲介するときだけ開始されます。現在のサービスは観察のみです。"
+
+["health.not_started_observe_mode.fix"]
+msg = "この監視が必要な場合は、サービスを仲介モードで実行してください。"
+
+["health.poll_failed.meaning"]
+msg = "センサーのポーリングに失敗"
+
+["health.poll_failed.cause"]
+msg = "センサーから新しいイベントを読み取れませんでした。"
+
+["health.poll_failed.fix"]
+msg = "センサーの診断結果で、イベント読み取り時のエラーを確認してください。"
+
+["health.procfs_poll_only.meaning"]
+msg = "定期的なプロセス確認のみ"
+
+["health.procfs_poll_only.cause"]
+msg = "Linux センサーは一定間隔でしかプロセスを確認できないため、短時間の活動を見逃すことがあります。"
+
+["health.procfs_poll_only.fix"]
+msg = "Linux eBPF コレクターを復旧してください。復旧までセンサーは procfs を定期確認し、監視範囲は縮小したままです。"
+
+["health.ring_buffer_drops.meaning"]
+msg = "センサーのイベントが失われました"
+
+["health.ring_buffer_drops.cause"]
+msg = "カーネルセンサーのバッファーがサービスの読み取りより速く埋まったため、イベントが失われました。"
+
+["health.ring_buffer_drops.fix"]
+msg = "デバイスの負荷と、センサーの診断結果にある損失件数を確認してください。"
+
+["health.ring_buffer_not_attached.meaning"]
+msg = "リアルタイムの活動フィードが接続されていません"
+
+["health.ring_buffer_not_attached.cause"]
+msg = "Linux センサーがオペレーティングシステムからリアルタイムの活動を受信していません。"
+
+["health.ring_buffer_not_attached.fix"]
+msg = "Linux eBPF コレクターがインストールされ、カーネルのリングバッファーに接続できる権限があるか確認してください。"
+
+["health.seccheck_drops.meaning"]
+msg = "gVisor のイベントが失われました"
+
+["health.seccheck_drops.cause"]
+msg = "gVisor サンドボックスのトレースポイントが、サービスに読み取られる前に失われました。"
+
+["health.seccheck_drops.fix"]
+msg = "gVisor Pod の負荷とサービスの診断結果を確認してください。"
+
+["health.seccheck_front_failed.meaning"]
+msg = "gVisor の監視を開始できませんでした"
+
+["health.seccheck_front_failed.cause"]
+msg = "センサーが gVisor サンドボックスの監視を開始できませんでした。"
+
+["health.seccheck_front_failed.fix"]
+msg = "gVisor のトレースセッションが設定されていて、サービスから到達できることを確認してください。"
+
+["health.seccheck_unattributed.meaning"]
+msg = "gVisor のイベントをコンテナーに対応付けられません"
+
+["health.seccheck_unattributed.cause"]
+msg = "一部の gVisor イベントが Pod 内のコンテナーを示していないため、エージェントに結び付けられません。"
+
+["health.seccheck_unattributed.fix"]
+msg = "Pod とコンテナーの名前、およびサービスの診断結果を確認してください。"
+
+["health.seccheck_unconnected.meaning"]
+msg = "gVisor Pod がデータを送信していません"
+
+["health.seccheck_unconnected.cause"]
+msg = "一部の gVisor Pod が、センサーにトレースポイントを送信していません。"
+
+["health.seccheck_unconnected.fix"]
+msg = "各 gVisor Pod にトレースセッションが設定されているか確認してください。"
+
+["health.self_protection_unavailable.meaning"]
+msg = "セルフプロテクションを利用できません"
+
+["health.self_protection_unavailable.cause"]
+msg = "サービスがホストのプロセス名前空間の外で動作しているため、停止や改変から自身を保護できません。"
+
+["health.self_protection_unavailable.fix"]
+msg = "サービスをホスト上の初期プロセス名前空間で実行してください。"
+
+["health.session_cgroup_mark_failed.meaning"]
+msg = "セッションのマーク付けに失敗しました"
+
+["health.session_cgroup_mark_failed.cause"]
+msg = "センサーがエージェントセッションのコントロールグループにマークを付けられなかったため、一部のカーネルイベントをセッションに結び付けられない場合があります。"
+
+["health.session_cgroup_mark_failed.fix"]
+msg = "カーネルのコントロールグループ設定と、サービスの診断結果を確認してください。"
+
+["health.wsl_guest_events_dropped.meaning"]
+msg = "WSL2 ゲストのイベントが破棄されました"
+
+["health.wsl_guest_events_dropped.cause"]
+msg = "WSL2 ゲストセンサーまたはホスト受信側がイベントを破棄したため、その Linux ディストリビューション内の一部の動作が欠落している可能性があります。"
+
+["health.wsl_guest_events_dropped.fix"]
+msg = "サービスの診断結果で破棄されたイベント数を確認し、ホストの負荷を下げるか WSL2 ディストリビューションを再起動してください。"
+
+["health.wsl_guest_missing.meaning"]
+msg = "WSL2 ゲストセンサーが見つかりません"
+
+["health.wsl_guest_missing.cause"]
+msg = "実行中の WSL2 ディストリビューションからゲストセンサーの正常な応答が届いていないため、その中の動作は監視されていません。"
+
+["health.wsl_guest_missing.fix"]
+msg = "そのディストリビューションに Guardrails WSL2 ゲストヘルパーがインストールされ稼働しているか確認し、サービスの診断結果を見てください。"
+
+["health.wsl_guest_refused.meaning"]
+msg = "WSL2 ゲスト接続が拒否されました"
+
+["health.wsl_guest_refused.cause"]
+msg = "検証を通過できなかったため、ホストが WSL2 ゲストセンサーからの接続を 1 件以上拒否しました。"
+
+["health.wsl_guest_refused.fix"]
+msg = "サービスの診断結果で拒否理由を確認し、ゲストヘルパーがホストのバージョンと一致しているか確認してください。"
+
+["health.wsl_host_start_failed.meaning"]
+msg = "WSL2 ゲスト待受の開始に失敗しました"
+
+["health.wsl_host_start_failed.cause"]
+msg = "Windows サービスが WSL2 ゲスト用の待受を開始できなかったため、WSL2 ディストリビューション内の動作は監視されていません。"
+
+["health.wsl_host_start_failed.fix"]
+msg = "サービスの診断結果で起動エラーを確認し、この端末で WSL2 が正しく構成されているか確認してください。"
