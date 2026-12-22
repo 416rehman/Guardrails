@@ -112,7 +112,7 @@ pub mod decide {
         pub receipt_digest: String,
     }
 
-    pub use crate::canonical::embed_local::decide_defs::*;
+    pub use crate::canonical::local_rpc::decide_defs::*;
 }
 
 pub mod provider {
@@ -121,7 +121,7 @@ pub mod provider {
     use crate::canonical::common_types::ProtoDuration;
     use crate::canonical::telemetry_action::Action;
 
-    pub use crate::canonical::embed_local::provider_defs::*;
+    pub use crate::canonical::local_rpc::provider_defs::*;
 
     #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", default)]

@@ -13,7 +13,7 @@ use grdr_proto::canonical::{
         ClockReading, DecimalInput, Digest, ExecutableRef, MessageArg, MessageRef, PathRef,
         ProtoDuration, ProtoTimestamp, Redaction, Sealed, TargetRef, TraceContext,
     },
-    decide, decision, embed, entity, event, export, feed, finding, fleet,
+    decide, decision, entity, event, export, feed, finding, fleet,
     governance::assurance,
     identity, ingest, inventory, local, provider,
 };
@@ -984,62 +984,6 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
         (
             "grdr.bootstrap.v1.HelloResponse",
             bootstrap::HelloResponse::KNOWN_TAGS,
-        ),
-        ("grdr.embed.v1alpha1.Tick", embed::Tick::KNOWN_TAGS),
-        ("grdr.embed.v1alpha1.Input", embed::Input::KNOWN_TAGS),
-        ("grdr.embed.v1alpha1.Effect", embed::Effect::KNOWN_TAGS),
-        (
-            "grdr.embed.v1alpha1.Diagnostic",
-            embed::Diagnostic::KNOWN_TAGS,
-        ),
-        ("grdr.embed.v1alpha1.Output", embed::Output::KNOWN_TAGS),
-        (
-            "grdr.embed.v1alpha1.LoadReport.NotEvaluable",
-            embed::load_report::NotEvaluable::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.LoadReport",
-            embed::LoadReport::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.EngineState",
-            embed::EngineState::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.HostProfile",
-            embed::HostProfile::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.ActuatorRequest",
-            embed::ActuatorRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.ActuatorResult",
-            embed::ActuatorResult::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.LoadBundleRequest",
-            embed::LoadBundleRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.LoadBundleResponse",
-            embed::LoadBundleResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.StepRequest",
-            embed::StepRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.StepResponse",
-            embed::StepResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.GetEngineHealthRequest",
-            embed::GetEngineHealthRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.GetEngineHealthResponse",
-            embed::GetEngineHealthResponse::KNOWN_TAGS,
         ),
     ];
 
