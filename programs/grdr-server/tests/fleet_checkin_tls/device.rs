@@ -81,6 +81,7 @@ impl Device {
                         fleet_key.key_id.clone(),
                         fleet_key.public_key_b64.clone(),
                     )]),
+                    deployment_root: grdr_uplink::deployment_root::DeploymentRootPin::Unpinned,
                 }),
                 tls_pins: TlsPinPolicy {
                     pinned_spki_sha256: Vec::new(),
