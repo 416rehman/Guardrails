@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (820 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (821 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
