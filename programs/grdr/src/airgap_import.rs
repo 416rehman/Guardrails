@@ -30,7 +30,7 @@ use crate::airgap::airgap_update_import::refuse_halted_release;
 use crate::airgap::airgap_verify_flow::inspect_bundle_root;
 use crate::airgap::server_keys::KeysBackendArgs;
 use crate::airgap::server_keys_cli::FleetSource;
-use crate::airgap::{AirgapCliError, exit_code_of};
+use crate::airgap::{AirgapCliError, exit_code_of, io_err};
 use crate::airgap_bundle::{PATH_MANIFEST_JSON, root_fingerprint};
 use crate::airgap_limits::resolve_vouch_hours;
 use crate::airgap_verify::{
@@ -232,8 +232,8 @@ pub fn run_server_airgap_import(
         validate_safe_path_segment(sid, "resume_session")?;
     }
 
-    let _state_lock = acquire_state_dir_lock(&args.state_dir)
-        .map_err(|e| io_err(&args.state_dir, &e.to_string()))?;
+    let _state_lock =
+        acquire_state_dir_lock(&args.state_dir).map_err(|e| io_err(&args.state_dir, &e))?;
 
     let parsed = load_parsed_tar_bundle(&args.bundle)?;
     let now = checked_now(Some(&args.state_dir))?;
@@ -325,8 +325,7 @@ pub fn run_server_airgap_import(
         now,
     )?;
 
-    ensure_safe_dir_all(&args.state_dir, true)
-        .map_err(|e| io_err(&args.state_dir, &e.to_string()))?;
+    ensure_safe_dir_all(&args.state_dir, true).map_err(|e| io_err(&args.state_dir, &e))?;
 
     let session_id = match &args.resume_session {
         Some(id) => id.clone(),
@@ -370,7 +369,7 @@ pub fn run_server_airgap_import(
             &vouch_bytes,
             true,
         )
-        .map_err(|e| io_err(&args.state_dir, &e.to_string()))?;
+        .map_err(|e| io_err(&args.state_dir, &e))?;
         true
     } else {
         false
@@ -508,12 +507,4 @@ fn resolve_installed_base(
         return Ok(Some(base.to_owned()));
     }
     read_installed_channel_manifest_sha(state_dir, channel)
-}
-
-fn io_err(path: &Path, detail: &str) -> AirgapCliError {
-    AirgapCliError::Io {
-        path: path.display().to_string(),
-        detail: detail.to_owned(),
-        denied: false,
-    }
 }

@@ -19,6 +19,7 @@ use grdr_update::KeyCustody;
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_bundle_sign::refuse_shared_key_file_directory;
 use crate::airgap::airgap_bundle_tuf::load_existing_private_keypair;
+use crate::airgap::io_err;
 use crate::airgap::server_keys::keys_limits;
 use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::{
@@ -71,7 +72,7 @@ impl KeyHolder {
             return Ok(Self::File);
         };
         let max = airgap_limits()?.max_ceremony_json_bytes;
-        let raw = read_bounded_regular(path, max).map_err(|e| io_err(path, &e.to_string()))?;
+        let raw = read_bounded_regular(path, max).map_err(|e| io_err(path, &e))?;
         let config: KeyBackendConfig = serde_json::from_slice(&raw).map_err(|e| {
             AirgapCliError::InvalidInput(format!(
                 "`{}` is not a Keys back end setting: {e}",
@@ -100,9 +101,7 @@ impl KeyHolder {
             KeyBackendConfig::Local {
                 key_file: Some(key_file),
                 systemd_credential: None,
-            } => Some(
-                std::fs::canonicalize(key_file).map_err(|e| io_err(key_file, &e.to_string()))?,
-            ),
+            } => Some(std::fs::canonicalize(key_file).map_err(|e| io_err(key_file, &e))?),
             _ => None,
         };
         Ok(Self::Keys {
@@ -139,8 +138,7 @@ impl KeyHolder {
         let path = self.key_path(dir, role);
         match self {
             Self::File => {
-                let keypair = load_or_create_private_keypair(&path)
-                    .map_err(|e| io_err(dir, &e.to_string()))?;
+                let keypair = load_or_create_private_keypair(&path).map_err(|e| io_err(dir, &e))?;
                 Ok(HeldKey {
                     keypair,
                     custody: KeyCustody::File,
@@ -153,7 +151,7 @@ impl KeyHolder {
                 if let Some(root_key) = local_root_key {
                     refuse_local_root_overlap(&path, root_key)?;
                 }
-                if path_exists_nofollow(&path).map_err(|e| io_err(&path, &e.to_string()))? {
+                if path_exists_nofollow(&path).map_err(|e| io_err(&path, &e))? {
                     return open_record(port.as_ref(), &path, Some(role));
                 }
                 let (record, keypair) = CustodianKeyRecord::place(port.as_ref(), role)?;
@@ -202,7 +200,7 @@ fn open_record(
     path: &Path,
     expected_role: Option<&str>,
 ) -> Result<HeldKey, AirgapCliError> {
-    reject_symlinks_on_existing_prefixes(path).map_err(|e| io_err(path, &e.to_string()))?;
+    reject_symlinks_on_existing_prefixes(path).map_err(|e| io_err(path, &e))?;
     let max_bytes = airgap_limits()?.max_key_file_bytes;
     let max = usize::try_from(max_bytes).map_err(|_| {
         AirgapCliError::InvalidInput(format!(
@@ -281,20 +279,12 @@ fn canonicalize_dir(path: &Path) -> Result<PathBuf, AirgapCliError> {
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 let Some(name) = current.file_name() else {
-                    return Err(io_err(path, &err.to_string()));
+                    return Err(io_err(path, &err));
                 };
                 tail.push(name.to_os_string());
                 current = current.parent().unwrap_or_else(|| Path::new(""));
             }
-            Err(err) => return Err(io_err(path, &err.to_string())),
+            Err(err) => return Err(io_err(path, &err)),
         }
-    }
-}
-
-fn io_err(path: &Path, detail: &str) -> AirgapCliError {
-    AirgapCliError::Io {
-        path: path.display().to_string(),
-        detail: detail.to_owned(),
-        denied: false,
     }
 }

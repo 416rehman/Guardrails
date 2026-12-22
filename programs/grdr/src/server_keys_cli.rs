@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_bundle_tuf::load_deployment_signers;
+use crate::airgap::io_err;
 use crate::airgap::server_keys::{KeyStore, refused};
 use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::{atomic_write_bytes, read_bounded_regular};
@@ -62,7 +63,7 @@ impl OnlineKeysFile {
     /// Writes the export to `out`; the digest is of the bytes written.
     pub fn write(out: &Path, keys: Vec<OnlineKeyContribution>) -> Result<Self, AirgapCliError> {
         let bytes = serde_json::to_vec_pretty(&keys).map_err(|e| refused(e.to_string()))?;
-        atomic_write_bytes(out, &bytes, false).map_err(|e| io_err(out, &e.to_string()))?;
+        atomic_write_bytes(out, &bytes, false).map_err(|e| io_err(out, &e))?;
         Ok(Self {
             keys,
             sha256: sha256_hex(&bytes),
@@ -71,7 +72,7 @@ impl OnlineKeysFile {
 
     pub fn read(path: &Path) -> Result<Self, AirgapCliError> {
         let raw = read_bounded_regular(path, airgap_limits()?.max_ceremony_json_bytes)
-            .map_err(|e| io_err(path, &e.to_string()))?;
+            .map_err(|e| io_err(path, &e))?;
         let keys = serde_json::from_slice(&raw).map_err(|e| {
             refused(format!(
                 "`{}` is not an online key export: {e}",
@@ -140,13 +141,5 @@ impl<'a> FleetSource<'a> {
                 load_deployment_signers(*key_dir, keys, dep_root)?,
             )),
         }
-    }
-}
-
-fn io_err(path: &Path, detail: &str) -> AirgapCliError {
-    AirgapCliError::Io {
-        path: path.display().to_string(),
-        detail: detail.to_owned(),
-        denied: false,
     }
 }

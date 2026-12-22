@@ -9,6 +9,7 @@ use grdr_update::{AirgapStateJournal, SignedAirgapStateJournal, UpdateError};
 use jiff::Timestamp;
 
 use crate::airgap::AirgapCliError;
+use crate::airgap::io_err;
 use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::{
     atomic_write_bytes, ensure_safe_dir_all, path_exists_nofollow, read_bounded_regular,
@@ -78,7 +79,7 @@ pub fn commit_airgap_state(
     security_floor: Option<&str>,
     manifest_sha256: &str,
 ) -> Result<(), AirgapCliError> {
-    ensure_safe_dir_all(state_dir, true).map_err(|e| io_err(state_dir, &e.to_string()))?;
+    ensure_safe_dir_all(state_dir, true).map_err(|e| io_err(state_dir, &e))?;
     let key_path = state_dir.join(JOURNAL_KEY_FILE);
     let signer =
         load_or_create_keypair(&key_path).map_err(|e| io_err(&key_path, &e.to_string()))?;
@@ -97,19 +98,19 @@ pub fn commit_airgap_state(
     let encoded = serde_json::to_vec_pretty(&signed)
         .map_err(|e| UpdateError::MalformedMetadata(e.to_string()))?;
     let wm_path = state_dir.join(WATERMARKS_FILE);
-    atomic_write_bytes(&wm_path, &encoded, true).map_err(|e| io_err(&wm_path, &e.to_string()))?;
+    atomic_write_bytes(&wm_path, &encoded, true).map_err(|e| io_err(&wm_path, &e))?;
     let inst_path = state_dir.join(INSTALLED_MANIFEST_FILE);
     atomic_write_bytes(&inst_path, manifest_sha256.as_bytes(), true)
-        .map_err(|e| io_err(&inst_path, &e.to_string()))?;
+        .map_err(|e| io_err(&inst_path, &e))?;
     trust_anchor::persist_trust_anchor(state_dir, anchor)
 }
 
 fn load_verified_journal(state_dir: &Path) -> Result<Option<AirgapStateJournal>, AirgapCliError> {
     let wm_path = state_dir.join(WATERMARKS_FILE);
-    if !path_exists_nofollow(&wm_path).map_err(|e| io_err(&wm_path, &e.to_string()))? {
+    if !path_exists_nofollow(&wm_path).map_err(|e| io_err(&wm_path, &e))? {
         for sentinel in [JOURNAL_KEY_FILE, "project-root.json"] {
             let path = state_dir.join(sentinel);
-            if path_exists_nofollow(&path).map_err(|e| io_err(&path, &e.to_string()))? {
+            if path_exists_nofollow(&path).map_err(|e| io_err(&path, &e))? {
                 return Err(UpdateError::InvalidSignature(format!(
                     "initialized air-gap state_dir has `{sentinel}` without `{WATERMARKS_FILE}`"
                 ))
@@ -119,7 +120,7 @@ fn load_verified_journal(state_dir: &Path) -> Result<Option<AirgapStateJournal>,
         return Ok(None);
     }
     let key_path = state_dir.join(JOURNAL_KEY_FILE);
-    if !path_exists_nofollow(&key_path).map_err(|e| io_err(&key_path, &e.to_string()))? {
+    if !path_exists_nofollow(&key_path).map_err(|e| io_err(&key_path, &e))? {
         return Err(UpdateError::InvalidSignature(
             "airgap-watermarks.json present without state journal signing key".into(),
         )
@@ -128,7 +129,7 @@ fn load_verified_journal(state_dir: &Path) -> Result<Option<AirgapStateJournal>,
     let signer: SigningKeypair =
         load_or_create_keypair(&key_path).map_err(|e| io_err(&key_path, &e.to_string()))?;
     let raw = read_bounded_regular(&wm_path, airgap_limits()?.max_state_json_bytes)
-        .map_err(|e| io_err(&wm_path, &e.to_string()))?;
+        .map_err(|e| io_err(&wm_path, &e))?;
     let signed: SignedAirgapStateJournal = serde_json::from_slice(&raw)
         .map_err(|e| UpdateError::MalformedMetadata(format!("invalid state journal: {e}")))?;
     let verified =
@@ -177,11 +178,11 @@ pub fn read_installed_channel_manifest_sha(
         return Ok(Some(epoch.manifest_sha256.clone()));
     }
     let path = state_dir.join(INSTALLED_MANIFEST_FILE);
-    if !path_exists_nofollow(&path).map_err(|e| io_err(&path, &e.to_string()))? {
+    if !path_exists_nofollow(&path).map_err(|e| io_err(&path, &e))? {
         return Ok(None);
     }
     let max = airgap_limits()?.max_installed_manifest_bytes;
-    let bytes = read_bounded_regular(&path, max).map_err(|e| io_err(&path, &e.to_string()))?;
+    let bytes = read_bounded_regular(&path, max).map_err(|e| io_err(&path, &e))?;
     let text = String::from_utf8(bytes).map_err(|_| {
         UpdateError::MalformedMetadata("installed-manifest.sha256 is not UTF-8".into())
     })?;
@@ -204,12 +205,4 @@ pub fn checked_now(state_dir: Option<&Path>) -> Result<Timestamp, AirgapCliError
         )));
     }
     Ok(now)
-}
-
-fn io_err(path: &Path, detail: &str) -> AirgapCliError {
-    AirgapCliError::Io {
-        path: path.display().to_string(),
-        detail: detail.to_owned(),
-        denied: false,
-    }
 }

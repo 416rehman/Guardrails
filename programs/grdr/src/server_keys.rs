@@ -25,6 +25,7 @@ pub use crate::airgap::server_keys_store::KeyStore;
 
 use crate::airgap::AirgapCliError;
 use crate::airgap::CODE_ONLINE_KEYS;
+use crate::airgap::io_err;
 use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::{
     acquire_shared_dir_lock_file, is_regular_file_nofollow, read_bounded_regular,
@@ -130,7 +131,7 @@ impl KeysBackendArgs {
         let config = match &self.keys_config {
             Some(path) => {
                 let raw = read_bounded_regular(path, airgap_limits()?.max_ceremony_json_bytes)
-                    .map_err(|e| io_err(path, &e.to_string()))?;
+                    .map_err(|e| io_err(path, &e))?;
                 serde_json::from_slice::<KeyBackendConfig>(&raw).map_err(|e| {
                     refused(format!(
                         "`{}` is not a Keys back end setting: {e}",
@@ -271,13 +272,12 @@ fn precheck_dir_before_open(
 }
 
 pub(crate) fn has_key_set_or_lock(dir: &Path) -> Result<bool, AirgapCliError> {
-    let has_keys = is_regular_file_nofollow(&dir.join(DEPLOYMENT_KEYS_FILE))
-        .map_err(|e| io_err(dir, &e.to_string()))?;
+    let has_keys =
+        is_regular_file_nofollow(&dir.join(DEPLOYMENT_KEYS_FILE)).map_err(|e| io_err(dir, &e))?;
     if has_keys {
         return Ok(true);
     }
-    is_regular_file_nofollow(&dir.join(DEPLOYMENT_KEYS_LOCK_FILE))
-        .map_err(|e| io_err(dir, &e.to_string()))
+    is_regular_file_nofollow(&dir.join(DEPLOYMENT_KEYS_LOCK_FILE)).map_err(|e| io_err(dir, &e))
 }
 
 pub(crate) fn load_key_set(
@@ -298,7 +298,7 @@ pub(crate) fn load_key_set_if_present(
         return Ok(None);
     }
     let _lock = acquire_shared_dir_lock_file(dir, DEPLOYMENT_KEYS_LOCK_FILE)
-        .map_err(|e| io_err(dir, &e.to_string()))?;
+        .map_err(|e| io_err(dir, &e))?;
     load_key_set(dir, limits)
 }
 
@@ -371,12 +371,4 @@ pub(crate) fn other_deployment(stored: &str) -> AirgapCliError {
 
 pub(crate) fn refused(detail: String) -> AirgapCliError {
     AirgapCliError::OnlineKeys(detail)
-}
-
-pub(crate) fn io_err(path: &Path, detail: &str) -> AirgapCliError {
-    AirgapCliError::Io {
-        path: path.display().to_string(),
-        detail: detail.to_owned(),
-        denied: false,
-    }
 }

@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_policy::validate_real_dir;
+use crate::airgap::io_err;
 use crate::airgap_limits::airgap_limits;
 #[cfg(test)]
 use crate::airgap_verify::load_parsed_tar_bundle;
@@ -206,7 +207,7 @@ fn verify_tree(
 
 fn read_server_export(file: &Path) -> Result<PolicyTree, AirgapCliError> {
     let raw = read_bounded_regular(file, airgap_limits()?.max_asset_file_bytes)
-        .map_err(|e| io_err(file, &e.to_string()))?;
+        .map_err(|e| io_err(file, &e))?;
     let export: ServerExport = serde_json::from_slice(&raw)
         .map_err(|e| AirgapCliError::InvalidInput(format!("{}: {e}", file.display())))?;
     Ok(export
@@ -222,13 +223,13 @@ fn read_policy_dir(root: &Path) -> Result<PolicyTree, AirgapCliError> {
     let mut tree = PolicyTree::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
-        let entries = fs::read_dir(&dir).map_err(|e| io_err(&dir, &e.to_string()))?;
+        let entries = fs::read_dir(&dir).map_err(|e| io_err(&dir, &e))?;
         for entry in entries {
-            let path = entry.map_err(|e| io_err(&dir, &e.to_string()))?.path();
+            let path = entry.map_err(|e| io_err(&dir, &e))?.path();
             if path.file_name().is_some_and(|name| name == VCS_DIR) {
                 continue;
             }
-            let meta = fs::symlink_metadata(&path).map_err(|e| io_err(&path, &e.to_string()))?;
+            let meta = fs::symlink_metadata(&path).map_err(|e| io_err(&path, &e))?;
             if meta.file_type().is_symlink() {
                 return Err(io_err(
                     &path,
@@ -251,19 +252,11 @@ fn read_policy_dir(root: &Path) -> Result<PolicyTree, AirgapCliError> {
                 .to_string_lossy()
                 .replace('\\', "/");
             let bytes = read_bounded_regular(&path, limits.max_asset_file_bytes)
-                .map_err(|e| io_err(&path, &e.to_string()))?;
+                .map_err(|e| io_err(&path, &e))?;
             tree.insert(rel, bytes);
         }
     }
     Ok(tree)
-}
-
-fn io_err(path: &Path, detail: &str) -> AirgapCliError {
-    AirgapCliError::Io {
-        path: path.display().to_string(),
-        detail: detail.to_owned(),
-        denied: false,
-    }
 }
 
 /// Writes the request body that imports a verified policy next to the extracted files.
@@ -272,8 +265,7 @@ pub fn write_import_request(
     policy: &EmbeddedOrgPolicy,
 ) -> Result<PathBuf, AirgapCliError> {
     let path = extract_dir.join(IMPORT_REQUEST_FILE);
-    atomic_write_bytes(&path, &policy.import_request, false)
-        .map_err(|e| io_err(&path, &e.to_string()))?;
+    atomic_write_bytes(&path, &policy.import_request, false).map_err(|e| io_err(&path, &e))?;
     Ok(path)
 }
 

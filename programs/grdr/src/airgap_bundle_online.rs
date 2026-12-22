@@ -23,6 +23,7 @@ use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_bundle_sign::refuse_shared_key_file_directory;
 use crate::airgap::airgap_bundle_tuf::load_existing_private_keypair;
 use crate::airgap::airgap_custody::{CustodyArgs, KeyHolder, RootAccess};
+use crate::airgap::io_err;
 use crate::airgap_bundle::PATH_MANIFEST_JSON;
 use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::{atomic_write_bytes, read_bounded_regular};
@@ -99,8 +100,7 @@ pub fn sign_targets_file(
 ) -> Result<String, AirgapCliError> {
     holder.refuse_shared_directory(key_path)?;
     let max = airgap_limits()?.max_meta_json_bytes;
-    let manifest_bytes =
-        read_bounded_regular(manifest, max).map_err(|e| io_err(manifest, &e.to_string()))?;
+    let manifest_bytes = read_bounded_regular(manifest, max).map_err(|e| io_err(manifest, &e))?;
     let sha256 = canonical_sha256(&manifest_bytes);
     if !constant_time_eq(sha256.as_bytes(), expected_sha256.as_bytes()) {
         return Err(UpdateError::MixAndMatchDetected(format!(
@@ -131,7 +131,7 @@ pub fn sign_targets_file(
     let key = holder.load_existing(key_path, None)?.keypair;
     let signed = sign_metadata(staged, &[&key])?;
     let encoded = serde_json::to_vec_pretty(&signed).map_err(bad_input)?;
-    atomic_write_bytes(out, &encoded, false).map_err(|e| io_err(out, &e.to_string()))?;
+    atomic_write_bytes(out, &encoded, false).map_err(|e| io_err(out, &e))?;
     Ok(key.key_id().to_owned())
 }
 
@@ -235,7 +235,7 @@ pub fn load_online_signers(
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path, max: u64) -> Result<T, AirgapCliError> {
-    let raw = read_bounded_regular(path, max).map_err(|e| io_err(path, &e.to_string()))?;
+    let raw = read_bounded_regular(path, max).map_err(|e| io_err(path, &e))?;
     serde_json::from_slice(&raw).map_err(|e| {
         UpdateError::MalformedMetadata(format!("invalid `{}`: {e}", path.display())).into()
     })
@@ -243,12 +243,4 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path, max: u64) -> Result<T,
 
 fn bad_input(err: impl std::fmt::Display) -> AirgapCliError {
     AirgapCliError::InvalidInput(err.to_string())
-}
-
-fn io_err(path: &Path, detail: &str) -> AirgapCliError {
-    AirgapCliError::Io {
-        path: path.display().to_string(),
-        detail: detail.to_owned(),
-        denied: false,
-    }
 }

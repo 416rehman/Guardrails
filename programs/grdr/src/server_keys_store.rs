@@ -3,7 +3,7 @@
 //! KeyStore operations over a deployment's identity directory: placing online keys, opening
 //! signers with shared locking, rotating root keys, and recovering interrupted rewraps.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use grdr_crypto::{
@@ -26,12 +26,12 @@ use grdr_update::{
 };
 use jiff::Timestamp;
 
-use crate::airgap::AirgapCliError;
 use crate::airgap::server_keys::{
     PinPolicy, PlacedKeys, RotateRootOutcome, backend_mismatch, check_ceremony_id, check_pinned_in,
-    has_key_set_or_lock, io_err, load_key_set, load_key_set_if_present, missing_online_keys,
-    online_roles, other_deployment, refused, role_names,
+    has_key_set_or_lock, load_key_set, load_key_set_if_present, missing_online_keys, online_roles,
+    other_deployment, refused, role_names,
 };
+use crate::airgap::{AirgapCliError, io_err};
 use crate::fs_safe::{StateDirLock, acquire_dir_lock_file, acquire_shared_dir_lock_file};
 
 /// The configured Keys back end, opened over the server's identity directory.
@@ -85,12 +85,12 @@ impl KeyStore {
 
     fn lock_deployment_keys(&self) -> Result<StateDirLock, AirgapCliError> {
         acquire_dir_lock_file(&self.dir, DEPLOYMENT_KEYS_LOCK_FILE)
-            .map_err(|e| io_err(&self.dir, &e.to_string()))
+            .map_err(|e| io_err(&self.dir, &e))
     }
 
     fn lock_deployment_keys_shared(&self) -> Result<StateDirLock, AirgapCliError> {
         acquire_shared_dir_lock_file(&self.dir, DEPLOYMENT_KEYS_LOCK_FILE)
-            .map_err(|e| io_err(&self.dir, &e.to_string()))
+            .map_err(|e| io_err(&self.dir, &e))
     }
 
     fn candidate_deployment_id(&self, requested: Option<&str>) -> Result<String, AirgapCliError> {
@@ -303,15 +303,8 @@ impl KeyStore {
                 let next = set
                     .rewrap_verified(self.port.as_ref(), &names)
                     .map_err(|e| with_rewrap_hint(e, root_version))?;
-                self.write_rewrapped_set(&next).map_err(|e| match e {
-                    AirgapCliError::Io { path, detail, .. } => io_err(
-                        Path::new(&path),
-                        &format!(
-                            "{detail}; root key is already at version {root_version}, run `grdr server keys rotate-root --rewrap-only` to finish"
-                        ),
-                    ),
-                    other => other,
-                })?;
+                self.write_rewrapped_set(&next)
+                    .map_err(|e| with_rewrap_io_hint(e, root_version))?;
                 true
             }
             None => false,
@@ -341,6 +334,23 @@ impl KeyStore {
             root_version: None,
             deployment_keys_rewrapped: true,
         })
+    }
+}
+
+pub(crate) fn with_rewrap_io_hint(err: AirgapCliError, root_version: u32) -> AirgapCliError {
+    match err {
+        AirgapCliError::Io {
+            path,
+            detail,
+            denied,
+        } => AirgapCliError::Io {
+            path,
+            detail: format!(
+                "{detail}; root key is already at version {root_version}, run `grdr server keys rotate-root --rewrap-only` to finish"
+            ),
+            denied,
+        },
+        other => other,
     }
 }
 
