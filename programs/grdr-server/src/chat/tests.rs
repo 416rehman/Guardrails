@@ -341,6 +341,7 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
 
     let dir = std::env::temp_dir().join(format!("grdr-chat-e2e-{}", uuid::Uuid::now_v7().simple()));
     std::fs::create_dir_all(&dir).expect("mkdir");
+    crate::fleet_key::ensure_online_keys(&dir);
     let state = AppState::init(StorageBackend::Disk(dir), false).expect("state");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
     let org = resolve_org_id(DEFAULT_TENANT).expect("org");
