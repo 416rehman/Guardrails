@@ -8,16 +8,29 @@ use grdr_model::CodedError;
 use grdr_ports::{CODE_LAKE_IO, CODE_LAKE_MEMTABLE_FULL, LakeBatch};
 use grdr_schema::limits::load_embedded_limits;
 
-use crate::store::PendingTailBatch;
-
 const RECORD_OVERHEAD_BYTES: u64 = 256;
+
+/// Whether a pending batch still holds raw wire archive bytes or was reduced before flush.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArchiveState {
+    Raw,
+    Reduced { digest: [u8; 32] },
+}
+
+/// Unflushed batch plus erasure metadata captured before raw archive bytes are cleared.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingTailBatch {
+    pub(crate) batch: Arc<LakeBatch>,
+    pub(crate) archive: ArchiveState,
+    pub(crate) erased_sessions: BTreeSet<String>,
+}
 
 /// Rows appended to the lake but not yet flushed. Nothing here is durable: the bus is.
 #[derive(Debug, Default)]
 pub(crate) struct Memtable {
     batches: BTreeMap<String, Vec<PendingTailBatch>>,
     bytes: BTreeMap<String, u64>,
-    appended_heads: BTreeMap<(String, u32), (u64, String)>,
+    appended_heads: BTreeMap<(String, u32, String), u64>,
     total_bytes: u64,
 }
 
@@ -50,16 +63,20 @@ impl Memtable {
         self.total_bytes
     }
 
-    /// Buffers a batch unless the same `(partition, offset, lane)` or an earlier one was
+    /// Buffers a batch unless the same `(partition, lane, offset)` or an earlier one was
     /// already buffered for the organisation; a store replays bus messages in offset order.
     pub(crate) fn push(
         &mut self,
         org: &str,
-        batch: LakeBatch,
+        pending: PendingTailBatch,
         budget_bytes: u64,
     ) -> Result<AppendDisposition, CodedError> {
-        let head_key = (org.to_string(), batch.partition);
-        let position = (batch.bus_offset, batch.lane.clone());
+        let head_key = (
+            org.to_string(),
+            pending.batch.partition,
+            pending.batch.lane.clone(),
+        );
+        let position = pending.batch.bus_offset;
         if self
             .appended_heads
             .get(&head_key)
@@ -67,39 +84,43 @@ impl Memtable {
         {
             return Ok(AppendDisposition::AlreadyBuffered);
         }
-        let size = batch_bytes(&batch);
+        let size = pending_bytes(&pending);
         if size > budget_bytes {
             return Err(CodedError::new(
                 CODE_LAKE_MEMTABLE_FULL,
-                format!(
-                    "Single lake batch of {size} bytes exceeds memtable budget of {budget_bytes} bytes."
-                ),
+                "Single lake batch exceeds memtable budget.",
                 "Increase server.lake.memtable_budget_bytes or reduce batch size.",
             ));
         }
-        if self.total_bytes.saturating_add(size) > budget_bytes {
+        let next_total = self.total_bytes.checked_add(size).ok_or_else(|| {
+            CodedError::new(
+                CODE_LAKE_MEMTABLE_FULL,
+                "Lake memtable is at capacity and cannot accept this batch right now.",
+                "Flush the lake before appending more batches.",
+            )
+        })?;
+        if next_total > budget_bytes {
             return Err(CodedError::new(
                 CODE_LAKE_MEMTABLE_FULL,
-                format!(
-                    "Lake memtable holds {} bytes; adding {size} bytes would exceed its budget of {budget_bytes} bytes.",
-                    self.total_bytes
-                ),
+                "Lake memtable is at capacity and cannot accept this batch right now.",
                 "Flush the lake before appending more batches.",
             ));
         }
-        self.total_bytes = self.total_bytes.saturating_add(size);
         let org_bytes = self.bytes.entry(org.to_string()).or_insert(0);
-        *org_bytes = org_bytes.saturating_add(size);
+        let next_org = org_bytes.checked_add(size).ok_or_else(|| {
+            CodedError::new(
+                CODE_LAKE_MEMTABLE_FULL,
+                "Lake memtable is at capacity and cannot accept this batch right now.",
+                "Flush the lake before appending more batches.",
+            )
+        })?;
+        self.total_bytes = next_total;
+        *org_bytes = next_org;
         self.appended_heads.insert(head_key, position);
         self.batches
             .entry(org.to_string())
             .or_default()
-            .push(PendingTailBatch {
-                batch: Arc::new(batch),
-                archive_reduced: false,
-                archive_digest: None,
-                erased_sessions: BTreeSet::new(),
-            });
+            .push(pending);
         Ok(AppendDisposition::Buffered)
     }
 
@@ -154,6 +175,9 @@ impl Memtable {
     pub(crate) fn drop_flushed(&mut self, org: &str, flushed: &BTreeSet<BatchKey>) {
         if let Some(batches) = self.batches.get_mut(org) {
             batches.retain(|p| !flushed.contains(&batch_key(&p.batch)));
+            if batches.is_empty() {
+                self.batches.remove(org);
+            }
         }
         self.recount(org);
     }
@@ -162,19 +186,22 @@ impl Memtable {
         self.batches.get_mut(org)
     }
 
-    /// Recomputes an organisation's byte count after its batches were rewritten in place.
+    /// Recomputes an organisation's byte count and total after in-place erasure rewrites.
     pub(crate) fn recount(&mut self, org: &str) {
-        let new_bytes = self.batches.get(org).map_or(0, |batches| {
-            batches
-                .iter()
-                .map(|p| batch_bytes(&p.batch))
-                .fold(0, u64::saturating_add)
-        });
-        let old_bytes = self.bytes.insert(org.to_string(), new_bytes).unwrap_or(0);
-        self.total_bytes = self
-            .total_bytes
-            .saturating_sub(old_bytes)
-            .saturating_add(new_bytes);
+        match self.batches.get(org) {
+            Some(batches) if !batches.is_empty() => {
+                let new_bytes = batches
+                    .iter()
+                    .map(pending_bytes)
+                    .fold(0u64, u64::saturating_add);
+                self.bytes.insert(org.to_string(), new_bytes);
+            }
+            _ => {
+                self.batches.remove(org);
+                self.bytes.remove(org);
+            }
+        }
+        self.total_bytes = self.bytes.values().copied().fold(0u64, u64::saturating_add);
     }
 }
 
@@ -196,6 +223,15 @@ pub(crate) fn batch_key(batch: &LakeBatch) -> BatchKey {
 
 fn batch_received_ms(batch: &LakeBatch) -> Option<i64> {
     batch.records.iter().map(|r| r.received_at_ms).max()
+}
+
+fn pending_bytes(pending: &PendingTailBatch) -> u64 {
+    let erased = pending
+        .erased_sessions
+        .iter()
+        .map(|s| u64::try_from(s.len()).unwrap_or(u64::MAX))
+        .fold(0u64, u64::saturating_add);
+    batch_bytes(&pending.batch).saturating_add(erased)
 }
 
 fn batch_bytes(batch: &LakeBatch) -> u64 {
@@ -240,11 +276,20 @@ fn batch_bytes(batch: &LakeBatch) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
 
     use grdr_ports::{CODE_LAKE_MEMTABLE_FULL, LakeBatch, LakeRecord, RetentionClass};
 
-    use super::{AppendDisposition, Memtable, batch_key};
+    use super::{AppendDisposition, ArchiveState, Memtable, PendingTailBatch, batch_key};
+
+    fn wrap(batch: LakeBatch) -> PendingTailBatch {
+        PendingTailBatch {
+            batch: Arc::new(batch),
+            archive: ArchiveState::Raw,
+            erased_sessions: BTreeSet::new(),
+        }
+    }
 
     fn batch(offset: u64, received_at_ms: i64) -> LakeBatch {
         LakeBatch {
@@ -278,29 +323,36 @@ mod tests {
     fn replayed_offsets_are_buffered_once() {
         let mut mem = Memtable::default();
         assert!(matches!(
-            mem.push("org", batch(1, 10), u64::MAX).unwrap(),
+            mem.push("org", wrap(batch(1, 10)), u64::MAX).unwrap(),
             AppendDisposition::Buffered
         ));
         assert!(matches!(
-            mem.push("org", batch(1, 10), u64::MAX).unwrap(),
+            mem.push("org", wrap(batch(1, 10)), u64::MAX).unwrap(),
             AppendDisposition::AlreadyBuffered
         ));
         assert!(matches!(
-            mem.push("org", batch(0, 10), u64::MAX).unwrap(),
+            mem.push("org", wrap(batch(0, 10)), u64::MAX).unwrap(),
             AppendDisposition::AlreadyBuffered
         ));
-        assert_eq!(mem.stats("org").batches, 1);
+        let mut other_lane = batch(1, 10);
+        other_lane.lane = "evidence".into();
+        assert!(matches!(
+            mem.push("org", wrap(other_lane), u64::MAX).unwrap(),
+            AppendDisposition::Buffered
+        ));
+        assert_eq!(mem.stats("org").batches, 2);
     }
 
     #[test]
     fn a_full_memtable_refuses_appends_until_flushed() {
         let mut mem = Memtable::default();
         let one = super::batch_bytes(&batch(0, 10));
-        mem.push("org", batch(0, 10), one).unwrap();
-        let Err(err) = mem.push("org", batch(1, 10), one) else {
+        mem.push("org", wrap(batch(0, 10)), one).unwrap();
+        let Err(err) = mem.push("org", wrap(batch(1, 10)), one) else {
             panic!("append over budget accepted");
         };
         assert_eq!(err.code, CODE_LAKE_MEMTABLE_FULL);
+        assert!(!err.message.contains(&one.to_string()));
         let flushed = mem
             .select_due("org", 10, 10)
             .batches
@@ -309,7 +361,9 @@ mod tests {
             .collect();
         mem.drop_flushed("org", &flushed);
         assert_eq!(mem.total_bytes(), 0);
-        mem.push("org", batch(1, 10), one).unwrap();
+        assert!(mem.batches.is_empty());
+        assert!(mem.bytes.is_empty());
+        mem.push("org", wrap(batch(1, 10)), one).unwrap();
     }
 
     #[test]
@@ -317,28 +371,30 @@ mod tests {
         let mut mem = Memtable::default();
         let first = batch(0, 10);
         let first_bytes = super::batch_bytes(&first);
-        let Err(single_err) = mem.push("org", first.clone(), first_bytes.saturating_sub(1)) else {
+        let Err(single_err) = mem.push("org", wrap(first.clone()), first_bytes.saturating_sub(1))
+        else {
             panic!("single batch over budget accepted");
         };
         assert_eq!(single_err.code, CODE_LAKE_MEMTABLE_FULL);
-        assert!(single_err.message.contains("Single lake batch"));
+        assert!(!single_err.message.contains(&first_bytes.to_string()));
         assert_eq!(mem.total_bytes(), 0);
 
         let tight_budget = first_bytes.saturating_add(10);
-        mem.push("org", first, tight_budget).unwrap();
-        let Err(sum_err) = mem.push("org", batch(1, 10), tight_budget) else {
+        mem.push("org", wrap(first), tight_budget).unwrap();
+        let Err(sum_err) = mem.push("org", wrap(batch(1, 10)), tight_budget) else {
             panic!("sum over budget accepted");
         };
         assert_eq!(sum_err.code, CODE_LAKE_MEMTABLE_FULL);
+        assert!(!sum_err.message.contains(&first_bytes.to_string()));
         assert_eq!(mem.total_bytes(), first_bytes);
     }
 
     #[test]
     fn checkpoint_stops_below_the_first_batch_left_in_memory() {
         let mut mem = Memtable::default();
-        mem.push("org", batch(0, 10), u64::MAX).unwrap();
-        mem.push("org", batch(1, 50), u64::MAX).unwrap();
-        mem.push("org", batch(2, 20), u64::MAX).unwrap();
+        mem.push("org", wrap(batch(0, 10)), u64::MAX).unwrap();
+        mem.push("org", wrap(batch(1, 50)), u64::MAX).unwrap();
+        mem.push("org", wrap(batch(2, 20)), u64::MAX).unwrap();
         let selection = mem.select_due("org", 30, 60);
         assert_eq!(selection.batches.len(), 2);
         assert_eq!(selection.checkpoints.get(&0).copied(), Some(0));

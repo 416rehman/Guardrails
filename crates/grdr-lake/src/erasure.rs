@@ -20,11 +20,11 @@ use crate::erasure_archive::{
     ArchiveReducer, PreparedArchive, load_archive_rows, load_verified_archive_entries,
     reduce_archive_entries,
 };
-use crate::flush::json_io_err;
+use crate::flush::{clamp_observed_ms, json_io_err};
+use crate::memtable::{ArchiveState, PendingTailBatch};
 use crate::retention::load_active_holds;
 use crate::schema::lake_sql_err;
 use crate::segment_bounds::SegmentBounds;
-use crate::store::PendingTailBatch;
 
 pub(crate) struct ErasureRequest<'a> {
     pub(crate) ctx: &'a SingleCtx,
@@ -350,11 +350,13 @@ pub(crate) fn erase_session_records<B: BlobPort>(
             if touches_session {
                 // Save the pre-erasure digest before dropping raw wire bytes so surviving
                 // sessions in a mixed batch still flush a reduced archive entry.
-                if has_other_session && !batch.archive_bytes.is_empty() {
-                    pending
-                        .archive_digest
-                        .get_or_insert_with(|| sha256_digest(&batch.archive_bytes));
-                    pending.archive_reduced = true;
+                if has_other_session
+                    && !batch.archive_bytes.is_empty()
+                    && matches!(pending.archive, ArchiveState::Raw)
+                {
+                    pending.archive = ArchiveState::Reduced {
+                        digest: sha256_digest(&batch.archive_bytes),
+                    };
                 }
                 batch.archive_bytes.clear();
                 pending.erased_sessions.insert(root_session_id.to_string());
@@ -424,7 +426,7 @@ fn collect_session_scope(
         for rec in &pending.batch.records {
             if rec.root_session_id == root_session_id {
                 devices.insert(rec.device_id.clone());
-                let day = day_from_ms(rec.observed_time_ms)?;
+                let day = day_from_ms(clamp_observed_ms(rec.observed_time_ms, rec.received_at_ms))?;
                 segments.push((rec.retention_class, day, vec![rec.device_id.clone()]));
             }
         }

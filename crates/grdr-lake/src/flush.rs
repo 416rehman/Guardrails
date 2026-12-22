@@ -19,6 +19,7 @@ use crate::archive::{ArchiveEntry, encode_archive};
 use crate::compaction::{record_daily_data_objects, reserve_daily_puts};
 use crate::crypto::{day_from_ms, derive_segment_dek, sha256_hex};
 use crate::manifest_verify::manifest_sig_message;
+use crate::memtable::{ArchiveState, PendingTailBatch};
 use crate::schema::lake_sql_err;
 use crate::segment_bounds::SegmentBounds;
 use crate::segment_catalogue::insert_segment_rows;
@@ -26,7 +27,6 @@ use crate::segment_crypto::ObjectKeys;
 use crate::segment_split::{
     SealedSegment, SegmentOrigin, SegmentSealer, order_segment_records, seal_bounded_segments,
 };
-use crate::store::PendingTailBatch;
 
 const MS_PER_DAY: i64 = 86_400_000;
 const MAX_BACKDATE_MS: i64 = 30 * MS_PER_DAY;
@@ -90,7 +90,8 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
         let batch = &pending.batch;
         let mut archive_sessions = BTreeSet::new();
         let mut archive_day: Option<String> = None;
-        let keep_archive = !batch.archive_bytes.is_empty() || pending.archive_reduced;
+        let is_reduced = matches!(pending.archive, ArchiveState::Reduced { .. });
+        let keep_archive = !batch.archive_bytes.is_empty() || is_reduced;
         let mut batch_records = if keep_archive {
             Vec::with_capacity(batch.records.len())
         } else {
@@ -116,7 +117,7 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
                 .or_default()
                 .push(rec);
         }
-        if keep_archive && (!pending.archive_reduced || !batch_records.is_empty()) {
+        if keep_archive && (!is_reduced || !batch_records.is_empty()) {
             let archive_day = match archive_day {
                 Some(day) => day,
                 None => day_from_ms(flush_ctx.now_ms)?,
@@ -124,23 +125,19 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
             // Store both raw batch bytes (unless reduced pre-flush) and clamped records so lost
             // segments can be rebuilt without resurrecting erased sessions.
             let records_json = serde_json::to_vec(&batch_records).map_err(json_io_err)?;
-            let entry = if pending.archive_reduced {
-                let digest = pending
-                    .archive_digest
-                    .unwrap_or_else(|| grdr_crypto::sha256_digest(&batch.archive_bytes));
-                ArchiveEntry::reduced_received(
+            let entry = match pending.archive {
+                ArchiveState::Reduced { digest } => ArchiveEntry::reduced_received(
                     batch.bus_offset,
                     archive_sessions.iter().cloned().collect(),
                     digest,
                     records_json,
-                )
-            } else {
-                ArchiveEntry::received(
+                ),
+                ArchiveState::Raw => ArchiveEntry::received(
                     batch.bus_offset,
                     archive_sessions.iter().cloned().collect(),
                     batch.archive_bytes.clone(),
                     records_json,
-                )
+                ),
             };
             let group = archive_groups
                 .entry((batch.lane.clone(), archive_day))
@@ -396,16 +393,19 @@ fn commit_flush_tx(
     )
     .map_err(lake_sql_err)?;
     for (partition, offset) in flush_ctx.checkpoints {
+        let offset_i64 = i64::try_from(*offset).map_err(|_| {
+            CodedError::new(
+                CODE_LAKE_IO,
+                format!("Lake bus checkpoint offset {offset} exceeds i64::MAX."),
+                "Keep bus offsets within signed 64-bit bounds.",
+            )
+        })?;
         tx.execute(
             "INSERT INTO lake_bus_checkpoints (organisation_id, partition, committed_through)
              VALUES (?1, ?2, ?3)
              ON CONFLICT(organisation_id, partition) DO UPDATE SET
                committed_through = MAX(lake_bus_checkpoints.committed_through, excluded.committed_through)",
-            rusqlite::params![
-                org_id.as_str(),
-                i64::from(*partition),
-                i64::try_from(*offset).unwrap_or(i64::MAX)
-            ],
+            rusqlite::params![org_id.as_str(), i64::from(*partition), offset_i64],
         )
         .map_err(lake_sql_err)?;
     }

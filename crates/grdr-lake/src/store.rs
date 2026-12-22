@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::Connection;
 
@@ -17,9 +17,7 @@ use grdr_ports::{
 };
 
 use crate::compaction::read_daily_put_stats;
-use crate::crypto::{
-    SessionKeyLookup, ensure_session_key, seal_content_fields, session_key_destroyed,
-};
+use crate::crypto::prepare_batch_for_append;
 use crate::erasure::{
     ErasureRequest, erase_session_records, place_hold_record, release_hold_record,
 };
@@ -40,15 +38,6 @@ use crate::schema::{configure_and_migrate_catalogue, lake_sql_err};
 use crate::segment_bounds::SegmentBounds;
 
 const DEFAULT_PITR_LAG_MS: i64 = 7 * 86_400_000;
-
-/// Unflushed batch plus erasure metadata captured before raw archive bytes are cleared.
-#[derive(Debug, Clone)]
-pub(crate) struct PendingTailBatch {
-    pub(crate) batch: Arc<LakeBatch>,
-    pub(crate) archive_reduced: bool,
-    pub(crate) archive_digest: Option<[u8; 32]>,
-    pub(crate) erased_sessions: BTreeSet<String>,
-}
 
 pub struct LakeStore<B: BlobPort> {
     blobs: B,
@@ -182,7 +171,7 @@ impl<B: BlobPort + Sync> LakeStore<B> {
         Ok(self.lock_mem()?.stats(ctx.organisation_id().as_str()))
     }
 
-    /// The greatest bus offset of `partition` whose rows a committed flush holds.
+    /// Authoritative durable bus offset for `partition`: every row at or below it is committed.
     pub fn committed_bus_offset(
         &self,
         ctx: &SingleCtx,
@@ -316,46 +305,12 @@ impl<B: BlobPort + Sync> EventsPort for LakeStore<B> {
             return Ok(0);
         }
 
-        let mut sealed_batch = batch.clone();
-        let mut touches_erased_session = false;
-        for rec in &mut sealed_batch.records {
-            if rec.content_fields.is_empty() {
-                touches_erased_session |=
-                    session_key_destroyed(&conn, org_id, &rec.root_session_id)?;
-                continue;
-            }
-            match ensure_session_key(
-                &conn,
-                &self.org_kek,
-                org_id,
-                &rec.root_session_id,
-                rec.received_at_ms,
-            )? {
-                SessionKeyLookup::Active(session_key) => {
-                    rec.content_fields = seal_content_fields(
-                        &session_key,
-                        org_id,
-                        &rec.event_id,
-                        &rec.content_fields,
-                    )?;
-                }
-                SessionKeyLookup::Destroyed => {
-                    rec.content_fields.clear();
-                    touches_erased_session = true;
-                }
-                SessionKeyLookup::Missing => rec.content_fields.clear(),
-            }
-        }
-        // A replayed batch of an erased session must not bring its raw bytes back.
-        if touches_erased_session {
-            sealed_batch.archive_bytes.clear();
-        }
-
-        let count = u64::try_from(sealed_batch.records.len()).unwrap_or(u64::MAX);
+        let pending = prepare_batch_for_append(&conn, &self.org_kek, org_id, batch)?;
+        let count = u64::try_from(pending.batch.records.len()).unwrap_or(u64::MAX);
         // The catalogue stays locked until the batch is buffered, so an erasure cannot land
         // between the key check above and the push and miss this batch.
         let mut mem = self.lock_mem()?;
-        let disposition = mem.push(org_id.as_str(), sealed_batch, self.memtable_budget_bytes)?;
+        let disposition = mem.push(org_id.as_str(), pending, self.memtable_budget_bytes)?;
         drop(mem);
         drop(conn);
         match disposition {
@@ -460,6 +415,7 @@ impl<B: BlobPort + Sync> EventsPort for LakeStore<B> {
         let mut conn = self.lock_cat()?;
         let mut mem = self.lock_mem()?;
         let org = ctx.organisation_id().as_str();
+        let had_org = mem.get(org).is_some();
         let receipt = erase_session_records(
             &mut conn,
             &self.blobs,
@@ -473,7 +429,9 @@ impl<B: BlobPort + Sync> EventsPort for LakeStore<B> {
                 now_ms,
             },
         );
-        mem.recount(org);
+        if receipt.is_ok() && had_org {
+            mem.recount(org);
+        }
         receipt
     }
 

@@ -102,7 +102,10 @@ impl<'a> ContentOpener<'a> {
             }
             _ => rec.content_fields.clear(),
         }
-        Ok(matches!(state, SessionKeyLookup::Destroyed))
+        Ok(matches!(
+            state,
+            SessionKeyLookup::Erased | SessionKeyLookup::RetentionDestroyed
+        ))
     }
 }
 

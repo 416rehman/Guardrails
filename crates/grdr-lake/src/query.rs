@@ -8,6 +8,7 @@ use arrow::record_batch::RecordBatch;
 use grdr_model::CodedError;
 use grdr_ports::{BlobPort, CODE_LAKE_IO, LakeCoverage, LakeQueryIr, LakeQueryResult, TenantCtx};
 
+use crate::crypto::load_erased_sessions;
 use crate::query_content::ContentOpener;
 use crate::query_engine::run_plan;
 use crate::query_policy::validate_query_content_policy;
@@ -76,6 +77,7 @@ fn snapshot<B: BlobPort + Sync>(
         .into_iter()
         .zip(tails)
         .map(|(org, tail)| {
+            let tail = scrub_erased_tail(&conn, org, tail)?;
             Ok(OrgScan {
                 org_id: org.clone(),
                 tail,
@@ -83,6 +85,47 @@ fn snapshot<B: BlobPort + Sync>(
             })
         })
         .collect()
+}
+
+fn scrub_erased_tail(
+    conn: &rusqlite::Connection,
+    org: &grdr_ports::OrgId,
+    tail: Vec<std::sync::Arc<grdr_ports::LakeBatch>>,
+) -> Result<Vec<std::sync::Arc<grdr_ports::LakeBatch>>, CodedError> {
+    let mut session_ids = std::collections::BTreeSet::new();
+    for batch in &tail {
+        for rec in &batch.records {
+            session_ids.insert(rec.root_session_id.clone());
+        }
+    }
+    if session_ids.is_empty() {
+        return Ok(tail);
+    }
+    let erased = load_erased_sessions(conn, org, &session_ids)?;
+    if erased.is_empty() {
+        return Ok(tail);
+    }
+    Ok(tail
+        .into_iter()
+        .map(|batch| {
+            if !batch
+                .records
+                .iter()
+                .any(|r| erased.contains(&r.root_session_id))
+            {
+                return batch;
+            }
+            let mut copy = (*batch).clone();
+            for rec in &mut copy.records {
+                if erased.contains(&rec.root_session_id) {
+                    rec.content_fields.clear();
+                    rec.fields.clear();
+                    rec.observables.clear();
+                }
+            }
+            std::sync::Arc::new(copy)
+        })
+        .collect())
 }
 
 fn execute<B: BlobPort + Sync>(
