@@ -2,15 +2,7 @@ schema: grdr.export-mapping.v1
 dialect: otel-genai
 version: 1.11.1
 mapping_rev: otel-genai-1.11.1@r1
-class_uid: 2004
-category_uid: 2
 default_sourcetype: "otlp.logs.v1"
-activity_ids:
-  allow: 1
-  modify: 1
-  step_up: 3
-  defer: 3
-  deny: 2
 severity_ids:
   allow: 9
   modify: 10
