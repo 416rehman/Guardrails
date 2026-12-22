@@ -3562,6 +3562,15 @@ fn is_windows_tpm_not_ready_fail_closed(
         && stderr_has_not_ready)
 }
 
+#[cfg(not(windows))]
+fn is_windows_tpm_not_ready_fail_closed(
+    _local_ep: &str,
+    _daemon: &mut Child,
+    _stderr_log: &std::path::Path,
+) -> Result<bool, Box<dyn Error>> {
+    Ok(false)
+}
+
 #[test]
 fn local_update_status_and_handover_flag_fail_closed() {
     let res = run_local_update_status_and_handover_checks();
@@ -3636,11 +3645,8 @@ fn run_local_update_status_and_handover_checks() -> Result<(), Box<dyn Error>> {
     }
 
     if let Err(err) = wait_for_updater_alive_for_daemon(&local, &mut _daemon.0, &stderr_log) {
-        #[cfg(windows)]
-        {
-            if is_windows_tpm_not_ready_fail_closed(&local, &mut _daemon.0, &stderr_log)? {
-                return Ok(());
-            }
+        if is_windows_tpm_not_ready_fail_closed(&local, &mut _daemon.0, &stderr_log)? {
+            return Ok(());
         }
         return Err(err);
     }
