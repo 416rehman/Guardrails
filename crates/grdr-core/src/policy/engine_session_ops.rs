@@ -362,7 +362,8 @@ impl Engine {
         if !self.shared_written_files.paths.is_empty()
             || !self.shared_written_files.digests.is_empty()
         {
-            let analysis = crate::analyze::classify_target(attempt.action_class, &attempt.target);
+            let analysis =
+                crate::analyze::classify_attempt_with_cwd(attempt, options.cwd.as_deref());
             let baseline_ref = self
                 .sessions
                 .get(state_key.as_ref())
@@ -528,6 +529,7 @@ impl Engine {
             lineage.immediate_parent_scoped.as_deref(),
             lineage.root_scoped.as_deref(),
             &attempt,
+            options.cwd.as_deref(),
             options.content_sha256.as_deref(),
             Verdict::Deny,
             label_epoch,

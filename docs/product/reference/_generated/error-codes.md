@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (793 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (805 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -514,6 +514,18 @@ Generated automatically from `contracts/codes/registry.toml` (793 registered cod
 | `GRDR-LSTORE-0018` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
 | `GRDR-LSTORE-0019` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
 | `GRDR-LSTORE-0020` | `grdr-store-local` | `crates/grdr-store-local/src/session_spill.rs` |
+| `GRDR-LSTORE-0021` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0022` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0023` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0024` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0025` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0026` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0027` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0028` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0029` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0030` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0031` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0032` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
 | `GRDR-MACSENS-0001` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
 | `GRDR-MACSENS-0002` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
 | `GRDR-MACSENS-0003` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |

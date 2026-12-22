@@ -82,6 +82,12 @@ pub enum HookObservation {
         payload_sha256: String,
         raw_payload: String,
         action_class: ActionClass,
+        /// Ordered search-tool glob/exclude rules (`"+"` include, `"-"` exclude), captured before
+        /// `raw_payload` truncation.
+        search_rules: Vec<String>,
+        /// Whether any search hidden flag was enabled (ORed across keys), captured before
+        /// `raw_payload` truncation.
+        search_hidden: bool,
     },
     /// An event no tool list or phase prefix names. It keeps the tool fields the payload carries,
     /// so a deciding hook can still send it for a verdict; telemetry reports no tool call for it.
@@ -103,6 +109,8 @@ pub enum HookObservation {
         payload_sha256: String,
         raw_payload: String,
         action_class: ActionClass,
+        search_rules: Vec<String>,
+        search_hidden: bool,
     },
 }
 
@@ -236,5 +244,27 @@ impl HookObservation {
     #[must_use]
     pub const fn observe_response(&self) -> NativeResponse {
         self.dialect().observe_response()
+    }
+
+    #[must_use]
+    pub fn search_rules(&self) -> &[String] {
+        match self {
+            Self::ToolCall { search_rules, .. } | Self::Other { search_rules, .. } => search_rules,
+            Self::SessionStarted { .. }
+            | Self::SessionEnded { .. }
+            | Self::PromptSubmitted { .. } => &[],
+        }
+    }
+
+    #[must_use]
+    pub const fn search_hidden(&self) -> bool {
+        match self {
+            Self::ToolCall { search_hidden, .. } | Self::Other { search_hidden, .. } => {
+                *search_hidden
+            }
+            Self::SessionStarted { .. }
+            | Self::SessionEnded { .. }
+            | Self::PromptSubmitted { .. } => false,
+        }
     }
 }

@@ -18,6 +18,7 @@ pub mod spool;
 pub mod spool_io;
 mod spool_recover;
 mod sqlite_open;
+pub mod workspace_baseline;
 pub mod zstd_frame;
 
 use std::collections::BTreeMap;
