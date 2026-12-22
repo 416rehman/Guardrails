@@ -67,3 +67,14 @@ hook:
   mdm_ids:
     plist_domain: com.google.antigravity
     registry_subkey: 'Software\Policies\Google\Antigravity'
+attribution:
+  default_scope: instance-level
+  min_attribution_grade: 2
+  exec_tags: []
+  hosts:
+    - surface: ide
+      shared_host: antigravity
+      exclusivity: shared-host
+      min_attribution_grade: 2
+      attribution_scope: instance-level
+      binding_mode: strict-k5-and-direct-child

@@ -20,6 +20,7 @@ pub mod canary;
 mod canary_exec;
 pub mod catalogue;
 mod catalogue_artifacts;
+mod catalogue_attribution;
 mod catalogue_hook;
 mod catalogue_keys;
 mod catalogue_parse;
@@ -85,11 +86,12 @@ pub use canary::{
     verify_hook_canary_exec, verify_hook_canary_with_passive,
 };
 pub use catalogue::{
-    AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentIcon, AgentManifest, AgentRoutes,
-    AgentSupportTier, ArtifactRoute, ArtifactRouteMode, BuildingBlockCatalogue,
-    BuildingBlockManifest, EcosystemPackages, HookEntryStyle, HookFormat, HookInstallLayout,
-    HookSpec, MacosSandbox, ManagedArtifactRoutes, MdmIds, NativeSandbox, ObserveResponse,
-    PluginLayoutSpec, SandboxDelegation, TimeoutUnit,
+    AdminConfigPaths, AgentArtifactRoutes, AgentAttributionSpec, AgentCatalogue, AgentIcon,
+    AgentManifest, AgentRoutes, AgentSupportTier, ArtifactRoute, ArtifactRouteMode,
+    BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages, HookEntryStyle, HookFormat,
+    HookInstallLayout, HookSpec, HostPlatform, MacosSandbox, ManagedArtifactRoutes, MdmIds,
+    NativeSandbox, ObserveResponse, PluginLayoutSpec, SandboxDelegation, SharedHostSurfaceSpec,
+    TimeoutUnit,
 };
 pub use catalogue_parse_hook::FORBIDDEN_OBSERVE_TOKENS;
 pub use discover::{

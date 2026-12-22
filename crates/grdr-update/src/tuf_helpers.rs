@@ -5,12 +5,13 @@ use grdr_crypto::constant_time_eq;
 use jiff::Timestamp;
 
 use crate::UpdateError;
+use crate::airgap_journal::root_fingerprint;
 use crate::dsse::DsseTargetStatement;
 use crate::tuf_types::{
     FreshnessEvaluation, FreshnessStatement, RootMetadata, SignedMetadata, SnapshotMetadata,
     TargetDescriptor, TargetsMetadata, TimestampMetadata, TufRole, TufRootKind, UpdateFreshness,
-    canonical_json, canonical_sha256, check_monotonic, validate_deployment_id,
-    verify_role_signatures,
+    canonical_json, canonical_sha256, check_monotonic, collect_role_keys, decode_ed25519_pubkey,
+    validate_deployment_id, verify_role_signatures, verify_root_self,
 };
 use crate::updater_limits::updater_limits;
 
@@ -267,6 +268,80 @@ pub(crate) fn verify_timestamp_snapshot_pair(
         return Err(UpdateError::MixAndMatchDetected(
             "timestamp snapshot reference does not match snapshot metadata".into(),
         ));
+    }
+    Ok(())
+}
+
+/// Checks that `deployment_root` is a signed, unexpired deployment TUF root matching
+/// `expected_fingerprint` in constant time.
+pub fn verify_deployment_root(
+    deployment_root: &SignedMetadata<RootMetadata>,
+    expected_fingerprint: &str,
+    now: Timestamp,
+) -> Result<(), UpdateError> {
+    if !grdr_wire::enrolment_file::is_root_fingerprint(expected_fingerprint) {
+        return Err(UpdateError::UnauthorizedRoot(
+            "expected deployment root fingerprint must be canonical fp_<64 lowercase hex>".into(),
+        ));
+    }
+    if deployment_root.signed.root_kind != TufRootKind::Deployment {
+        return Err(UpdateError::UnauthorizedRoot(
+            "pinned root metadata must be TufRootKind::Deployment".into(),
+        ));
+    }
+    let actual_fp = root_fingerprint(&deployment_root.signed)?;
+    if !constant_time_eq(actual_fp.as_bytes(), expected_fingerprint.as_bytes()) {
+        return Err(UpdateError::UnauthorizedRoot(format!(
+            "deployment root fingerprint `{actual_fp}` does not match pinned `{expected_fingerprint}`"
+        )));
+    }
+    verify_root_self(deployment_root, now)
+}
+
+/// Verifies that `(fleet_key_id, fleet_public_key_b64)` is delegated under `TufRole::Fleet` by a
+/// valid, unexpired deployment root matching `expected_fingerprint` and does not hold `TufRole::Root`.
+pub fn verify_deployment_fleet_key(
+    deployment_root: &SignedMetadata<RootMetadata>,
+    expected_fingerprint: &str,
+    fleet_key_id: &str,
+    fleet_public_key_b64: &str,
+    now: Timestamp,
+) -> Result<(), UpdateError> {
+    verify_deployment_root(deployment_root, expected_fingerprint, now)?;
+    let (fleet_keys, threshold) = collect_role_keys(&deployment_root.signed, TufRole::Fleet)?;
+    if threshold != 1 {
+        return Err(UpdateError::UnauthorizedRoot(format!(
+            "TufRole::Fleet threshold must be 1 for single-key delegation, got {threshold}"
+        )));
+    }
+    let pinned_pk = decode_ed25519_pubkey(fleet_public_key_b64)?;
+    grdr_crypto::validate_ed25519_public_key(&pinned_pk)
+        .map_err(|e| UpdateError::InvalidSignature(e.to_string()))?;
+    if let Some(root_role) = deployment_root.signed.roles.get(&TufRole::Root) {
+        let reuses_root_key = root_role.key_ids.iter().any(|root_kid| {
+            root_kid == fleet_key_id
+                || deployment_root
+                    .signed
+                    .keys
+                    .get(root_kid)
+                    .and_then(|info| decode_ed25519_pubkey(&info.public_key_b64).ok())
+                    .is_some_and(|pk| constant_time_eq(&pk, &pinned_pk))
+        });
+        if reuses_root_key {
+            return Err(UpdateError::UnauthorizedRoot(format!(
+                "fleet key `{fleet_key_id}` cannot hold TufRole::Root"
+            )));
+        }
+    }
+    let delegated = fleet_keys.iter().any(|info| {
+        info.key_id == fleet_key_id
+            && decode_ed25519_pubkey(&info.public_key_b64)
+                .is_ok_and(|pk| constant_time_eq(&pk, &pinned_pk))
+    });
+    if !delegated {
+        return Err(UpdateError::UnauthorizedRoot(format!(
+            "fleet key `{fleet_key_id}` is not delegated by the pinned deployment root"
+        )));
     }
     Ok(())
 }
