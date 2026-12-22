@@ -44,6 +44,7 @@ pub(crate) fn review(
     deployment_id: &str,
     held: &[TrustedKeyInfo],
     now: Timestamp,
+    expiry_now: Timestamp,
     limits: &EmbeddedLimits,
 ) -> Result<Rotation, Refusal> {
     if statement.deployment_id != deployment_id {
@@ -55,6 +56,9 @@ pub(crate) fn review(
         .ok_or(RotationError::UnknownOldKey)?;
     let max_validity_s = i64::try_from(limits.fleet_key_rotation_max_validity_s).unwrap_or(0);
     statement.verify(old_key, now, max_validity_s)?;
+    if expiry_now.as_second() > statement.expires.as_second() {
+        return Err(Refusal::Statement(RotationError::Expired));
+    }
     let key_id_max_chars = usize::try_from(limits.checkin_key_id_max_chars).unwrap_or(0);
     if !is_plain_key_id(&statement.new_key_id, key_id_max_chars) {
         return Err(Refusal::KeyId);
@@ -84,11 +88,12 @@ pub(crate) fn successor_to_pin(
     deployment_id: &str,
     held: &[TrustedKeyInfo],
     now: Timestamp,
+    expiry_now: Timestamp,
     limits: &EmbeddedLimits,
 ) -> Option<TrustedKeyInfo> {
     let result = statement?
         .map_err(Refusal::Statement)
-        .and_then(|s| review(s, deployment_id, held, now, limits));
+        .and_then(|s| review(s, deployment_id, held, now, expiry_now, limits));
     match result {
         Ok(Rotation::Pin(successor)) => Some(successor),
         Ok(Rotation::AlreadyPinned) => None,
@@ -207,7 +212,14 @@ mod tests {
             statement: &FleetKeyRotation,
             held: &[TrustedKeyInfo],
         ) -> Result<Rotation, Refusal> {
-            review(statement, DEPLOYMENT, held, self.now, &self.limits)
+            review(
+                statement,
+                DEPLOYMENT,
+                held,
+                self.now,
+                self.now,
+                &self.limits,
+            )
         }
     }
 
@@ -311,6 +323,7 @@ mod tests {
                 Some(Ok(&statement)),
                 DEPLOYMENT,
                 &held,
+                setup.now,
                 setup.now,
                 &setup.limits
             ),
@@ -430,6 +443,7 @@ mod tests {
                 DEPLOYMENT,
                 &setup.held(),
                 setup.now,
+                setup.now,
                 &setup.limits
             ),
             None
@@ -440,13 +454,50 @@ mod tests {
                 DEPLOYMENT,
                 &setup.held(),
                 setup.now,
+                setup.now,
                 &setup.limits
             ),
             None
         );
         assert_eq!(
-            successor_to_pin(None, DEPLOYMENT, &setup.held(), setup.now, &setup.limits),
+            successor_to_pin(
+                None,
+                DEPLOYMENT,
+                &setup.held(),
+                setup.now,
+                setup.now,
+                &setup.limits
+            ),
             None
+        );
+    }
+
+    #[test]
+    fn a_statement_expired_against_the_expiry_floor_is_refused() {
+        let setup = Setup::new();
+        let statement = setup.signed_by(&setup.old, DEPLOYMENT, -60, 100);
+        assert_eq!(
+            review(
+                &statement,
+                DEPLOYMENT,
+                &setup.held(),
+                setup.now,
+                setup.at(200),
+                &setup.limits
+            ),
+            Err(Refusal::Statement(RotationError::Expired))
+        );
+        let future = setup.signed_by(&setup.old, DEPLOYMENT, 60, 600);
+        assert_eq!(
+            review(
+                &future,
+                DEPLOYMENT,
+                &setup.held(),
+                setup.now,
+                setup.at(200),
+                &setup.limits
+            ),
+            Err(Refusal::Statement(RotationError::NotYetValid))
         );
     }
 }

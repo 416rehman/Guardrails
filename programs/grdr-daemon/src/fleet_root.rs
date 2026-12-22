@@ -50,80 +50,151 @@ pub(crate) fn record_floor_timestamp(record: &DeviceLifecycleState) -> Option<Ti
     }
 }
 
-/// Checks `cert.fleet_key_id` against the pinned deployment root when the enrolment record pins
-/// `deployment_root_fingerprint`. Missing, unreadable, mismatched, expired, tampered, wrong-kind,
-/// or non-delegating roots fail closed with `GRDR-DAEM-0028`.
-pub(crate) fn verify_fleet_key_for_data(
-    data: &DaemonData,
-    pinned_keys: &[TrustedKeyInfo],
-    cert: &ResponseKeyCertificate,
-    now: Timestamp,
-) -> Result<(), String> {
-    let protected = data.dir_trust == DirTrust::PrivilegedOwned;
-    let Some((expected_fp, effective_now)) = pinned_root_and_effective_now(data, now)? else {
-        return Ok(());
-    };
-    verify_fleet_key_from_dir(
-        &data.data_dir,
-        protected,
-        &expected_fp,
-        pinned_keys,
-        cert,
-        effective_now,
-    )
+/// Fixed-text reason for dropping a rotation successor under a pinned deployment root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SuccessorDropReason {
+    RootInvalid,
+    NotDelegated,
 }
 
-/// Checks a proposed fleet-key rotation successor against the pinned deployment root when
-/// `deployment_root_fingerprint` is pinned.
-pub(crate) fn verify_successor_for_data(
-    data: &DaemonData,
-    successor: &TrustedKeyInfo,
-    now: Timestamp,
-) -> Result<(), String> {
-    let protected = data.dir_trust == DirTrust::PrivilegedOwned;
-    let Some((expected_fp, effective_now)) = pinned_root_and_effective_now(data, now)? else {
-        return Ok(());
-    };
-    let root = load_deployment_root(&data.data_dir, protected)?;
-    verify_deployment_fleet_key(
-        &root,
-        &expected_fp,
-        &successor.key_id,
-        &successor.public_key_b64,
-        effective_now,
-    )
-    .map_err(|e| e.to_string())
+impl SuccessorDropReason {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::RootInvalid => "pinned deployment root could not be verified",
+            Self::NotDelegated => "successor is not delegated by the pinned deployment root",
+        }
+    }
 }
 
-fn pinned_root_and_effective_now(
+/// Verified deployment root metadata cached for one check-in reply.
+pub(crate) struct PinnedDeploymentRoot {
+    root: SignedMetadata<RootMetadata>,
+    expected_fp: String,
+    floor: Option<Timestamp>,
+}
+
+impl PinnedDeploymentRoot {
+    /// Loads the pinned deployment root once for a check-in reply when `deployment_root_fingerprint`
+    /// is pinned in the enrolment record. Missing, unreadable, or malformed roots fail closed with
+    /// `GRDR-DAEM-0028`.
+    pub(crate) fn load(data: &DaemonData) -> Result<Option<Self>, String> {
+        let protected = data.dir_trust == DirTrust::PrivilegedOwned;
+        let owned = match &data.verified_record {
+            VerifiedRecord::Held(Some(record)) => record_deployment_root_fp(record)
+                .map(|fp| (fp.to_owned(), record_floor_timestamp(record))),
+            VerifiedRecord::Held(None) => None,
+            VerifiedRecord::Unread => {
+                read_signed_record(&data.state_dir, &data.signing_key, protected)
+                    .map_err(|reason| format!("enrolment record could not be verified: {reason}"))?
+                    .as_ref()
+                    .and_then(|record| {
+                        record_deployment_root_fp(record)
+                            .map(|fp| (fp.to_owned(), record_floor_timestamp(record)))
+                    })
+            }
+        };
+        let Some((expected_fp, record_floor)) = owned else {
+            return Ok(None);
+        };
+        let root = load_deployment_root(&data.data_dir, protected)?;
+        let floor = max_timestamp(
+            data.last_checkin_server_s
+                .and_then(|s| Timestamp::from_second(s).ok()),
+            record_floor,
+        );
+        Ok(Some(Self {
+            root,
+            expected_fp,
+            floor,
+        }))
+    }
+
+    pub(crate) fn verify_fleet_key(
+        &self,
+        pinned_keys: &[TrustedKeyInfo],
+        cert: &ResponseKeyCertificate,
+        now: Timestamp,
+    ) -> Result<(), String> {
+        let effective_now = self.floor.map_or(now, |ts| ts.max(now));
+        let Some(fleet_key) = pinned_keys
+            .iter()
+            .find(|key| key.key_id == cert.fleet_key_id && key.allows(KeyPurpose::CheckinReply))
+        else {
+            return verify_deployment_root(&self.root, &self.expected_fp, effective_now)
+                .map_err(|e| e.to_string());
+        };
+        verify_deployment_fleet_key(
+            &self.root,
+            &self.expected_fp,
+            &fleet_key.key_id,
+            &fleet_key.public_key_b64,
+            effective_now,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn verify_successor(
+        &self,
+        successor: &TrustedKeyInfo,
+        expiry_now: Timestamp,
+    ) -> Result<(), SuccessorDropReason> {
+        let effective_now = self.floor.map_or(expiry_now, |ts| ts.max(expiry_now));
+        verify_deployment_root(&self.root, &self.expected_fp, effective_now)
+            .map_err(|_| SuccessorDropReason::RootInvalid)?;
+        verify_deployment_fleet_key(
+            &self.root,
+            &self.expected_fp,
+            &successor.key_id,
+            &successor.public_key_b64,
+            effective_now,
+        )
+        .map_err(|_| SuccessorDropReason::NotDelegated)
+    }
+}
+
+/// Computes the monotonic timestamp floor for expiry checks: `max(floor, now, server_time)`.
+pub(crate) fn effective_checkin_now(
     data: &DaemonData,
+    pinned_root: Option<&PinnedDeploymentRoot>,
     now: Timestamp,
-) -> Result<Option<(String, Timestamp)>, String> {
-    let protected = data.dir_trust == DirTrust::PrivilegedOwned;
-    let owned = match &data.verified_record {
-        VerifiedRecord::Held(Some(record)) => record_deployment_root_fp(record)
-            .map(|fp| (fp.to_owned(), record_floor_timestamp(record))),
-        VerifiedRecord::Held(None) => None,
-        VerifiedRecord::Unread => read_signed_record(&data.state_dir, &data.signing_key, protected)
-            .map_err(|reason| format!("enrolment record could not be verified: {reason}"))?
-            .as_ref()
-            .and_then(|record| {
-                record_deployment_root_fp(record)
-                    .map(|fp| (fp.to_owned(), record_floor_timestamp(record)))
-            }),
-    };
-    let Some((expected_fp, record_floor)) = owned else {
-        return Ok(None);
-    };
-    let floor = match (
+    server_time: Timestamp,
+) -> Timestamp {
+    let floor = max_timestamp(
         data.last_checkin_server_s
             .and_then(|s| Timestamp::from_second(s).ok()),
-        record_floor,
-    ) {
+        pinned_root.and_then(|root| root.floor),
+    );
+    floor.map_or(now, |ts| ts.max(now)).max(server_time)
+}
+
+/// Accepts a rotation successor unless a pinned deployment root fails validation or does not
+/// delegate it; logs only fixed-text reasons (P8).
+pub(crate) fn accept_successor(
+    pinned_root: Option<&PinnedDeploymentRoot>,
+    candidate: TrustedKeyInfo,
+    expiry_now: Timestamp,
+) -> Option<TrustedKeyInfo> {
+    let Some(root) = pinned_root else {
+        return Some(candidate);
+    };
+    match root.verify_successor(&candidate, expiry_now) {
+        Ok(()) => Some(candidate),
+        Err(reason) => {
+            tracing::warn!(
+                code = CODE_DAEMON_FLEET_ROOT,
+                reason = reason.as_str(),
+                "ignoring fleet key rotation successor"
+            );
+            None
+        }
+    }
+}
+
+fn max_timestamp(a: Option<Timestamp>, b: Option<Timestamp>) -> Option<Timestamp> {
+    match (a, b) {
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
-    };
-    Ok(Some((expected_fp, floor.map_or(now, |ts| ts.max(now)))))
+    }
 }
 
 /// Digest of `deployment-root.json` bytes for change detection while the daemon runs.
@@ -149,32 +220,13 @@ fn load_deployment_root(
                 .to_owned(),
         );
     };
-    serde_json::from_str(&raw).map_err(|e| format!("malformed deployment root metadata JSON: {e}"))
-}
-
-fn verify_fleet_key_from_dir(
-    data_dir: &Path,
-    protected: bool,
-    expected_fp: &str,
-    pinned_keys: &[TrustedKeyInfo],
-    cert: &ResponseKeyCertificate,
-    now: Timestamp,
-) -> Result<(), String> {
-    let root = load_deployment_root(data_dir, protected)?;
-    let Some(fleet_key) = pinned_keys
-        .iter()
-        .find(|key| key.key_id == cert.fleet_key_id && key.allows(KeyPurpose::CheckinReply))
-    else {
-        return verify_deployment_root(&root, expected_fp, now).map_err(|e| e.to_string());
-    };
-    verify_deployment_fleet_key(
-        &root,
-        expected_fp,
-        &fleet_key.key_id,
-        &fleet_key.public_key_b64,
-        now,
-    )
-    .map_err(|e| e.to_string())
+    serde_json::from_str(&raw).map_err(|e| {
+        format!(
+            "malformed deployment root metadata JSON at line {}, column {}",
+            e.line(),
+            e.column()
+        )
+    })
 }
 
 #[cfg(test)]
@@ -541,7 +593,10 @@ mod tests {
             let guard = h.state.inner.lock().expect("lock");
             assert!(guard.last_checkin_server_s.is_none());
             let pinned = guard.trusted_keys.clone();
-            let err = verify_fleet_key_for_data(&guard, &pinned, &cert, h.now)
+            let err = PinnedDeploymentRoot::load(&guard)
+                .expect("load root")
+                .expect("pinned root")
+                .verify_fleet_key(&pinned, &cert, h.now)
                 .expect_err("joined_at > expiry must reject wound-back clock");
             (pinned, err)
         };
@@ -550,7 +605,10 @@ mod tests {
         {
             let mut guard = h.state.inner.lock().expect("lock");
             guard.last_checkin_server_s = Some(h.now.as_second());
-            let err = verify_fleet_key_for_data(&guard, &pinned, &cert, h.now)
+            let err = PinnedDeploymentRoot::load(&guard)
+                .expect("load root")
+                .expect("pinned root")
+                .verify_fleet_key(&pinned, &cert, h.now)
                 .expect_err("max(last_checkin_server_s, joined_at) must still catch expiry");
             assert!(err.contains("GRDR-UPD-0004"), "{err}");
             guard.last_checkin_server_s = None;
@@ -570,7 +628,10 @@ mod tests {
         {
             let mut guard = h.state.inner.lock().expect("lock");
             guard.last_checkin_server_s = Some(joined_past_expiry.as_second());
-            let err = verify_fleet_key_for_data(&guard, &pinned, &cert, h.now)
+            let err = PinnedDeploymentRoot::load(&guard)
+                .expect("load root")
+                .expect("pinned root")
+                .verify_fleet_key(&pinned, &cert, h.now)
                 .expect_err("last_checkin_server_s > expiry must reject wound-back clock");
             assert!(err.contains("GRDR-UPD-0004"), "{err}");
             guard.last_checkin_server_s = None;
@@ -709,8 +770,32 @@ mod tests {
         let successor_info = successor.public_info_for(&KeyPurpose::fleet_delegable());
         {
             let guard = h.state.inner.lock().expect("lock");
-            verify_successor_for_data(&guard, &successor_info, now_s)
-                .expect_err("single root must reject undelegated successor");
+            let loaded = PinnedDeploymentRoot::load(&guard)
+                .expect("load root")
+                .expect("pinned root");
+            assert_eq!(
+                loaded.verify_successor(&successor_info, now_s),
+                Err(SuccessorDropReason::NotDelegated)
+            );
+            assert_eq!(
+                loaded.verify_successor(
+                    &successor_info,
+                    now_s
+                        .checked_add(SignedDuration::from_secs(7_200))
+                        .expect("past root expiry")
+                ),
+                Err(SuccessorDropReason::RootInvalid)
+            );
+            assert!(
+                !SuccessorDropReason::NotDelegated
+                    .as_str()
+                    .contains(successor.key_id())
+            );
+            assert!(
+                !SuccessorDropReason::RootInvalid
+                    .as_str()
+                    .contains(successor.key_id())
+            );
         }
         let (bytes, sig) = make_reply();
         apply_checkin_reply_coded(
@@ -800,6 +885,151 @@ mod tests {
                 .iter()
                 .any(|key| key.key_id == successor.key_id() && key.allows(KeyPurpose::CheckinReply)),
             "delegated successor must be pinned"
+        );
+    }
+
+    #[test]
+    fn corrupt_root_omits_payload_text_and_rotation_honors_server_time_expiry() {
+        let h = Harness::new("h1-h3");
+        let valid_root = h.signed_root(Some(&h.fleet_key), 3_600);
+        h.pin_fp(&root_fingerprint(&valid_root.signed).expect("fp"));
+        let secret = "secret-marker-never-logged";
+        atomic_write_private_in_verified_dir(
+            &deployment_root_path(&h.base.join("data")),
+            format!("{{\"{secret}\": ").as_bytes(),
+        )
+        .expect("write corrupt root");
+        let err = {
+            let guard = h.state.inner.lock().expect("lock");
+            PinnedDeploymentRoot::load(&guard)
+                .err()
+                .expect("corrupt root must fail")
+        };
+        assert!(
+            err.contains("at line ") && err.contains(", column "),
+            "{err}"
+        );
+        assert!(!err.contains(secret), "{err}");
+
+        let successor = SigningKeypair::generate().expect("successor");
+        let dual_root = sign_metadata(
+            RootMetadata {
+                root_kind: TufRootKind::Deployment,
+                version: 2,
+                expires: h
+                    .now
+                    .checked_add(SignedDuration::from_secs(3_600))
+                    .expect("exp"),
+                keys: BTreeMap::from([
+                    (
+                        h.root_key.key_id().to_owned(),
+                        TrustedKeyInfo::new(h.root_key.key_id(), h.root_key.public_key_b64(), &[]),
+                    ),
+                    (
+                        h.fleet_key.key_id().to_owned(),
+                        TrustedKeyInfo::new(
+                            h.fleet_key.key_id(),
+                            h.fleet_key.public_key_b64(),
+                            &[],
+                        ),
+                    ),
+                    (
+                        successor.key_id().to_owned(),
+                        TrustedKeyInfo::new(successor.key_id(), successor.public_key_b64(), &[]),
+                    ),
+                ]),
+                roles: BTreeMap::from([
+                    (
+                        TufRole::Root,
+                        RootKeyRole {
+                            key_ids: vec![h.root_key.key_id().to_owned()],
+                            threshold: 1,
+                        },
+                    ),
+                    (
+                        TufRole::Fleet,
+                        RootKeyRole {
+                            key_ids: vec![
+                                h.fleet_key.key_id().to_owned(),
+                                successor.key_id().to_owned(),
+                            ],
+                            threshold: 1,
+                        },
+                    ),
+                ]),
+                consistent_snapshot: None,
+            },
+            &[&h.root_key],
+        )
+        .expect("sign dual root");
+        h.pin_fp(&root_fingerprint(&dual_root.signed).expect("dual fp"));
+        h.write_root(&dual_root);
+        let wall_now = Timestamp::from_second(h.now.as_second()).expect("whole second");
+        let server_time = wall_now
+            .checked_add(SignedDuration::from_secs(200))
+            .expect("server_time within 300s skew");
+        let statement = grdr_model::FleetKeyRotation::issue(
+            &h.fleet_key,
+            DEPLOYMENT,
+            successor.key_id(),
+            successor.public_key_b64(),
+            wall_now
+                .checked_sub(SignedDuration::from_secs(60))
+                .expect("nb"),
+            wall_now
+                .checked_add(SignedDuration::from_secs(100))
+                .expect("expires before server_time"),
+        )
+        .expect("issue rotation");
+        let device_id = h.state.inner.lock().expect("lock").device_id.clone();
+        let resp = DeviceCheckinResponse {
+            device: Device {
+                id: device_id,
+                hostname: "host-test".to_owned(),
+                os: std::env::consts::OS.to_owned(),
+                arch: std::env::consts::ARCH.to_owned(),
+                install_profile: InstallProfile::User,
+                daemon_version: "0.1.0".to_owned(),
+                online: true,
+                hook_effective: true,
+                agents: Vec::new(),
+                mcp_servers: Vec::new(),
+                artifacts: Vec::new(),
+                user_id: None,
+                user_display: None,
+                last_seen: server_time,
+                public_key: None,
+                last_refusal: None,
+            },
+            packs: Vec::new(),
+            grants: Vec::new(),
+            kill_switch: KillSwitchState::Inactive,
+            server_time,
+            trusted_keys: Vec::new(),
+            tls_pins: Vec::new(),
+            enrolment: None,
+            org_intel_packs: Vec::new(),
+            fleet_key_rotation: Some(statement),
+        };
+        let bytes = serde_json::to_vec(&checkin_reply_to_proto(&resp)).expect("encode");
+        let sig = sign_checkin_reply(&h.response_key, &bytes);
+        let mut guard = h.state.inner.lock().expect("lock");
+        let pinned = guard.trusted_keys.clone();
+        crate::uplink::apply_verified_checkin(
+            &mut guard,
+            &bytes,
+            &pinned,
+            &sig,
+            &h.cert_b64,
+            wall_now,
+        )
+        .expect("reply applies while rotation expired at server_time is dropped");
+        assert!(
+            !guard
+                .trusted_keys
+                .iter()
+                .any(|key| key.key_id == successor.key_id()),
+            "rotation expired against server_time inside skew window must not be pinned"
         );
     }
 }

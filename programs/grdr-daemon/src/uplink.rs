@@ -226,8 +226,12 @@ pub fn apply_verified_checkin(
     }
     let response_cert = ResponseKeyCertificate::from_header_b64(response_cert_b64)
         .map_err(|e| CheckinRejected::wire(&e))?;
-    crate::fleet_root::verify_fleet_key_for_data(data, pinned_keys, &response_cert, now)
-        .map_err(CheckinRejected::fleet_root)?;
+    let pinned_root =
+        crate::fleet_root::PinnedDeploymentRoot::load(data).map_err(CheckinRejected::fleet_root)?;
+    if let Some(root) = &pinned_root {
+        root.verify_fleet_key(pinned_keys, &response_cert, now)
+            .map_err(CheckinRejected::fleet_root)?;
+    }
     let decoded = open_checkin_reply(
         pinned_keys,
         raw_response_json,
@@ -235,16 +239,20 @@ pub fn apply_verified_checkin(
         &response_cert,
     )
     .map_err(|e| CheckinRejected::wire(&e))?;
-    if decoded.response.server_time > now {
-        crate::fleet_root::verify_fleet_key_for_data(
-            data,
-            pinned_keys,
-            &response_cert,
-            decoded.response.server_time,
-        )
-        .map_err(CheckinRejected::fleet_root)?;
+    if let Some(root) = &pinned_root
+        && decoded.response.server_time > now
+    {
+        root.verify_fleet_key(pinned_keys, &response_cert, decoded.response.server_time)
+            .map_err(CheckinRejected::fleet_root)?;
     }
-    apply_validated_checkin_response(data, decoded, pinned_keys, &response_cert, now)
+    apply_validated_checkin_response(
+        data,
+        decoded,
+        pinned_keys,
+        &response_cert,
+        pinned_root.as_ref(),
+        now,
+    )
 }
 
 /// What the pinned key that vouched for a reply holds: the ceiling of what the reply can delegate.
@@ -316,6 +324,7 @@ fn apply_validated_checkin_response(
     decoded: DecodedCheckinReply,
     pinned_keys: &[TrustedKeyInfo],
     response_cert: &ResponseKeyCertificate,
+    pinned_root: Option<&crate::fleet_root::PinnedDeploymentRoot>,
     now: Timestamp,
 ) -> Result<(), CheckinRejected> {
     let resp = &decoded.response;
@@ -343,35 +352,17 @@ fn apply_validated_checkin_response(
     }
 
     let fleet_key_purposes = vouching_key_purposes(pinned_keys, response_cert);
+    let expiry_now =
+        crate::fleet_root::effective_checkin_now(data, pinned_root, now, resp.server_time);
     let successor = key_rotation::successor_to_pin(
         decoded.fleet_key_rotation(),
         &response_cert.deployment_id,
         pinned_keys,
         now,
+        expiry_now,
         &limits,
     )
-    .filter(|candidate| {
-        let checked = crate::fleet_root::verify_successor_for_data(data, candidate, now).and_then(
-            |()| {
-                if resp.server_time > now {
-                    crate::fleet_root::verify_successor_for_data(data, candidate, resp.server_time)
-                } else {
-                    Ok(())
-                }
-            },
-        );
-        match checked {
-            Ok(()) => true,
-            Err(reason) => {
-                tracing::warn!(
-                    code = crate::fleet_root::CODE_DAEMON_FLEET_ROOT,
-                    reason = %reason,
-                    "ignoring a fleet key rotation successor not delegated by the pinned deployment root"
-                );
-                false
-            }
-        }
-    });
+    .and_then(|candidate| crate::fleet_root::accept_successor(pinned_root, candidate, expiry_now));
     let resp = decoded.response;
     let pinned_keys = key_rotation::with_successor(pinned_keys, successor.as_ref());
     let adopted = (!resp.trusted_keys.is_empty()).then(|| {
