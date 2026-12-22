@@ -9,7 +9,7 @@ use grdr_os_clock::Clock;
 use grdr_wire::messages::{UplinkCommandFrame, UplinkEventFrame};
 
 use crate::error::UplinkError;
-use crate::lanes::{ConnectionMetered, Lane, PowerSource, QueuedRecord, WatermarkAdvance};
+use crate::lanes::{ConnectionMetered, PowerSource, QueuedRecord, WatermarkAdvance};
 use crate::worker::{UplinkWorkerState, read_clocks};
 use crate::worker_http::{FlushRequest, execute_live_flush_batch};
 use crate::worker_stage::parse_lane;
@@ -189,17 +189,6 @@ impl UplinkWorkerState {
                 }
                 degraded_event(&cmd.command_id, &cmd.lane, durable, &err)
             }
-        }
-    }
-
-    fn prune_record_hashes_through(&mut self, lane: Lane, durable: u64) {
-        let keys: Vec<(Lane, u64)> = self
-            .record_hashes
-            .range((lane, 0)..=(lane, durable))
-            .map(|(k, _)| *k)
-            .collect();
-        for key in keys {
-            let _ = self.record_hashes.remove(&key);
         }
     }
 }

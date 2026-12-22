@@ -665,6 +665,7 @@ mod tests {
         let anchor = FleetTrustAnchor {
             deployment_id: "dep-live".to_owned(),
             fleet_public_keys: keys,
+            deployment_root: crate::deployment_root::DeploymentRootPin::Unpinned,
         };
         let dev_kp = SigningKeypair::generate().expect("dev kp");
         let tr_kp = SigningKeypair::generate().expect("tr kp");
@@ -1036,6 +1037,7 @@ mod tests {
                 pinned_anchor: Some(FleetTrustAnchor {
                     deployment_id: "dep-reenrol".to_owned(),
                     fleet_public_keys: keys,
+                    deployment_root: crate::deployment_root::DeploymentRootPin::Unpinned,
                 }),
                 transport_signer: Some(signer),
                 tls_pins: crate::tls_pin::TlsPinPolicy {
@@ -1359,6 +1361,7 @@ mod tests {
                 pinned_anchor: Some(FleetTrustAnchor {
                     deployment_id: "dep-routine".to_owned(),
                     fleet_public_keys: keys,
+                    deployment_root: crate::deployment_root::DeploymentRootPin::Unpinned,
                 }),
                 transport_signer: Some(signer),
                 tls_pins: crate::tls_pin::TlsPinPolicy {

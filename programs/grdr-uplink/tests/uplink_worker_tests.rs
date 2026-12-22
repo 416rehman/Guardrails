@@ -293,6 +293,7 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
     let anchor = FleetTrustAnchor {
         deployment_id: "dep-1".to_string(),
         fleet_public_keys: keys,
+        deployment_root: grdr_uplink::deployment_root::DeploymentRootPin::Unpinned,
     };
 
     let mut st = UplinkWorkerState::with_config(
@@ -897,6 +898,7 @@ fn run_daemon_schema_and_live_dialer_test() -> Result<(), Box<dyn Error>> {
     let anchor = FleetTrustAnchor {
         deployment_id: "dep-live-1".to_string(),
         fleet_public_keys: keys,
+        deployment_root: grdr_uplink::deployment_root::DeploymentRootPin::Unpinned,
     };
     let device_key = SigningKeypair::generate()?;
     let transport_key = SigningKeypair::generate()?;

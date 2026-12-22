@@ -25,9 +25,10 @@ use crate::watermark::WatermarkTracker;
 use crate::worker_connect::{configure_auth, configure_transport};
 use crate::worker_http::{LiveEnv, validate_worker_config};
 use crate::worker_pool::WorkerHttpPool;
-use crate::worker_stage::{boot_mono_ms, handle_stage_artifact_command, parse_lane, wall_unix_s};
+pub(crate) use crate::worker_updates::read_clocks;
 
 pub use crate::worker_ipc::{run_stdio_daemon_worker, run_stdio_daemon_worker_with_config};
+use crate::worker_stage::handle_stage_artifact_command;
 
 /// Startup configuration provisioned by `grdr-daemon` or CLI for an `UplinkWorkerState`.
 #[derive(Clone, Debug)]
@@ -41,6 +42,7 @@ pub struct UplinkWorkerConfig {
     pub tls_options: TlsTransportOptions,
     pub transport_signer: Option<EphemeralTransportSigner>,
     pub outbound_auth: OutboundAuth,
+    pub server_time_floor_s: Option<i64>,
     pub protected: bool,
 }
 
@@ -62,7 +64,7 @@ pub(crate) struct WorkerPolicy {
 pub struct UplinkWorkerState {
     pub(crate) policy: WorkerPolicy,
     pub(crate) server_url: Option<String>,
-    schedule: ScheduleManager,
+    pub(crate) schedule: ScheduleManager,
     pub(crate) batcher: LaneBatcher,
     pub(crate) channel: ControlChannel,
     stager: OpaqueArtifactStager,
@@ -105,6 +107,7 @@ impl Default for UplinkWorkerConfig {
             tls_options: TlsTransportOptions::default(),
             transport_signer: None,
             outbound_auth: OutboundAuth::default(),
+            server_time_floor_s: None,
             protected: false,
         }
     }
@@ -171,9 +174,12 @@ impl UplinkWorkerState {
         validate_worker_config(&config, now_wall_s)?;
         let verifier = if let Some(ref anchor) = config.pinned_anchor {
             anchor.validate()?;
+            let initial_server_time_s = config
+                .server_time_floor_s
+                .map_or(now_wall_s, |floor| floor.max(now_wall_s));
             Some(ResponseVerifier::new(
                 anchor.clone(),
-                now_wall_s,
+                initial_server_time_s,
                 now_mono_ms,
             ))
         } else {
@@ -293,32 +299,4 @@ impl UplinkWorkerState {
     pub fn durable_through_for(&self, lane: Lane) -> u64 {
         self.watermarks.durable_through_for(lane)
     }
-
-    fn query_event(&self, command_id: &str, lane_raw: &str) -> UplinkEventFrame {
-        let lane = parse_lane(lane_raw).unwrap_or(Lane::Decision);
-        let state_label = format!(
-            "{:?};phase_ms={}",
-            self.channel.state(),
-            self.schedule.phase_heartbeat_ms()
-        );
-        let hash = self
-            .last_acked_hashes
-            .get(&lane)
-            .cloned()
-            .unwrap_or_else(|| self.last_hash_hex.clone());
-        UplinkEventFrame {
-            command_id: command_id.to_string(),
-            ack_lane: state_label,
-            durable_through_seq: self.watermarks.durable_through_for(lane),
-            durable_through_hash: hash,
-            checkin_blob: Vec::new(),
-            staged_manifest_path: String::new(),
-            degraded_reason: String::new(),
-            ..UplinkEventFrame::default()
-        }
-    }
-}
-
-pub(crate) fn read_clocks(clock: &dyn Clock) -> Result<(u64, i64), UplinkError> {
-    Ok((boot_mono_ms(clock)?, wall_unix_s(clock)?))
 }
