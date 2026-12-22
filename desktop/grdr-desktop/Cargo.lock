@@ -1783,7 +1783,6 @@ dependencies = [
 name = "grdr-strings"
 version = "0.1.0"
 dependencies = [
- "grdr-model",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -1800,6 +1799,8 @@ dependencies = [
  "grdr-wire",
  "jiff 1.0.3",
  "serde",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]
