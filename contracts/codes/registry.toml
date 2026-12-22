@@ -458,6 +458,12 @@ GRDR-LAKE-0005 = { owner = "grdr-ports", file = "crates/grdr-ports/src/events.rs
 GRDR-LAKE-0006 = { owner = "grdr-ports", file = "crates/grdr-ports/src/events.rs" }
 GRDR-LAKE-0007 = { owner = "grdr", file = "programs/grdr/src/server_lake.rs" }
 GRDR-LAKE-0008 = { owner = "grdr", file = "programs/grdr/src/server_lake.rs" }
+GRDR-LENS-0001 = { owner = "grdr-ui-model", file = "crates/grdr-ui-model/src/lens_error.rs" }
+GRDR-LENS-0002 = { owner = "grdr-ui-model", file = "crates/grdr-ui-model/src/lens_error.rs" }
+GRDR-LENS-0003 = { owner = "grdr-ui-model", file = "crates/grdr-ui-model/src/lens_error.rs" }
+GRDR-LENS-0004 = { owner = "grdr-ui-model", file = "web/packages/api/src/lens/engine.ts" }
+GRDR-LENS-0005 = { owner = "grdr-ui-model", file = "web/packages/api/src/lens/engine.ts" }
+GRDR-LENS-0006 = { owner = "grdr-ui-model", file = "web/packages/api/src/lens/engine.ts" }
 GRDR-LIMITS-0001 = { owner = "grdr-schema", file = "crates/grdr-schema/src/limits_types.rs", shared_with = ["grdr-model"] }
 GRDR-LIMITS-0002 = { owner = "grdr-schema", file = "crates/grdr-schema/src/limits_types.rs" }
 GRDR-LIMITS-0003 = { owner = "grdr-schema", file = "crates/grdr-schema/src/limits_types.rs" }
