@@ -4,15 +4,21 @@
 
 //! Supervised `grdr-proxy` lifecycle slot, OS parent-death binding, and limits-driven restart backoff.
 
+use std::fs::File;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
-
-use grdr_peer_os::unix_parent_death::install_parent_death_signal;
+#[cfg(any(not(windows), test))]
+use std::process::{Command, Stdio};
 #[cfg(windows)]
-use grdr_peer_os::win_job::KillOnCloseJob;
-use grdr_peer_os::{OsPeerReader, PeerReader};
+use std::sync::Arc;
 
+#[cfg(any(not(windows), test))]
+use grdr_peer_os::unix_parent_death::install_parent_death_signal;
+use grdr_peer_os::{OsPeerReader, PeerReader};
+use grdr_sandbox_engine::spawn::ContainedProcess;
+
+#[cfg(any(not(windows), test))]
 use crate::child_loop::minimal_child_env;
+#[cfg(not(windows))]
 use crate::child_loop::pinned_binary::{VerifiedBinary, verify_binary_ancestors_and_file};
 use crate::state::{DaemonState, ProcessIdentity, SupervisedProxyIdentity};
 
@@ -34,21 +40,21 @@ pub(crate) struct ProxyRestartSpec {
     pub(crate) http_port: Option<u16>,
     pub(crate) tunnel_port: Option<u16>,
     pub(crate) state_dir: PathBuf,
+    #[cfg(windows)]
+    pub(crate) windows_egress: Option<Arc<crate::win_egress::DaemonWfpEgress>>,
 }
 
 struct SupervisedProxyProcess {
-    child: Child,
+    child: ContainedProcess,
     // Closing this pipe wakes `grdr-proxy --exit-with-parent` if daemon drops or exits without Job/PDEATHSIG.
-    stdin_parent_pipe: Option<ChildStdin>,
+    stdin_parent_pipe: Option<File>,
     #[cfg(windows)]
-    job: KillOnCloseJob,
+    _egress_lease: Option<crate::win_egress::ChildEgressLease>,
 }
 
 impl Drop for SupervisedProxyProcess {
     fn drop(&mut self) {
         drop(self.stdin_parent_pipe.take());
-        #[cfg(windows)]
-        let _ = self.job.terminate(1);
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -90,15 +96,12 @@ impl ProxyProcessSlot {
         if now_s < self.retry_not_before_s {
             return;
         }
-        let prepared = match prepare_proxy_command(spec) {
-            Ok(prepared) => prepared,
-            Err(err) => {
-                tracing::warn!(error = %err, "failed preparing grdr-proxy launch");
-                self.retry_not_before_s = now_s.saturating_add(spawn_backoff_s);
-                return;
-            }
-        };
-        match spawn_and_register_proxy_child(prepared, state) {
+        #[cfg(windows)]
+        let spawned = spawn_and_register_proxy_windows(spec, state);
+        #[cfg(not(windows))]
+        let spawned = prepare_proxy_command(spec)
+            .and_then(|prepared| spawn_and_register_proxy_child(prepared, state));
+        match spawned {
             Ok(supervised) => {
                 self.process = Some(supervised);
                 self.retry_not_before_s = 0;
@@ -132,7 +135,9 @@ fn clear_supervised_proxy_identity(state: &DaemonState) {
     }
 }
 
-fn capture_supervised_proxy_identity(child: &mut Child) -> Result<ProcessIdentity, String> {
+fn capture_supervised_proxy_identity(
+    child: &mut ContainedProcess,
+) -> Result<ProcessIdentity, String> {
     let pid = child.id();
     let obs = OsPeerReader
         .read_peer(pid)
@@ -155,41 +160,44 @@ fn capture_supervised_proxy_identity(child: &mut Child) -> Result<ProcessIdentit
 }
 
 #[cfg(windows)]
-fn assign_proxy_job(job: &KillOnCloseJob, child: &mut Child) -> Result<(), String> {
-    use std::os::windows::io::AsHandle as _;
-
-    job.assign(child.as_handle())
-        .map_err(|err| format!("assign grdr-proxy to job object failed: {err}"))
+fn proxy_memory_hard_bytes() -> u64 {
+    let soft_mb = grdr_wire::limits::embedded_limits().map_or(32, |cfg| cfg.proxy_memory_mb);
+    crate::supervisor::hard_limit_bytes(soft_mb)
 }
 
-fn spawn_and_register_proxy_child(
-    (binary, mut cmd): (VerifiedBinary, Command),
+#[cfg(windows)]
+fn spawn_and_register_proxy_windows(
+    spec: &ProxyRestartSpec,
     state: &DaemonState,
 ) -> Result<SupervisedProxyProcess, String> {
-    #[cfg(windows)]
-    let job = KillOnCloseJob::create()
-        .map_err(|err| format!("create grdr-proxy job object failed: {err}"))?;
+    let sandbox = crate::win_egress::daemon_worker_sandbox_spec(
+        "daemon-proxy",
+        spec.state_dir.is_dir().then(|| spec.state_dir.clone()),
+        proxy_memory_hard_bytes(),
+        1,
+        grdr_sandbox_engine::policy::PrivilegePolicy::DropAll,
+        false,
+    );
+    let args = proxy_args(spec);
     let mut slot = state
         .supervised_proxy
         .lock()
         .map_err(|_| "supervised proxy state lock poisoned".to_owned())?;
     *slot = SupervisedProxyIdentity::Inactive;
-    let mut proc_child = binary.spawn(&mut cmd)?;
-    let stdin_parent_pipe = proc_child.stdin.take();
-    #[cfg(windows)]
-    if let Err(err) = assign_proxy_job(&job, &mut proc_child) {
-        *slot = SupervisedProxyIdentity::Inactive;
-        drop(slot);
-        drop(stdin_parent_pipe);
-        let _ = proc_child.kill();
-        let _ = proc_child.wait();
-        return Err(err);
-    }
+    let mut spawned = crate::win_egress::spawn_windows_child(
+        grdr_wire::windows_identity::WindowsChildRole::Proxy,
+        &spec.bin_path,
+        &args,
+        spec.protected_profile,
+        false,
+        &sandbox,
+        spec.windows_egress.as_ref(),
+    )?;
+    let stdin_parent_pipe = spawned.process.stdin.take();
     let mut supervised = SupervisedProxyProcess {
-        child: proc_child,
+        child: spawned.process,
         stdin_parent_pipe,
-        #[cfg(windows)]
-        job,
+        _egress_lease: spawned.egress_lease,
     };
     match capture_supervised_proxy_identity(&mut supervised.child) {
         Ok(identity) => {
@@ -205,6 +213,40 @@ fn spawn_and_register_proxy_child(
     }
 }
 
+#[cfg(not(windows))]
+fn spawn_and_register_proxy_child(
+    (binary, mut cmd): (VerifiedBinary, Command),
+    state: &DaemonState,
+) -> Result<SupervisedProxyProcess, String> {
+    let mut slot = state
+        .supervised_proxy
+        .lock()
+        .map_err(|_| "supervised proxy state lock poisoned".to_owned())?;
+    *slot = SupervisedProxyIdentity::Inactive;
+    let mut proc_child = binary.spawn(&mut cmd)?;
+    let stdin_parent_pipe = proc_child
+        .stdin
+        .take()
+        .map(|pipe| File::from(std::os::fd::OwnedFd::from(pipe)));
+    let mut supervised = SupervisedProxyProcess {
+        child: ContainedProcess::from_std_child(proc_child),
+        stdin_parent_pipe,
+    };
+    match capture_supervised_proxy_identity(&mut supervised.child) {
+        Ok(identity) => {
+            *slot = SupervisedProxyIdentity::Running(identity);
+            Ok(supervised)
+        }
+        Err(err) => {
+            *slot = SupervisedProxyIdentity::Inactive;
+            drop(slot);
+            drop(supervised);
+            Err(err)
+        }
+    }
+}
+
+#[cfg(not(windows))]
 fn prepare_proxy_command(spec: &ProxyRestartSpec) -> Result<(VerifiedBinary, Command), String> {
     let binary = verify_binary_ancestors_and_file(&spec.bin_path, spec.protected_profile)?;
     let mut cmd = binary.command()?;
@@ -212,32 +254,45 @@ fn prepare_proxy_command(spec: &ProxyRestartSpec) -> Result<(VerifiedBinary, Com
     Ok((binary, cmd))
 }
 
+fn proxy_args(spec: &ProxyRestartSpec) -> Vec<String> {
+    let mut args = Vec::new();
+    if spec.protected_profile {
+        args.push("--protected".to_owned());
+    } else {
+        if let Some(ref decide_ep) = spec.decide_endpoint {
+            args.push("--daemon-endpoint".to_owned());
+            args.push(decide_ep.clone());
+        }
+        if let Some(ref local_ep) = spec.local_endpoint {
+            args.push("--local-endpoint".to_owned());
+            args.push(local_ep.clone());
+        }
+        if let Some(ref control_ep) = spec.control_endpoint {
+            args.push("--control-endpoint".to_owned());
+            args.push(control_ep.clone());
+        }
+        if let Some(http_port) = spec.http_port {
+            args.push("--http-port".to_owned());
+            args.push(http_port.to_string());
+        }
+        if let Some(tunnel_port) = spec.tunnel_port {
+            args.push("--tunnel-port".to_owned());
+            args.push(tunnel_port.to_string());
+        }
+        args.push("--state-dir".to_owned());
+        args.push(spec.state_dir.display().to_string());
+    }
+    args.push("--exit-with-parent".to_owned());
+    args
+}
+
+#[cfg(any(not(windows), test))]
 fn configure_proxy_command(cmd: &mut Command, spec: &ProxyRestartSpec) -> Result<(), String> {
     cmd.env_clear();
     for (k, v) in minimal_child_env() {
         cmd.env(k, v);
     }
-    if spec.protected_profile {
-        cmd.arg("--protected");
-    } else {
-        if let Some(ref decide_ep) = spec.decide_endpoint {
-            cmd.args(["--daemon-endpoint", decide_ep]);
-        }
-        if let Some(ref local_ep) = spec.local_endpoint {
-            cmd.args(["--local-endpoint", local_ep]);
-        }
-        if let Some(ref control_ep) = spec.control_endpoint {
-            cmd.args(["--control-endpoint", control_ep]);
-        }
-        if let Some(http_port) = spec.http_port {
-            cmd.args(["--http-port", &http_port.to_string()]);
-        }
-        if let Some(tunnel_port) = spec.tunnel_port {
-            cmd.args(["--tunnel-port", &tunnel_port.to_string()]);
-        }
-        cmd.args(["--state-dir", &spec.state_dir.display().to_string()]);
-    }
-    cmd.arg("--exit-with-parent");
+    cmd.args(proxy_args(spec));
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
@@ -276,6 +331,8 @@ mod tests {
             http_port: Some(19180),
             tunnel_port: Some(19181),
             state_dir: PathBuf::from("/tmp/state"),
+            #[cfg(windows)]
+            windows_egress: None,
         };
         let mut cmd_prot = Command::new(&spec_protected.bin_path);
         configure_proxy_command(&mut cmd_prot, &spec_protected).expect("protected cmd");
