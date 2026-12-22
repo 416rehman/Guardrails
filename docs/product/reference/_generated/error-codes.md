@@ -610,6 +610,12 @@ Generated automatically from `contracts/codes/registry.toml` (813 registered cod
 | `GRDR-POL-0011` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0012` | `grdr-server` | `programs/grdr-server/src/store/policy_ops.rs` |
 | `GRDR-POL-0013` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
+| `GRDR-POLBUNDLE-0001` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
+| `GRDR-POLBUNDLE-0002` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
+| `GRDR-POLBUNDLE-0003` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
+| `GRDR-POLBUNDLE-0004` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
+| `GRDR-POLBUNDLE-0005` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
+| `GRDR-POLBUNDLE-0006` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
 | `GRDR-POLICY-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-POLICY-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-POLREF-0001` | `grdr-policy-ref` | `crates/grdr-policy-ref/src/lib.rs` |
