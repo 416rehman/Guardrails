@@ -4,62 +4,272 @@
     "scope": "global",
     "keys": "Ctrl+K",
     "macos_keys": "Cmd+K",
-    "desc": "Open search and command palette"
+    "desc": "actions.palette.open.title"
   },
   {
     "action": "sidebar.toggle",
     "scope": "global",
     "keys": "Ctrl+B",
     "macos_keys": "Cmd+B",
-    "desc": "Collapse or expand navigation sidebar"
+    "desc": "actions.sidebar.toggle.title"
   },
   {
     "action": "theme.toggle",
     "scope": "global",
     "keys": "Alt+T",
     "macos_keys": "Option+T",
-    "desc": "Switch between Porcelain Light and Carbon Obsidian"
+    "desc": "actions.theme.toggle.title"
+  },
+  {
+    "action": "filter.focus",
+    "scope": "global",
+    "keys": "/",
+    "macos_keys": "/",
+    "desc": "actions.filter.focus.title"
+  },
+  {
+    "action": "shortcuts.show",
+    "scope": "global",
+    "keys": "?",
+    "macos_keys": "?",
+    "desc": "actions.shortcuts.show.title"
   },
   {
     "action": "drawer.close",
     "scope": "drawer",
     "keys": "Escape",
     "macos_keys": "Escape",
-    "desc": "Close active drawer without discarding input"
+    "desc": "actions.drawer.close.title"
   },
   {
     "action": "approval.deny",
     "scope": "approval",
     "keys": "Escape",
     "macos_keys": "Escape",
-    "desc": "Deny the focused approval request"
+    "desc": "actions.approval.deny.title"
   },
   {
     "action": "approval.activate",
     "scope": "approval",
     "keys": "Enter",
     "macos_keys": "Return",
-    "desc": "Activate the focused approval button"
+    "desc": "actions.approval.activate.title"
   },
   {
     "action": "nav.home",
     "scope": "console",
     "keys": "G then H",
     "macos_keys": "G then H",
-    "desc": "Jump to Home view"
+    "desc": "route.home"
   },
   {
-    "action": "nav.sessions",
+    "action": "nav.activity",
     "scope": "console",
     "keys": "G then S",
     "macos_keys": "G then S",
-    "desc": "Jump to Sessions view"
+    "desc": "route.activity"
   },
   {
     "action": "nav.respond",
     "scope": "console",
     "keys": "G then R",
     "macos_keys": "G then R",
-    "desc": "Jump to Respond view"
+    "desc": "route.respond"
+  },
+  {
+    "action": "nav.protect",
+    "scope": "console",
+    "keys": "G then P",
+    "macos_keys": "G then P",
+    "desc": "route.protect"
+  },
+  {
+    "action": "nav.inventory",
+    "scope": "console",
+    "keys": "G then I",
+    "macos_keys": "G then I",
+    "desc": "route.inventory"
+  },
+  {
+    "action": "nav.coverage",
+    "scope": "console",
+    "keys": "G then C",
+    "macos_keys": "G then C",
+    "desc": "route.coverage"
+  },
+  {
+    "action": "list.next",
+    "scope": "list",
+    "keys": "j",
+    "macos_keys": "j",
+    "desc": "actions.list.next.title"
+  },
+  {
+    "action": "list.previous",
+    "scope": "list",
+    "keys": "k",
+    "macos_keys": "k",
+    "desc": "actions.list.previous.title"
+  },
+  {
+    "action": "list.preview",
+    "scope": "list",
+    "keys": "Space",
+    "macos_keys": "Space",
+    "desc": "actions.list.preview.title"
+  },
+  {
+    "action": "list.open",
+    "scope": "list",
+    "keys": "Enter",
+    "macos_keys": "Return",
+    "desc": "actions.list.open.title"
+  },
+  {
+    "action": "selection.actions",
+    "scope": "list",
+    "keys": ".",
+    "macos_keys": ".",
+    "desc": "actions.selection.actions.title"
+  },
+  {
+    "action": "filter.focus",
+    "scope": "activity",
+    "keys": "/",
+    "macos_keys": "/",
+    "desc": "actions.filter.focus.title"
+  },
+  {
+    "action": "activity.picker.toggle",
+    "scope": "activity",
+    "keys": "t",
+    "macos_keys": "t",
+    "desc": "actions.activity.picker.toggle.title"
+  },
+  {
+    "action": "activity.live.toggle",
+    "scope": "activity",
+    "keys": "l",
+    "macos_keys": "l",
+    "desc": "actions.activity.live.toggle.title"
+  },
+  {
+    "action": "list.next",
+    "scope": "activity",
+    "keys": "j",
+    "macos_keys": "j",
+    "desc": "actions.list.next.title"
+  },
+  {
+    "action": "list.previous",
+    "scope": "activity",
+    "keys": "k",
+    "macos_keys": "k",
+    "desc": "actions.list.previous.title"
+  },
+  {
+    "action": "list.open",
+    "scope": "activity",
+    "keys": "Enter",
+    "macos_keys": "Return",
+    "desc": "actions.list.open.title"
+  },
+  {
+    "action": "list.preview",
+    "scope": "activity",
+    "keys": "Space",
+    "macos_keys": "Space",
+    "desc": "actions.list.preview.title"
+  },
+  {
+    "action": "activity.session.open",
+    "scope": "activity",
+    "keys": "Shift+Enter",
+    "macos_keys": "Shift+Return",
+    "desc": "actions.activity.session.open.title"
+  },
+  {
+    "action": "activity.zoom.out",
+    "scope": "activity",
+    "keys": "Escape",
+    "macos_keys": "Escape",
+    "desc": "actions.activity.zoom.out.title"
+  },
+  {
+    "action": "activity.flagged.previous",
+    "scope": "activity",
+    "keys": "[",
+    "macos_keys": "[",
+    "desc": "actions.activity.flagged.previous.title"
+  },
+  {
+    "action": "activity.flagged.next",
+    "scope": "activity",
+    "keys": "]",
+    "macos_keys": "]",
+    "desc": "actions.activity.flagged.next.title"
+  },
+  {
+    "action": "activity.turn.previous",
+    "scope": "activity",
+    "keys": "{",
+    "macos_keys": "{",
+    "desc": "actions.activity.turn.previous.title"
+  },
+  {
+    "action": "activity.turn.next",
+    "scope": "activity",
+    "keys": "}",
+    "macos_keys": "}",
+    "desc": "actions.activity.turn.next.title"
+  },
+  {
+    "action": "activity.match.next",
+    "scope": "activity",
+    "keys": "n",
+    "macos_keys": "n",
+    "desc": "actions.activity.match.next.title"
+  },
+  {
+    "action": "activity.match.previous",
+    "scope": "activity",
+    "keys": "Shift+N",
+    "macos_keys": "Shift+N",
+    "desc": "actions.activity.match.previous.title"
+  },
+  {
+    "action": "activity.value.filter",
+    "scope": "activity",
+    "keys": "f",
+    "macos_keys": "f",
+    "desc": "actions.activity.value.filter.title"
+  },
+  {
+    "action": "activity.value.exclude",
+    "scope": "activity",
+    "keys": "Shift+F",
+    "macos_keys": "Shift+F",
+    "desc": "actions.activity.value.exclude.title"
+  },
+  {
+    "action": "activity.row.select",
+    "scope": "activity",
+    "keys": "x",
+    "macos_keys": "x",
+    "desc": "actions.activity.row.select.title"
+  },
+  {
+    "action": "activity.inspector.toggle",
+    "scope": "activity",
+    "keys": "i",
+    "macos_keys": "i",
+    "desc": "actions.activity.inspector.toggle.title"
+  },
+  {
+    "action": "selection.actions",
+    "scope": "activity",
+    "keys": ".",
+    "macos_keys": ".",
+    "desc": "actions.selection.actions.title"
   }
 ]

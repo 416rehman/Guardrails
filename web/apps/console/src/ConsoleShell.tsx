@@ -18,6 +18,7 @@ import {
   CONSOLE_ROUTES,
   CONSOLE_SETTINGS_NAV,
   documentTitle,
+  entityOpenTarget,
   type ConsoleRouteId,
 } from "@grdr/i18n";
 import { WhyCardDrawer, type EntityTarget } from "@grdr/kit";
@@ -133,29 +134,9 @@ export function ConsoleShell() {
 
   const handleOpenEntity = useCallback(
     (target: EntityTarget) => {
-      switch (target.kind) {
-        case "user":
-          navigateRoute("inventory.users", { userId: target.id });
-          break;
-        case "device":
-          navigateRoute("inventory.devices", { device: target.id });
-          break;
-        case "agent":
-          navigateRoute("inventory.agents", { agent: target.label.toLowerCase() });
-          break;
-        case "mcp":
-          navigateRoute("inventory.mcp_servers", { q: target.label });
-          break;
-        case "artifact":
-          navigateRoute("inventory.skills", { q: target.label });
-          break;
-        case "session":
-          navigateRoute("activity.sessions", { sessionId: target.id });
-          break;
-        case "rule":
-          navigateRoute("protect.rules", { ruleId: target.id });
-          break;
-      }
+      const open = entityOpenTarget(target.kind, target.id, target.label);
+      if (open === null) return;
+      navigateRoute(open.route, open.search);
     },
     [navigateRoute],
   );

@@ -257,7 +257,7 @@ export function DeviceAssuranceDrawer({
                       <tr key={`${mcp.name}-${idx}`}>
                         <td>
                           <EntityLink
-                            kind="mcp"
+                            kind="mcp_server"
                             id={mcp.name}
                             label={mcp.name}
                             compact

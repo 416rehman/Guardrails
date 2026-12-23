@@ -1,0 +1,13 @@
+# expect: unreachable from the palette
+# target: routes
+[[route]]
+id = "inventory.hidden"
+parent = "inventory"
+kind = "page"
+segment = "hidden"
+template = "collection"
+order = 9
+title = "route.tab.rules"
+purpose = "route.protect.rules.purpose"
+icon = "nav.rules"
+palette = false

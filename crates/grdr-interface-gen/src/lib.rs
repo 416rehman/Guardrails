@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+pub mod action_bundle;
+pub mod action_effect_validate;
+pub mod action_loader;
+pub mod action_methods;
+pub mod action_model;
+pub mod action_tree;
+pub mod action_validate;
 mod catalogue_icons;
+pub mod emit_actions;
+pub mod emit_actions_rust;
 pub mod emit_brand;
 pub mod emit_catalogue;
 mod emit_catalogue_rust;
@@ -14,6 +23,7 @@ pub mod emit_rust;
 pub mod emit_rust_extra;
 pub mod emit_topics_rust;
 pub mod emit_web;
+pub mod entity_validate;
 pub mod loader;
 pub mod loader_extra;
 pub mod model;
@@ -30,6 +40,10 @@ pub mod validate_health;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::emit_actions::{
+    ACTIONS_JSON_PATH, REGISTRY_TS_PATH, render_actions_json, render_registry_ts,
+};
+use crate::emit_actions_rust::{ACTIONS_RS_PATH, render_actions_rs};
 use crate::emit_brand::{
     BRAND_ASSETS_JSON_PATH, BRAND_LITERALS_JSON_PATH, WEB_BRAND_ASSETS_PATH,
     render_brand_assets_json, render_brand_literals_json, render_web_brand_assets_ts,
@@ -109,6 +123,18 @@ pub fn render_artifacts(bundle: &InterfaceBundle) -> Result<Vec<GeneratedArtifac
         GeneratedArtifact {
             relative_path: LIVE_TOPIC_RS_PATH,
             content: render_live_topic_rs(bundle),
+        },
+        GeneratedArtifact {
+            relative_path: REGISTRY_TS_PATH,
+            content: render_registry_ts(bundle)?,
+        },
+        GeneratedArtifact {
+            relative_path: ACTIONS_RS_PATH,
+            content: render_actions_rs(bundle),
+        },
+        GeneratedArtifact {
+            relative_path: ACTIONS_JSON_PATH,
+            content: render_actions_json(bundle)?,
         },
         GeneratedArtifact {
             relative_path: "contracts/interface/generated/rune-theme.json",
