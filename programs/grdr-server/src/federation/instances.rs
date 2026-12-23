@@ -15,7 +15,7 @@ use crate::auth::AuthContext;
 
 use super::ledger_revocation::{RevokedTarget, RevokedTargetKind};
 use super::runtime::{
-    api_bad_request, api_conflict, api_denied, api_not_found, auth_actor, console_caller,
+    api_bad_request, api_conflict, api_denied, api_not_found, audit_actor, console_caller,
     default_instance_ceiling, planned_lease_revocations, revoke_tenant_leases, tenant_trust_domain,
     update_tenant_persisted,
 };
@@ -171,7 +171,7 @@ pub async fn register_instance(
         } else {
             "identity.instance.aliased"
         },
-        auth_actor(auth.as_deref()),
+        &audit_actor(auth.as_deref())?,
         if retired_resighted {
             format!(
                 "Retired instance `{}` re-sighted; kept in Discovered",
@@ -318,7 +318,7 @@ pub async fn report_retired_seen(
         st.append_audit(
             &ctx.tenant_id,
             "identity.retired-seen",
-            auth_actor(auth.as_deref()),
+            &audit_actor(auth.as_deref())?,
             format!(
                 "Observed retired instance `{}` in `{}`",
                 event.agi_id, event.session_id

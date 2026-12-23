@@ -82,7 +82,7 @@ pub(crate) async fn create(
         ));
     }
     role_guard::check(&state.kv, auth, &role.id, &[], &role.permissions)?;
-    let entry = role_guard::audit_entry(auth, &RoleChange::Created(&role));
+    let entry = role_guard::audit_entry(auth, &RoleChange::Created(&role))?;
     let version = match commit(state, tenant, &role.id, Expect::Absent, Some(&role), entry).await {
         Err(KvError::Mismatch { .. }) => {
             return Err(refusal::conflict(
@@ -123,7 +123,7 @@ pub(crate) async fn update(
         before: &before.value,
         after: &role,
     };
-    let entry = role_guard::audit_entry(auth, &change);
+    let entry = role_guard::audit_entry(auth, &change)?;
     let version = commit(
         state,
         tenant,
@@ -147,7 +147,7 @@ pub(crate) async fn delete(state: &AppState, auth: &AuthContext, id: &str) -> Re
         .await?;
     let before = get(&state.kv, tenant, id)?.ok_or_else(|| not_found(id))?;
     role_guard::check(&state.kv, auth, id, &before.value.permissions, &[])?;
-    let entry = role_guard::audit_entry(auth, &RoleChange::Deleted(&before.value));
+    let entry = role_guard::audit_entry(auth, &RoleChange::Deleted(&before.value))?;
     commit(
         state,
         tenant,

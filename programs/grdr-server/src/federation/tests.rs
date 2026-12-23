@@ -1196,8 +1196,8 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
     }
 
     let user_dev_key = state
-        .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_test"),
             CreateDeploymentKeyRequest {
                 label: "ScimUserDevice".into(),
                 wave: "w1".into(),
@@ -1712,8 +1712,8 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     let dev_kp_m1 = SigningKeypair::generate().expect("dev kp m1");
     let dev_kp_m2 = SigningKeypair::generate().expect("dev kp m2");
     let user_key = state
-        .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_test"),
             CreateDeploymentKeyRequest {
                 label: "UserProfile".into(),
                 wave: "w1".into(),
@@ -1782,8 +1782,8 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     assert_eq!(st_key_reuse, StatusCode::FORBIDDEN);
 
     let prot_key = state
-        .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_test"),
             CreateDeploymentKeyRequest {
                 label: "Protected-1".into(),
                 wave: "w1".into(),
@@ -2193,8 +2193,8 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
     let tok = Some("console-secret");
 
     let key = state
-        .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_test"),
             CreateDeploymentKeyRequest {
                 label: "Fed-Auth".into(),
                 wave: "w1".into(),
@@ -2368,8 +2368,8 @@ async fn admit_deployment_key_rejects_cross_tenant_and_operator_realm() {
     );
 
     let key = app_state
-        .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_test"),
             grdr_model::CreateDeploymentKeyRequest {
                 label: "FedIso".into(),
                 wave: String::new(),
@@ -2813,7 +2813,7 @@ async fn federation_multi_org_audit_entries_never_leak_to_default_tenant() {
     fed.append_audit(
         "org-acme",
         "federation.cross_tenant.check",
-        "usr_acme",
+        &crate::store::AuditActor::person("usr_acme"),
         "Scoped federation check".into(),
         "tgt-acme".into(),
     )
@@ -2847,4 +2847,98 @@ async fn federation_multi_org_audit_entries_never_leak_to_default_tenant() {
             .iter()
             .any(|entry| entry.org_id.as_deref() == Some("org-acme"))
     );
+}
+
+#[tokio::test]
+async fn admit_deployment_key_records_admin_and_rejects_blank_principal_before_consuming_key() {
+    let dir =
+        std::env::temp_dir().join(format!("grdr-fed-admit-actor-{}", Uuid::now_v7().simple()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    crate::fleet_key::ensure_online_keys(&dir);
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), true).expect("init disk");
+    let st = FederationState::try_new(
+        state.clone(),
+        FederationState::TEST_PUBLIC_URL.to_owned(),
+        test_limits(),
+    )
+    .expect("federation");
+    let key = state
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_seed"),
+            CreateDeploymentKeyRequest {
+                label: "Fed-Actor".into(),
+                wave: "w1".into(),
+                install_profile: Some(InstallProfile::Protected),
+                max_uses: 2,
+                ttl_days: 7,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
+        .await
+        .expect("deployment key");
+    let dev_kp = SigningKeypair::generate().expect("dev kp");
+
+    let blank_admin = crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "   ");
+    let err = super::enrol::admit_deployment_key(
+        axum::extract::State(st.clone()),
+        Some(axum::extract::Extension(blank_admin)),
+        axum::Json(super::enrol::AdmitDeploymentKeyRequest {
+            deployment_key_id: key.key.id.clone(),
+            device_id: "dev-fed-blank-admin".into(),
+            hostname: "host-blank".into(),
+            boot_id: "boot-blank".into(),
+            public_key_b64: dev_kp.public_key_b64(),
+            owner_user_id: None,
+        }),
+    )
+    .await
+    .expect_err("blank principal must be rejected");
+    assert_eq!(err.0.http_status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        state.deployment_keys(crate::auth::DEFAULT_TENANT).unwrap()[0].used_count,
+        0
+    );
+    assert!(
+        !state
+            .inner
+            .read()
+            .await
+            .devices
+            .iter()
+            .any(|d| d.id == "dev-fed-blank-admin")
+    );
+
+    let admin =
+        crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_enrol_admin");
+    let admitted = super::enrol::admit_deployment_key(
+        axum::extract::State(st),
+        Some(axum::extract::Extension(admin)),
+        axum::Json(super::enrol::AdmitDeploymentKeyRequest {
+            deployment_key_id: key.key.id.clone(),
+            device_id: "dev-fed-admin-audit".into(),
+            hostname: "host-admin".into(),
+            boot_id: "boot-admin".into(),
+            public_key_b64: dev_kp.public_key_b64(),
+            owner_user_id: None,
+        }),
+    )
+    .await
+    .expect("valid admin should admit");
+    assert_eq!(admitted.0.device.device_id, "dev-fed-admin-audit");
+    assert_eq!(
+        state.deployment_keys(crate::auth::DEFAULT_TENANT).unwrap()[0].used_count,
+        1
+    );
+    let guard = state.inner.read().await;
+    let entry = guard
+        .audit
+        .iter()
+        .find(|e| e.kind == "connect.enrol.deployment_key" && e.target == "dev-fed-admin-audit")
+        .expect("enrolment audit entry");
+    assert_eq!(entry.actor, "acc_enrol_admin");
+    assert_ne!(entry.actor, "dev-fed-admin-audit");
+
+    drop(guard);
+    let _ = fs::remove_dir_all(&dir);
 }

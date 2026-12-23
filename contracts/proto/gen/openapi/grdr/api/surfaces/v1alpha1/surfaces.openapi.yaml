@@ -1226,12 +1226,6 @@ components:
             - "null"
           title: note
           description: Field note.
-        actor:
-          type:
-            - string
-            - "null"
-          title: actor
-          description: Field actor.
       title: DecideReviewClusterRequest
       additionalProperties: false
       description: DecideReviewClusterRequest record.

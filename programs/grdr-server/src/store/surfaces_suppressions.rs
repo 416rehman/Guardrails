@@ -17,7 +17,7 @@ use grdr_model::error::{CODE_NOT_FOUND, CODE_UNAUTHORIZED};
 use grdr_model::{AuditEntry, CodedError, Finding, ProtoTimestamp, Suppression, SuppressionScope};
 
 use super::surfaces_exports::{OutboxMode, org_owns_record};
-use super::{AppState, StoreData};
+use super::{AppState, AuditActor, StoreData};
 use crate::access::perm;
 use crate::auth::{AuthContext, AuthPlane};
 
@@ -131,6 +131,7 @@ impl AppState {
             )
             .into());
         }
+        let actor = AuditActor::from_auth(auth)?;
         let prev_sups = guard.respond.suppressions.clone();
         let prev_audit = guard.audit.clone();
         if let Some(slot) = guard.respond.suppressions.get_mut(pos) {
@@ -140,6 +141,7 @@ impl AppState {
         push_audit(
             &mut guard,
             auth,
+            &actor,
             "suppression.renewed",
             format!(
                 "Renewed suppression `{}` until {} note_sha256={note_digest}",
@@ -173,6 +175,7 @@ impl AppState {
             .iter()
             .position(|s| s.org_id == auth.tenant_id && s.suppression_id == suppression_id)
             .ok_or_else(|| DetectError::SuppressionNotFound(suppression_id.to_owned()))?;
+        let actor = AuditActor::from_auth(auth)?;
         let prev_sups = guard.respond.suppressions.clone();
         let prev_audit = guard.audit.clone();
         let removed = guard.respond.suppressions.remove(position);
@@ -180,6 +183,7 @@ impl AppState {
         push_audit(
             &mut guard,
             auth,
+            &actor,
             "suppression.removed",
             match note {
                 Some(why) => format!(
@@ -311,6 +315,7 @@ pub(crate) fn insert_suppression_in_lock(
         )
         .into());
     }
+    let actor = AuditActor::from_auth(auth)?;
     prune_expired(data, &auth.tenant_id, now);
     data.detections
         .org_tuning_index
@@ -319,6 +324,7 @@ pub(crate) fn insert_suppression_in_lock(
     push_audit(
         data,
         auth,
+        &actor,
         "suppression.created",
         format!(
             "Suppressed rule `{}` scope_sha256={} until {} note_sha256={}",
@@ -462,6 +468,7 @@ fn format_expiry(sup: &Suppression) -> String {
 fn push_audit(
     data: &mut StoreData,
     auth: &AuthContext,
+    actor: &AuditActor,
     kind: &str,
     summary: String,
     sup: &Suppression,
@@ -473,7 +480,10 @@ fn push_audit(
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
             kind: kind.into(),
-            actor: auth.principal_id.clone(),
+            actor: actor.id.clone(),
+            actor_kind: actor.kind,
+            acting_as: actor.acting_as.clone(),
+            repeat_count: None,
             summary: auth.with_confirm_note(summary),
             target: sup.suppression_id.clone(),
             org_id: Some(auth.tenant_id.clone()),

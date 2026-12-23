@@ -14,10 +14,10 @@ use uuid::Uuid;
 
 use crate::connect_error::ApiError;
 
-use super::AppState;
 use super::kv::Expect;
 use super::operator_realm::OperatorAuditRecord;
 use super::support_access_store::drop_grants_ended_before;
+use super::{AppState, AuditActor};
 
 pub(crate) const CODE_SUPPORT_AUDIT_MISSING: &str = "GRDR-OPERATOR-0003";
 pub(super) const LIVE_TOPIC: &str = "support.access";
@@ -303,7 +303,7 @@ impl AppState {
     pub(crate) async fn prune_support_retention(&self) {
         self.flush_pending_support_audits().await;
         self.prune_expired_support_grants();
-        self.prune_expired_support_audit().await;
+        self.prune_expired_audit().await;
     }
 }
 
@@ -327,14 +327,5 @@ pub(super) fn org_audit_entry(
     target: &str,
     summary: String,
 ) -> AuditEntry {
-    AuditEntry {
-        id: format!("aud_{}", Uuid::now_v7().simple()),
-        org_id: Some(org_id.to_owned()),
-        timestamp,
-        kind: kind.to_owned(),
-        actor: actor.to_owned(),
-        summary,
-        target: target.to_owned(),
-        policy_change: None,
-    }
+    AuditActor::person(actor).entry(timestamp, kind, target, summary, Some(org_id.to_owned()))
 }

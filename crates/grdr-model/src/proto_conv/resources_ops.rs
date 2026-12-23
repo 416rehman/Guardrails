@@ -196,6 +196,13 @@ pub fn audit_to_proto(a: &AuditEntry) -> pb::AuditEntry {
         actor: a.actor.clone(),
         summary: a.summary.clone(),
         target: a.target.clone(),
+        actor_kind: a.actor_kind.as_str().to_owned(),
+        acting_as: a.acting_as.clone(),
+        repeat_count: a.repeat_count.unwrap_or_default(),
+        target_kind: grdr_schema::audit_kinds::audit_kind_spec(&a.kind)
+            .target
+            .clone()
+            .unwrap_or_default(),
         policy_change: a.policy_change.as_ref().map(|change| {
             Box::new(pb::PolicyAuditChange {
                 change_id: change.change_id.clone(),

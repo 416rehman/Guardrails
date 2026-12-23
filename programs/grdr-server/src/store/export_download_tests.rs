@@ -163,9 +163,12 @@ fn policy_change(tag: &str, approver: &str, cedar: &str) -> PolicyAuditChange {
 fn audit_entry(tag: &str, org: &str, change: Option<PolicyAuditChange>) -> AuditEntry {
     AuditEntry {
         id: format!("aud-{tag}"),
-        timestamp: Timestamp::UNIX_EPOCH,
+        timestamp: Timestamp::now(),
         kind: "console.login".into(),
         actor: format!("admin-{tag}@example.test"),
+        actor_kind: grdr_model::AuditActorKind::Person,
+        acting_as: None,
+        repeat_count: None,
         summary: "signed in".into(),
         target: "console".into(),
         org_id: Some(org.into()),
@@ -270,9 +273,10 @@ async fn each_organisation_downloads_and_streams_only_its_own_records() {
         let ocsf = serde_json::to_string(&download(&state, org).await).expect("json");
         let stream = serde_json::to_string(&stream_records(&state, org).await).expect("json");
         let jsonl = state
-            .org_audit_jsonl(&tenant(org), org)
+            .org_audit_jsonl(&tenant(org), org, &crate::audit_export::ExportWindow::all())
             .await
-            .expect("audit jsonl");
+            .expect("audit jsonl")
+            .payload;
         for body in [&ocsf, &stream, &jsonl] {
             for kind in [
                 "att", "rcpt", "fnd", "apr", "aud", "usr", "dev", "sess", "owner", "admin",
@@ -352,9 +356,14 @@ async fn a_download_and_a_stream_redact_secrets_paths_approvals_and_policy_chang
     let downloaded = serde_json::to_string(&download(&state, ORG_A).await).expect("json");
     let streamed = serde_json::to_string(&stream_records(&state, ORG_A).await).expect("json");
     let jsonl = state
-        .org_audit_jsonl(&tenant(ORG_A), ORG_A)
+        .org_audit_jsonl(
+            &tenant(ORG_A),
+            ORG_A,
+            &crate::audit_export::ExportWindow::all(),
+        )
         .await
-        .expect("audit jsonl");
+        .expect("audit jsonl")
+        .payload;
 
     for body in [&downloaded, &streamed, &jsonl] {
         assert!(!body.contains("sk-live"), "secret leaked: {body}");
@@ -388,9 +397,14 @@ async fn a_pseudonymous_organisation_masks_users_audit_actors_and_approvers() {
         );
     }
     let jsonl = state
-        .org_audit_jsonl(&tenant(ORG_A), ORG_A)
+        .org_audit_jsonl(
+            &tenant(ORG_A),
+            ORG_A,
+            &crate::audit_export::ExportWindow::all(),
+        )
         .await
-        .expect("audit jsonl");
+        .expect("audit jsonl")
+        .payload;
     assert!(jsonl.contains("prn_admin_a"), "{jsonl}");
     assert!(!jsonl.contains("admin-a@example.test"), "{jsonl}");
 }
@@ -424,9 +438,14 @@ async fn metadata_only_withholds_digests_and_cedar_across_download_stream_and_js
     let downloaded = serde_json::to_string(&download(&state, ORG_A).await).expect("json");
     let streamed = serde_json::to_string(&stream_records(&state, ORG_A).await).expect("json");
     let jsonl = state
-        .org_audit_jsonl(&tenant(ORG_A), ORG_A)
+        .org_audit_jsonl(
+            &tenant(ORG_A),
+            ORG_A,
+            &crate::audit_export::ExportWindow::all(),
+        )
         .await
-        .expect("audit jsonl");
+        .expect("audit jsonl")
+        .payload;
     for body in [&downloaded, &streamed, &jsonl] {
         assert!(!body.contains("sha256="), "{body}");
         assert!(!body.contains("forbid ("), "{body}");
@@ -486,9 +505,14 @@ async fn foreign_directory_user_matching_pseudonymous_audit_emits_prn_masked() {
         );
     }
     let jsonl = state
-        .org_audit_jsonl(&tenant(ORG_A), ORG_A)
+        .org_audit_jsonl(
+            &tenant(ORG_A),
+            ORG_A,
+            &crate::audit_export::ExportWindow::all(),
+        )
         .await
-        .expect("audit jsonl");
+        .expect("audit jsonl")
+        .payload;
     assert!(jsonl.contains("\"prn_masked\""), "{jsonl}");
     assert!(!jsonl.contains("prn_admin_b"), "{jsonl}");
     assert!(!jsonl.contains("admin-b@example.test"), "{jsonl}");

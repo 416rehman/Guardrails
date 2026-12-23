@@ -34,7 +34,7 @@ use crate::rpc::access::{SensitiveRead, record_sensitive_read_for, rollback_sens
 use crate::rpc::{AuditedResponse, run_rpc_ctx, run_rpc_scoped};
 use crate::store::access_audit::AccessChannel;
 use crate::store::activity_reads::ActivityReadPermit;
-use crate::store::{AUDIT_ACCESS, AppState, CODE_STORE_WRITER_STANDBY};
+use crate::store::{AUDIT_ACCESS, AppState, AuditActor, CODE_STORE_WRITER_STANDBY};
 
 const TAIL_METHOD: &str = "/grdr.api.activity.v1alpha1.ActivityService/TailEvents";
 
@@ -156,7 +156,7 @@ pub(crate) async fn audit_access(
         .audit_org_endpoint(
             &auth.tenant_id,
             AUDIT_ACCESS,
-            &auth.principal_id,
+            &AuditActor::from_auth(auth)?,
             desc.method,
             &format!("Read Activity with {}", desc.method),
         )

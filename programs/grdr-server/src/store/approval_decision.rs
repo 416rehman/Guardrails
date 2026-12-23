@@ -6,20 +6,20 @@
 use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
-    ApprovalGrade, ApprovalRequest, ApprovalState, AuditEntry, CodedError, DecideApprovalInput,
-    Grant, GrantScope, SigningKeypairExt as _,
+    ApprovalGrade, ApprovalRequest, ApprovalState, CodedError, DecideApprovalInput, Grant,
+    GrantScope, SigningKeypairExt as _,
 };
 use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::auth::{ApprovalProofMeta, AuthContext};
 
-use super::AppState;
 use super::approval_policy::{
     check_self_approval, evaluate_quorum_vote, remove_quorum_entry, rule_approval_policy,
     set_quorum_entry, sign_grant_with, validate_approval_proof,
 };
 use super::surfaces_exports::{OutboxMode, org_owns_record};
+use super::{AppState, AuditActor};
 
 impl AppState {
     pub(crate) async fn decide_approval_from_chat(
@@ -41,7 +41,6 @@ impl AppState {
                 approve: true,
                 scope: Some(GrantScope::Once),
                 note: Some(note.to_owned()),
-                actor: None,
             },
             principal,
             Some(proof),
@@ -82,7 +81,17 @@ impl AppState {
         sign_fn: impl FnOnce(&mut Grant) -> Result<(), grdr_crypto::CryptoError>,
     ) -> Result<ApprovalRequest, CodedError> {
         super::device_credentials::ensure_tenant_realm(org_id)?;
-        let actor = super::connect::require_non_empty_actor(actor, "Approval decision")?;
+        let (audit_actor, actor) = match auth {
+            Some(ctx) => {
+                let resolved = AuditActor::from_auth(ctx)?;
+                let id = resolved.id.trim().to_owned();
+                (resolved, id)
+            }
+            None => {
+                let id = super::connect::require_non_empty_actor(actor, "Approval decision")?;
+                (AuditActor::person(&id), id)
+            }
+        };
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let note = input.note.unwrap_or_default();
@@ -258,16 +267,13 @@ impl AppState {
                 };
                 staged.audit.insert(
                     0,
-                    AuditEntry {
-                        policy_change: None,
-                        id: format!("aud_{}", Uuid::now_v7().simple()),
-                        timestamp: now,
-                        kind: audit_kind.into(),
-                        actor,
+                    audit_actor.entry(
+                        now,
+                        audit_kind,
+                        decided.id.clone(),
                         summary,
-                        target: decided.id.clone(),
-                        org_id: Some(org_id.to_owned()),
-                    },
+                        Some(org_id.to_owned()),
+                    ),
                 );
 
                 self.persist_store(&staged)?;

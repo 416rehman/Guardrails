@@ -8,14 +8,15 @@ use grdr_comply::{
     CoApproverQuorumPolicy, HoldNotice, HoldScope, HoldsLedger, PlaceHoldInput, format_utc_quarter,
     required_quorum_count, validate_works_council_quorum,
 };
+use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_STEP_UP};
-use grdr_model::{AuditEntry, CodedError};
 use grdr_proto::api::surfaces::{ApproveLegalHoldRequest, CreateLegalHoldRequest, LegalHoldEntry};
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
 use crate::auth::AuthContext;
 
 use super::AppState;
+use super::AuditActor;
 use super::surfaces_comply::dsar::cascade::collect_subject_targets;
 use super::surfaces_comply_helpers::comply_to_coded;
 use super::surfaces_comply_seed::ensure_compliance_seeded_for;
@@ -38,22 +39,13 @@ pub(crate) fn push_compliance_audit(
     org_id: &str,
     now: Timestamp,
     kind: &str,
-    actor: String,
+    actor: AuditActor,
     summary: String,
     target: String,
 ) {
     guard.audit.insert(
         0,
-        AuditEntry {
-            policy_change: None,
-            id: format!("aud_{}", Uuid::now_v7().simple()),
-            timestamp: now,
-            kind: kind.to_owned(),
-            actor,
-            summary,
-            target,
-            org_id: Some(org_id.to_owned()),
-        },
+        actor.entry(now, kind, target, summary, Some(org_id.to_owned())),
     );
 }
 
@@ -110,7 +102,7 @@ impl AppState {
             &auth.tenant_id,
             now,
             "compliance.hold.proposed",
-            actor,
+            AuditActor::from_auth(auth)?,
             auth.with_confirm_note(format!(
                 "Proposed legal hold {hold_id} for {target_ref} (0/2 quorum)"
             )),
@@ -225,7 +217,7 @@ impl AppState {
                 &pending.organisation,
                 now,
                 "compliance.hold.approval_recorded",
-                auth.principal_id.clone(),
+                AuditActor::from_auth(auth)?,
                 auth.with_confirm_note(format!(
                     "Approval {}/{required} recorded for legal hold {} (proof={})",
                     approvers.len(),
@@ -353,7 +345,7 @@ impl AppState {
             &pending.organisation,
             now,
             "compliance.hold.created",
-            approver_pair,
+            AuditActor::person(approver_pair),
             auth.with_confirm_note(format!(
                 "Activated legal hold {} on {} [quorum: {}]",
                 hold.hold_id,

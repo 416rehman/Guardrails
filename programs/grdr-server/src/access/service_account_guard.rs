@@ -14,13 +14,13 @@ use std::collections::BTreeSet;
 
 use grdr_model::AuditEntry;
 use jiff::Timestamp;
-use uuid::Uuid;
 
 use super::refusal;
 use super::role_guard::{self, actor_suffix, added, widens};
 use super::service_accounts::ServiceAccount;
 use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
+use crate::store::AuditActor;
 use crate::store::kv::DurableKv;
 
 const CREATED: &str = "access.service_account.created";
@@ -188,14 +188,13 @@ pub(super) fn audit_entry(
     auth: &AuthContext,
     change: &AccountChange<'_>,
     now: Timestamp,
-) -> AuditEntry {
+) -> Result<AuditEntry, ApiError> {
     let account = change.account();
-    AuditEntry {
-        id: format!("aud_{}", Uuid::now_v7().simple()),
-        timestamp: now,
-        kind: change.operation().to_owned(),
-        actor: auth.principal_id.clone(),
-        summary: format!(
+    Ok(AuditActor::from_auth(auth)?.entry(
+        now,
+        change.operation().to_owned(),
+        format!("org/{}/service-account/{}", auth.tenant_id, account.id),
+        format!(
             "Service account `{}` ({:?}): roles {} -> {}; {}; {}",
             account.id,
             account.name,
@@ -204,10 +203,8 @@ pub(super) fn audit_entry(
             change.detail(),
             actor_suffix(auth),
         ),
-        target: format!("org/{}/service-account/{}", auth.tenant_id, account.id),
-        org_id: Some(auth.tenant_id.clone()),
-        policy_change: None,
-    }
+        Some(auth.tenant_id.clone()),
+    ))
 }
 
 fn widening_text(permissions: &[String]) -> String {

@@ -26,8 +26,8 @@ use crate::aip::pagination::{KeysetItem, OrderSpec, SortKeyValue};
 use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 use crate::rpc::{CollectionPageSpec, PageBinding, PageParams, page_collection_bound, run_rpc_ctx};
-use crate::store::AppState;
 use crate::store::kv::{Expect, Versioned};
+use crate::store::{AppState, AuditActor};
 
 const NAMESPACE: &str = "activity_saved_views";
 const AUDIT_KIND: &str = "activity.saved_view";
@@ -176,7 +176,13 @@ async fn audit_or_undo(
     undo: impl FnOnce() -> Result<(), ApiError>,
 ) -> Result<(), ApiError> {
     match state
-        .audit_org_endpoint(&auth.tenant_id, AUDIT_KIND, &auth.principal_id, id, summary)
+        .audit_org_endpoint(
+            &auth.tenant_id,
+            AUDIT_KIND,
+            &AuditActor::from_auth(auth)?,
+            id,
+            summary,
+        )
         .await
     {
         Ok(()) => {

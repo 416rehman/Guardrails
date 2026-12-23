@@ -547,3 +547,64 @@ async fn widening_and_narrowing_imports_record_distinct_audit_kinds() {
     );
     assert!(!widen_kinds.iter().any(|k| k == "policy.bundle.imported"));
 }
+
+#[tokio::test]
+async fn export_and_import_reject_blank_principal_before_mutating_state() {
+    let exporter = site();
+    let a = site();
+    let mut b = site();
+    trust(&mut b, &a);
+    let bundle = export(&a).await;
+    let files = serde_json::from_value(bundle["files"].clone()).expect("files map");
+    let blank = crate::auth::AuthContext::test_console(TENANT, "   ");
+    let exporter_audit_before = exporter.state.inner.read().await.audit.len();
+    let importer_audit_before = b.state.inner.read().await.audit.len();
+
+    let export_store = super::store::GitopsStore::new(&exporter.state);
+    let export_err = export_store
+        .export_policy_bundle(&exporter.state, &blank)
+        .await
+        .expect_err("blank principal export must fail");
+    assert_eq!(export_err.http_status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        exporter
+            .state
+            .kv
+            .list::<Value>("gitops.bundle_exports", "")
+            .expect("list exports")
+            .is_empty()
+    );
+    assert_eq!(
+        exporter.state.inner.read().await.audit.len(),
+        exporter_audit_before
+    );
+
+    let import_store = super::store::GitopsStore::new(&b.state);
+    let import_err = import_store
+        .import_policy_bundle(
+            &b.state,
+            &blank,
+            super::offline_bundle::ImportPolicyBundleRequest { files, title: None },
+        )
+        .await
+        .expect_err("blank principal import must fail");
+    assert_eq!(import_err.http_status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        b.state
+            .kv
+            .list::<Value>(NS_PENDING_IMPORTS, "")
+            .expect("list pending")
+            .is_empty()
+    );
+    assert!(
+        b.state
+            .kv
+            .list::<Value>(super::store::NS_CHANGES, "")
+            .expect("list changes")
+            .is_empty()
+    );
+    assert_eq!(
+        b.state.inner.read().await.audit.len(),
+        importer_audit_before
+    );
+}

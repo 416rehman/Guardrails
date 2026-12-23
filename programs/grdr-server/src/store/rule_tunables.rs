@@ -22,7 +22,7 @@ use grdr_core::session::tunables::{apply_tunables_to_session_ruleset, session_ru
 use grdr_model::error::CODE_UNAUTHORIZED;
 use grdr_model::{AuditEntry, CodedError, LayerKind, LayerLock};
 
-use super::{AppState, StoreData};
+use super::{AppState, AuditActor, StoreData};
 use crate::access::perm;
 use crate::auth::{AuthContext, AuthPlane};
 
@@ -266,6 +266,7 @@ impl AppState {
         .next()
         .ok_or_else(|| DetectError::InvalidTunable("tunable did not resolve".into()))?;
 
+        let actor = AuditActor::from_auth(auth)?;
         let mut candidate = guard.detections.clone();
         candidate.tunable_overrides = next;
         candidate.org_tuning_index.insert(org_id.clone());
@@ -273,7 +274,10 @@ impl AppState {
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
             kind: "detect.tunable.set".into(),
-            actor: auth.principal_id.clone(),
+            actor: actor.id,
+            actor_kind: actor.kind,
+            acting_as: actor.acting_as,
+            repeat_count: None,
             summary: auth.with_confirm_note(summary),
             target: input.rule_id.clone(),
             org_id: Some(org_id),

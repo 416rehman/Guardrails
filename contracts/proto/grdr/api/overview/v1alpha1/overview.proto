@@ -134,7 +134,18 @@ message ExportOcsfResponse {
 }
 
 // Request for ExportAuditJsonl.
-message ExportAuditJsonlRequest {}
+message ExportAuditJsonlRequest {
+  reserved 900 to 999;
+
+  // Start of the period, inclusive, as RFC 3339; empty for the start of the history.
+  string from = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // End of the period, exclusive, as RFC 3339; empty for now.
+  string until = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Opaque cursor from the previous page; empty for the first page.
+  string page_token = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Requested records per page (default and maximum come from limits).
+  uint32 page_size = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+}
 
 // Response for ExportAuditJsonl containing NDJSON audit lines.
 message ExportAuditJsonlResponse {
@@ -146,6 +157,8 @@ message ExportAuditJsonlResponse {
   string content_type = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Newline-delimited JSON audit records.
   string payload = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY, (grdr.common.v1alpha1.sealable) = true];
+  // Cursor of the next page; empty when the period is complete.
+  string next_page_token = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
 }
 
 // Real-time event broadcast message streamed to console subscribers.

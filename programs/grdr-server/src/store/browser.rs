@@ -2,12 +2,10 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use jiff::Timestamp;
-use uuid::Uuid;
 
 use grdr_model::{
-    AuditEntry, BrowserAppPolicy, BrowserEvaluateRequest, BrowserEvaluateResponse,
-    CODE_BROWSER_NOT_FOUND, CodedError, UpdateBrowserAppPolicyInput, Verdict,
-    evaluate_browser_action,
+    BrowserAppPolicy, BrowserEvaluateRequest, BrowserEvaluateResponse, CODE_BROWSER_NOT_FOUND,
+    CodedError, UpdateBrowserAppPolicyInput, Verdict, evaluate_browser_action,
 };
 
 use super::AppState;
@@ -61,19 +59,16 @@ impl AppState {
 
         guard.audit.insert(
             0,
-            AuditEntry {
-                policy_change: None,
-                id: format!("aud_{}", Uuid::now_v7().simple()),
-                kind: "browser.policy.updated".into(),
-                actor: writer.principal.to_owned(),
-                summary: writer.with_confirm_note(format!(
+            writer.actor.entry(
+                now,
+                "browser.policy.updated",
+                updated.id.clone(),
+                writer.with_confirm_note(format!(
                     "Updated browser policy `{}` to mode {:?}",
                     updated.name, updated.mode
                 )),
-                target: updated.id.clone(),
-                timestamp: now,
-                org_id: Some(writer.tenant_id.to_owned()),
-            },
+                Some(writer.tenant_id.to_owned()),
+            ),
         );
         self.persist_store(&guard)?;
         writer.mark_confirm_audit_recorded();

@@ -48,14 +48,19 @@ async fn endpoint_audit_survives_a_writer_persisting_an_older_snapshot() {
     let dir = StateDir::new();
     let writer = dir.open();
     writer
-        .audit_endpoint("device.revoked", "admin", "dev-a", "Credential revoked")
+        .audit_endpoint(
+            "device.revoked",
+            &crate::store::AuditActor::person("admin"),
+            "dev-a",
+            "Credential revoked",
+        )
         .await
         .unwrap();
     let stale = writer.inner.read().await.clone();
     writer
         .audit_endpoint(
             "device.checkin_denied",
-            "device",
+            &crate::store::AuditActor::person("device"),
             "dev-a",
             "Request refused",
         )

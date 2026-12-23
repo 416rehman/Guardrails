@@ -10,16 +10,16 @@ use grdr_model::{
 
 use crate::auth::AuthContext;
 
-use super::AppState;
 pub(crate) use super::policy_audit::pack_revision_error;
 pub(super) use super::policy_audit::sign_policy_pack;
 use super::policy_audit::{RuleChangeEvent, rule_pack};
+use super::{AppState, AuditActor};
 
 pub(crate) const CODE_POLICY_SUBJECT_REQUIRED: &str = "GRDR-POL-0012";
 
 pub(crate) struct PolicyWriter<'a> {
     pub(super) tenant_id: &'a str,
-    pub(super) principal: &'a str,
+    pub(super) actor: AuditActor,
     pub(super) source: PolicyAuditSource,
     pub(super) auth: Option<&'a AuthContext>,
 }
@@ -34,7 +34,7 @@ impl<'a> PolicyWriter<'a> {
         }
         Ok(Self {
             tenant_id: &auth.tenant_id,
-            principal: &auth.principal_id,
+            actor: AuditActor::from_auth(auth)?,
             source,
             auth: Some(auth),
         })
@@ -57,7 +57,7 @@ impl<'a> PolicyWriter<'a> {
     pub(crate) fn for_test(principal: &'a str) -> Self {
         Self {
             tenant_id: crate::auth::DEFAULT_TENANT,
-            principal,
+            actor: AuditActor::person(principal),
             source: PolicyAuditSource::Api,
             auth: None,
         }
@@ -67,7 +67,7 @@ impl<'a> PolicyWriter<'a> {
     pub(crate) fn for_test_org(tenant_id: &'a str, principal: &'a str) -> Self {
         Self {
             tenant_id,
-            principal,
+            actor: AuditActor::person(principal),
             source: PolicyAuditSource::Api,
             auth: None,
         }
