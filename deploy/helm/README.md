@@ -63,7 +63,7 @@ To check every chart and the cases that must fail, run `node scripts/verify-depl
 
 ## Release digest
 
-`python3 -I -B deploy/release/release_tools.py stamp-chart-digests --manifest release-manifest.json` writes each chart's `image.digest` from the `oci_digest` of its component in the release manifest (the charts and components are listed in `deploy/release/components.toml`). It changes no chart unless every digest is present and valid. Run it before `helm package`.
+The release pushes both charts to `oci://ghcr.io/416rehman/charts` with their image digest set, so `helm install grdr oci://ghcr.io/416rehman/charts/grdr-server --version <version>` needs no `image.digest`. `python3 -I -B deploy/release/release_tools.py stamp-chart-digests --records-dir <records>` writes each chart's `image.digest` and `global.imageRegistry` from the image records of the release (the charts and images are listed in `deploy/release/components.toml`). It changes no chart unless every digest is present and valid. The release runs it before `helm package`.
 
 ## Status
 

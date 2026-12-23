@@ -62,6 +62,7 @@ from config_tools import (
     tier1_agents as tier1_agents,
 )
 from dist_tools import dist_source_origin as dist_source_origin
+from helm_tools import install_helm_verified as install_helm_verified
 import msix_build
 import msix_tools
 from manifest_tools import (
@@ -71,7 +72,10 @@ from manifest_tools import (
     check_workflow_matrix_coverage as check_workflow_matrix_coverage,
     collect_release_artefacts as collect_release_artefacts,
     compute_upgrade_hops as compute_upgrade_hops,
+    run_build_manifest as run_build_manifest,
 )
+import oci_cli
+from oci_tools import check_images, image_digests, load_digests
 from sbom_tools import (
     cross_check_sbom as cross_check_sbom,
     generate_workspace_sbom as generate_workspace_sbom,
@@ -150,15 +154,22 @@ def _build_parser() -> argparse.ArgumentParser:
     rm.add_argument("--out-manifest", type=Path, required=True)
     rm.add_argument("--out-upgrade-path", type=Path, required=True)
     rm.add_argument("--component-digest", action="append", default=[], metavar="COMPONENT=SHA256")
+    rm.add_argument("--oci-digests", type=Path, help="the digests file of the images this release pushed")
 
     sc = sub.add_parser("stamp-chart-digests")
-    sc.add_argument("--manifest", type=Path, required=True)
+    sc.add_argument("--records-dir", type=Path, required=True, help="the image records of the images this release pushed")
+    sc.add_argument("--image-registry", help="also set each chart's global.imageRegistry to this registry")
 
     ca = sub.add_parser("collect-artefacts")
     ca.add_argument("--dist-dir", type=Path, required=True)
     ca.add_argument("--version", required=True)
     ca.add_argument("--repo", required=True)
     ca.add_argument("--out", type=Path, required=True)
+    ca.add_argument("--oci-digests", type=Path, help="the digests file of the images and charts this release pushed")
+
+    ih = sub.add_parser("install-helm")
+    ih.add_argument("--version", required=True)
+    ih.add_argument("--dest", type=Path, required=True)
 
     et = sub.add_parser("ensure-rust-target")
     et.add_argument("--target", required=True)
@@ -266,6 +277,7 @@ def _build_parser() -> argparse.ArgumentParser:
     hf.add_argument("--template", type=Path, default=DEFAULT_HOMEBREW_TEMPLATE)
     hf.add_argument("--json", action="store_true")
     msix_tools.add_parsers(sub)
+    oci_cli.add_parsers(sub)
     msix_build.add_parsers(sub)
     return parser
 
@@ -282,34 +294,6 @@ def _cmd_support_matrix(args: argparse.Namespace) -> int:
                 print(f"ERROR: {item}", file=sys.stderr)
             return 1
     print(f"support-matrix PASS ({len(matrix['tier1_cells'])} Tier 1 targets verified)")
-    return 0
-
-
-def _cmd_build_manifest(args: argparse.Namespace) -> int:
-    artefacts = json.loads(args.artefacts_json.read_text("utf-8"))
-    component_digests: dict[str, str] = {}
-    for raw in args.component_digest:
-        if "=" not in raw:
-            raise ValueError(f"--component-digest must be COMPONENT=SHA256, got {raw!r}")
-        comp, digest = raw.split("=", 1)
-        if not comp or comp != comp.strip():
-            raise ValueError(f"--component-digest component name must not be empty or whitespace-padded: {comp!r}")
-        if comp in component_digests:
-            raise ValueError(f"duplicate --component-digest for component {comp!r}")
-        component_digests[comp] = digest
-    manifest = build_release_manifest(
-        args.version,
-        args.commit,
-        args.channel,
-        artefacts,
-        component_digests=component_digests or None,
-    )
-    args.out_manifest.parent.mkdir(parents=True, exist_ok=True)
-    args.out_manifest.write_text(json.dumps(manifest, indent=2) + "\n", "utf-8")
-    upgrade_path = build_upgrade_path_doc(args.version, manifest)
-    args.out_upgrade_path.parent.mkdir(parents=True, exist_ok=True)
-    args.out_upgrade_path.write_text(json.dumps(upgrade_path, indent=2) + "\n", "utf-8")
-    print(f"release-manifest PASS ({args.out_manifest})")
     return 0
 
 
@@ -359,7 +343,10 @@ def dist_value(dotted_key: str) -> str:
 def _dispatch(args: argparse.Namespace) -> int:
     if args.cmd == "check-config":
         summary = check_release_configs()
-        print(f"release config PASS (version={summary['bundle_version']}, packages={summary['package_count']})")
+        images = check_images(load_components_config())
+        print(
+            f"release config PASS (version={summary['bundle_version']}, packages={summary['package_count']}, images={len(images)})"
+        )
         return 0
     if args.cmd == "support-matrix":
         return _cmd_support_matrix(args)
@@ -368,15 +355,21 @@ def _dispatch(args: argparse.Namespace) -> int:
         print(f"fips-sbom PASS (os={args.os}, fips={args.fips})")
         return 0
     if args.cmd == "build-manifest":
-        return _cmd_build_manifest(args)
+        return run_build_manifest(args)
     if args.cmd == "stamp-chart-digests":
-        stamped = stamp_chart_digests(args.manifest)
+        stamped = stamp_chart_digests(image_digests(args.records_dir), args.image_registry)
         print(f"stamp-chart-digests PASS ({len(stamped)} charts)")
         return 0
     if args.cmd == "collect-artefacts":
-        items = collect_release_artefacts(args.dist_dir, args.version, args.repo, args.out)
+        oci_digests = load_digests(args.oci_digests) if args.oci_digests else None
+        items = collect_release_artefacts(args.dist_dir, args.version, args.repo, args.out, oci_digests=oci_digests)
         print(f"collect-artefacts PASS ({len(items)} artefacts -> {args.out})")
         return 0
+    if args.cmd == "install-helm":
+        print(f"install-helm PASS ({install_helm_verified(args.version, args.dest)})")
+        return 0
+    if args.cmd in oci_cli.COMMANDS:
+        return oci_cli.run(args)
     if args.cmd == "ensure-rust-target":
         _ensure_rust_target(args.target)
         print(f"ensure-rust-target PASS ({args.target})")

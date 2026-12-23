@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -36,6 +37,7 @@ from config_tools import (
     parse_semver,
     tier1_agents,
 )
+from oci_tools import component_digests, load_digests, oci_artefacts
 from sbom_tools import load_fips_policy
 from trust_tools import _extract_dist_oidc, format_utc_now
 
@@ -206,7 +208,8 @@ def build_release_manifest(
     min_upgrade_from = f"{t_maj}.{max(0, t_min - max_hop)}.0"
     oidc = _extract_dist_oidc(dist)
 
-    signed_all = all(bool(a.get("sigstore_bundle")) for a in artefacts)
+    # A registry artefact is recorded only after the release job signed and verified it in the registry.
+    signed_all = all(bool(a.get("sigstore_bundle") or a.get("oci_digest")) for a in artefacts)
     components: dict[str, dict[str, Any]] = {
         "grdr-bundle": {
             "version": bundle_version,
@@ -299,6 +302,7 @@ def collect_release_artefacts(
     repo: str,
     out_file: Path | None = None,
     root: Path = ROOT,
+    oci_digests: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     parse_semver(bundle_version)
     if not REPO_SLUG_RE.match(repo):
@@ -334,8 +338,47 @@ def collect_release_artefacts(
         if label and not entry["platform_signature_present"]:
             entry["install_label"] = label
         items.append(mark_binaries_target(entry, cfg))
+    if oci_digests is not None:
+        items.extend(mark_binaries_target(entry, cfg) for entry in oci_artefacts(oci_digests))
 
     if out_file is not None:
         out_file.parent.mkdir(parents=True, exist_ok=True)
         out_file.write_text(json.dumps(items, indent=2) + "\n", "utf-8")
     return items
+
+
+def _component_digests_from_args(args: argparse.Namespace) -> dict[str, str]:
+    digests: dict[str, str] = {}
+    for raw in args.component_digest:
+        if "=" not in raw:
+            raise ValueError(f"--component-digest must be COMPONENT=SHA256, got {raw!r}")
+        comp, digest = raw.split("=", 1)
+        if not comp or comp != comp.strip():
+            raise ValueError(f"--component-digest component name must not be empty or whitespace-padded: {comp!r}")
+        if comp in digests:
+            raise ValueError(f"duplicate --component-digest for component {comp!r}")
+        digests[comp] = digest
+    if args.oci_digests is not None:
+        pushed = component_digests(load_digests(args.oci_digests))
+        if pushed.keys() & digests.keys():
+            raise ValueError("--component-digest names a component the --oci-digests file also records")
+        digests.update(pushed)
+    return digests
+
+
+def run_build_manifest(args: argparse.Namespace) -> int:
+    artefacts = json.loads(args.artefacts_json.read_text("utf-8"))
+    manifest = build_release_manifest(
+        args.version,
+        args.commit,
+        args.channel,
+        artefacts,
+        component_digests=_component_digests_from_args(args) or None,
+    )
+    args.out_manifest.parent.mkdir(parents=True, exist_ok=True)
+    args.out_manifest.write_text(json.dumps(manifest, indent=2) + "\n", "utf-8")
+    upgrade_path = build_upgrade_path_doc(args.version, manifest)
+    args.out_upgrade_path.parent.mkdir(parents=True, exist_ok=True)
+    args.out_upgrade_path.write_text(json.dumps(upgrade_path, indent=2) + "\n", "utf-8")
+    print(f"release-manifest PASS ({args.out_manifest})")
+    return 0

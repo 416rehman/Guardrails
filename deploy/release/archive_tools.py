@@ -402,6 +402,10 @@ def check_release_bundle_completeness(
     upload_paths: list[Path] = []
     for entry in artefacts:
         name = str(entry["name"])
+        if "oci_digest" in entry:
+            if entry["oci_digest"] != f"sha256:{entry['sha256']}" or not str(entry["uri"]).endswith(f"@{entry['oci_digest']}"):
+                raise ValueError(f"manifest registry artefact {name} does not name its own digest")
+            continue
         asset_path = dist_dir / name
         if not asset_path.is_file():
             raise FileNotFoundError(f"manifest asset missing from dist directory: {name}")

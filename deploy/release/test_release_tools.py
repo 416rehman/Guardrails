@@ -1796,7 +1796,7 @@ class ReleaseToolsTests(unittest.TestCase):
                     "--component-digest", raw,
                 ])
                 with self.subTest(cli=raw), self.assertRaisesRegex(ValueError, pattern):
-                    rt._cmd_build_manifest(args)
+                    rt.run_build_manifest(args)
 
 
 class MsixToolsTests(unittest.TestCase):

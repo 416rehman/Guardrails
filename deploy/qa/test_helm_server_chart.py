@@ -2,7 +2,6 @@
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
 """The server chart installs from its defaults plus one Secret, and the old secret values are gone."""
 
-import json
 import pathlib
 import re
 import shutil
@@ -14,7 +13,6 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "deploy/release"))
 import chart_tools  # noqa: E402
-import manifest_tools  # noqa: E402
 
 SERVER = "deploy/helm/grdr-server"
 SENSOR = "deploy/helm/grdr-node-sensor"
@@ -74,32 +72,12 @@ class ServerChartInstallTests(unittest.TestCase):
     def test_a_stamped_chart_renders_without_any_digest_value(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            manifest = root / "release-manifest.json"
             sensor_digest = "sha256:" + "2" * 64
-            manifest_doc = manifest_tools.build_release_manifest(
-                "1.0.0",
-                "a" * 40,
-                "stable",
-                [
-                    {
-                        "name": "grdr-server-1.0.0-linux-x86_64",
-                        "kind": "server-binary",
-                        "os": "linux",
-                        "arch": "x86_64",
-                        "uri": "https://example.invalid/grdr-server",
-                        "sha256": "3" * 64,
-                        "size_bytes": 1,
-                        "platform_signature_present": False,
-                    }
-                ],
-                component_digests={"grdr-server": DIGEST, "grdr-node-sensor": sensor_digest},
-            )
-            manifest.write_text(json.dumps(manifest_doc), "utf-8")
             (root / "deploy/release").mkdir(parents=True)
             shutil.copy(ROOT / "deploy/release/components.toml", root / "deploy/release/components.toml")
             for chart in (SERVER, SENSOR):
                 shutil.copytree(ROOT / chart, root / chart)
-            chart_tools.stamp_chart_digests(manifest, root)
+            chart_tools.stamp_chart_digests({"grdr-server": DIGEST, "grdr-node-sensor": sensor_digest}, root=root)
             for chart, digest in ((SERVER, DIGEST), (SENSOR, sensor_digest)):
                 with self.subTest(chart=chart):
                     self.assertEqual(helm("lint", str(root / chart)).returncode, 0)

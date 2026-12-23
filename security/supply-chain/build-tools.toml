@@ -131,6 +131,27 @@ version = "v3.1.4"
 licence = "Apache-2.0"
 source = "https://github.com/sigstore/cosign"
 
+# Installed by deploy/release/helm_tools.py, which checks each archive against the digest below. Helm
+# publishes its binaries on its own host, not as GitHub release assets, so install_tool.py cannot fetch it.
+[tool.helm]
+version = "v3.22.2"
+licence = "Apache-2.0"
+source = "https://github.com/helm/helm"
+release_url = "https://get.helm.sh"
+
+[tool.helm.sha256]
+linux-amd64 = "ceb5ab7ba9f8e973a79c23fe68b5932dbf4f943cb2de0679aaf54e68794a9ffd"
+linux-arm64 = "1206981b10ab2ec836a94c9b9041712baf465d58bf89841d57366d4e04c80e7d"
+
+# The BuildKit daemon of the release image builds, so a build does not run whatever image the builder
+# plugin would pull by default.
+[tool.buildkit]
+version = "v0.35.2"
+licence = "Apache-2.0"
+source = "https://github.com/moby/buildkit"
+image = "docker.io/moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c"
+install = "docker pull docker.io/moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c"
+
 [tool.zap]
 version = "2.17.0"
 licence = "Apache-2.0"

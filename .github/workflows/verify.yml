@@ -73,6 +73,7 @@ jobs:
           python3 -I -B deploy/release/release_tools.py check-config
           python3 -I -B deploy/release/release_tools.py support-matrix --check-workflow .github/workflows/release.yml
           python3 -I -B deploy/release/test_release_tools.py -v
+          python3 -I -B deploy/release/test_oci_tools.py -v
           python3 -I -B deploy/release/test_ceremony_tools.py -v
           python3 -I -B deploy/release/ceremony_tools.py check-committed
           python3 -I -B deploy/release/ceremony_tools.py check-workflows

@@ -12,6 +12,10 @@ Operators evaluating the server and developers testing a full stack locally.
 - `embedded.ci.yml`: an override the `images` workflow adds to `embedded.yml` to publish the `/livez` and `/readyz` listener on host loopback. It is not part of a customer setup.
 - `ha.yml`: a larger set on one host for evaluation: PostgreSQL 18, a SeaweedFS object store and one server container (`grdr-server`) in the `ha` profile. It runs one server because `ha` replicas do not share all their state yet ([server profiles](../../docs/product/operate/server-profiles.md#server-replicas)). It needs TLS for PostgreSQL. The bundled SeaweedFS serves plain HTTP on the internal network, so leave `GRDR_OBJECT_STORE_ENDPOINT` and `GRDR_OBJECT_STORE_BUCKET` empty: the `ha` profile refuses an `http://` object-store endpoint, and the server keeps lake data in `GRDR_OBJECT_STORE_DIR` (a lake directory and a lake bucket are alternatives). The file says plainly that real high availability belongs on Kubernetes or highly available virtual machines.
 
+## Release files
+
+Each release attaches `embedded` and `ha` as `grdr-<version>-embedded.compose.yml` and `grdr-<version>-ha.compose.yml`. They are these files with the `build:` block removed and `image:` set to the signed server image of that release, pinned by digest, so `docker compose -f grdr-<version>-embedded.compose.yml up -d` pulls it and builds nothing. Setting `GRDR_SERVER_IMAGE` still replaces the image, for example to use a mirror.
+
 ## Use it
 
 For an embedded installation, replace the example name with the address machines use to reach the Console. If you override the published port, include it in `--server-origin`. Run setup once per volume.
