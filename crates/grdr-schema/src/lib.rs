@@ -44,6 +44,7 @@ mod limits_release_tuf;
 mod limits_response_scan;
 mod limits_rest;
 mod limits_rpc;
+mod limits_scale;
 mod limits_sections;
 mod limits_sections_server;
 mod limits_server;
