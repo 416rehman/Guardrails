@@ -581,6 +581,13 @@ queue_max_cursors = 10000
 [server.integrations]
 feed_batch_max_events = 100
 feed_backlog_max_events = 10000
+feed_retention_hours = 168
+feed_retained_max_events = 1000000
+feed_read_page_default = 100
+feed_read_page_max = 1000
+feed_follow_wait_max_ms = 30000
+feed_follows_per_principal = 2
+feed_follows_per_organisation = 16
 poller_tick_secs = 30
 poller_max_pages = 20
 poller_sources_file_max_bytes = 262144

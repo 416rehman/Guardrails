@@ -2,16 +2,18 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::BTreeSet;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
 use grdr_model::{CodedError, Finding, FindingClass, FindingLifecycle, FindingSeverity};
 use grdr_ports::OrgId;
 use jiff::Timestamp;
+use tokio::sync::Notify;
 
 use super::dispatch::{Dispatcher, DroppedRange, GapReason};
 use super::record::changes_since;
 use crate::auth::DEFAULT_TENANT;
+use crate::store::operations::WaitSlots;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::resolve_org_id;
 use crate::store::outbox::dispatch::OutboxDestinationSpec;
@@ -34,6 +36,10 @@ pub struct EventFeed {
     console_base_url: OnceLock<String>,
     /// Records set aside as unreadable, waiting for a finding to say so.
     parked: Mutex<Vec<DroppedRange>>,
+    /// Woken whenever records are added to the log, for readers waiting on `Follow`.
+    appended: Notify,
+    /// The `Follow` calls open now.
+    follows: Arc<WaitSlots>,
     #[cfg(test)]
     pub(crate) fail_prune: std::sync::atomic::AtomicBool,
 }
@@ -44,9 +50,19 @@ impl EventFeed {
             known: Mutex::new(FeedBaseline::Pending),
             console_base_url: OnceLock::new(),
             parked: Mutex::new(Vec::new()),
+            appended: Notify::new(),
+            follows: Arc::default(),
             #[cfg(test)]
             fail_prune: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    pub(super) fn follow_slots(&self) -> &Arc<WaitSlots> {
+        &self.follows
+    }
+
+    pub(super) fn appended(&self) -> &Notify {
+        &self.appended
     }
 
     /// The address of the console, the base of every link in an alert.
@@ -100,11 +116,11 @@ impl EventFeed {
         let local = state.outbox_mode() != OutboxMode::Shared;
         let (fresh, keys) = changes_since(data, DEFAULT_TENANT, local, known);
         let dispatcher = self.dispatcher(&worker, &org)?;
-        let destinations = dispatcher.subscribed_destinations()?;
-        if fresh.is_empty() || destinations.is_empty() {
+        if fresh.is_empty() {
             *known = keys;
             return Ok(());
         }
+        let destinations = dispatcher.subscribed_destinations()?;
         for dest in &destinations {
             worker.store.feed_cursor(&org, &dest.destination_id)?;
         }
@@ -115,6 +131,7 @@ impl EventFeed {
         worker.store.append_feed_rows(&org, &rows)?;
         *known = keys;
         drop(baseline);
+        self.appended.notify_waiters();
         let parked = dispatcher.deliver_pending()?;
         self.remember_parked(parked);
         self.prune_log(&dispatcher, &destinations);
@@ -164,8 +181,8 @@ impl EventFeed {
         Ok(())
     }
 
-    /// Removes log rows every destination has taken. A failure only leaves rows to be removed
-    /// next time, so it is logged and nothing else waits on it.
+    /// Removes the log rows every destination has taken and retention no longer keeps. A failure
+    /// only leaves rows to be removed next time, so it is logged and nothing else waits on it.
     fn prune_log(&self, dispatcher: &Dispatcher<'_>, destinations: &[OutboxDestinationSpec]) {
         #[cfg(test)]
         if self.fail_prune.load(std::sync::atomic::Ordering::SeqCst) {

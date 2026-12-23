@@ -89,6 +89,7 @@ export const OPERATIONS = {
   listUsers: { id: "list_users", method: "GET", path: "/users", summary: "List tenant users", idempotent: false, paginated: true, itemsField: "users" },
   listWebhookEndpoints: { id: "list_webhook_endpoints", method: "GET", path: "/webhook-endpoints", summary: "List webhook endpoints", idempotent: false, paginated: false, itemsField: "endpoints" },
   putKillSwitch: { id: "put_kill_switch", method: "PUT", path: "/kill-switch", summary: "Update kill switch state", idempotent: true, paginated: false, itemsField: null },
+  readEventFeed: { id: "read_event_feed", method: "GET", path: "/feed", summary: "Read the organisation event feed after a cursor", idempotent: false, paginated: false, itemsField: "records" },
   reconcileGitopsBinding: { id: "reconcile_gitops_binding", method: "POST", path: "/gitops-binding:reconcile", summary: "Reconcile GitOps bundle commit hash", idempotent: true, paginated: false, itemsField: null },
   replayRule: { id: "replay_rule", method: "POST", path: "/rules/{id}:replay", summary: "Replay rule against historical telemetry", idempotent: false, paginated: false, itemsField: null },
   requestBindingChange: { id: "request_binding_change", method: "POST", path: "/gitops-binding:change", summary: "Request replacing or removing the GitOps lock; two operators must prove it", idempotent: true, paginated: false, itemsField: null },
@@ -361,6 +362,11 @@ export abstract class GeneratedOperations {
   /** Update kill switch state */
   putKillSwitch(body?: JsonObject, options?: CallOptions): Promise<JsonObject> {
     return this.invoke(OPERATIONS.putKillSwitch, { pathParams: [], body, idempotencyKey: options?.idempotencyKey });
+  }
+
+  /** Read the organisation event feed after a cursor */
+  readEventFeed(): Promise<JsonObject> {
+    return this.invoke(OPERATIONS.readEventFeed, { pathParams: [] });
   }
 
   /** Reconcile GitOps bundle commit hash */

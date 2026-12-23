@@ -10,7 +10,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::store::{OutboxStore, sql_err};
 
-/// One record of the event feed, kept until every destination has taken it.
+/// One record of the event feed, kept until every destination has taken it and retention has passed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedLogRow {
     pub seq: i64,
@@ -181,15 +181,36 @@ impl OutboxStore {
         .map_err(sql_err)
     }
 
-    /// Removes rows every destination has taken, or all rows when there is no destination.
+    /// Removes the rows up to `through_seq` and records the floor they leave, so a reader whose
+    /// position is below it learns it missed them.
     pub fn prune_feed_log(&self, org: &OrgId, through_seq: i64) -> Result<(), CodedError> {
-        let conn = self.lock()?;
-        conn.execute(
-            "DELETE FROM feed_log WHERE organisation_id = ?1 AND seq <= ?2",
-            params![org.as_str(), through_seq],
-        )
-        .map_err(sql_err)?;
-        Ok(())
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(sql_err)?;
+        let removed: (Option<i64>, Option<i64>) = tx
+            .query_row(
+                "SELECT MAX(seq), MAX(occurred_at_ms) FROM feed_log
+                 WHERE organisation_id = ?1 AND seq <= ?2",
+                params![org.as_str(), through_seq],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(sql_err)?;
+        if let (Some(seq), Some(occurred_at_ms)) = removed {
+            tx.execute(
+                "INSERT INTO feed_floor (organisation_id, removed_through_seq, removed_through_ms)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(organisation_id) DO UPDATE SET
+                   removed_through_seq = MAX(removed_through_seq, excluded.removed_through_seq),
+                   removed_through_ms = MAX(removed_through_ms, excluded.removed_through_ms)",
+                params![org.as_str(), seq, occurred_at_ms],
+            )
+            .map_err(sql_err)?;
+            tx.execute(
+                "DELETE FROM feed_log WHERE organisation_id = ?1 AND seq <= ?2",
+                params![org.as_str(), through_seq],
+            )
+            .map_err(sql_err)?;
+        }
+        tx.commit().map_err(sql_err)
     }
 
     /// The lowest cursor among the given destinations, or the end of the log when none are given.

@@ -95,6 +95,13 @@ pub struct ServerOutboxLimits {
 pub struct ServerIntegrationsLimits {
     pub feed_batch_max_events: u32,
     pub feed_backlog_max_events: u32,
+    pub feed_retention_hours: u32,
+    pub feed_retained_max_events: u32,
+    pub feed_read_page_default: u32,
+    pub feed_read_page_max: u32,
+    pub feed_follow_wait_max_ms: u64,
+    pub feed_follows_per_principal: u32,
+    pub feed_follows_per_organisation: u32,
     pub poller_tick_secs: u64,
     pub poller_max_pages: u32,
     pub poller_sources_file_max_bytes: u64,

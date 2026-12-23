@@ -9,6 +9,7 @@ pub mod collections_ops;
 pub mod endpoints;
 mod endpoints_match;
 pub mod etag;
+pub mod feed_rest;
 pub mod guard;
 pub mod idempotency;
 pub mod json_scan;

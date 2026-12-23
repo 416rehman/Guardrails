@@ -160,6 +160,48 @@ pub(crate) fn validate_integrations(g: &ServerIntegrationsLimits) -> Result<(), 
             10_000_000,
         ),
         (
+            "server.integrations.feed_retention_hours",
+            u64::from(g.feed_retention_hours),
+            1,
+            8_760,
+        ),
+        (
+            "server.integrations.feed_retained_max_events",
+            u64::from(g.feed_retained_max_events),
+            1,
+            100_000_000,
+        ),
+        (
+            "server.integrations.feed_read_page_default",
+            u64::from(g.feed_read_page_default),
+            1,
+            10_000,
+        ),
+        (
+            "server.integrations.feed_read_page_max",
+            u64::from(g.feed_read_page_max),
+            1,
+            10_000,
+        ),
+        (
+            "server.integrations.feed_follow_wait_max_ms",
+            g.feed_follow_wait_max_ms,
+            1_000,
+            120_000,
+        ),
+        (
+            "server.integrations.feed_follows_per_principal",
+            u64::from(g.feed_follows_per_principal),
+            1,
+            1_000,
+        ),
+        (
+            "server.integrations.feed_follows_per_organisation",
+            u64::from(g.feed_follows_per_organisation),
+            1,
+            100_000,
+        ),
+        (
             "server.integrations.poller_tick_secs",
             g.poller_tick_secs,
             1,
@@ -234,6 +276,18 @@ pub(crate) fn validate_integrations(g: &ServerIntegrationsLimits) -> Result<(), 
         return Err(bound(
             "server.integrations.feed_batch_max_events",
             "must not exceed feed_backlog_max_events",
+        ));
+    }
+    if g.feed_backlog_max_events > g.feed_retained_max_events {
+        return Err(bound(
+            "server.integrations.feed_backlog_max_events",
+            "must not exceed feed_retained_max_events",
+        ));
+    }
+    if g.feed_read_page_default > g.feed_read_page_max {
+        return Err(bound(
+            "server.integrations.feed_read_page_default",
+            "must not exceed feed_read_page_max",
         ));
     }
     if g.poller_min_interval_secs > g.poller_max_interval_secs {

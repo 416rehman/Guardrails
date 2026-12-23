@@ -36,7 +36,7 @@ use crate::routes::gitops::GitopsStore;
 use crate::routes::gitops::operations::agent_propose_only_err;
 use crate::rpc::run_rpc_ctx;
 use crate::store::AppState;
-use crate::store::operations::{OperationJournal, is_terminal, operation_not_found};
+use crate::store::operations::{OperationJournal, WaitAllowance, is_terminal, operation_not_found};
 
 const NAME_PREFIX: &str = "operations/";
 const CURSOR_DOMAIN: &str = "operations-cursor";
@@ -139,7 +139,10 @@ pub async fn wait_operation(State(state): State<AppState>, request: Request<Body
             let id = job_id(&req.name)?.to_owned();
             let _slot = state
                 .operation_waits
-                .acquire(&auth, &state.limits.server.rpc)
+                .acquire(
+                    &auth,
+                    WaitAllowance::for_operations(&state.limits.server.rpc),
+                )
                 .ok_or_else(too_many_waits)?;
             let rpc = &state.limits.server.rpc;
             let wait_ms = match u64::from(req.timeout_ms) {

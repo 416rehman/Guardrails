@@ -458,7 +458,7 @@ async fn a_failed_egress_save_with_subscribed_audit_destination_queues_no_feed_o
             .expect("retry succeeds"),
         1
     );
-    assert_eq!(counts(&db_path), (1, 1, 0, 1));
+    assert_eq!(counts(&db_path), (1, 1, 2, 1));
     drop(worker);
     drop(state);
     let _ = std::fs::remove_dir_all(&dir);

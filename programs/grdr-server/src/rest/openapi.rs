@@ -12,7 +12,9 @@ use serde_json::{Map, Value, json};
 use crate::aip::pagination::PageBounds;
 use crate::store::AppState;
 
-use super::endpoints::{EndpointManifestError, EndpointPlane, EndpointSpec, rest_endpoints};
+use super::endpoints::{
+    EndpointManifestError, EndpointPlane, EndpointSpec, QueryValueType, rest_endpoints,
+};
 use super::idempotency::idempotency_error_response;
 
 #[derive(Debug, Clone, Default)]
@@ -50,6 +52,13 @@ fn operation_parameters(endpoint: &EndpointSpec, page: PageBounds) -> Vec<Value>
             json!({ "name": "order_by", "in": "query", "schema": { "type": "string" } }),
         ]);
     }
+    params.extend(endpoint.query.iter().map(|query| {
+        let value_type = match query.value_type {
+            QueryValueType::String => "string",
+            QueryValueType::Integer => "integer",
+        };
+        json!({ "name": query.name, "in": "query", "description": query.summary, "schema": { "type": value_type } })
+    }));
     if endpoint.idempotent {
         params.push(json!({ "name": "Idempotency-Key", "in": "header", "required": true, "schema": { "type": "string", "format": "uuid" } }));
     }

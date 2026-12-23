@@ -388,6 +388,7 @@ pub(crate) fn try_build_console_router_with_federation(
         .merge(rpc::activity_reads::routes())
         .merge(rpc::support_access::console_routes())
         .merge(rpc::operations::routes())
+        .merge(rpc::feed::routes())
         .route_layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_console_auth,

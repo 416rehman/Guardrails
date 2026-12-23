@@ -1,0 +1,478 @@
+openapi: 3.1.0
+info:
+  title: grdr.api.feed.v1alpha1
+  description: API documentation for grdr.api.feed.v1alpha1
+  version: 1.0.0
+paths:
+  /grdr.api.feed.v1alpha1.FeedService/Follow:
+    get:
+      tags:
+        - grdr.api.feed.v1alpha1.FeedService
+      summary: Follow
+      description: Returns the records after a cursor, waiting up to the timeout for a new one when there are none.
+      operationId: grdr.api.feed.v1alpha1.FeedService.Follow.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.feed.v1alpha1.FollowRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.feed.v1alpha1.FollowResponse'
+    post:
+      tags:
+        - grdr.api.feed.v1alpha1.FeedService
+      summary: Follow
+      description: Returns the records after a cursor, waiting up to the timeout for a new one when there are none.
+      operationId: grdr.api.feed.v1alpha1.FeedService.Follow
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.feed.v1alpha1.FollowRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.feed.v1alpha1.FollowResponse'
+  /grdr.api.feed.v1alpha1.FeedService/Read:
+    get:
+      tags:
+        - grdr.api.feed.v1alpha1.FeedService
+      summary: Read
+      description: Returns the records after a cursor, with any range the reader missed.
+      operationId: grdr.api.feed.v1alpha1.FeedService.Read.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.feed.v1alpha1.ReadRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.feed.v1alpha1.ReadResponse'
+    post:
+      tags:
+        - grdr.api.feed.v1alpha1.FeedService
+      summary: Read
+      description: Returns the records after a cursor, with any range the reader missed.
+      operationId: grdr.api.feed.v1alpha1.FeedService.Read
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.feed.v1alpha1.ReadRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.feed.v1alpha1.ReadResponse'
+components:
+  schemas:
+    base64:
+      type: boolean
+      examples:
+        - false
+      title: base64
+      description: Specifies if the message query param is base64 encoded, which may be required for binary data
+    compression:
+      examples:
+        - gzip
+      title: compression
+      enum:
+        - identity
+        - gzip
+        - br
+      description: Which compression algorithm to use for this request
+    connect:
+      examples:
+        - v1
+      title: connect
+      enum:
+        - v1
+      description: Define the version of the Connect protocol
+    connect-protocol-version:
+      type: number
+      examples:
+        - 1
+      title: Connect-Protocol-Version
+      description: Define the version of the Connect protocol
+      const: 1
+    connect-timeout-header:
+      type: number
+      examples:
+        - 1000
+      title: Connect-Timeout-Ms
+      description: Define the timeout, in ms
+    connect.error:
+      type: object
+      properties:
+        code:
+          type: string
+          examples:
+            - not_found
+          enum:
+            - canceled
+            - unknown
+            - invalid_argument
+            - deadline_exceeded
+            - not_found
+            - already_exists
+            - permission_denied
+            - resource_exhausted
+            - failed_precondition
+            - aborted
+            - out_of_range
+            - unimplemented
+            - internal
+            - unavailable
+            - data_loss
+            - unauthenticated
+          description: The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code].
+        message:
+          type: string
+          description: A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/connect.error_details.Any'
+          description: A list of messages that carry the error details. There is no limit on the number of messages.
+      title: Connect Error
+      additionalProperties: true
+      description: 'Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation'
+    connect.error_details.Any:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`.'
+        value:
+          type: string
+          format: byte
+          description: The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field.
+        debug:
+          type: object
+          title: Debug
+          additionalProperties: true
+          description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+      additionalProperties: true
+      description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    encoding:
+      examples:
+        - json
+      title: encoding
+      enum:
+        - proto
+        - json
+      description: Define which encoding or 'Message-Codec' to use
+    grdr.api.feed.v1alpha1.FeedEntry:
+      type: object
+      properties:
+        cursor:
+          type: string
+          title: cursor
+          description: Opaque position just after this record; send it as `cursor` to continue after it.
+        stream:
+          type: string
+          title: stream
+          description: 'Stream the record belongs to: `finding`, `approval`, `decision` or `audit`.'
+        recordId:
+          type: string
+          title: record_id
+          description: Identifier of the finding, approval, decision or audit entry the record describes.
+        revision:
+          type: string
+          title: revision
+          format: int64
+          description: Revision of the record; a finding or approval that changes state appears again with a higher one.
+        envelope:
+          type: string
+          title: envelope
+          description: The export envelope as one JSON document, the same document a destination receives.
+      title: FeedEntry
+      additionalProperties: false
+      description: One record of the organisation's event feed, in the export envelope.
+    grdr.api.feed.v1alpha1.FeedGap:
+      type: object
+      properties:
+        reason:
+          title: reason
+          description: Why the records are missing.
+          $ref: '#/components/schemas/grdr.api.feed.v1alpha1.FeedGapReason'
+        throughMs:
+          type: string
+          title: through_ms
+          format: int64
+          description: Unix milliseconds when the newest record in the range happened.
+        earliestCursor:
+          type: string
+          title: earliest_cursor
+          description: Earliest position past the gap. Reading after it returns the first record the reader can still get.
+      title: FeedGap
+      additionalProperties: false
+      description: A range of records the reader can no longer get.
+    grdr.api.feed.v1alpha1.FeedGapReason:
+      type: string
+      title: FeedGapReason
+      enum:
+        - FEED_GAP_REASON_UNSPECIFIED
+        - FEED_GAP_REASON_RETENTION_EXPIRED
+        - FEED_GAP_REASON_UNREADABLE
+      description: Why a reader missed records.
+    grdr.api.feed.v1alpha1.FollowRequest:
+      type: object
+      properties:
+        cursor:
+          type: string
+          title: cursor
+          description: Position to continue after. Empty starts at the oldest record kept.
+        limit:
+          type: integer
+          title: limit
+          description: Most records to return (default and maximum from limits).
+        streams:
+          type: array
+          items:
+            type: string
+          title: streams
+          description: Streams to return; empty returns all of them.
+        timeoutMs:
+          type: integer
+          title: timeout_ms
+          description: Longest wait in milliseconds for a new record; 0 or more than the server maximum waits the server maximum.
+      title: FollowRequest
+      additionalProperties: false
+      description: Request for Follow.
+    grdr.api.feed.v1alpha1.FollowResponse:
+      type: object
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.feed.v1alpha1.FeedEntry'
+          title: records
+          description: Records in feed order, oldest first; empty when the wait ended with nothing new.
+        nextCursor:
+          type: string
+          title: next_cursor
+          description: Position to send as `cursor` next.
+        hasMore:
+          type: boolean
+          title: has_more
+          description: True when more records are ready now.
+        gaps:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.feed.v1alpha1.FeedGap'
+          title: gaps
+          description: Ranges of records the reader missed, before the first record returned.
+      title: FollowResponse
+      additionalProperties: false
+      description: Response for Follow.
+    grdr.api.feed.v1alpha1.ReadRequest:
+      type: object
+      properties:
+        cursor:
+          type: string
+          title: cursor
+          description: Position to continue after, as returned in `next_cursor` or a `FeedEntry`. Empty starts at the oldest record kept.
+        limit:
+          type: integer
+          title: limit
+          description: Most records to return (default and maximum from limits).
+        streams:
+          type: array
+          items:
+            type: string
+          title: streams
+          description: Streams to return; empty returns all of them.
+        occurredFromMs:
+          type: string
+          title: occurred_from_ms
+          format: int64
+          description: Unix milliseconds; only records that occurred at or after it are returned. 0 means no lower bound.
+        occurredUntilMs:
+          type: string
+          title: occurred_until_ms
+          format: int64
+          description: Unix milliseconds; only records that occurred before it are returned. 0 means no upper bound.
+      title: ReadRequest
+      additionalProperties: false
+      description: Request for Read.
+    grdr.api.feed.v1alpha1.ReadResponse:
+      type: object
+      properties:
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.feed.v1alpha1.FeedEntry'
+          title: records
+          description: Records in feed order, oldest first.
+        nextCursor:
+          type: string
+          title: next_cursor
+          description: Position to send as `cursor` next. It is the request's own position when nothing new was returned.
+        hasMore:
+          type: boolean
+          title: has_more
+          description: True when more records are ready now.
+        gaps:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.feed.v1alpha1.FeedGap'
+          title: gaps
+          description: Ranges of records the reader missed, before the first record returned.
+      title: ReadResponse
+      additionalProperties: false
+      description: Response for Read.
+security: []
+tags:
+  - name: grdr.api.feed.v1alpha1.FeedService
+    description: |-
+      Serves the organisation's event feed to a partner's own system: Findings, Ask escalations,
+       decisions and audit records in order, resumable from a cursor.

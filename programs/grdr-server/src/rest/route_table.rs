@@ -16,7 +16,8 @@ use crate::store::AppState;
 use super::super::gitops::{self, operator as gitops_operator};
 use super::endpoints::{EndpointMethod, EndpointPlane, EndpointSpec, rest_endpoints};
 use super::{
-    collections, collections_ops, guard, openapi, policy_rest, response_rest, webhook_handlers,
+    collections, collections_ops, feed_rest, guard, openapi, policy_rest, response_rest,
+    webhook_handlers,
 };
 
 pub(crate) fn mount_plane(plane: EndpointPlane) -> Router<AppState> {
@@ -97,6 +98,7 @@ fn handler_for(endpoint: &EndpointSpec, plane: EndpointPlane) -> Option<MethodRo
         ("delete_webhook_endpoint", _) => delete(webhook_handlers::delete_endpoint),
         ("webhook_action", _) => post(webhook_handlers::dispatch_endpoint_action),
         ("list_change_feed", _) => get(webhook_handlers::get_change_feed),
+        ("read_event_feed", _) => get(feed_rest::read_event_feed),
         ("list_policy_changes", _) => get(gitops::list_changes),
         ("create_policy_change", _) => post(gitops::create_change),
         ("get_policy_change", _) => get(gitops::get_change),
