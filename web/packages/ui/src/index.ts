@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 export * from "./theme";
 export * from "./components";
 export * from "./brand-icons";
