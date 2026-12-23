@@ -317,7 +317,7 @@ function removeFixQueueEntry(stateDir, prNum) {
   } catch {}
 }
 
-async function closingIssueLabels(snap, ghRepo, env) {
+export async function closingIssueLabels(snap, ghRepo, env) {
   const labels = [];
   for (const issue of closingIssueNumbers(snap.closingIssuesReferences, ghRepo)) {
     const out = await runGh(["issue", "view", String(issue), "--json", "labels", "--jq", ".labels[].name"], ghRepo, { env });

@@ -14,14 +14,16 @@ import { parseArgs } from "node:util";
 import { checkBatchAuditDue, resolveAuditStateDir } from "./batch-audit.mjs";
 import { resolveBuildRoot } from "./build-pool.mjs";
 import { TRAIN_BRANCH_PREFIX, TRAIN_LABEL, buildDeleteBranchArgs, buildMergePrArgs } from "./merge-queue.mjs";
-import { finishMergedPr, runGh, validatePositiveInt, writeFixQueueEntry } from "./merge-queue.mjs";
+import { closingIssueLabels, finishMergedPr, runGh, validatePositiveInt, writeFixQueueEntry } from "./merge-queue.mjs";
+import { loadCiJobs } from "./ci-plan.mjs";
+import { mayMerge, resolveMainHealth } from "./main-health.mjs";
 import { BASE_BRANCH, exclusionReason, orderCandidates, parseTrainBody, planMembers, splitHalves } from "./merge-train-plan.mjs";
 import { trainBody, trainId, trainVerdict, treeMatch } from "./merge-train-plan.mjs";
 import { classifyConflicts, loadGeneratorTools, resolveGeneratedConflicts, resolvePr } from "./resolve-generated.mjs";
 import { fetchLatestMain } from "./worktree.mjs";
 
 const PR_FIELDS =
-  "number,state,title,body,isDraft,isCrossRepository,baseRefName,mergeable,headRefName,headRefOid,labels,statusCheckRollup,createdAt";
+  "number,state,title,body,isDraft,isCrossRepository,baseRefName,mergeable,headRefName,headRefOid,labels,statusCheckRollup,createdAt,closingIssuesReferences";
 const OPEN_PR_LIST_LIMIT = "200";
 const RUN_LIST_LIMIT = "50";
 const PR_URL_RE = /\/pull\/([1-9]\d*)\b/;
@@ -297,11 +299,18 @@ async function landMember(ctx, member, snap) {
 
 async function mergeMembers(ctx, train) {
   const results = [];
+  // The same hold as the merge queue: while a main gate is red only the pull request that closes
+  // its fix issue merges.
+  const mainHealth = await resolveMainHealth({ ghRepo: ctx.ghRepo, stateDir: ctx.queueStateDir, runGh, env: ctx.env });
   for (const member of train.members) {
     const snap = await viewPr(ctx, member.pr);
     if (!memberStillEligible(snap, member)) {
       const result = snap.state !== "OPEN" ? snap.state.toLowerCase() : snap.isDraft ? "draft" : "head-changed";
       results.push({ pr: member.pr, result });
+      continue;
+    }
+    if (!mayMerge(mainHealth, snap.closingIssuesReferences)) {
+      results.push({ pr: member.pr, result: `held-main-${mainHealth.state}`, rerun: true });
       continue;
     }
     const landed = await landMember(ctx, member, snap);
@@ -402,8 +411,17 @@ async function runCycle(ctx) {
   const listed = await ctx.ghJson(["pr", "list", "--state", "open", "--base", BASE_BRANCH, "--limit", OPEN_PR_LIST_LIMIT, "--json", PR_FIELDS]);
   const prs = listed.filter((pr) => !riding.has(pr.number));
   const dropped = readJson(ctx.droppedFile, {});
-  const ordered = orderCandidates(prs, dropped);
   const excluded = prs.map((pr) => ({ pr: pr.number, reason: exclusionReason(pr, dropped) })).filter((e) => e.reason);
+  // A pull request whose labels, or whose closing issues' labels, ask for the full lane merges only
+  // after its own full-lane run (merge-queue fullLaneHold), which a train PR's lane cannot stand in for.
+  const { fullLabels } = loadCiJobs();
+  const ordered = [];
+  for (const member of orderCandidates(prs, dropped)) {
+    const pr = prs.find((p) => p.number === member.pr);
+    const labels = [...(pr?.labels ?? []).map((l) => l.name), ...(await closingIssueLabels(pr, ctx.ghRepo, ctx.env))];
+    if (labels.some((label) => fullLabels.has(label))) excluded.push({ pr: member.pr, reason: "full-lane-label" });
+    else ordered.push(member);
+  }
   ctx.log("candidates", { open: prs.length, ordered: ordered.map((m) => m.pr), excluded });
   await runTrain(ctx, ordered, ctx.opts.size);
 }
