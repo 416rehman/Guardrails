@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::{Child, Stdio};
 
 use grdr_crypto::{encode_lower_hex, sha256_hex};
-use grdr_store_local::fs_hardening::{atomic_write_private_in_verified_dir, redact_path_label};
+use grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir;
 use grdr_store_local::spool_io::SpoolLane;
 use grdr_wire::frame::WirePayload;
 use grdr_wire::messages::{UpdaterCommandFrame, UplinkCommandFrame};
@@ -25,6 +25,9 @@ use crate::uplink::{apply_checkin_reply, build_checkin_payload, record_worker_re
 use crate::uplink_transport::UplinkSession;
 
 mod hook_spool_ingest;
+mod worker_discovery;
+
+pub(crate) use self::worker_discovery::{WorkerOverrides, resolve_worker_bins};
 
 const DISCOVERY_CADENCE_SECS: u64 = 15;
 const CHECKIN_BASE_CADENCE_SECS: u64 = 30;
@@ -32,6 +35,7 @@ const FLUSH_BASE_CADENCE_SECS: u64 = 15;
 const UPDATER_CHECK_CADENCE_SECS: u64 = 60;
 const MAX_FLUSH_BATCH_RECORDS: usize = 32;
 const MAX_FLUSH_BATCH_BYTES: usize = 256 * 1024;
+const MAX_HOOK_SPOOL_BATCHES_PER_TICK: usize = 32;
 
 #[derive(Debug, Serialize)]
 struct FlushRecordWire {
@@ -211,44 +215,31 @@ fn hook_spool_ingest_cadence_secs() -> u64 {
         .map_or(u64::MAX, |limits| limits.hook_offline_ingest_cadence_s)
 }
 
-/// Seals the hook shim's offline spool on the first tick after start and then on a cadence; a
+/// Seals pending offline hook spool batches on the first tick after start and then on a cadence; a
 /// failure keeps the batch on disk for the next pass, which resumes without repeating a record.
 fn run_hook_spool_ingest(state: &DaemonState, state_dir: &std::path::Path) {
-    match hook_spool_ingest::ingest_hook_offline_spool(state, state_dir) {
-        Ok(report) if report.is_quiet() => {}
-        Ok(report) => tracing::info!(
-            sealed = report.sealed,
-            remaining = report.remaining,
-            malformed = report.malformed,
-            dropped_by_shim = report.dropped_by_shim,
-            rejected = report.rejected.map(|r| r.as_str()),
-            "offline hook spool sealed into the audit spool"
-        ),
-        Err(error) => tracing::warn!(%error, "offline hook spool ingest deferred"),
+    for _ in 0..MAX_HOOK_SPOOL_BATCHES_PER_TICK {
+        match hook_spool_ingest::ingest_hook_offline_spool(state, state_dir) {
+            Ok(report) if report.is_quiet() => break,
+            Ok(report) => {
+                tracing::info!(
+                    sealed = report.sealed,
+                    remaining = report.remaining,
+                    malformed = report.malformed,
+                    dropped_by_shim = report.dropped_by_shim,
+                    rejected = report.rejected.map(|r| r.as_str()),
+                    "offline hook spool sealed into the audit spool"
+                );
+                if report.remaining > 0 {
+                    break;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "offline hook spool ingest deferred");
+                break;
+            }
+        }
     }
-}
-
-pub(crate) fn discover_trusted_sibling(base_name: &str, protected: bool) -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let parent = exe.parent()?;
-    let filename = if cfg!(windows) && !base_name.ends_with(".exe") {
-        format!("{base_name}.exe")
-    } else {
-        base_name.to_owned()
-    };
-    let candidate = parent.join(filename);
-    if !candidate.is_file() {
-        return None;
-    }
-    if let Err(reason) = verify_binary_ancestors_and_file(&candidate, protected) {
-        tracing::warn!(
-            path = %redact_path_label(&candidate),
-            detail = %reason,
-            "refusing untrusted sibling binary"
-        );
-        return None;
-    }
-    Some(candidate)
 }
 
 fn spawn_proxy_child(spec: &ProxyRestartSpec) -> Result<Child, String> {

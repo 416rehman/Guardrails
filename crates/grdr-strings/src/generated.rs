@@ -967,6 +967,11 @@ pub const ICONS: &[IconRegistryEntry] = &[
         mirror: false,
     },
     IconRegistryEntry {
+        key: "nav.operator_support",
+        lucide: "shield",
+        mirror: false,
+    },
+    IconRegistryEntry {
         key: "provenance.unverified",
         lucide: "circle-question-mark",
         mirror: false,
@@ -3002,6 +3007,30 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         }
         "console.coverage.title" => Some("Coverage"),
         "console.notification.digest" => Some("Compliance digest"),
+        "console.policy.history_after" => Some("After"),
+        "console.policy.history_approver" => Some("Approved by {$value}"),
+        "console.policy.history_before" => Some("Before"),
+        "console.policy.history_change" => Some("Change {$value}"),
+        "console.policy.history_close" => Some("Close"),
+        "console.policy.history_details" => Some("View details"),
+        "console.policy.history_details_entry" => {
+            Some("View details for {$summary} ({$timestamp}, {$change})")
+        }
+        "console.policy.history_empty" => Some("No recorded changes for this rule."),
+        "console.policy.history_entries" => Some("History entries"),
+        "console.policy.history_error" => Some("Could not load rule history."),
+        "console.policy.history_hide" => Some("Hide details"),
+        "console.policy.history_hide_entry" => {
+            Some("Hide details for {$summary} ({$timestamp}, {$change})")
+        }
+        "console.policy.history_loading" => Some("Loading rule history"),
+        "console.policy.history_more" => Some("Load more"),
+        "console.policy.history_no_rule" => Some("Rule absent"),
+        "console.policy.history_open" => Some("Rule history"),
+        "console.policy.history_open_rule" => Some("Rule history for {$rule}"),
+        "console.policy.history_retry" => Some("Try again"),
+        "console.policy.history_revision" => Some("Pack revision {$value}"),
+        "console.policy.history_source" => Some("Source {$value}"),
         "console.session_label.credential_accessed" => Some("Credential accessed"),
         "console.session_label.repeated_denials" => Some("Repeated denials"),
         "console.session_label.tainted_exfil_risk" => Some("Tainted exfil risk"),
@@ -3442,6 +3471,8 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "operator.route.settings.verification_keys.purpose" => {
             Some("Which keys verify signed receipts here?")
         }
+        "operator.route.support" => Some("Support access"),
+        "operator.route.support.purpose" => Some("Who has temporary access to customer metadata?"),
         "operator.route.upgrades" => Some("Upgrades"),
         "operator.route.upgrades.available" => Some("Available"),
         "operator.route.upgrades.available.purpose" => {

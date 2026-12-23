@@ -146,7 +146,15 @@ fn open_dir_handle(dir: &Path, inspect_only: bool) -> Result<File, PeerError> {
         use std::os::unix::fs::OpenOptionsExt as _;
         opts.custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_DIRECTORY);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    if inspect_only {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // `FILE_READ_ATTRIBUTES | READ_CONTROL`: lets unprivileged callers inspect a dropbox
+        // directory handle without requiring `FILE_LIST_DIRECTORY`.
+        const INSPECT_ACCESS_MASK: u32 = 0x0002_0080;
+        opts.access_mode(INSPECT_ACCESS_MASK);
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     let _ = inspect_only;
     let file = opts
         .open(dir)
@@ -214,7 +222,7 @@ pub fn create_private_dir_all(dir: &Path) -> Result<File, PeerError> {
 }
 
 #[cfg(windows)]
-fn open_nofollow_dir_write_dac(dir: &Path) -> Result<File, PeerError> {
+pub(crate) fn open_nofollow_dir_write_dac(dir: &Path) -> Result<File, PeerError> {
     use std::os::windows::fs::OpenOptionsExt as _;
     const WRITE_DAC_AND_QUERY: u32 = 0x0016_0081;
     let pre = fs::symlink_metadata(dir)
@@ -306,18 +314,18 @@ pub fn sync_parent_dir(_dir: &Path) -> Result<(), PeerError> {
 }
 
 #[cfg(unix)]
-fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
 #[cfg(windows)]
-fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt as _;
     meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
 }
 
 #[cfg(not(any(unix, windows)))]
-fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 

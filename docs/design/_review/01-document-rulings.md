@@ -34,7 +34,7 @@ After the design and team documents were written, each document's second reader 
 | R-19 | Structural retention default | 184 days (spine D-51) | 04, 20, 29 |
 | R-20 | Pack kinds | 22 adds a standard lane for `intel` (snapshots) beside the rapid lane (deltas), and the `integration` kind 25 reserves | 22 |
 | R-21 | Lint numbers | 03 assigns ARCH-014 `tier0-no-port` (20), ARCH-015 `tenant-path` (21), ARCH-016 `rune-leaf` (28) | 03, 20, 21, 25, 28 |
-| R-22 | Crates and timing in 03 | `grdr-integrations` and WebAssembly components at M3 (spine D-40); add `grdr-fastpath-ffi` in the core squad with its unsafe exception; the engine-sandbox crate at M0; split the tray and local-console footprint figure | 03, team/02 |
+| R-22 | Crates and timing in 03 | `grdr-integrations` and WebAssembly components at M3 (spine D-40); add `grdr-fastpath-ffi` in the core squad with its unsafe exception; the engine-sandbox crate at M0; split the tray and local-console footprint figure [Superseded by ADR-0058: L3 embedded engine and `grdr-fastpath-ffi` dropped in favour of the output-only telemetry kit (`grdr-kit`)] | 03, team/02 |
 | R-23 | Missing API resources | 23 adds 15's resources: `agentInstances` `:transferSponsor`, `:suspend`, `:retire`; `credentials:adopt`; `leases:revoke`; `outwardReceipts` | 23 |
 | R-24 | Identity rules in packs | 12 lists `cred.release.requires-containment` and 15's other rules in `grdr.agents` | 12 |
 | R-25 | Provider-scope commands | Two provider approvers plus a co-signature from the claimed organisation's roster for anything beyond reversible containment (21, 02, 22) | 18 |

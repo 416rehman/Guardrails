@@ -31,7 +31,6 @@ class Verdict(str, Enum):
 class FailurePolicy(str, Enum):
     FAIL_CLOSED = "fail_closed"
     FAIL_OPEN = "fail_open"
-    LOCAL_FLOOR = "local_floor"
 
     @classmethod
     def parse(cls, value: str | None) -> FailurePolicy:

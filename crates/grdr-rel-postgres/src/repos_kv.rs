@@ -17,6 +17,43 @@ use crate::store::{
 use crate::wire::WireStatement;
 use crate::wire_repos::{org_array_param, wire_list_kv, wire_list_operator_kv};
 
+pub(crate) fn wire_put_kv(
+    org: &str,
+    namespace: &str,
+    key: &str,
+    value_json: &str,
+) -> WireStatement<'static> {
+    WireStatement {
+        sql: PostgresSqlRegistry::sql_for(PostgresStatementId::PutKv),
+        params: vec![
+            Some(org.to_string()),
+            Some(namespace.to_string()),
+            Some(key.to_string()),
+            Some(value_json.to_string()),
+        ],
+    }
+}
+
+pub(crate) fn write_kv(
+    conn: &rusqlite::Connection,
+    org: &str,
+    namespace: &str,
+    key: &str,
+    value_json: &str,
+) -> Result<(), CodedError> {
+    let now_str = Timestamp::now().to_string();
+    conn.execute(
+        "INSERT INTO tenant_kv (organisation_id, namespace, entry_key, value_json, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(organisation_id, namespace, entry_key) DO UPDATE SET
+           value_json = excluded.value_json,
+           updated_at = excluded.updated_at",
+        rusqlite::params![org, namespace, key, value_json, now_str],
+    )
+    .map_err(pg_sql_err)?;
+    Ok(())
+}
+
 impl KvSnapshotRepo for PostgresRelationalStore {
     fn put_kv(
         &self,
@@ -27,37 +64,24 @@ impl KvSnapshotRepo for PostgresRelationalStore {
     ) -> Result<(), CodedError> {
         let rls = self.rls_guard_sql_for_write(ctx)?;
         if matches!(self.backend, StoreBackend::WireTcp) {
-            let stmts = [WireStatement {
-                sql: PostgresSqlRegistry::sql_for(PostgresStatementId::PutKv),
-                params: vec![
-                    Some(ctx.organisation_id().as_str().to_string()),
-                    Some(namespace.to_string()),
-                    Some(key.to_string()),
-                    Some(value_json.to_string()),
-                ],
-            }];
+            let stmts = [wire_put_kv(
+                ctx.organisation_id().as_str(),
+                namespace,
+                key,
+                value_json,
+            )];
             let _ = self.execute_wire_statements(&rls, &stmts)?;
             return Ok(());
         }
 
         let conn = self.lock_offline()?;
-        let now_str = Timestamp::now().to_string();
-        conn.execute(
-            "INSERT INTO tenant_kv (organisation_id, namespace, entry_key, value_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(organisation_id, namespace, entry_key) DO UPDATE SET
-               value_json = excluded.value_json,
-               updated_at = excluded.updated_at",
-            rusqlite::params![
-                ctx.organisation_id().as_str(),
-                namespace,
-                key,
-                value_json,
-                now_str
-            ],
+        write_kv(
+            &conn,
+            ctx.organisation_id().as_str(),
+            namespace,
+            key,
+            value_json,
         )
-        .map_err(pg_sql_err)?;
-        Ok(())
     }
 
     fn put_kv_if_unchanged(
@@ -350,5 +374,34 @@ impl OperatorKvRepo for PostgresRelationalStore {
         )
         .map_err(pg_sql_err)?;
         Ok(())
+    }
+
+    fn delete_operator_kv_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: &str,
+    ) -> Result<bool, CodedError> {
+        if matches!(self.backend, StoreBackend::WireTcp) {
+            let stmts = [WireStatement {
+                sql: PostgresSqlRegistry::sql_for(PostgresStatementId::DeleteOperatorKvIfUnchanged),
+                params: vec![
+                    Some(namespace.to_string()),
+                    Some(key.to_string()),
+                    Some(expected.to_string()),
+                ],
+            }];
+            let res = self.execute_wire_statements(&[], &stmts)?;
+            return Ok(res.first().is_some_and(|rows| !rows.is_empty()));
+        }
+
+        let conn = self.lock_offline()?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM operator_kv WHERE namespace = ?1 AND entry_key = ?2 AND value_json = ?3",
+                rusqlite::params![namespace, key, expected],
+            )
+            .map_err(pg_sql_err)?;
+        Ok(deleted > 0)
     }
 }

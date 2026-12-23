@@ -991,6 +991,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[test]
+    fn server_preflight_enforces_lifecycle_upgrade_path_and_hops() {
+        let mut allowed = PreflightOptions::for_profile("embedded");
+        allowed.target_version = Some("0.3.0");
+        let rep_ok = build_preflight_report(&allowed);
+        assert!(
+            rep_ok
+                .checks
+                .iter()
+                .any(|c| { c.name == "compat_upgrade_path" && c.outcome == CheckOutcome::Pass }),
+            "{:?}",
+            rep_ok.checks
+        );
+
+        let mut forbidden = PreflightOptions::for_profile("embedded");
+        forbidden.target_version = Some("0.4.0");
+        let rep_bad = build_preflight_report(&forbidden);
+        assert_eq!(rep_bad.overall, CheckOutcome::Fail);
+        let jump_chk = rep_bad
+            .checks
+            .iter()
+            .find(|c| c.name == "compat_upgrade_path")
+            .expect("compat_upgrade_path check present");
+        assert_eq!(jump_chk.outcome, CheckOutcome::Fail);
+        assert_eq!(jump_chk.code.as_deref(), Some("GRDR-COMPAT-0004"));
+        assert!(
+            jump_chk
+                .remedy
+                .as_deref()
+                .is_some_and(|r| r.contains("0.1.0 -> 0.3.0 -> 0.4.0")),
+            "{jump_chk:?}"
+        );
+
+        let hops = vec!["0.1.0".to_owned(), "0.3.0".to_owned(), "0.4.0".to_owned()];
+        let mut stepped = PreflightOptions::for_profile("embedded");
+        stepped.target_version = Some("0.4.0");
+        stepped.upgrade_hops = &hops;
+        let rep_hops = build_preflight_report(&stepped);
+        assert!(
+            rep_hops
+                .checks
+                .iter()
+                .any(|c| { c.name == "compat_upgrade_path" && c.outcome == CheckOutcome::Pass }),
+            "{:?}",
+            rep_hops.checks
+        );
+
+        let mut bad_rollback = PreflightOptions::for_profile("embedded");
+        bad_rollback.from_version = Some("0.4.0");
+        bad_rollback.target_version = Some("0.2.0");
+        let rep_rb = build_preflight_report(&bad_rollback);
+        assert_eq!(rep_rb.overall, CheckOutcome::Fail);
+    }
+
     fn spawn_s3_mock(
         tls: std::sync::Arc<rustls::ServerConfig>,
         requests: usize,

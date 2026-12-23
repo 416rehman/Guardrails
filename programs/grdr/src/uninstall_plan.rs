@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 const MANIFEST: &str = include_str!("../../../deploy/packaging/uninstall.toml");
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Manifest {
     schema: String,
@@ -19,7 +19,7 @@ pub(crate) struct Manifest {
     windows: Windows,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Linux {
     units: Vec<String>,
@@ -30,14 +30,14 @@ struct Linux {
     package: Vec<LinuxPackage>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LinuxPackage {
     query: Vec<String>,
     remove: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Macos {
     launch_daemons: Vec<String>,
@@ -50,10 +50,12 @@ struct Macos {
     package_ids: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Windows {
     services: Vec<String>,
+    service_stop_timeout_ms: u64,
+    service_stop_poll_ms: u64,
     home_roots: Vec<PathBuf>,
     product_code_key: String,
     product_code_value: String,
@@ -66,6 +68,12 @@ pub(crate) enum Step {
         program: String,
         args: Vec<String>,
         tolerate: bool,
+    },
+    /// Poll Windows SCM until `service` reaches `STOPPED` or is absent, bounded by `timeout_ms`.
+    WaitServiceStopped {
+        service: String,
+        timeout_ms: u64,
+        poll_ms: u64,
     },
     RemoveTree(PathBuf),
     RemoveFile(PathBuf),
@@ -100,6 +108,18 @@ pub(crate) fn parse_manifest(text: &str) -> Result<Manifest, String> {
         .map_err(|err| format!("GRDR-UNINSTALL-0005: the removal manifest is invalid: {err}"))?;
     if parsed.schema != "grdr.uninstall.v1alpha1" {
         return Err("GRDR-UNINSTALL-0005: the removal manifest has an unknown schema".to_owned());
+    }
+    if parsed.windows.service_stop_timeout_ms == 0 || parsed.windows.service_stop_poll_ms == 0 {
+        return Err(
+            "GRDR-UNINSTALL-0005: Windows service stop wait timeout and poll interval must be greater than zero"
+                .to_owned(),
+        );
+    }
+    if parsed.windows.service_stop_poll_ms > parsed.windows.service_stop_timeout_ms {
+        return Err(
+            "GRDR-UNINSTALL-0005: Windows service stop poll interval cannot exceed timeout"
+                .to_owned(),
+        );
     }
     Ok(parsed)
 }
@@ -195,11 +215,15 @@ impl Manifest {
 
     fn windows_plan(&self, opts: &PlanOptions) -> Vec<Step> {
         let w = &self.windows;
-        let mut steps: Vec<Step> = w
-            .services
-            .iter()
-            .map(|name| tolerated("sc.exe", vec!["stop".into(), name.clone()]))
-            .collect();
+        let mut steps = Vec::new();
+        for name in &w.services {
+            steps.push(tolerated("sc.exe", vec!["stop".into(), name.clone()]));
+            steps.push(Step::WaitServiceStopped {
+                service: name.clone(),
+                timeout_ms: w.service_stop_timeout_ms,
+                poll_ms: w.service_stop_poll_ms,
+            });
+        }
         if !opts.keep_data {
             steps.extend(trees(opts.data_dirs.iter()));
         }
@@ -337,6 +361,67 @@ mod tests {
             .expect("installer step");
         assert_eq!(passthrough.len(), 2);
         assert!(passthrough.contains(&"GRDR_KEEP_DATA=1".to_owned()));
+    }
+
+    #[test]
+    fn windows_full_removal_waits_for_services_to_stop_before_trees_and_msi() {
+        let m = manifest().expect("manifest");
+        for package_removal in [false, true] {
+            let steps = m.plan(PlatformKind::Windows, &opts(false, package_removal));
+            let first_tree = steps
+                .iter()
+                .position(|s| matches!(s, Step::RemoveTree(_)))
+                .expect("tree removal step");
+            for svc in ["grdr-daemon", "grdr-proxy"] {
+                let stop_idx = steps
+                    .iter()
+                    .position(|s| {
+                        matches!(
+                            s,
+                            Step::Command { program, args, tolerate: true }
+                            if program == "sc.exe" && args == &["stop".to_owned(), svc.to_owned()]
+                        )
+                    })
+                    .unwrap_or_else(|| panic!("missing sc.exe stop for {svc}"));
+                let wait_idx = steps
+                    .iter()
+                    .position(|s| {
+                        matches!(
+                            s,
+                            Step::WaitServiceStopped { service, timeout_ms, poll_ms }
+                            if service == svc && *timeout_ms > 0 && *poll_ms > 0 && *poll_ms <= *timeout_ms
+                        )
+                    })
+                    .unwrap_or_else(|| panic!("missing WaitServiceStopped for {svc}"));
+                assert!(stop_idx < wait_idx, "{svc}: stop must precede wait");
+                assert!(
+                    wait_idx < first_tree,
+                    "{svc}: wait must precede directory cleanup"
+                );
+            }
+            if !package_removal {
+                assert!(matches!(steps.last(), Some(Step::RemoveMsi { .. })));
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_windows_service_stop_wait_bounds() {
+        let base = include_str!("../../../deploy/packaging/uninstall.toml");
+        for (needle, bad) in [
+            (
+                "service_stop_timeout_ms = 30000",
+                "service_stop_timeout_ms = 0",
+            ),
+            ("service_stop_poll_ms = 250", "service_stop_poll_ms = 0"),
+            ("service_stop_poll_ms = 250", "service_stop_poll_ms = 60000"),
+        ] {
+            let mutated = base.replace(needle, bad);
+            assert!(
+                parse_manifest(&mutated).is_err(),
+                "expected invalid wait bound `{bad}` to fail"
+            );
+        }
     }
 
     #[test]

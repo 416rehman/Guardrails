@@ -303,6 +303,45 @@ fn live_postgres_start_upgrade_and_rollback() {
             .as_deref(),
         Some("42")
     );
+    assert!(
+        runtime
+            .put_kv_if_unchanged(&org, "schema-test", "json-key", None, "{\"a\":1,\"b\":2}")
+            .unwrap()
+    );
+    assert!(
+        !runtime
+            .put_kv_if_unchanged(&org, "schema-test", "json-key", None, "{\"a\":9,\"b\":9}")
+            .unwrap()
+    );
+    assert!(
+        runtime
+            .put_kv_if_unchanged(
+                &org,
+                "schema-test",
+                "json-key",
+                Some("{\"b\":2,\"a\":1}"),
+                "{\"a\":2,\"b\":2}",
+            )
+            .unwrap()
+    );
+    assert!(
+        !runtime
+            .put_kv_if_unchanged(
+                &org,
+                "schema-test",
+                "json-key",
+                Some("{\"a\":1,\"b\":2}"),
+                "{\"a\":3,\"b\":2}",
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        runtime
+            .get_kv(&ctx, "schema-test", "json-key")
+            .unwrap()
+            .as_deref(),
+        Some("{\"a\": 2, \"b\": 2}")
+    );
     assert_eq!(runtime.get_kv(&other, "schema-test", "key").unwrap(), None);
     let unbound = PgConnectionPool::new(runtime.config()).unwrap();
     let rows = unbound

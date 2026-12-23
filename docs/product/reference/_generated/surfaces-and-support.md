@@ -18,7 +18,7 @@ title: Public Surfaces and Support Matrix
 
 # Public Surfaces and Support Matrix
 
-Generated automatically from `contracts/surfaces.toml` and `contracts/support.toml`.
+Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `contracts/support.toml`.
 
 ## Support Policy Bounds
 

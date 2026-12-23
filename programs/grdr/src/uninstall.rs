@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+#[cfg(any(windows, test))]
+use std::time::Duration;
 
 use clap::Args;
 use grdr_model::InstallProfile;
@@ -18,8 +20,13 @@ use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::brand::cli_limits;
-use crate::fs_safe::{path_exists_nofollow, read_bounded_regular, remove_dir_tree_nofollow};
+use crate::fs_safe::{
+    path_exists_nofollow, read_bounded_regular, remove_dir_tree_nofollow_status,
+    remove_regular_file_nofollow_status,
+};
 use crate::uninstall_auth::{AuthorisationError, verify_authorisation};
+#[cfg(any(windows, test))]
+use crate::uninstall_host::WindowsServiceState;
 use crate::uninstall_host::{Host, OsHost};
 use crate::uninstall_plan::{Manifest, PlanOptions, Step, manifest};
 use crate::uninstall_restore::{RestoredFile, restore_all};
@@ -125,10 +132,20 @@ pub(crate) fn execute(
     env: &Environment,
     host: &dyn Host,
 ) -> Result<UninstallReport, UninstallError> {
-    let protected_dir = env
-        .protected
-        .as_ref()
-        .filter(|dirs| path_exists_nofollow(&dirs.data_dir).unwrap_or(false));
+    let protected_dir = match env.protected.as_ref() {
+        Some(dirs) => match path_exists_nofollow(&dirs.data_dir) {
+            Ok(true) => Some(dirs),
+            Ok(false) => None,
+            Err(err) => {
+                return Err(AuthorisationError::RecordUnreadable(format!(
+                    "protected data directory {} check failed: {err}",
+                    dirs.data_dir.display()
+                ))
+                .into());
+            }
+        },
+        None => None,
+    };
     if let Some(dirs) = protected_dir {
         require_authorisation(args, dirs, env.now, host)?;
     }
@@ -160,15 +177,6 @@ pub(crate) fn execute(
     let home = env.current.as_ref().map(|(home, _)| home.as_path());
     data_dirs.retain(|dir| is_removable(dir, home));
 
-    if !args.keep_data
-        && let Some(dirs) = protected_dir
-        && let Err(err) = host.delete_device_key(&dirs.data_dir)
-    {
-        report.notes.push(format!(
-            "The device key could not be deleted from its key store: {err}"
-        ));
-    }
-
     // Services, accounts and the package belong to a system install. A per-user install has
     // only its own settings and data.
     let system_install = args.package_removal || protected_dir.is_some();
@@ -189,6 +197,14 @@ pub(crate) fn execute(
     };
     for step in &steps {
         run_step(step, host, &mut report)?;
+    }
+    if !args.keep_data
+        && let Some(dirs) = protected_dir
+        && let Err(err) = host.delete_device_key(&dirs.data_dir)
+    {
+        report.notes.push(format!(
+            "The device key could not be deleted from its key store: {err}"
+        ));
     }
     Ok(report)
 }
@@ -268,20 +284,35 @@ fn run_step(
             Err(err) if *tolerate => report.notes.push(format!("`{program}`: {err}")),
             Err(err) => return Err(step_failed(program, &err)),
         },
+        Step::WaitServiceStopped {
+            service,
+            timeout_ms,
+            poll_ms,
+        } => {
+            #[cfg(any(windows, test))]
+            wait_for_service_stopped(service, *timeout_ms, *poll_ms, host)?;
+            #[cfg(not(any(windows, test)))]
+            return Err(step_failed(
+                service,
+                &format!(
+                    "Windows SCM service stop wait (timeout {timeout_ms} ms, poll {poll_ms} ms) is only supported on Windows"
+                ),
+            ));
+        }
         Step::RemoveTree(dir) => {
-            let existed = path_exists_nofollow(dir)
-                .map_err(|err| step_failed(&dir.display().to_string(), &err.to_string()))?;
-            remove_dir_tree_nofollow(dir)
-                .map_err(|err| step_failed(&dir.display().to_string(), &err.to_string()))?;
-            if existed {
+            if remove_dir_tree_nofollow_status(dir)
+                .map_err(|err| step_failed(&dir.display().to_string(), &err.to_string()))?
+            {
                 report.removed.push(dir.display().to_string());
             }
         }
-        Step::RemoveFile(file) => match std::fs::remove_file(file) {
-            Ok(()) => report.removed.push(file.display().to_string()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(step_failed(&file.display().to_string(), &err.to_string())),
-        },
+        Step::RemoveFile(file) => {
+            if remove_regular_file_nofollow_status(file)
+                .map_err(|err| step_failed(&file.display().to_string(), &err.to_string()))?
+            {
+                report.removed.push(file.display().to_string());
+            }
+        }
         Step::RemovePackage(candidates) => {
             let mut removed = false;
             for (query, remove) in candidates {
@@ -323,6 +354,42 @@ fn run_step(
         },
     }
     Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn wait_for_service_stopped(
+    service: &str,
+    timeout_ms: u64,
+    poll_ms: u64,
+    host: &dyn Host,
+) -> Result<(), UninstallError> {
+    let timeout = Duration::from_millis(timeout_ms);
+    let poll = Duration::from_millis(poll_ms.max(1));
+    let start = host.monotonic_time();
+    loop {
+        let state = host
+            .windows_service_state(service)
+            .map_err(|err| step_failed(service, &err))?;
+        if matches!(
+            state,
+            WindowsServiceState::Stopped | WindowsServiceState::NotInstalled
+        ) {
+            return Ok(());
+        }
+        let remaining = timeout.checked_sub(host.monotonic_time().saturating_sub(start));
+        match remaining {
+            Some(rem) if !rem.is_zero() => host.sleep(poll.min(rem)),
+            _ => {
+                return Err(step_failed(
+                    service,
+                    &format!(
+                        "service did not reach STOPPED within {timeout_ms} ms (last state: {})",
+                        state.label()
+                    ),
+                ));
+            }
+        }
+    }
 }
 
 fn require_success(argv: &[String], host: &dyn Host) -> Result<(), UninstallError> {

@@ -67,6 +67,9 @@ struct VersionOnly {
 pub struct DurableKv {
     backend: KvBackend,
     gate: Arc<tokio::sync::Mutex<()>>,
+    /// Makes writes in a namespace fail, to test what callers do when the store refuses a write.
+    #[cfg(test)]
+    failing: Arc<Mutex<Option<String>>>,
 }
 
 impl DurableKv {
@@ -95,7 +98,30 @@ impl DurableKv {
         Ok(Self {
             backend,
             gate: Arc::new(tokio::sync::Mutex::new(())),
+            #[cfg(test)]
+            failing: Arc::new(Mutex::new(None)),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_writes_in(&self, namespace: Option<&str>) {
+        if let Ok(mut failing) = self.failing.lock() {
+            *failing = namespace.map(str::to_owned);
+        }
+    }
+
+    #[cfg(test)]
+    fn reject_failing_write(&self, namespace: &str) -> Result<(), KvError> {
+        if self
+            .failing
+            .lock()
+            .is_ok_and(|failing| failing.as_deref() == Some(namespace))
+        {
+            return Err(io_err(format!(
+                "test store refuses writes to `{namespace}`"
+            )));
+        }
+        Ok(())
     }
 
     pub(crate) fn jobs_journal(&self) -> &(dyn grdr_ports::JobPort + Send + Sync) {
@@ -265,6 +291,8 @@ impl DurableKv {
         key: &str,
         value: &T,
     ) -> Result<(), KvError> {
+        #[cfg(test)]
+        self.reject_failing_write(namespace)?;
         let raw = serde_json::to_string(&Versioned { version: 1, value })
             .map_err(|e| io_err(format!("encode `{namespace}/{key}`: {e}")))?;
         let inserted = match &self.backend {
@@ -300,6 +328,8 @@ impl DurableKv {
     }
 
     pub fn delete(&self, namespace: &str, key: &str) -> Result<(), KvError> {
+        #[cfg(test)]
+        self.reject_failing_write(namespace)?;
         match &self.backend {
             KvBackend::Relational {
                 store,
@@ -316,6 +346,24 @@ impl DurableKv {
                 Ok(())
             }
         }
+    }
+
+    /// Deletes an operator-realm record only while its version still equals `expected_version`.
+    pub(crate) fn delete_if_version(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected_version: u64,
+    ) -> Result<bool, KvError> {
+        #[cfg(test)]
+        self.reject_failing_write(namespace)?;
+        let Some(raw) = self.get_raw(namespace, key)? else {
+            return Ok(false);
+        };
+        if decode_version(namespace, key, &raw)? != expected_version {
+            return Ok(false);
+        }
+        self.delete_raw_if(namespace, key, &raw)
     }
 
     pub(crate) fn replace_if_unchanged<T: Serialize + DeserializeOwned + PartialEq>(
@@ -364,6 +412,8 @@ impl DurableKv {
         expected: Option<&str>,
         raw: &str,
     ) -> Result<bool, KvError> {
+        #[cfg(test)]
+        self.reject_failing_write(namespace)?;
         match &self.backend {
             KvBackend::Relational {
                 store,
@@ -384,6 +434,32 @@ impl DurableKv {
                     return Ok(false);
                 }
                 guard.insert(slot, raw.to_owned());
+                Ok(true)
+            }
+        }
+    }
+
+    fn delete_raw_if(&self, namespace: &str, key: &str, expected: &str) -> Result<bool, KvError> {
+        match &self.backend {
+            KvBackend::Relational {
+                store,
+                realm: KvRealm::Operator,
+            } => store
+                .operator_kv_delete_if_unchanged(namespace, key, expected)
+                .map_err(KvError::Storage),
+            KvBackend::Relational {
+                realm: KvRealm::Tenant,
+                ..
+            } => Err(io_err(format!(
+                "delete_if_version is only supported for operator KV (`{namespace}/{key}`)"
+            ))),
+            KvBackend::Process { map, .. } => {
+                let mut guard = lock_process(map)?;
+                let slot = (namespace.to_owned(), key.to_owned());
+                if guard.get(&slot).map(String::as_str) != Some(expected) {
+                    return Ok(false);
+                }
+                guard.remove(&slot);
                 Ok(true)
             }
         }

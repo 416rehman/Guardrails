@@ -40,6 +40,7 @@ schema = "grdr.architecture.v1"
   "grdr-rel-sqlite",
   "grdr-saas",
   "grdr-sandbox-engine",
+  "grdr-sensor-host",
   "grdr-sensor-linux",
   "grdr-sensor-macos",
   "grdr-sensor-windows",
@@ -69,7 +70,7 @@ schema = "grdr.architecture.v1"
   "grdr-wsl-guest",
   "grdr-wsl-plugin",
 ]
-tool = ["grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
+tool = ["grdr-cabi-testkit", "grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
 
 [same_layer_edges]
 # Explicit allow-list of same-layer normal dependencies (RFC / ADR required to add edges).
@@ -88,6 +89,7 @@ tool = ["grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
 "grdr-ports-testkit" = ["grdr-ports"]
 "grdr-review" = ["grdr-crypto", "grdr-model"]
 "grdr-sandbox-engine" = ["grdr-sensor-macos", "grdr-sensor-windows"]
+"grdr-sensor-host" = ["grdr-sensor-linux", "grdr-sensor-macos", "grdr-sensor-windows"]
 "grdr-sensor-windows" = ["grdr-os-service", "grdr-windows-wire"]
 "grdr-wasm" = ["grdr-core", "grdr-fastpath", "grdr-model"]
 

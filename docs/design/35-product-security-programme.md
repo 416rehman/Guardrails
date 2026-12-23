@@ -77,7 +77,7 @@ Breakers (targets, `security/breakers.toml`): a low-tier revert rate over 3% in 
 
 #### 2.3 Trust-core evidence
 
-Runtime components: the eBPF crate, Windows driver, macOS extension shell, `grdr-daemon`, IPC peer authentication, `grdr-update` and `grdr-updater`, `grdr-crypto`, `grdr-policy` evaluator semantics, tenancy and row-level security, `unsafe` in `grdr-ffi`, `grdr-approve`. Control component: gate, CI and release configuration.
+Runtime components: the eBPF crate, Windows driver, macOS extension shell, `grdr-daemon`, IPC peer authentication, `grdr-update` and `grdr-updater`, `grdr-crypto`, `grdr-policy` evaluator semantics, tenancy and row-level security, `unsafe` in `grdr-kit`'s C ABI module, `grdr-kit-service`, `grdr-kit-hook` local endpoint enforcement, `grdr-approve`. Control component: gate, CI and release configuration.
 
 | Evidence | Runtime | Control |
 |---|---|---|

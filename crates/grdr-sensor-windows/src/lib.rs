@@ -115,12 +115,11 @@ pub use driver_seam::{
     validate_driver_altitude, validate_driver_header,
 };
 pub use etw::{
-    ClaimedPid, ETW_SESSION_NAME, EtwDegradation, EtwLossMetrics, EtwNormalizationOutcome,
-    EtwProvenanceGrade, EtwProviderKind, EtwProviderSpec, EtwSessionDescriptor, EtwSource,
-    LineageStanding, NoopEtwSource, RawEtwRecord, default_etw_session_descriptor,
-    etw_degradation_finding, evaluate_etw_loss, normalize_etw_record,
-    normalize_etw_record_with_meta,
+    ClaimedPid, EtwDecoderId, EtwDegradation, EtwLossMetrics, EtwNormalizationOutcome,
+    EtwProvenanceGrade, EtwSource, LineageStanding, RawEtwRecord, etw_degradation_finding,
+    evaluate_etw_loss, normalize_etw_record, normalize_etw_record_with_meta,
 };
+pub use etw_manifest::{EtwProviderSpec, EtwSessionDescriptor, default_etw_session_descriptor};
 pub use eventlog::{
     CapturedWindowsEvent, ChannelProbeStatus, EventLogChannelKind, EventLogSubscriptionState,
     LiveWindowsEventLogCollector, WinAiChannelRecord, parse_win_ai_event_xml,
@@ -497,7 +496,7 @@ mod tests {
 
     impl EtwSource for ScriptedEtwSource {
         fn session_name(&self) -> &str {
-            ETW_SESSION_NAME
+            "test-session"
         }
 
         fn poll_records(
@@ -519,7 +518,9 @@ mod tests {
     fn windows_sensor_satisfies_port_contract_and_computes_honest_assurance() {
         let mut queue = VecDeque::new();
         queue.push_back(RawEtwRecord {
-            provider: EtwProviderKind::KernelProcess,
+            provider: EtwDecoderId::KernelProcess,
+            grade: EtwProvenanceGrade::ObservedKernel,
+            agent_lineage_only: false,
             event_id: 1,
             kernel_header_pid: 4200,
             claimed_pid: ClaimedPid::Claimed(4200),
@@ -593,7 +594,9 @@ mod tests {
 
         let mut queue = VecDeque::new();
         queue.push_back(RawEtwRecord {
-            provider: EtwProviderKind::KernelProcess,
+            provider: EtwDecoderId::KernelProcess,
+            grade: EtwProvenanceGrade::ObservedKernel,
+            agent_lineage_only: false,
             event_id: 1,
             kernel_header_pid: 9876,
             claimed_pid: ClaimedPid::Claimed(9876),

@@ -28,6 +28,8 @@ use super::session::add_duration;
 use super::{Account, Bff, BrowserPlane, Error, OPERATOR_TENANT, SignIn, private_response, random};
 
 const SLOT: &str = "bootstrap";
+/// Set when the first operator session is issued, whatever the sign-in: OIDC, SAML or passkey.
+const SIGNED_IN_SLOT: &str = "operator_signed_in";
 pub(crate) const BOOTSTRAP_PRINCIPAL_ID: &str = "opr_bootstrap_owner";
 const ENROLLMENT_FLOW: &str = "bootstrap";
 pub(super) const CODE_BOOTSTRAP_TOKEN: &str = "GRDR-AUTH-0004";
@@ -267,6 +269,33 @@ fn expired(expires_at: i64) -> bool {
 pub(super) fn is_bootstrap_account(account: &Account) -> bool {
     account.tenant.eq_ignore_ascii_case(OPERATOR_TENANT)
         && account.id.eq_ignore_ascii_case(BOOTSTRAP_PRINCIPAL_ID)
+}
+
+/// Whether a named operator account exists: the bootstrap passkey is enrolled, or any operator
+/// has signed in. A store that cannot be read counts as enrolled, so the shared operator token
+/// is refused, not trusted.
+pub(crate) fn first_operator_enrolled(bff: &Bff) -> bool {
+    bff.plane == BrowserPlane::Operator
+        && (!matches!(
+            bff.kv.get::<Bootstrap>(bff.realm, SLOT),
+            Ok(None
+                | Some(Versioned {
+                    value: Bootstrap::Available { .. },
+                    ..
+                }))
+        ) || !matches!(bff.kv.get::<bool>(bff.realm, SIGNED_IN_SLOT), Ok(None)))
+}
+
+/// Records that an operator signed in with their own account. A sign-in whose record cannot be
+/// written is refused, so the shared operator token never outlives the first named session.
+pub(super) fn record_operator_sign_in(bff: &Bff) -> Result<(), Error> {
+    if bff.plane != BrowserPlane::Operator {
+        return Ok(());
+    }
+    match bff.kv.put(bff.realm, SIGNED_IN_SLOT, Expect::Absent, &true) {
+        Ok(_) | Err(KvError::Mismatch { .. }) => Ok(()),
+        Err(KvError::Storage(_)) => Err(Error::Unavailable),
+    }
 }
 
 pub(super) fn availability(bff: &Bff) -> Result<(bool, bool), Error> {

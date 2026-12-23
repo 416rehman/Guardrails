@@ -45,6 +45,11 @@ pub(crate) struct LocalCallerClaims<'a> {
     pub trusted_administrator_sids: &'a [String],
 }
 
+pub(crate) struct DispatchContext {
+    pub access: LocalAccess,
+    pub recovery: Option<(&'static str, String)>,
+}
+
 #[must_use]
 pub(crate) const fn key_scope_for_profile(profile: InstallProfile) -> KeyFileScope {
     match profile {
@@ -98,23 +103,96 @@ pub(crate) fn ensure_dir_secure(
     public_readable: bool,
     trust: DirTrust,
 ) -> Result<(), String> {
+    if public_readable {
+        return ensure_shared_readable_dir(dir, trust);
+    }
+    ensure_private_dir_with_mode(dir, 0o700, trust)
+}
+
+/// Ensures a parent directory (for example `data_dir` when `state_dir` is nested below it)
+/// forbids unprivileged reads/listings while preserving execute/traverse access on Unix so hooks
+/// can reach public/dropbox subdirectories under `state_dir`.
+pub(crate) fn ensure_dir_traversable_parent(dir: &Path, trust: DirTrust) -> Result<(), String> {
+    ensure_private_dir_with_mode(dir, 0o711, trust)
+}
+
+/// Ensures `data_dir` has appropriate permissions given `state_dir`, preserving Unix execute
+/// traversal on `data_dir` whenever `state_dir` is nested underneath it.
+pub(crate) fn ensure_data_dir_for_state(
+    data_dir: &Path,
+    state_dir: &Path,
+    trust: DirTrust,
+) -> Result<(), String> {
+    if state_dir != data_dir && state_dir.starts_with(data_dir) {
+        return ensure_dir_traversable_parent(data_dir, trust);
+    }
+    ensure_dir_secure(data_dir, false, trust)
+}
+
+/// Ensures `dir` exists safely without narrowing existing `0o711` or `0o755` permissions down to
+/// `0o700` when a helper writes `0o600` files inside an already-initialized daemon directory.
+pub(crate) fn ensure_existing_dir_trusted_or_private(
+    dir: &Path,
+    trust: DirTrust,
+) -> Result<(), String> {
     let protected = trust == DirTrust::PrivilegedOwned;
     check_no_ancestor_symlinks(dir).map_err(|e| format!("{}: {e}", redact_path_label(dir)))?;
-    if !public_readable {
-        create_private_dir_all(dir)
-            .map_err(|e| format!("create private dir {}: {e}", redact_path_label(dir)))?;
-        let handle = open_nofollow_dir(dir)
-            .map_err(|e| format!("open private dir {}: {e}", redact_path_label(dir)))?;
-        #[cfg(unix)]
-        {
-            restrict_dir_mode_value(&handle, 0o700)
-                .map_err(|e| format!("chmod 0700 {}: {e}", redact_path_label(dir)))?;
+    match fs::symlink_metadata(dir) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            ensure_dir_secure(dir, false, trust)
         }
-        verify_open_dir_trust(&handle, dir, protected)
-            .map_err(|e| format!("verify private dir {}: {e}", redact_path_label(dir)))?;
-        return Ok(());
-    }
+        Err(err) => Err(format!("stat {}: {err}", redact_path_label(dir))),
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+                return Err(format!(
+                    "refusing symlink or non-directory at {}",
+                    redact_path_label(dir)
+                ));
+            }
+            let handle = open_nofollow_dir(dir)
+                .map_err(|e| format!("open dir {}: {e}", redact_path_label(dir)))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
 
+                let mode = handle
+                    .metadata()
+                    .map_err(|e| format!("stat {}: {e}", redact_path_label(dir)))?
+                    .permissions()
+                    .mode();
+                if (mode & 0o022) != 0 {
+                    restrict_dir_mode_value(&handle, mode & !0o022 & 0o7777)
+                        .map_err(|e| format!("chmod {}: {e}", redact_path_label(dir)))?;
+                }
+                verify_shared_unix_dir(&handle, dir)?;
+            }
+            verify_open_dir_trust(&handle, dir, protected)
+                .map_err(|e| format!("verify dir {}: {e}", redact_path_label(dir)))
+        }
+    }
+}
+
+fn ensure_private_dir_with_mode(dir: &Path, unix_mode: u32, trust: DirTrust) -> Result<(), String> {
+    let protected = trust == DirTrust::PrivilegedOwned;
+    check_no_ancestor_symlinks(dir).map_err(|e| format!("{}: {e}", redact_path_label(dir)))?;
+    create_private_dir_all(dir)
+        .map_err(|e| format!("create private dir {}: {e}", redact_path_label(dir)))?;
+    let handle = open_nofollow_dir(dir)
+        .map_err(|e| format!("open private dir {}: {e}", redact_path_label(dir)))?;
+    #[cfg(unix)]
+    {
+        restrict_dir_mode_value(&handle, unix_mode)
+            .map_err(|e| format!("chmod {unix_mode:04o} {}: {e}", redact_path_label(dir)))?;
+    }
+    #[cfg(not(unix))]
+    let _ = unix_mode;
+    verify_open_dir_trust(&handle, dir, protected)
+        .map_err(|e| format!("verify private dir {}: {e}", redact_path_label(dir)))
+}
+
+fn ensure_shared_readable_dir(dir: &Path, trust: DirTrust) -> Result<(), String> {
+    let protected = trust == DirTrust::PrivilegedOwned;
+    check_no_ancestor_symlinks(dir).map_err(|e| format!("{}: {e}", redact_path_label(dir)))?;
     create_shared_dir_components(dir)?;
     let handle = open_nofollow_dir(dir)
         .map_err(|e| format!("open state dir {}: {e}", redact_path_label(dir)))?;
@@ -248,17 +326,71 @@ pub(crate) fn local_caller_access(
         win_elevated_admin,
         trusted_administrator_sids: &administrator_sids,
     };
-    if is_privileged_local_caller_with_context(
-        &claims,
-        expected_win_sid.as_deref(),
-        my_uid,
-        agent_lineage,
-    ) {
+    local_caller_access_with_context(&claims, expected_win_sid.as_deref(), my_uid, agent_lineage)
+}
+
+pub(crate) fn local_caller_access_with_context(
+    claims: &LocalCallerClaims<'_>,
+    expected_win_sid: Option<&str>,
+    daemon_uid: u32,
+    agent_ancestry: bool,
+) -> LocalAccess {
+    if is_privileged_local_caller_with_context(claims, expected_win_sid, daemon_uid, agent_ancestry)
+    {
         LocalAccess::Privileged
-    } else if peer.profile() == Profile::Protected && !agent_lineage {
+    } else if step_up_local_caller_allowed(claims, agent_ancestry) {
         LocalAccess::StepUp
     } else {
         LocalAccess::ReadOnly
+    }
+}
+
+fn step_up_local_caller_allowed(claims: &LocalCallerClaims<'_>, agent_ancestry: bool) -> bool {
+    if agent_ancestry || claims.profile != Profile::Protected {
+        return false;
+    }
+    if crate::types::Containment::from_integrity_rid(claims.integrity_rid)
+        == crate::types::Containment::Contained
+    {
+        return false;
+    }
+    claims.uid.is_some()
+        || (claims.windows_sid.is_some_and(|sid| !sid.is_empty()) && claims.integrity_rid.is_some())
+}
+
+pub(crate) fn dispatch_access_and_recovery(
+    state: &crate::state::DaemonState,
+    access: LocalAccess,
+    caller: &crate::state::CallerPrincipal,
+) -> Option<DispatchContext> {
+    let guard = state.inner.lock().ok()?;
+    let protected_profile = guard.install_profile == InstallProfile::Protected;
+    let recovery = guard.lifecycle.recovery_code().map(|code| {
+        (
+            code,
+            guard
+                .lifecycle
+                .recovery_reason_string()
+                .unwrap_or_else(|| "daemon is running in safe recovery mode".to_owned()),
+        )
+    });
+    Some(DispatchContext {
+        access: effective_local_access(access, caller, protected_profile),
+        recovery,
+    })
+}
+
+fn effective_local_access(
+    access: LocalAccess,
+    caller: &crate::state::CallerPrincipal,
+    protected_profile: bool,
+) -> LocalAccess {
+    if matches!(caller.containment, crate::types::Containment::Contained)
+        && (protected_profile || matches!(access, LocalAccess::StepUp))
+    {
+        LocalAccess::ReadOnly
+    } else {
+        access
     }
 }
 
@@ -554,5 +686,141 @@ mod tests {
             1000,
             false
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_data_dir_for_state_and_existing_trusted_dir_preserve_traverse_and_shared_modes() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let base = private_ephemeral_base_dir();
+        let base = fs::canonicalize(&base).unwrap_or(base);
+        let root = base.join(format!(
+            "grdr-dir-guard-nested-{}-{}",
+            std::process::id(),
+            uuid::Uuid::now_v7()
+        ));
+        let data_dir = root.join("data");
+        let nested_state = data_dir.join("state");
+
+        ensure_data_dir_for_state(&data_dir, &nested_state, DirTrust::UserOwned)
+            .expect("nested data_dir");
+        ensure_dir_secure(&nested_state, true, DirTrust::UserOwned).expect("state_dir");
+        assert_eq!(
+            fs::symlink_metadata(&data_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o711
+        );
+        assert_eq!(
+            fs::symlink_metadata(&nested_state)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+
+        ensure_existing_dir_trusted_or_private(&data_dir, DirTrust::UserOwned)
+            .expect("preserve 0o711 data_dir");
+        ensure_existing_dir_trusted_or_private(&nested_state, DirTrust::UserOwned)
+            .expect("preserve 0o755 state_dir");
+        assert_eq!(
+            fs::symlink_metadata(&data_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o711
+        );
+        assert_eq!(
+            fs::symlink_metadata(&nested_state)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn protected_step_up_access_requires_identified_standard_non_agent_caller() {
+        let protected_low = LocalCallerClaims {
+            profile: Profile::Protected,
+            integrity_rid: Some(0x1000),
+            windows_sid: Some("S-1-5-21-9-9-9-1001"),
+            uid: None,
+            win_elevated_admin: Some(false),
+            trusted_administrator_sids: &[],
+        };
+        assert_eq!(
+            local_caller_access_with_context(&protected_low, Some("S-1-5-18"), 0, false),
+            LocalAccess::ReadOnly
+        );
+
+        let protected_below_medium = LocalCallerClaims {
+            integrity_rid: Some(0x1FFF),
+            ..protected_low
+        };
+        assert_eq!(
+            local_caller_access_with_context(&protected_below_medium, Some("S-1-5-18"), 0, false),
+            LocalAccess::ReadOnly
+        );
+
+        let protected_medium = LocalCallerClaims {
+            integrity_rid: Some(0x2000),
+            ..protected_low
+        };
+        assert_eq!(
+            local_caller_access_with_context(&protected_medium, Some("S-1-5-18"), 0, false),
+            LocalAccess::StepUp
+        );
+        assert_eq!(
+            local_caller_access_with_context(&protected_medium, Some("S-1-5-18"), 0, true),
+            LocalAccess::ReadOnly
+        );
+
+        let protected_unix_user = LocalCallerClaims {
+            profile: Profile::Protected,
+            integrity_rid: None,
+            windows_sid: None,
+            uid: Some(1001),
+            win_elevated_admin: None,
+            trusted_administrator_sids: &[],
+        };
+        assert_eq!(
+            local_caller_access_with_context(&protected_unix_user, None, 0, false),
+            LocalAccess::StepUp
+        );
+
+        let protected_unidentified = LocalCallerClaims {
+            profile: Profile::Protected,
+            integrity_rid: None,
+            windows_sid: None,
+            uid: None,
+            win_elevated_admin: None,
+            trusted_administrator_sids: &[],
+        };
+        assert_eq!(
+            local_caller_access_with_context(&protected_unidentified, Some("S-1-5-18"), 0, false),
+            LocalAccess::ReadOnly
+        );
+
+        let user_low = LocalCallerClaims {
+            profile: Profile::User,
+            integrity_rid: Some(0x1000),
+            windows_sid: Some("S-1-5-21-9-9-9-1001"),
+            uid: None,
+            win_elevated_admin: None,
+            trusted_administrator_sids: &[],
+        };
+        assert_eq!(
+            local_caller_access_with_context(&user_low, Some("S-1-5-21-9-9-9-1001"), 1000, false),
+            LocalAccess::ReadOnly
+        );
     }
 }
