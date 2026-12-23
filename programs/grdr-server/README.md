@@ -111,9 +111,17 @@ Write each entry as an exact origin, such as `https://docs.example.com` or `http
 
 A listed page can call with `Authorization: Bearer`. It can never use a console session cookie, because the API does not allow credentials. A request from any other origin gets `403` (`GRDR-API-0024`) before authentication, and requests without an `Origin` header, such as the CLI and SDKs, are unaffected. `/mcp` accepts the same browser origins. The Operator Plane has its own `--operator-cors-origins` list and never reads this one. Browsers cache a preflight answer for `server.rest.cors_preflight_max_age_secs` in [`contracts/limits.toml`](../../contracts/limits.toml).
 
+A boot file holds only what the server needs before its database answers. A setting the operator plane changes, such as `[retention]`, `[privacy]` or `[capture]`, is a runtime setting: putting one in the boot file stops the start with `GRDR-CFG-0031`, names the key and says it is a runtime setting. Change it in the Operator app instead.
+
 The operator console's upgrade check lists no target until you choose a release the server knows. The server reads releases from `grdr.release-manifest.v1` files in `releases/` under its state directory (an imported offline bundle or a mirror sync puts them there), and refuses a version that is not listed. The check judges the path from the running version, any schema or wire change, and the daemon version every enrolled machine reported; each blocker names its fix. A server run with `--memory` has no state directory and knows no releases. Operator health probes write and remove a scratch file in the object store folder, so a missing folder shows as degraded. A folder holds at most `server.operator.max_release_manifests` manifests of `max_release_manifest_bytes` each ([limits](../../contracts/limits.toml)).
 
 For containers and Kubernetes see [`deploy/`](../../deploy/).
+
+### Runtime settings
+
+The Operator app stages a revision, shows its diff and applies it. An apply takes effect as `applying`, then each target that decides the outcome (the relational store, the operator audit ledger, the object store and the event lake) reports its health within `server.operator.settings_apply_timeout_s`. If all are healthy the revision becomes `applied`. If one reports a problem or stays silent, the server puts the previous revision back, marks the new one `rolled_back`, answers the apply with `GRDR-OPERATOR-0004` naming the target and its reason, and writes `operator.config.auto_rolled_back` to the operator audit log. A rolled-back revision is final: fix the target, then stage and apply again. The OTLP exporter only reports; switching it off is a choice, not a failure.
+
+The `ha` and `distributed` profiles keep the applied revision in `runtime-settings.json` in the state directory, replaced atomically and wrapped with authenticated encryption through the configured Keys back end (`keys.config_file`, or the `local` root key in the state directory). It stores non-secret operator configuration fields only. If the relational store cannot be reached when the server starts, the server loads that revision, answers `/livez` and refuses `/readyz` on the management listener, retries the store every `server.relational.schema_health_interval_ms`, and starts normally in the same process once the store answers. While it waits it cannot change settings (`GRDR-OPERATOR-0005`). A server that never saved a revision does not start and exits with the store's error; a missing root key stops the start without creating a replacement key; a snapshot file that is edited, inconsistent, cross-purpose, or wrapped by another root key exits with `GRDR-STORE-0002`. Do not copy the file between servers.
 
 ## Move an organisation's policy to another server
 
@@ -167,6 +175,47 @@ The defaults for device authorisation, signing-key cache lifetime, workload issu
 - Every Operator change is recorded in the Operator audit trail before it takes effect, including the changes the server makes on its own, such as switching to a confirmed certificate. No entry is dropped: older entries move to a chained archive and leave it only after the applied configuration's audit retention (`audit_days`), one segment at a time, each removal recorded in the trail itself. `ListOperatorAudit` returns the whole retained history, and a missing or altered entry fails verification.
 - Operator changes return the new ETag, so a client can chain `If-Match` without reading the state again. `If-Match` is optional: every Operator change is written under compare-and-swap against the stored version, so two concurrent changes never overwrite each other, and a client that sends `If-Match` is also refused when the state moved since it read it.
 - GitOps: the Console's policy bundle export carries the enforced policy packs and their hash, but leaves `repoUrl`, `commit` and `sourceRef` empty, because the repository belongs to the Operator's binding. The pipeline that signs the bundle for reconcile sets `repoUrl` to the bound repository and `commit` to the commit it built from, then signs it with a key listed on the binding. A bundle without them is refused with `BUNDLE_SOURCE_MISSING`.
+
+## Running one target, tiers and cells
+
+`grdr-server` is one program that runs as the whole server or as one part of it. The parts, their tier and the requests each one owns are declared in [`contracts/architecture.toml`](../../contracts/architecture.toml) (`server_target`).
+
+| Target | Tier | Owns |
+| --- | --- | --- |
+| `decide` | 0 | `VerdictService/Evaluate` and `EvaluateBrowser` |
+| `approve` | 0 | Approvals and the kill switch |
+| `ingest` | 1 | `VerdictService/IngestBatch`, and the pollers |
+| `control` | 1 | Device enrolment and check-in, policy, connect and the other response methods |
+| `store`, `notify` | 1 | The storage schema monitor; outbox delivery |
+| `operator` | 1 | The Operator listener and its workers |
+| `query` | 2 | Activity and surface reads |
+| `api` | 2 | Everything else on the Console listener, and the Console workers |
+| `router` | 1 | Organisation route lookups (below) |
+
+`--target=all` (the default, or `GRDR_TARGET`) runs every target in one process. Each tier then runs its requests and background tasks on its own Tokio runtime, so a slow console search cannot take a worker thread from a decision. Worker counts, the number of requests in flight, the request bytes held at once and the wait before a busy tier answers 503 with `Retry-After` are the `[server.tier0]`, `[server.tier1]` and `[server.tier2]` bounds in [`contracts/limits.toml`](../../contracts/limits.toml).
+
+`--target=<name>` runs only that target: it binds only the listener the target serves and starts only its tasks. A request for a method another target owns is answered `404` with `GRDR-TARGET-0001`, so put a load balancer in front that routes by path. A deployment that runs targets in separate processes shares one PostgreSQL, bus and object store, as the `distributed` profile describes.
+
+Until the Tier 0 handlers answer from memory and write through the tier outbox (#1225), `decide` and `approve` still read the shared store. `node scripts/check-architecture.mjs` (ARCH-014) lists them and fails when one is cleaned but still listed.
+
+### Several cells and the router
+
+A site with more than one cell runs a `router` that says which cell hosts an organisation. It never carries traffic.
+
+```sh
+# Declare the cells and organisations once, then import them (replaces the directory).
+grdr-server --target=router --router-directory ./eu.db --router-directory-import ./directory.toml
+# Serve routes, signed with the key in ./router.key (created on first start).
+grdr-server --target=router --router-bind 127.0.0.1:9443 --router-directory ./eu.db --router-key-file ./router.key
+```
+
+A `directory.toml` lists `[[cell]]` entries (`id`, `origin`, `region`) and `[[organisation]]` entries with their `providers` and one or more `[[organisation.shard]]` (`cell`, `buckets`, `state`). Give `--router-directory` once per region's directory file; a provider lookup reads every file at once and merges the answers on `organisation_id`, and names any file that did not answer in time instead of leaving its organisations out silently.
+
+Clients call `RouterService/LookupOrganisationRoute` (POST, or GET for a cache) and get a signed route with `Cache-Control: public, max-age=300, stale-if-error=604800`. The router logs the public key at start. Set the cell up behind it with `--cell-id`, `--cell-router-url` and `--cell-router-key`: a request carrying `grdr-organisation: <id>` for an organisation another cell hosts is answered `421` (`GRDR-ROUTER-0004`) with the authoritative route, which the client caches for its `ttl_s`. A cell that cannot reach the router lets the request through, and its own tenancy checks decide access.
+
+### Measuring capacity
+
+`cargo run --locked -p grdr-bench -- all --profile smoke --check` runs the lake (S-02), bus (S-03) and one-cell (S-24) benchmarks and prints a JSON report. See [`grdr-bench`](../../crates/grdr-bench/).
 
 ## Calling the API
 
@@ -235,6 +284,7 @@ Support access is always tied to a person signed in to the Operator app: no API 
 
 - [`web/`](../../web/): the Console and Operator apps it serves.
 - [`grdr-uplink`](../grdr-uplink/): how endpoints reach it.
+- [`grdr-bench`](../../crates/grdr-bench/): the capacity benchmarks that run against it.
 
 ## Delivery queue
 

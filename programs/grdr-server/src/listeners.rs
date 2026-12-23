@@ -18,6 +18,7 @@ use crate::http_routes::{
     RouteTableError, binding_from_table, ids_from_table, mount_owner_routes,
 };
 use crate::store::AppState;
+use crate::tls_listener::Transport;
 
 const HANDLERS: RouteHandlerTable<AppState> = &[
     ("livez", || RouteBinding::get(status_ok)),
@@ -42,9 +43,17 @@ pub struct ListenAddress {
     rest: Vec<SocketAddr>,
 }
 
+/// The realm listeners this process serves, from the targets it runs.
+#[derive(Clone, Copy, Debug)]
+pub struct Serves {
+    pub console: bool,
+    pub operator: bool,
+}
+
+/// A realm listener that no running target serves is never bound.
 pub struct BoundListeners {
-    pub console: TcpListener,
-    pub operator: TcpListener,
+    pub console: Option<TcpListener>,
+    pub operator: Option<TcpListener>,
     pub management: Option<TcpListener>,
 }
 
@@ -124,18 +133,50 @@ where
 
 /// Binds the Console, the listener users and agents reach, last, so a start refused at any
 /// bind never opened it.
-pub async fn bind(planned: &PlannedListeners) -> Result<BoundListeners, BindFailure> {
-    let operator = bind_one("server.operator.listen", &planned.operator).await?;
+pub async fn bind(
+    planned: &PlannedListeners,
+    serves: Serves,
+) -> Result<BoundListeners, BindFailure> {
+    let operator = bind_when(serves.operator, "server.operator.listen", &planned.operator).await?;
     let management = match &planned.management {
         Some(addr) => Some(bind_one("server.management.listen", addr).await?),
         None => None,
     };
-    let console = bind_one("server.api.listen", &planned.console).await?;
+    let console = bind_when(serves.console, "server.api.listen", &planned.console).await?;
     Ok(BoundListeners {
         console,
         operator,
         management,
     })
+}
+
+async fn bind_when(
+    serves: bool,
+    key: &'static str,
+    addr: &ListenAddress,
+) -> Result<Option<TcpListener>, BindFailure> {
+    if serves {
+        bind_one(key, addr).await.map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+/// Serves one realm listener, or waits for the stop when no running target serves it.
+pub async fn serve_listener(
+    transport: Transport,
+    listener: Option<TcpListener>,
+    router: Router,
+    plane: &'static str,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
+    match listener {
+        Some(listener) => transport.serve(listener, router, plane, stop).await,
+        None => {
+            stop.await;
+            Ok(())
+        }
+    }
 }
 
 pub async fn serve_management(
@@ -181,6 +222,21 @@ pub(crate) fn management_router(state: AppState) -> Router {
     try_management_router(state).unwrap_or_else(crate::http_routes::fail_closed_router)
 }
 
+/// Resolves one listen value, such as the router's, with the system resolver.
+pub async fn resolve_listen(key: &'static str, addr: &str) -> Result<ListenAddress, BindFailure> {
+    resolve_one(key, addr, &|addr| async move {
+        tokio::net::lookup_host(addr).await.map(Iterator::collect)
+    })
+    .await
+}
+
+pub async fn bind_listen(
+    key: &'static str,
+    addr: &ListenAddress,
+) -> Result<TcpListener, BindFailure> {
+    bind_one(key, addr).await
+}
+
 async fn resolve_one<F, Fut>(
     key: &'static str,
     addr: &str,
@@ -215,6 +271,19 @@ async fn bind_one(key: &'static str, addr: &ListenAddress) -> Result<TcpListener
     })
 }
 
+/// Binds only the status listener, for a server that has not started the rest.
+pub async fn bind_management(boot: &BootConfig) -> Result<Option<TcpListener>, BindFailure> {
+    const KEY: &str = "server.management.listen";
+    let Some(text) = boot.management_listen.as_deref() else {
+        return Ok(None);
+    };
+    let planned = resolve_one(KEY, text, &|addr: String| async move {
+        tokio::net::lookup_host(addr).await.map(Iterator::collect)
+    })
+    .await?;
+    bind_one(KEY, &planned).await.map(Some)
+}
+
 async fn status_ok() -> &'static str {
     "ok"
 }
@@ -244,6 +313,11 @@ mod tests {
         boot: BootFlags,
     }
 
+    const BOTH: Serves = Serves {
+        console: true,
+        operator: true,
+    };
+
     fn no_env(_: &str) -> Option<String> {
         None
     }
@@ -269,6 +343,18 @@ mod tests {
         path
     }
 
+    #[test]
+    fn a_runtime_setting_in_the_boot_file_stops_the_start_with_a_typed_error() {
+        let path = write_boot_file(
+            "[server.api]\nlisten = \"127.0.0.1:0\"\n\n[retention]\npreset = \"hipaa\"\n",
+        );
+        let args = TestArgs::parse_from(["grdr-server", "--config", path.to_str().unwrap()]);
+        let err = args.boot.load(&no_env).unwrap_err();
+        assert_eq!(err.code, CODE_BOOT_CONFIG_INVALID);
+        assert!(err.message.contains("`retention`"), "{}", err.message);
+        assert!(err.message.contains("runtime setting"), "{}", err.message);
+    }
+
     #[tokio::test]
     async fn api_listen_in_the_boot_file_sets_the_bound_address() {
         let api_port = free_loopback_port();
@@ -278,9 +364,15 @@ mod tests {
         ));
         let args = TestArgs::parse_from(["grdr-server", "--config", path.to_str().unwrap()]);
         let boot = args.boot.resolve(&no_env).unwrap();
-        let bound = bind(&resolve(&boot).await.unwrap()).await.unwrap();
-        assert_eq!(bound.console.local_addr().unwrap().port(), api_port);
-        assert_eq!(bound.operator.local_addr().unwrap().port(), operator_port);
+        let bound = bind(&resolve(&boot).await.unwrap(), BOTH).await.unwrap();
+        assert_eq!(
+            bound.console.unwrap().local_addr().unwrap().port(),
+            api_port
+        );
+        assert_eq!(
+            bound.operator.unwrap().local_addr().unwrap().port(),
+            operator_port
+        );
         assert!(bound.management.is_none());
     }
 
@@ -294,7 +386,7 @@ mod tests {
         ));
         let args = TestArgs::parse_from(["grdr-server", "--config", path.to_str().unwrap()]);
         let boot = args.boot.resolve(&no_env).unwrap();
-        let bound = bind(&resolve(&boot).await.unwrap()).await.unwrap();
+        let bound = bind(&resolve(&boot).await.unwrap(), BOTH).await.unwrap();
         assert_eq!(
             bound.management.unwrap().local_addr().unwrap().port(),
             mgmt_port
@@ -317,8 +409,11 @@ mod tests {
             flag.as_str(),
         ]);
         let boot = args.boot.resolve(&no_env).unwrap();
-        let bound = bind(&resolve(&boot).await.unwrap()).await.unwrap();
-        assert_eq!(bound.console.local_addr().unwrap().port(), flag_port);
+        let bound = bind(&resolve(&boot).await.unwrap(), BOTH).await.unwrap();
+        assert_eq!(
+            bound.console.unwrap().local_addr().unwrap().port(),
+            flag_port
+        );
     }
 
     fn two_listener_boot() -> BootConfig {
@@ -413,7 +508,7 @@ listen = \"probes.test:9000\"
             operator: ListenAddress::new("operator.test", vec![operator_addr]).unwrap(),
             management: None,
         };
-        let Err(failure) = bind(&planned).await else {
+        let Err(failure) = bind(&planned, BOTH).await else {
             panic!("operator bind should fail before console");
         };
         assert_eq!(failure.key, "server.operator.listen");
@@ -427,7 +522,7 @@ listen = \"probes.test:9000\"
                 .unwrap(),
             management: Some(ListenAddress::new("probes.test", vec![management_addr]).unwrap()),
         };
-        let Err(failure) = bind(&planned).await else {
+        let Err(failure) = bind(&planned, BOTH).await else {
             panic!("management bind should fail before console");
         };
         assert_eq!(failure.key, "server.management.listen");

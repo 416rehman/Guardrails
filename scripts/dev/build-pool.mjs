@@ -18,7 +18,12 @@ const MAX_RUST_SLOTS = 8;
 const MIN_FREE_GB = 10;
 const STALE_LOCK_MS = 5000;
 const WORKTREE_MARKER = ".last-worktree";
-const CARGO_CLEAN_WS = ["cargo", "clean", "--locked", "--workspace"];
+const SERVED_WORKTREES = ".served-worktrees";
+// A slot keeps every worktree's dependency artifacts so they are reused; it is wiped once it
+// has served this many worktrees, which bounds its size.
+const SLOT_WORKTREE_LIMIT = 12;
+const CARGO_CLEAN = ["cargo", "clean"];
+const CARGO_METADATA_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
 const CARGO_WRAPPER_SUBCMDS = new Set(["build", "check", "clippy", "test", "bench", "run"]);
 
 export function resolveRustSlotCount(env = process.env, threads = availableParallelism()) {
@@ -155,14 +160,6 @@ function writeSlotWorktree(slotDir, value) {
   } catch {}
 }
 
-function isCleanWorkspaceBatch(args) {
-  return (
-    Array.isArray(args) &&
-    args.length === CARGO_CLEAN_WS.length &&
-    CARGO_CLEAN_WS.every((part, idx) => args[idx] === part)
-  );
-}
-
 export function resolveSlotOrder(buildRoot, prefix, count, preferredWorktree) {
   const defaultOrder = Array.from({ length: count }, (_, i) => i);
   if (!buildRoot || !preferredWorktree || prefix === "pnpm") return defaultOrder;
@@ -180,12 +177,79 @@ export function resolveSlotOrder(buildRoot, prefix, count, preferredWorktree) {
   return [...matched, ...rest];
 }
 
-export function prepareBatchesForSlot(batches, slotDir, cwd) {
-  if (!slotDir || !cwd) return { batches, sameWorktree: false };
+function readServedWorktrees(slotDir) {
+  try {
+    return readFileSync(join(slotDir, SERVED_WORKTREES), "utf8").split(/\r?\n/).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+export function slotNeedsClean(slotDir, cwd, limit = SLOT_WORKTREE_LIMIT) {
+  const served = readServedWorktrees(slotDir);
+  return !served.includes(normalizeSlotWorktree(cwd)) && served.length >= limit;
+}
+
+// Cargo names a path crate's artifacts the same in every checkout and judges them fresh by
+// mtime, so a slot that last built another worktree would hand this one that worktree's crates.
+export function slotSwitchesWorktree(slotDir, cwd) {
+  return readSlotWorktree(slotDir) !== normalizeSlotWorktree(cwd);
+}
+
+export function cargoManifestPaths(batches) {
+  const manifests = new Set([""]);
+  for (const args of batches) {
+    const exe = basename(args[0] || "").toLowerCase().replace(/\.exe$/, "");
+    if (exe !== "cargo") continue;
+    const idx = args.indexOf("--manifest-path");
+    if (idx !== -1 && idx + 1 < args.length) manifests.add(args[idx + 1]);
+  }
+  return [...manifests];
+}
+
+export function pathPackageNames(metadata) {
+  return [...new Set(metadata.packages.filter((pkg) => pkg.source === null).map((pkg) => pkg.name))];
+}
+
+function readPathPackageNames(cwd, manifest, env) {
+  const manifestArgs = manifest ? ["--manifest-path", manifest] : [];
+  const res = spawnSync("cargo", ["metadata", "--format-version", "1", "--offline", ...manifestArgs], {
+    cwd,
+    env,
+    encoding: "utf8",
+    maxBuffer: CARGO_METADATA_MAX_BUFFER_BYTES,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (res.status !== 0) return null;
+  try {
+    return pathPackageNames(JSON.parse(res.stdout));
+  } catch {
+    return null;
+  }
+}
+
+// Removes the slot's artifacts of every path crate the batches build, keeping registry
+// dependencies; when the crates cannot be listed it wipes the slot instead.
+function cleanPathCrates(cwd, batches, env) {
+  for (const manifest of cargoManifestPaths(batches)) {
+    const names = readPathPackageNames(cwd, manifest, env);
+    if (names === null) return runSubprocess(CARGO_CLEAN, { cwd, env });
+    if (!names.length) continue;
+    const manifestArgs = manifest ? ["--manifest-path", manifest] : [];
+    const rc = runSubprocess([...CARGO_CLEAN, ...manifestArgs, ...names.flatMap((name) => ["-p", name])], { cwd, env });
+    if (rc !== 0) return rc;
+  }
+  return 0;
+}
+
+export function recordSlotWorktree(slotDir, cwd) {
   const target = normalizeSlotWorktree(cwd);
-  const sameWorktree = readSlotWorktree(slotDir) === target;
-  if (!sameWorktree) return { batches, sameWorktree: false };
-  return { batches: batches.filter((args) => !isCleanWorkspaceBatch(args)), sameWorktree: true };
+  const served = readServedWorktrees(slotDir);
+  writeSlotWorktree(slotDir, target);
+  if (served.includes(target)) return;
+  try {
+    writeFileSync(join(slotDir, SERVED_WORKTREES), `${[...served, target].join("\n")}\n`, "utf8");
+  } catch {}
 }
 
 export function acquireSlot(slotsDir, prefix, count, { preferredOrder } = {}) {
@@ -299,7 +363,7 @@ function resolvePnpmArgs(restArgs) {
   return ["pnpm", ...restArgs];
 }
 
-function runSubprocess(args, { cwd, env, timeoutMs = 1_200_000 }) {
+function runSubprocess(args, { cwd, env, timeoutMs = 3_600_000 }) {
   const cargoAdjusted = withNoKacheCargoArgs(args, env);
   const execArgs = process.platform === "win32" && /^pnpm(?:\.cmd)?$/i.test(basename(cargoAdjusted[0]))
     ? resolvePnpmArgs(cargoAdjusted.slice(1))
@@ -333,27 +397,20 @@ export function runWithPool(cwd, batches, { prio = false, kind = "rust", env = p
   const slotDirName = kind === "pnpm" ? "" : prio ? `pool-p${slot.index}` : `pool-${slot.index}`;
   const slotDir = slotDirName ? resolve(buildRoot, slotDirName) : "";
   const slotEnv = buildSlotEnv({ buildRoot, slotName: slotDirName, prio, env });
-  const { batches: runBatches, sameWorktree } = slotDir
-    ? prepareBatchesForSlot(batches, slotDir, cwd)
-    : { batches, sameWorktree: false };
-  const targetKey = slotDir ? normalizeSlotWorktree(cwd) : "";
-  let slotMatchesTarget = sameWorktree;
   try {
-    for (const args of runBatches) {
-      const isClean = Boolean(slotDir) && isCleanWorkspaceBatch(args);
-      if (isClean) {
-        writeSlotWorktree(slotDir, "");
-        slotMatchesTarget = false;
-      } else if (slotDir && !slotMatchesTarget) {
-        writeSlotWorktree(slotDir, targetKey);
-        slotMatchesTarget = true;
+    if (slotDir) {
+      if (slotNeedsClean(slotDir, cwd)) {
+        const rc = runSubprocess(CARGO_CLEAN, { cwd, env: slotEnv });
+        if (rc !== 0) return rc;
+      } else if (slotSwitchesWorktree(slotDir, cwd)) {
+        const rc = cleanPathCrates(cwd, batches, slotEnv);
+        if (rc !== 0) return rc;
       }
+      recordSlotWorktree(slotDir, cwd);
+    }
+    for (const args of batches) {
       const rc = runSubprocess(args, { cwd, env: slotEnv });
       if (rc !== 0) return rc;
-      if (isClean) {
-        writeSlotWorktree(slotDir, targetKey);
-        slotMatchesTarget = true;
-      }
     }
     return 0;
   } finally {
