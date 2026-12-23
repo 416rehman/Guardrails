@@ -19,8 +19,7 @@ use crate::server::Server;
 
 const EVALUATE_PATH: &str = "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate";
 const TIER_TWO_PATH: &str = "/grdr.api.activity.v1alpha1.SessionService/ListSessions";
-const EVALUATE_BODY: &str =
-    r#"{"agentName":"bench","actionClass":"ACTION_CLASS_EXEC","target":"ls"}"#;
+const EVALUATE_BODY: &str = r#"{"sessionId":"bench-session","deviceId":"bench-device","agentName":"bench","actionClass":"ACTION_CLASS_EXEC","target":"ls"}"#;
 const TIER_TWO_BODY: &str = "{}";
 const PERCENT_99: usize = 99;
 
