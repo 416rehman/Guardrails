@@ -286,7 +286,7 @@ impl AgentCatalogue {
         Self::from_agents(agents)
     }
 
-    fn from_agents(mut agents: Vec<AgentManifest>) -> Result<Self, CodedError> {
+    pub(crate) fn from_agents(mut agents: Vec<AgentManifest>) -> Result<Self, CodedError> {
         if agents.is_empty() {
             return Err(cat_err(
                 "GRDR-AGENTS-0004",

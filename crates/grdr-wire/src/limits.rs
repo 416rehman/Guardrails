@@ -14,6 +14,8 @@ const KIB_USIZE: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EmbeddedLimits {
+    pub discovery: grdr_schema::limits::EndpointDiscoveryLimits,
+    pub process_snapshot_max: usize,
     pub max_frame_bytes: usize,
     pub connect_timeout_ms: u64,
     pub read_timeout_ms: u64,
@@ -51,6 +53,7 @@ pub struct EmbeddedLimits {
     pub engine_memory_mb: u32,
     pub uplink_memory_mb: u32,
     pub updater_memory_mb: u32,
+    pub proxy_memory_mb: u32,
     pub essentials_max_bytes: usize,
     pub detections_max_bytes: usize,
     pub max_pack_bundle_bytes: usize,
@@ -179,6 +182,8 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
     let signature_max_ttl_s = cfg.uplink.schedule.fleet_response_signature_max_ttl_s;
 
     Ok(EmbeddedLimits {
+        discovery: cfg.endpoint.discovery,
+        process_snapshot_max: cfg.endpoint.windows_sensor.process_snapshot_max,
         max_frame_bytes,
         connect_timeout_ms: cfg.endpoint.ipc.connect_timeout_ms,
         read_timeout_ms: cfg.endpoint.ipc.read_timeout_ms,
@@ -217,6 +222,7 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         engine_memory_mb: cfg.endpoint.memory_mb.engine,
         uplink_memory_mb: cfg.endpoint.memory_mb.uplink,
         updater_memory_mb: cfg.endpoint.memory_mb.updater,
+        proxy_memory_mb: cfg.endpoint.memory_mb.proxy,
         essentials_max_bytes,
         detections_max_bytes,
         max_pack_bundle_bytes,

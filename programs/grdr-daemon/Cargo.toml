@@ -14,8 +14,12 @@ renders = "none"
 default = []
 fips = ["grdr-crypto/fips"]
 
+[target.'cfg(windows)'.dependencies]
+grdr-sensor-windows = { workspace = true }
+
 [dependencies]
 clap = { workspace = true }
+grdr-broker = { workspace = true, default-features = false }
 grdr-crypto = { workspace = true }
 grdr-fastpath = { workspace = true }
 grdr-identity = { workspace = true }
