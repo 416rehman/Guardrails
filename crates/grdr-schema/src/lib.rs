@@ -20,6 +20,7 @@ pub mod limits;
 mod limits_activity;
 mod limits_airgap;
 mod limits_attribution;
+mod limits_backup;
 mod limits_checkin;
 mod limits_cli;
 mod limits_connector_wasm;

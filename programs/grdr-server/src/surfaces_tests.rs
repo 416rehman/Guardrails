@@ -1664,7 +1664,7 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    let (st, drill): (_, RunBackupDrillResponse) = post_json(
+    let (st, memory_drill): (_, serde_json::Value) = post_json(
         &operator_app,
         "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
         OP_TOK,
@@ -1675,8 +1675,12 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         },
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
-    assert!(drill.drill.expect("drill").record_count > 0);
+    assert_ne!(
+        st,
+        StatusCode::OK,
+        "a server with no data directory has nothing to back up, so no drill passes"
+    );
+    assert!(memory_drill.to_string().contains("GRDR-OPERATOR-0002"));
 
     let (st, restore): (_, serde_json::Value) = post_json(
         &operator_app,
@@ -1692,7 +1696,7 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
     assert_ne!(
         st,
         StatusCode::OK,
-        "a restore drill is never reported as passed"
+        "a restore drill on a server with no data directory is never reported as passed"
     );
     assert!(restore.to_string().contains("GRDR-OPERATOR-0002"));
 
@@ -1738,7 +1742,10 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
             .iter()
             .any(|e| e.kind == "operator.config.rolled_back")
     );
-    assert!(op_audit.iter().any(|e| e.kind == "operator.drill.backup"));
+    assert!(
+        !op_audit.iter().any(|e| e.kind == "operator.drill.backup"),
+        "a refused drill leaves no ledger entry"
+    );
 
     let (st, listed): (
         _,
@@ -1798,7 +1805,13 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
     );
 
     // Empty/unseeded customer store must not break operator preflight or backup drill.
-    let clean_state = AppState::init(StorageBackend::Memory, false).expect("init unseeded store");
+    let clean_dir = std::env::temp_dir().join(format!(
+        "grdr-server-clean-drill-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::fleet_key::ensure_online_keys(&clean_dir);
+    let clean_state = AppState::init(StorageBackend::Disk(clean_dir.clone()), false)
+        .expect("init unseeded store");
     let clean_operator =
         routes::build_operator_router_with_security(clean_state.clone(), None, test_security());
     let (st, clean_drill): (_, RunBackupDrillResponse) = post_json(
@@ -1824,6 +1837,7 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
             .is_empty()
     );
     assert!(clean_state.inner.read().await.audit.is_empty());
+    let _ = std::fs::remove_dir_all(&clean_dir);
 }
 
 struct SignedOperatorRequest<'a> {

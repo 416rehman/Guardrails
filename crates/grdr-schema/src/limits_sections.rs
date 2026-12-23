@@ -4,6 +4,7 @@
 use crate::limits_activity::{ACTIVITY_KEYS, ACTIVITY_SECTION};
 use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
 use crate::limits_attribution::{ATTRIBUTION_KEYS, ATTRIBUTION_SECTION};
+use crate::limits_backup::{BACKUP_KEYS, BACKUP_SECTION};
 use crate::limits_connector_wasm::{CONNECTOR_WASM_KEYS, CONNECTOR_WASM_SECTION};
 use crate::limits_detect::{DETECT_TUNING_KEYS, DETECT_TUNING_SECTION};
 use crate::limits_discovery::{DISCOVERY_KEYS, DISCOVERY_SECTION};
@@ -30,6 +31,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     (AIRGAP_SECTION, AIRGAP_KEYS),
     (UPDATER_SECTION, UPDATER_KEYS),
     (CONNECTOR_WASM_SECTION, CONNECTOR_WASM_KEYS),
+    (BACKUP_SECTION, BACKUP_KEYS),
     (
         "endpoint.memory_mb",
         &[

@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (826 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (838 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -128,6 +128,15 @@ Generated automatically from `contracts/codes/registry.toml` (826 registered cod
 | `GRDR-AUTH-0500` | `grdr-server` | `programs/grdr-server/src/access/cedar.rs` |
 | `GRDR-AUTH-0501` | `grdr-server` | `programs/grdr-server/src/access/bindings.rs` |
 | `GRDR-AUTH-0502` | `grdr-server` | `programs/grdr-server/src/access/bindings.rs` |
+| `GRDR-BACKUP-0001` | `grdr-server-config` | `crates/grdr-server-config/src/backup/error.rs` |
+| `GRDR-BACKUP-0002` | `grdr-server-config` | `crates/grdr-server-config/src/backup/error.rs` |
+| `GRDR-BACKUP-0003` | `grdr-server-config` | `crates/grdr-server-config/src/backup/error.rs` |
+| `GRDR-BACKUP-0004` | `grdr-server-config` | `crates/grdr-server-config/src/backup/error.rs` |
+| `GRDR-BACKUP-0005` | `grdr-server-config` | `crates/grdr-server-config/src/backup/error.rs` |
+| `GRDR-BACKUP-0006` | `grdr-server-config` | `crates/grdr-server-config/src/backup/error.rs` |
+| `GRDR-BACKUP-0007` | `grdr-server-config` | `crates/grdr-server-config/src/backup/error.rs` |
+| `GRDR-BACKUP-0008` | `grdr-server-config` | `crates/grdr-server-config/src/backup/error.rs` |
+| `GRDR-BACKUP-0009` | `grdr-server-config` | `crates/grdr-server-config/src/backup/error.rs` |
 | `GRDR-BLOB-0001` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-BLOB-0002` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
 | `GRDR-BLOB-0003` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |

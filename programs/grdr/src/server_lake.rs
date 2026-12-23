@@ -209,7 +209,7 @@ fn require_lake(dir: &Path) -> Result<(), CodedError> {
     }
 }
 
-fn open_lake(dir: &Path) -> Result<LakeStore<FilesystemBlobStore>, CodedError> {
+pub(crate) fn open_lake(dir: &Path) -> Result<LakeStore<FilesystemBlobStore>, CodedError> {
     let kek_path = dir.join(LAKE_KEK_FILE);
     let keypair = read_existing_keypair_with_scope(&kek_path, KeyFileScope::User)
         .map_err(|err| {

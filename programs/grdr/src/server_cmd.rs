@@ -172,6 +172,12 @@ pub enum ServerCommand {
     /// Migrate an embedded installation to HA (PostgreSQL + object storage), or with --schema
     /// apply this release's relational schema migrations in place.
     Migrate(Box<ServerMigrateArgs>),
+    /// Back up an embedded server's data directory into an encrypted, signed folder.
+    Backup(Box<crate::server_backup::BackupArgs>),
+    /// Check a backup's signature and sealed files, and with the passphrase every file inside.
+    Verify(Box<crate::server_backup::VerifyArgs>),
+    /// Rebuild an embedded server's data directory from a backup.
+    Restore(Box<crate::server_backup::RestoreArgs>),
     /// Repair an organisation's lake.
     Lake {
         #[command(subcommand)]
@@ -294,6 +300,9 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                 }
             }
         }
+        ServerCommand::Backup(args) => crate::server_backup::run_backup(&args),
+        ServerCommand::Verify(args) => crate::server_backup::run_verify(&args),
+        ServerCommand::Restore(args) => crate::server_backup::run_restore(&args),
         ServerCommand::Lake { action } => handle_lake_command(action),
         ServerCommand::Site(site) => handle_site_server_command(*site),
     }

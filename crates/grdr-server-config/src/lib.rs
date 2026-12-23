@@ -6,6 +6,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 mod allowed_origin;
+pub mod backup;
 pub mod dir_lock;
 pub mod identity;
 mod io;
