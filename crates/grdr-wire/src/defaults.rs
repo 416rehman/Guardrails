@@ -11,9 +11,9 @@ use grdr_model::enrolment::CaptureLevel;
 use grdr_model::{InstallProfile, Mode};
 pub use grdr_schema::defaults::{
     BaselineDefaults, CaptureDefaults, DefaultLayerKind, DefaultsConfig, DefaultsError,
-    DefaultsLayerInput, DeploymentKeyDefaults, EMBEDDED_DEFAULTS_TOML, InstallDefaults,
-    NetworkDefaults, OptionsCatalog, PrivacyDefaults, ResolvedDefaults, RetentionDefaults,
-    SelectOptionSpec, ValueSource, load_embedded_defaults, resolve_defaults,
+    DefaultsLayerInput, DeploymentKeyDefaults, EMBEDDED_DEFAULTS_TOML, FleetDefaults,
+    InstallDefaults, NetworkDefaults, OptionsCatalog, PrivacyDefaults, ResolvedDefaults,
+    RetentionDefaults, SelectOptionSpec, ValueSource, load_embedded_defaults, resolve_defaults,
 };
 use grdr_schema::limits::load_embedded_limits;
 

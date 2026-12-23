@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useMemo, useState } from "react";
-import { api, type Device, type DiscoveredAgent, type InventorySummary } from "@grdr/api";
+import { useQueryClient } from "@tanstack/react-query";
+import { api, type Device, type DeviceLifecycle, type DiscoveredAgent, type InventorySummary } from "@grdr/api";
 import { pluralize, type ConsoleRouteId } from "@grdr/i18n";
 import { EntityLink, OsLabel } from "@grdr/kit";
 import {
   Button,
   Card,
+  CheckboxInput,
   type FleetHexCell,
   GrdrCoverageRing,
   GrdrFleetHexMap,
@@ -21,6 +23,8 @@ import {
   VStack,
 } from "@grdr/ui";
 import { CursorPagerBar, formatRangeLabel } from "../components/PagerBar";
+import { CONSOLE_SCOPE } from "../queries";
+import { DeviceRetireDialog } from "./DeviceRetireDialog";
 import { aipQuote, useServerPage } from "../components/useServerPage";
 import {
   detailText,
@@ -32,6 +36,35 @@ import type { ConsoleSearchParams } from "../searchSchema";
 import { EnrolmentRulesSection } from "./EnrolmentRulesSection";
 
 type InventoryView = "hexmap" | "table";
+type LifecycleView = "current" | DeviceLifecycle | "all";
+
+const LIFECYCLE_FILTERS: Record<LifecycleView, string> = {
+  current: "lifecycle != retired",
+  pending: "lifecycle = pending",
+  active: "lifecycle = active",
+  stale: "lifecycle = stale",
+  retired: "lifecycle = retired",
+  all: "",
+};
+
+const LIFECYCLE_OPTIONS: Array<{ value: LifecycleView; label: string }> = [
+  { value: "current", label: "Status: Not retired" },
+  { value: "active", label: "Active" },
+  { value: "pending", label: "Waiting for approval" },
+  { value: "stale", label: "Stale" },
+  { value: "retired", label: "Retired" },
+  { value: "all", label: "All statuses" },
+];
+
+const LIFECYCLE_STATUS: Record<
+  DeviceLifecycle,
+  { tone: "allow" | "ask" | "neutral"; label: string }
+> = {
+  active: { tone: "allow", label: "Active" },
+  pending: { tone: "ask", label: "Waiting for approval" },
+  stale: { tone: "ask", label: "Stale" },
+  retired: { tone: "neutral", label: "Retired" },
+};
 
 const PROTECTION_SEGMENTS = [
   { color: "var(--tone-allow)", count: (t: InventorySummary) => t.agent_sandboxed_count },
@@ -88,6 +121,10 @@ export function InventoryEndpointsSection({
   const [fallbackView, setFallbackView] = useState<InventoryView>("hexmap");
   const [fallbackOs, setFallbackOs] = useState<string>("all");
   const [fallbackOutliers, setFallbackOutliers] = useState(false);
+  const [lifecycleView, setLifecycleView] = useState<LifecycleView>("current");
+  const [retireIds, setRetireIds] = useState<string[]>([]);
+  const [checkedIds, setCheckedIds] = useState<ReadonlySet<string>>(new Set());
+  const queryClient = useQueryClient();
 
   const viewMode: InventoryView =
     urlSearch?.view === "table" || urlSearch?.view === "hexmap" ? urlSearch.view : fallbackView;
@@ -119,11 +156,13 @@ export function InventoryEndpointsSection({
   const query = searchQuery.trim().toLowerCase();
   const aipFilter = useMemo(() => {
     const clauses: string[] = [];
+    const lifecycleClause = LIFECYCLE_FILTERS[lifecycleView];
+    if (lifecycleClause) clauses.push(lifecycleClause);
     if (osFilter !== "all") clauses.push(`os:${aipQuote(osFilter)}`);
     if (outliersOnly) clauses.push("(online = false OR hook_effective = false)");
     if (query) clauses.push(`(hostname:${aipQuote(query)} OR os:${aipQuote(query)})`);
     return clauses.join(" AND ");
-  }, [osFilter, outliersOnly, query]);
+  }, [lifecycleView, osFilter, outliersOnly, query]);
 
   const devicePage = useServerPage(
     api.listDevicesPage,
@@ -151,6 +190,27 @@ export function InventoryEndpointsSection({
         }
       : { resource: "devicesPage" },
   );
+
+  function changeLifecycleView(next: LifecycleView) {
+    setLifecycleView(next);
+    setCheckedIds(new Set());
+    onUpdateSearch?.({ pageToken: undefined, page: undefined });
+  }
+
+  function toggleChecked(deviceId: string, on: boolean) {
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(deviceId);
+      else next.delete(deviceId);
+      return next;
+    });
+  }
+
+  function afterRetire() {
+    setRetireIds([]);
+    setCheckedIds(new Set());
+    void queryClient.invalidateQueries({ queryKey: [CONSOLE_SCOPE] });
+  }
 
   const summary = useInventorySummary();
 
@@ -310,6 +370,15 @@ export function InventoryEndpointsSection({
             onChange={(val) => setOsFilter(val)}
           />
           <GrdrSelect
+            label="Filter by status"
+            isLabelHidden
+            size="sm"
+            variant="secondary"
+            value={lifecycleView}
+            options={LIFECYCLE_OPTIONS}
+            onChange={(val) => changeLifecycleView(val as LifecycleView)}
+          />
+          <GrdrSelect
             label="Filter by agent type"
             isLabelHidden
             size="sm"
@@ -375,21 +444,33 @@ export function InventoryEndpointsSection({
               <GrdrIcon name="hard-drive" size={16} />
               <Heading level={2}>{`Enrolled devices (${totalDevicesCount})`}</Heading>
             </HStack>
-            <Text size="sm" color="secondary" className="tabular">
-              {formatRangeLabel(startIdx, Math.max(pagedDevices.length, 1), totalDevicesCount)}
-            </Text>
+            <HStack gap={2} align="center">
+              {checkedIds.size > 0 && (
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  icon={<GrdrIcon name="trash" size={13} />}
+                  label={`Retire ${checkedIds.size} selected`}
+                  onClick={() => setRetireIds([...checkedIds])}
+                />
+              )}
+              <Text size="sm" color="secondary" className="tabular">
+                {formatRangeLabel(startIdx, Math.max(pagedDevices.length, 1), totalDevicesCount)}
+              </Text>
+            </HStack>
           </HStack>
           <div className="table-wrap">
             <table className="responsive-table">
               <thead>
                 <tr>
+                  <th aria-label="Select"></th>
                   <th>Hostname</th>
                   <th>Platform</th>
                   <th>Profile</th>
                   <th>Hook status</th>
                   <th>Agents / MCPs</th>
                   <th>Status</th>
-                  <th>Assurance matrix</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -399,6 +480,16 @@ export function InventoryEndpointsSection({
                     className={`selectable ${selectedDeviceId === device.id ? "selected" : ""}`}
                     onClick={() => onSelectDevice(device.id)}
                   >
+                    <td data-label="Select" onClick={(e) => e.stopPropagation()}>
+                      {device.lifecycle !== "retired" && (
+                        <CheckboxInput
+                          label={`Select ${device.hostname}`}
+                          isLabelHidden
+                          value={checkedIds.has(device.id)}
+                          onChange={(on) => toggleChecked(device.id, on)}
+                        />
+                      )}
+                    </td>
                     <td data-label="Hostname">
                       <EntityLink kind="device" id={device.id} label={device.hostname} os={device.os} onSelect={() => onSelectDevice(device.id)} />
                       <div className="mono" style={{ color: "var(--ink-muted)", marginTop: 3 }}>{device.id}</div>
@@ -419,20 +510,42 @@ export function InventoryEndpointsSection({
                       />
                     </td>
                     <td data-label="Agents / MCPs" className="tabular">{device.agents.length} / {device.mcp_servers.length}</td>
-                    <td data-label="Status"><StatusInline tone={device.online ? "allow" : "neutral"} dot label={device.online ? "Online" : "Offline"} /></td>
-                    <td data-label="Assurance matrix">
-                      <Button
-                        size="sm"
-                        label="Inspect matrix"
-                        icon={<GrdrIcon name="shield-check" size={13} />}
-                        onClick={(e) => { e.stopPropagation(); onSelectDevice(device.id); }}
+                    <td data-label="Status">
+                      <StatusInline
+                        tone={LIFECYCLE_STATUS[device.lifecycle].tone}
+                        dot
+                        label={LIFECYCLE_STATUS[device.lifecycle].label}
                       />
+                    </td>
+                    <td data-label="Actions">
+                      <HStack gap={2} align="center">
+                        <Button
+                          size="sm"
+                          label="Inspect matrix"
+                          icon={<GrdrIcon name="shield-check" size={13} />}
+                          onClick={(e) => { e.stopPropagation(); onSelectDevice(device.id); }}
+                        />
+                        {device.lifecycle !== "retired" && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            label="Retire"
+                            icon={<GrdrIcon name="trash" size={13} />}
+                            onClick={(e) => { e.stopPropagation(); setRetireIds([device.id]); }}
+                          />
+                        )}
+                      </HStack>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          <DeviceRetireDialog
+            deviceIds={retireIds}
+            onClose={() => setRetireIds([])}
+            onRetired={afterRetire}
+          />
           <CursorPagerBar
             pageIndex={devicePage.pageIndex}
             pageSize={devicePage.pageSize}

@@ -1247,6 +1247,10 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
     )
     .await;
     assert_eq!(st_scim_checkin, StatusCode::OK);
+    state
+        .approve_device_admission(crate::auth::DEFAULT_TENANT, "dev_user_scim_1", "admin")
+        .await
+        .expect("approve dev_user_scim_1");
 
     let (st_cross_reg, _) = send_json(
         &app,
@@ -2267,9 +2271,9 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
     .await;
     assert_eq!(checkin_status, StatusCode::OK, "{reply}");
 
-    let fed_file = dir.join(super::types::FEDERATION_STATE_FILENAME);
-    let _ = fs::remove_file(&fed_file);
-    fs::create_dir_all(&fed_file).expect("dir blocks file rename");
+    state
+        .fail_persist
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let fail_kp = SigningKeypair::generate().expect("fail kp");
     let (fail_status, _) = send_json(
         &app,

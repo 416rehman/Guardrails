@@ -30,7 +30,7 @@ use crate::fleet_key::{is_missing_fleet_key, public_fleet_key_error};
 use crate::routes::gitops::GitopsStore;
 use crate::routes::rest::rate_limit::{TrafficClass, rate_limited_response};
 use crate::store::AppState;
-use crate::store::device_credentials::{forbidden, invalid_proof};
+use crate::store::device_credentials::{CODE_DEVICE_RETIRED, forbidden, invalid_proof};
 
 pub(crate) const REST_INGEST_PATH: &str = "/v1/ingest";
 
@@ -252,14 +252,18 @@ pub(crate) async fn require_device_admin_for(
         ));
     }
     let owner = state.device_org_owner(device_id).await?;
+    let not_found = || {
+        CodedError::new(
+            grdr_model::error::CODE_NOT_FOUND,
+            "Device was not found in this organisation.",
+            "Check the device identifier in Inventory.",
+        )
+    };
     match owner {
         Some(org) if org == auth.tenant_id => Ok(()),
-        Some(_) => Err(CodedError::new(
-            grdr_model::error::CODE_NOT_FOUND,
-            format!("Device `{device_id}` was not found in this organisation."),
-            "Check the device identifier in Inventory.",
-        )),
-        None => require_tenant_console(auth),
+        Some(_) => Err(not_found()),
+        None if auth.tenant_id == DEFAULT_TENANT => Ok(()),
+        None => Err(not_found()),
     }
 }
 
@@ -450,7 +454,8 @@ async fn verify_request(
             })?;
     } else {
         if let Err(error) = state.app.verify_enrolled_endpoint_no_nonce(&proof) {
-            let checkin_binding = (uri.path() == CHECKIN_PATH && error.code == DEVICE_NOT_ENROLLED)
+            let checkin_binding = (uri.path() == CHECKIN_PATH
+                && (error.code == DEVICE_NOT_ENROLLED || error.code == CODE_DEVICE_RETIRED))
                 .then_some(proof.binding);
             return Err(ProofFailure::Auth {
                 error,
