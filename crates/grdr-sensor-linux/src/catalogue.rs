@@ -3,6 +3,7 @@
 
 #![deny(clippy::arithmetic_side_effects)]
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,27 @@ pub struct HarnessCatalogue {
 }
 
 impl HarnessMatchRule {
+    /// A rule that matches a process whose command name is `id` or one of `names`.
+    pub fn comm_exact<'a>(
+        id: &str,
+        display_name: &str,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Self {
+        let mut patterns: BTreeSet<String> = names
+            .into_iter()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect();
+        patterns.insert(id.to_owned());
+        Self {
+            id: id.to_owned(),
+            display_name: display_name.to_owned(),
+            kind: HarnessMatchKind::CommExact,
+            patterns: patterns.into_iter().collect(),
+        }
+    }
+
     pub fn matches(
         &self,
         comm_lower: &str,
@@ -307,6 +329,19 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn comm_exact_rule_matches_the_id_and_every_name_once_and_ignores_blanks() {
+        let rule = HarnessMatchRule::comm_exact(
+            "claude-code",
+            "Claude Code",
+            ["claude", " claude ", "", "claude-code"],
+        );
+        assert_eq!(rule.kind, HarnessMatchKind::CommExact);
+        assert_eq!(rule.patterns, ["claude", "claude-code"]);
+        assert!(rule.matches("claude", "", None, &[]));
+        assert!(!rule.matches("claudette", "", None, &[]));
+    }
 
     #[test]
     fn loads_json_and_toml_catalogues_without_hardcoded_lists() {

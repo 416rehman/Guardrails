@@ -60,7 +60,7 @@ fn locked_rules(
 }
 
 /// What the organisation records about a machine, as the enrolment record names it.
-fn capture_level(data: &StoreData, org_id: &str) -> CaptureLevel {
+pub(crate) fn capture_level(data: &StoreData, org_id: &str) -> CaptureLevel {
     match data.effective_compliance_for(org_id).as_ref() {
         Some(compliance) if compliance.capture_level != CAPTURE_METADATA_ONLY => {
             CaptureLevel::Structural
@@ -116,6 +116,7 @@ impl AppState {
         token: &str,
     ) -> Result<SignedEnrolmentOffer, CodedError> {
         let entry = self.active_deployment_key(token, Timestamp::now())?;
+        let fleet_signer = self.fleet_signer()?;
         let trusted = self.trusted_keys();
         let (capture_level, locked_rules) = {
             let guard = self.inner.read().await;
@@ -138,7 +139,7 @@ impl AppState {
             locked_rules,
             requires_approval: entry.key.requires_approval,
         }
-        .sign(self.fleet_signer())
+        .sign(fleet_signer)
         .map_err(|_| forbidden("The enrolment offer could not be signed."))
     }
 

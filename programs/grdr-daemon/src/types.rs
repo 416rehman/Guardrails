@@ -139,6 +139,7 @@ pub struct DaemonData {
     pub org_intel_finding_keys: BTreeSet<String>,
     pub org_intel_active_on_engine: bool,
     pub discovery: DiscoveryReport,
+    pub(crate) inventory: crate::inventory::InventoryState,
     pub packs: Vec<PolicyPack>,
     pub grants: Vec<Grant>,
     pub approvals: Vec<grdr_store_local::StoredLocalApproval>,
@@ -192,11 +193,13 @@ pub struct DaemonData {
     pub(crate) enrolment_auth_epoch: u64,
     pub(crate) peer_reader: Arc<dyn grdr_peer_os::PeerReader>,
     pub(crate) process_sessions: crate::session_lineage::ProcessSessionTracker,
+    pub(crate) reconciler: crate::reconcile::SessionReconciler,
     pub update_authority: grdr_model::UpdateAuthority,
     pub update_status: Option<grdr_wire::update_ipc::UpdateStatusSnapshot>,
     pub update_missing_root_reason: Option<String>,
     pub pending_update_reports: VecDeque<grdr_model::UpdateReport>,
     pub executed_command_ids: BTreeMap<String, i64>,
+    pub(crate) seen_browser_events: crate::browser_host::BrowserEventDedup,
     pub handover_consumed: bool,
 }
 

@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_detect::parse_detect;
+pub use crate::limits_detect::{DetectLimits, DetectTuningLimits};
 use std::sync::OnceLock;
 
 use crate::limits_airgap::parse_airgap;
+pub use crate::limits_attribution::EndpointAttributionLimits;
+use crate::limits_attribution::parse_attribution;
 pub use crate::limits_connector_wasm::WasmComponentLimits;
+pub use crate::limits_discovery::EndpointDiscoveryLimits;
+use crate::limits_discovery::parse_discovery;
 pub use crate::limits_docs::DocsLimits;
 use crate::limits_egress::parse_egress;
 pub use crate::limits_egress::{EgressDeliveryLimits, EgressLimits};
+pub use crate::limits_judge::ServerJudgeLimits;
 use crate::limits_mcp::parse_mcp;
 pub use crate::limits_mcp::{EndpointMcpLimits, MAX_MCP_FRAME_CEILING_BYTES};
 use crate::limits_model::parse_model;
@@ -28,6 +35,7 @@ use crate::limits_session_join::parse_session_join;
 pub use crate::limits_types::*;
 use crate::limits_updater::parse_updater;
 pub use crate::limits_validate::validate_limits;
+pub use crate::limits_workspace_baseline::{WorkspaceBaselineLimits, validate_workspace_baseline};
 
 pub const EMBEDDED_LIMITS_TOML: &str = include_str!("../../../contracts/limits.toml");
 static CACHED_LIMITS: OnceLock<Result<LimitsConfig, LimitsError>> = OnceLock::new();
@@ -58,11 +66,13 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
         airgap: parse_airgap(&sections)?,
         updater: parse_updater(&sections)?,
         egress: parse_egress(&sections)?,
+        detect: parse_detect(&sections)?,
         cli: crate::limits_cli::parse_cli(&sections)?,
         activity: crate::limits_activity::parse_activity(&sections)?,
         filter: crate::limits_filter::parse_filter_limits(&sections)?,
         model: parse_model(&sections)?,
         docs: crate::limits_docs::parse_docs(&sections)?,
+        workspace_baseline: crate::limits_workspace_baseline::parse_workspace_baseline(&sections)?,
         release_tuf: parse_release_tuf(&sections)?,
     };
     validate_limits(&cfg)?;
@@ -172,7 +182,9 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
         },
         local_identity: crate::limits_local_identity::parse_local_identity(sections)?,
         session_join: parse_session_join(sections)?,
+        attribution: parse_attribution(sections)?,
         hook: crate::limits_hook::parse_hook(sections)?,
+        discovery: parse_discovery(sections)?,
         proxy_mitm: parse_proxy_mitm(sections)?,
         mcp: parse_mcp(sections)?,
         session: crate::limits_session::parse_session(sections)?,
@@ -187,6 +199,12 @@ fn parse_packs(sections: &SectionMap<'_>) -> Result<PackLimits, LimitsError> {
         intel_base_max_mb: req_u32(sections, s, "intel_base_max_mb")?,
         intel_daily_segment_max_kb: req_u32(sections, s, "intel_daily_segment_max_kb")?,
         max_pack_bundle_mb: req_u32(sections, s, "max_pack_bundle_mb")?,
+        artifact_inspection_max_kb: req_u32(sections, s, "artifact_inspection_max_kb")?,
+        artifact_scan_max_mb: req_u32(sections, s, "artifact_scan_max_mb")?,
+        artifact_scan_max_files: req_u32(sections, s, "artifact_scan_max_files")?,
+        schedule_windows_per_layer_max: req_usize(sections, s, "schedule_windows_per_layer_max")?,
+        schedule_ranges_per_window_max: req_usize(sections, s, "schedule_ranges_per_window_max")?,
+        schedule_windows_per_bundle_max: req_usize(sections, s, "schedule_windows_per_bundle_max")?,
         org_intel_max_kb: req_u32(sections, s, "org_intel_max_kb")?,
         org_intel_max_files: req_u32(sections, s, "org_intel_max_files")?,
     })
@@ -292,8 +310,56 @@ mod tests {
         assert_eq!(cfg.endpoint.windows_sensor.driver_max_payload_bytes, 65_536);
         assert_eq!(cfg.endpoint.sandbox.floor_pubkey_max_bytes, 512);
         assert_eq!(cfg.endpoint.sandbox.default_cgroup_pids_max, 256);
+        assert_eq!(cfg.endpoint.attribution.min_precision_bp, 9_900);
+        assert_eq!(cfg.endpoint.attribution.max_undetermined_bp, 500);
+        assert_eq!(cfg.endpoint.attribution.min_runs_per_family, 20);
+        assert_eq!(cfg.endpoint.attribution.max_candidate_sessions, 3);
         assert_eq!(cfg.endpoint.hook.offline_lock_timeout_ms, 50);
         assert_eq!(cfg.endpoint.hook.offline_lock_poll_ms, 5);
+    }
+
+    #[test]
+    fn wsl_stream_bounds_load_and_reject_values_the_protocol_cannot_hold() {
+        let loaded = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        let ws = &loaded.endpoint.windows_sensor;
+        assert_eq!(ws.wsl_stream_max_payload_bytes, 16_384);
+        assert!(ws.wsl_stream_heartbeat_ms < ws.wsl_stream_heartbeat_timeout_ms);
+
+        let over_the_length_field = EMBEDDED_LIMITS_TOML.replace(
+            "wsl_stream_max_payload_bytes = 16384",
+            "wsl_stream_max_payload_bytes = 65536",
+        );
+        let tiny_payload = EMBEDDED_LIMITS_TOML.replace(
+            "wsl_stream_max_payload_bytes = 16384",
+            "wsl_stream_max_payload_bytes = 128",
+        );
+        let late_heartbeat = EMBEDDED_LIMITS_TOML.replace(
+            "wsl_stream_heartbeat_ms = 5000",
+            "wsl_stream_heartbeat_ms = 10000",
+        );
+        let slow_poll =
+            EMBEDDED_LIMITS_TOML.replace("wsl_guest_poll_ms = 1000", "wsl_guest_poll_ms = 15000");
+        let huge_rate = EMBEDDED_LIMITS_TOML.replace(
+            "wsl_stream_max_frames_per_s = 256",
+            "wsl_stream_max_frames_per_s = 5000",
+        );
+        let huge_queue = EMBEDDED_LIMITS_TOML.replace(
+            "wsl_stream_queue_events = 1024",
+            "wsl_stream_queue_events = 70000",
+        );
+        for (text, key) in [
+            (over_the_length_field, "wsl_stream_max_payload_bytes"),
+            (tiny_payload, "wsl_stream_max_payload_bytes"),
+            (late_heartbeat, "wsl_stream_heartbeat_ms"),
+            (slow_poll, "wsl_guest_poll_ms"),
+            (huge_rate, "wsl_stream_max_frames_per_s"),
+            (huge_queue, "wsl_stream_queue_events"),
+        ] {
+            assert!(matches!(
+                parse_limits_toml(&text),
+                Err(LimitsError::InvalidBound { key: found, .. }) if found.contains(key)
+            ));
+        }
     }
 
     #[test]

@@ -185,6 +185,13 @@ pub(super) fn print_status_success(
         active_packs,
         health.receipts_total,
     );
+    for line in crate::status_inventory::lines(&details) {
+        println!("{line}");
+    }
+    let gaps = crate::sensor_coverage::gaps_from_details(&details);
+    for block in crate::sensor_coverage::render_gaps(&gaps) {
+        println!("{block}");
+    }
     crate::update_cli::print_daemon_update_summary(&details);
     ExitCode::SUCCESS
 }

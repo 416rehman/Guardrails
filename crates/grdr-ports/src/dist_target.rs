@@ -160,11 +160,12 @@ fn template_err(template: &str, problem: &str) -> CodedError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dist::DistSourceRole;
 
     fn source(template: Option<&str>) -> DistUpdateSource {
         DistUpdateSource {
             id: "releases".into(),
-            role: "targets".into(),
+            role: DistSourceRole::Targets,
             uri: "https://releases.example/download/".into(),
             priority: 20,
             immutable_cache: true,
@@ -202,9 +203,10 @@ mod tests {
     fn the_embedded_distribution_serves_targets_from_the_release_assets() {
         let manifest = crate::dist::load_embedded_dist_manifest().unwrap();
         let sources: Vec<_> = manifest
-            .update_sources
+            .updates
+            .sources
             .iter()
-            .filter(|s| s.role == "targets")
+            .filter(|s| s.role == DistSourceRole::Targets)
             .collect();
         assert_eq!(sources.len(), 1);
         let url = sources[0].target_url(&target()).unwrap().unwrap();
@@ -212,9 +214,10 @@ mod tests {
         assert!(url.ends_with("/grdr-v1.2.3/grdr-1.2.3-x86_64-unknown-linux-musl-user.tar.zst"));
         assert!(
             manifest
-                .update_sources
+                .updates
+                .sources
                 .iter()
-                .filter(|s| s.role != "targets")
+                .filter(|s| s.role != DistSourceRole::Targets)
                 .all(|s| s.target_template.is_none())
         );
     }

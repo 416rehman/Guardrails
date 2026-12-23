@@ -14,6 +14,7 @@ pub use crate::credit_flow::{
 };
 use crate::limits::embedded_limits;
 use crate::messages::{
+    BrowserEventAckFrame, BrowserEventFrame, BrowserHelloRequestFrame, BrowserHelloResponseFrame,
     BundleLoadFrame, CreditGrantFrame, DecideAckFrame, DecideRequestFrame, DecideVerdictFrame,
     EngineForwardFrame, EngineResultFrame, ErrorFrame, HeartbeatFrame, HelloFrame,
     LocalRequestFrame, LocalResponseFrame, McpObservationFrame, ReadyFrame, UpdaterCommandFrame,
@@ -39,6 +40,10 @@ pub enum IpcFrameError {
     Io { detail: String },
 }
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "prost oneof matches EngineForwardFrame directly across daemon and engine"
+)]
 #[derive(Clone, PartialEq, Eq, prost::Oneof)]
 pub enum WirePayload {
     #[prost(message, tag = "10")]
@@ -77,6 +82,14 @@ pub enum WirePayload {
     Error(ErrorFrame),
     #[prost(message, tag = "27")]
     McpObservation(McpObservationFrame),
+    #[prost(message, tag = "28")]
+    BrowserHelloRequest(BrowserHelloRequestFrame),
+    #[prost(message, tag = "29")]
+    BrowserHelloResponse(BrowserHelloResponseFrame),
+    #[prost(message, tag = "30")]
+    BrowserEvent(BrowserEventFrame),
+    #[prost(message, tag = "31")]
+    BrowserEventAck(BrowserEventAckFrame),
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -89,7 +102,7 @@ pub struct WireFrame {
     pub credit_delta: u32,
     #[prost(
         oneof = "WirePayload",
-        tags = "10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27"
+        tags = "10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31"
     )]
     pub payload: Option<WirePayload>,
 }
@@ -205,6 +218,10 @@ impl WireFrame {
                     | WirePayload::DecideRequest(_)
                     | WirePayload::DecideAck(_)
                     | WirePayload::DecideVerdict(_)
+                    | WirePayload::BrowserHelloRequest(_)
+                    | WirePayload::BrowserHelloResponse(_)
+                    | WirePayload::BrowserEvent(_)
+                    | WirePayload::BrowserEventAck(_)
                     | WirePayload::Error(_)
             )
         )

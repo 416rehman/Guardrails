@@ -6,7 +6,9 @@
 pub mod abom;
 pub mod abom_formats;
 mod artifact_identity;
+mod artifact_tables;
 pub mod artifacts;
+mod artifacts_entry;
 mod artifacts_scan;
 pub mod blocks_catalogue;
 mod blocks_env_scan;
@@ -14,10 +16,13 @@ pub mod blocks_scan;
 pub mod canary;
 mod canary_exec;
 pub mod catalogue;
+mod catalogue_attribution;
 mod catalogue_hook;
 mod catalogue_keys;
+mod catalogue_overlay;
 mod catalogue_parse;
 mod catalogue_parse_hook;
+mod catalogue_routes;
 pub mod contract;
 pub mod cred_inventory;
 pub mod derived_lists;
@@ -29,16 +34,28 @@ mod fs_safe;
 pub mod hook_codec;
 mod hook_codec_fields;
 pub mod hook_dialects;
+mod hook_search;
 pub mod importers;
+mod inspection_engine;
+#[cfg(feature = "content-scan")]
+mod inspection_load;
+pub mod inspection_pack;
+#[cfg(test)]
+#[cfg(feature = "content-scan")]
+mod inspection_tests;
 pub mod install;
+mod install_audit;
 mod install_entries;
 mod install_journal;
 mod install_layout;
+mod install_preview;
 mod json_edit;
 pub mod lineage;
 pub mod mdm_render;
 mod parse;
+mod parse_yaml_mcp;
 mod resolved_set;
+pub mod snapshot_fs;
 #[cfg(test)]
 mod test_fs;
 pub mod triage;
@@ -68,10 +85,11 @@ pub use canary::{
     verify_hook_canary_exec, verify_hook_canary_with_passive,
 };
 pub use catalogue::{
-    AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentIcon, AgentManifest, AgentRoutes,
-    AgentSupportTier, BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages,
-    HookEntryStyle, HookFormat, HookInstallLayout, HookSpec, MacosSandbox, MdmIds, NativeSandbox,
-    ObserveResponse, SandboxDelegation, TimeoutUnit,
+    AdminConfigPaths, AgentArtifactRoutes, AgentAttributionSpec, AgentCatalogue, AgentIcon,
+    AgentManifest, AgentRoutes, AgentSupportTier, ArtifactRoute, ArtifactRouteMode,
+    BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages, HookEntryStyle, HookFormat,
+    HookInstallLayout, HookSpec, HostPlatform, MacosSandbox, MdmIds, NativeSandbox,
+    ObserveResponse, SandboxDelegation, SharedHostSurfaceSpec, TimeoutUnit,
 };
 pub use catalogue_parse_hook::FORBIDDEN_OBSERVE_TOKENS;
 #[cfg(feature = "content-scan")]
@@ -84,9 +102,9 @@ pub use contract::{
     sign_agent_contract, verify_agent_contract_with_signers,
 };
 pub use discover::{
-    FourPassDiscoveryInput, FourPassDiscoveryReport, Pass1CandidateSummary, detect_home_dir,
-    detect_hostname, discover_four_pass, discover_from_roots, discover_from_roots_with_workspace,
-    discover_local_agents,
+    FourPassDiscoveryInput, FourPassDiscoveryReport, ObservedProcessFacts, Pass1CandidateSummary,
+    detect_home_dir, detect_hostname, discover_four_pass, discover_from_roots,
+    discover_from_roots_with_workspace, discover_local_agents,
 };
 pub use discover_routes::{ContainmentTier, evaluate_hook_assurance};
 #[cfg(feature = "content-scan")]
@@ -96,6 +114,7 @@ pub use endpoints_creds::{
     ModelEndpointBasis, ModelEndpointRecord, ModelEndpointRegistry, ModelEndpointState,
     load_embedded_credential_locators,
 };
+pub use grdr_discover::discover::BehavioralObservation;
 pub use hook_codec::{parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect};
 pub use hook_dialects::{
     AUTO_DETECT_NAME, BlockSignal, CLASSIFICATION_KEYS, FIELD_SLOTS, HOOK_CLASSIFICATION_SCHEMA,
@@ -106,6 +125,7 @@ pub use importers::{
     ImportSummary, QuarantineList, import_acp_registry, import_ai_detection_spec,
     import_uber_adr_signatures, lint_catalogue_pack_yaml, lint_cedar_block_on_advisory,
 };
+pub use inspection_pack::{INSPECTION_PACK_ID, InspectionBounds, InspectionPack, InspectionRule};
 pub use install::{
     HookDryRunDiff, HookInstallReport, HookInstallState, HookStatusReport, HookTargetKind,
     InstallOutcome, dry_run_hook_diff, hook_status, hook_status_with_canary,
@@ -116,6 +136,7 @@ pub use install::{
 pub use install_entries::HookTimeoutRounding;
 pub use install_journal::{detect_state_dir, state_dir_for_home};
 pub use mdm_render::{MdmTemplateFormat, render_mdm_snippet};
+pub use parse::{redact_display_path, redact_executable_path};
 pub use triage::{
     TriageDisposition, TriageItem, TriageObservationUpdate, TriageReopenTrigger,
     apply_triage_disposition, evaluate_triage_reopen, triage_finding_from_assessment,

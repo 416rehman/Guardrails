@@ -79,6 +79,7 @@ pub(crate) fn probe_https_endpoint_tls(
     let trust = probe_types::TlsTrust {
         cert_files,
         ssl_cert_file,
+        boot_ca_pem: None,
     };
     let mut last_err = String::from("no reachable non-forbidden address");
     for addr in addrs {

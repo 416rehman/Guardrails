@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_attribution::validate_attribution;
+use crate::limits_discovery::validate_discovery;
 use crate::limits_mcp::validate_mcp;
 use crate::limits_proxy_mitm::validate_proxy_mitm;
 use crate::limits_types::{EndpointLimits, LimitsError};
@@ -8,8 +10,55 @@ use crate::limits_validate::{bound_err, ensure_le, ensure_positive_u64};
 use crate::limits_validate_enrolment::validate_enrolment;
 use crate::limits_validate_windows::validate_windows_sensor;
 
+const PROBE_ENTRY_JSON_OVERHEAD_BYTES: u64 = 80;
+const PROCESS_ROW_JSON_OVERHEAD_BYTES: u64 = 160;
+const OBSERVATION_FIXED_OVERHEAD_BYTES: u64 = 280;
+const TIMESTAMP_JSON_MAX_BYTES: u64 = 15;
+const HOST_JSON_OVERHEAD_BYTES: u64 = 4;
+const DISCOVERY_REQUEST_FIXED_BYTES: u64 = 8_192;
+
+/// The most one discovery request can weigh once files are base64 text and every section fills
+/// its configured cap.
+fn discovery_request_bytes(limits: &crate::limits_discovery::EndpointDiscoveryLimits) -> u64 {
+    let content = (limits.max_probe_total_bytes as u64)
+        .div_ceil(3)
+        .saturating_mul(4);
+    let probe_entries = (limits.max_probe_files as u64).saturating_mul(
+        (limits.max_rel_path_len as u64).saturating_add(PROBE_ENTRY_JSON_OVERHEAD_BYTES),
+    );
+    let processes = (limits.max_process_rows as u64).saturating_mul(
+        (limits.max_cmdline_bytes as u64)
+            .saturating_add((limits.max_rel_path_len as u64).saturating_mul(2))
+            .saturating_add(PROCESS_ROW_JSON_OVERHEAD_BYTES),
+    );
+    let declarations = (limits.max_declaration_total_bytes as u64).saturating_mul(2);
+    let per_obs_timestamps = (limits.behavior_max_events_per_process as u64)
+        .saturating_mul(3)
+        .saturating_mul(TIMESTAMP_JSON_MAX_BYTES);
+    let per_obs_hosts = (limits.behavior_max_events_per_process as u64)
+        .saturating_mul((limits.max_host_len as u64).saturating_add(HOST_JSON_OVERHEAD_BYTES));
+    let observations = (limits.behavior_max_processes as u64).saturating_mul(
+        per_obs_timestamps
+            .saturating_add(per_obs_hosts)
+            .saturating_add(OBSERVATION_FIXED_OVERHEAD_BYTES),
+    );
+    content
+        .saturating_add(probe_entries)
+        .saturating_add(processes)
+        .saturating_add(declarations)
+        .saturating_add(observations)
+        .saturating_add(DISCOVERY_REQUEST_FIXED_BYTES)
+}
+
 pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> {
+    validate_attribution(&ep.attribution)?;
     validate_mcp(&ep.mcp)?;
+    validate_discovery(&ep.discovery)?;
+    ensure_le(
+        "endpoint.discovery.max_probe_total_bytes",
+        discovery_request_bytes(&ep.discovery),
+        ep.ipc.max_frame_bytes as u64,
+    )?;
     crate::limits_session::validate_session(&ep.session)?;
     validate_proxy_mitm(&ep.proxy_mitm)?;
     validate_enrolment(&ep.enrolment)?;

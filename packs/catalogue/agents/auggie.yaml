@@ -31,7 +31,9 @@ routes:
   artifacts:
     skills: []
     plugins: []
-    rules: [$WORKSPACE/.augment/rules, $WORKSPACE/AGENTS.md]
+    rules:
+      - {path: $WORKSPACE/.augment/rules, mode: files, extension: md}
+      - {path: $WORKSPACE/AGENTS.md, mode: file}
     commands: [.augment/commands, $WORKSPACE/.augment/commands]
     subagents: [.augment/agents, $WORKSPACE/.augment/agents]
     transcripts: []
@@ -59,3 +61,14 @@ hook:
   mdm_ids:
     plist_domain: com.augmentcode.auggie
     registry_subkey: 'Software\Policies\AugmentCode\Auggie'
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child

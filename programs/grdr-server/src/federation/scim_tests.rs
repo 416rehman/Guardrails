@@ -4,7 +4,7 @@
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64_URL};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
 use grdr_crypto::SigningKeypair;
 use grdr_model::{
     CreateDeploymentKeyRequest, DeviceCheckinRequest, IdentityMode, InstallProfile,
@@ -15,7 +15,7 @@ use grdr_wire::device_request::device_id_for_key;
 use tower::ServiceExt as _;
 
 use super::attestation::attestation_binding;
-use super::attestation::fixtures::{AkKey, Ca, quote, sign_quote};
+use super::attestation::fixtures::{AkKey, Ca, sign_device_pop, tpm_evidence_json};
 use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
@@ -124,18 +124,9 @@ async fn enrol_acme_hardware(
     let nonce = B64_URL.decode(challenge).expect("b64")[..16].to_vec();
     let kind = AkKey::Ecdsa;
     let ak = ca.tpm_ak(kind, Some("TP-SCIM"));
-    let quote_bytes = quote(&attestation_binding(
-        &nonce,
-        "org-acme",
-        "tpm2",
-        &key.public_key_b64(),
-    ));
-    let evidence = serde_json::json!({
-        "ak_chain_b64": ak.chain_der.iter().map(|d| B64.encode(d)).collect::<Vec<_>>(),
-        "quote_b64": B64.encode(&quote_bytes),
-        "signature_b64": B64.encode(sign_quote(&kind, &ak.key, &quote_bytes)),
-    })
-    .to_string();
+    let binding = attestation_binding(&nonce, "org-acme", "tpm2", &key.public_key_b64());
+    let evidence = tpm_evidence_json(&kind, &ak, &binding);
+    let pop_sig = sign_device_pop(key, &binding);
     let (st, _, body) = send_scim_json(
         app,
         "POST",
@@ -148,6 +139,7 @@ async fn enrol_acme_hardware(
             "boot_id": "b-acme",
             "hardware_vendor": "tpm2",
             "public_key_b64": key.public_key_b64(),
+            "device_pop_signature_b64": pop_sig,
             "challenge": challenge,
             "attestation_evidence": evidence
         })),
@@ -244,7 +236,9 @@ fn scim_contract_endpoints_match_the_http_route_table() {
 
 #[tokio::test]
 async fn okta_and_entra_conformance_sequences_work_end_to_end() {
-    let state = AppState::init(StorageBackend::Memory, true).expect("init");
+    let state = AppState::init(StorageBackend::Memory, true)
+        .expect("init")
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, scim_security_config());
     let tok = Some("console-secret");
 
@@ -625,7 +619,9 @@ async fn okta_and_entra_conformance_sequences_work_end_to_end() {
 
 #[tokio::test]
 async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() {
-    let state = AppState::init(StorageBackend::Memory, true).expect("init");
+    let state = AppState::init(StorageBackend::Memory, true)
+        .expect("init")
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, scim_security_config());
     let tok = Some("console-secret");
 
@@ -651,7 +647,7 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
             CreateDeploymentKeyRequest {
                 label: "Prot".into(),
                 wave: "w1".into(),
-                install_profile: "protected".into(),
+                install_profile: Some(InstallProfile::Protected),
                 max_uses: 2,
                 ttl_days: 7,
                 requires_approval: false,
@@ -666,7 +662,7 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
             CreateDeploymentKeyRequest {
                 label: "User".into(),
                 wave: "w1".into(),
-                install_profile: "user".into(),
+                install_profile: Some(InstallProfile::User),
                 max_uses: 1,
                 ttl_days: 7,
                 requires_approval: false,
@@ -732,6 +728,7 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
         last_refusal: None,
         server_tls: None,
         leaving: false,
+        inventory_delta: None,
     };
     let (st_c1, _) = crate::device_auth_tests::post(
         &app,
@@ -763,6 +760,7 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
         last_refusal: None,
         server_tls: None,
         leaving: false,
+        inventory_delta: None,
     };
     let (st_c2, _) = crate::device_auth_tests::post(
         &app,
@@ -870,7 +868,9 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
 
 #[tokio::test]
 async fn discovery_contract_parity_and_scim_error_schemas_hold() {
-    let state = AppState::init(StorageBackend::Memory, true).expect("init");
+    let state = AppState::init(StorageBackend::Memory, true)
+        .expect("init")
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state, None, scim_security_config());
     let tok = Some("console-secret");
     let contract = scim_contract().expect("contract");
@@ -1040,7 +1040,9 @@ async fn discovery_contract_parity_and_scim_error_schemas_hold() {
 
 #[tokio::test]
 async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
-    let state = AppState::init(StorageBackend::Memory, true).expect("init");
+    let state = AppState::init(StorageBackend::Memory, true)
+        .expect("init")
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, scim_security_config());
     let tok = Some("console-secret");
     let contract = scim_contract().expect("contract");
@@ -1235,7 +1237,7 @@ async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
             CreateDeploymentKeyRequest {
                 label: "ProtSec".into(),
                 wave: "w1".into(),
-                install_profile: "protected".into(),
+                install_profile: Some(InstallProfile::Protected),
                 max_uses: 1,
                 ttl_days: 7,
                 requires_approval: false,
@@ -1293,6 +1295,7 @@ async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
         last_refusal: None,
         server_tls: None,
         leaving: false,
+        inventory_delta: None,
     };
     let (st_chk, _) = crate::device_auth_tests::post(
         &app,

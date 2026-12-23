@@ -8,8 +8,8 @@ use std::process::{Child, Command, Stdio};
 use grdr_crypto::{SigningKeypair, sha256_hex};
 use grdr_ipc_os::proto_io::{DuplexPipe, ProtoIpcStream};
 use grdr_model::{
-    ActionClass, ArtifactEntry, ArtifactKind, ArtifactRiskFlag, ArtifactScope, ControlPoint,
-    DecisionReceipt, DeviceCheckinRequest, InstallProfile, Verdict,
+    ActionClass, ArtifactEntry, ArtifactKind, ArtifactScope, ControlPoint, DecisionReceipt,
+    DeviceCheckinRequest, InstallProfile, Verdict,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_uplink::allowlist::AllowEntry;
@@ -292,6 +292,7 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
     let anchor = FleetTrustAnchor {
         deployment_id: "dep-1".to_string(),
         fleet_public_keys: keys,
+        deployment_root: grdr_uplink::deployment_root::DeploymentRootPin::Unpinned,
     };
 
     let mut st = UplinkWorkerState::with_config(
@@ -576,7 +577,7 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
             total_bytes: 10,
             usage_count: 1,
             pinned: false,
-            risk_flags: Vec::<ArtifactRiskFlag>::new(),
+            risk_signals: Vec::new(),
             device_id: "dev-real-01".to_string(),
             device_name: "host".to_string(),
             user_id: Some("alice".to_string()),
@@ -588,6 +589,7 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         last_refusal: None,
         server_tls: None,
         leaving: false,
+        inventory_delta: None,
     };
     let wrap_checkin_directive = |req: &DeviceCheckinRequest,
                                   hdr: &serde_json::Value,
@@ -891,6 +893,7 @@ fn run_daemon_schema_and_live_dialer_test() -> Result<(), Box<dyn Error>> {
     let anchor = FleetTrustAnchor {
         deployment_id: "dep-live-1".to_string(),
         fleet_public_keys: keys,
+        deployment_root: grdr_uplink::deployment_root::DeploymentRootPin::Unpinned,
     };
     let device_key = SigningKeypair::generate()?;
     let transport_key = SigningKeypair::generate()?;
@@ -955,6 +958,7 @@ fn run_daemon_schema_and_live_dialer_test() -> Result<(), Box<dyn Error>> {
         last_refusal: None,
         server_tls: None,
         leaving: false,
+        inventory_delta: None,
     })?;
 
     let ev = st.handle_command(

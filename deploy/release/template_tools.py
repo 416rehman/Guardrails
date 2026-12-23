@@ -23,11 +23,13 @@ from component_tools import (
     ROOT,
     bundle_tag_for_version,
     confine_repo_path as _confine_repo_path,
+    dist_targets_origin,
     load_components_config,
     sha256_file,
     support_triple_map,
 )
 from config_tools import SEMVER_RE, parse_semver
+from dist_tools import validate_dist_origins
 from trust_tools import _extract_dist_oidc
 
 PLACEHOLDER_TOKEN_RE = re.compile(r"@([A-Z0-9_]+)@")
@@ -108,9 +110,7 @@ def render_user_install(
     if not namespace or not display_name or not unit_prefix:
         raise ValueError("brand contract must define namespace, display name, and linux_systemd_unit_prefix")
 
-    release_origin = str(dist.get("endpoints", {}).get("release_origin", "")).strip().rstrip("/")
-    if not release_origin:
-        raise ValueError("distribution config missing [endpoints].release_origin")
+    release_origin = dist_targets_origin(dist)
     oidc = _extract_dist_oidc(dist, root=None if dist_path is not None else root)
     parsed_origin = urlsplit(release_origin)
     origin_base = (
@@ -312,9 +312,9 @@ def render_homebrew_formula(
 
     tap_slug = str(dist.get("registries", {}).get("homebrew_tap", "")).strip()
     homebrew_tap_github_repo(tap_slug)
-    release_origin = str(dist.get("endpoints", {}).get("release_origin", "")).strip()
+    release_origin = dist_targets_origin(dist)
     if not release_origin.startswith("https://"):
-        raise ValueError(f"dist.toml endpoints.release_origin must use https://: {release_origin!r}")
+        raise ValueError(f"dist.toml targets update source must use https://: {release_origin!r}")
 
     identity = brand.get("identity", {})
     links = brand.get("links", {})
@@ -372,6 +372,67 @@ def render_homebrew_formula(
     if unresolved:
         raise ValueError(f"unsubstituted template placeholders in Homebrew formula: {unresolved}")
 
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, "utf-8", newline="\n")
+    return rendered
+
+
+def _toml_basic_string(value: str) -> str:
+    out: list[str] = ['"']
+    for ch in value:
+        code = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\b":
+            out.append("\\b")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\f":
+            out.append("\\f")
+        elif ch == "\r":
+            out.append("\\r")
+        elif code < 0x20 or code == 0x7F:
+            out.append(f"\\u{code:04x}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def render_default_install_config(
+    dist_path: Path = DEFAULT_DIST_TOML,
+    out_path: Path | None = None,
+) -> str:
+    dist = tomllib.loads(dist_path.read_text("utf-8"))
+    channel = str(dist.get("channel_default", "")).strip()
+    if not channel:
+        raise ValueError("dist.toml channel_default must be non-empty")
+    source_uris, endpoint_values, keyring = validate_dist_origins(dist)
+
+    lines = [
+        "# Generated from dist.toml by deploy/release/release_tools.py render-default-install-config.",
+        "# Do not edit by hand; change dist.toml and regenerate.",
+        'schema = "grdr.install.v1alpha1"',
+        "",
+        "[endpoints]",
+        *(f"{field} = {_toml_basic_string(val)}" for field, val in endpoint_values),
+        "",
+        "[updates]",
+        f"channel = {_toml_basic_string(channel)}",
+        "sources = [",
+        *(f"  {_toml_basic_string(uri)}," for uri in source_uris),
+        "]",
+        'project_root = "project-root.json"',
+    ]
+    if keyring:
+        lines.append(f"pgp_keyring = {_toml_basic_string(keyring)}")
+    lines.append("")
+    rendered = "\n".join(lines)
     if out_path is not None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(rendered, "utf-8", newline="\n")

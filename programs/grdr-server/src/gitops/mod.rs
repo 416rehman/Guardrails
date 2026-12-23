@@ -6,10 +6,13 @@ pub mod binding;
 pub mod binding_verify;
 pub mod diff;
 mod diff_classify;
+mod diff_pack;
+mod draft;
 pub mod lifecycle;
 mod lock_apply;
 pub mod lock_ops;
 pub(crate) mod lock_sweep;
+pub mod offline_bundle;
 pub mod operations;
 pub mod operator;
 mod pack_edit;
@@ -18,7 +21,11 @@ pub mod store;
 pub mod types;
 
 #[cfg(test)]
+mod draft_tests;
+#[cfg(test)]
 mod lock_tests;
+#[cfg(test)]
+mod offline_bundle_tests;
 #[cfg(test)]
 mod operations_pg_tests;
 #[cfg(test)]

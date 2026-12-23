@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 pub const AGENT_CONTRACT_FORMAT: &str = "grdr.agent-contract.v1";
 pub const AGENT_CONTRACT_DOMAIN: &str = "grdr.agent-contract.v1";
-pub const CODE_CONTRACT_INVALID: &str = "GRDR-AGENTS-0010";
-pub const CODE_CONTRACT_UNTRUSTED: &str = "GRDR-AGENTS-0011";
+pub const CODE_CONTRACT_INVALID: &str = "GRDR-AGENTS-0012";
+pub const CODE_CONTRACT_UNTRUSTED: &str = "GRDR-AGENTS-0013";
 pub const REQUIRED_CONFORMANCE_CHECKS: [&str; 10] =
     ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10"];
 const MAX_CONTRACT_BYTES: usize = 1_048_576;

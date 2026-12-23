@@ -17,7 +17,7 @@ notes = "Generated protobuf wire and contract messages (contracts/proto/grdr/*).
 layer = 0
 stability = "experimental"
 publish = true
-notes = "Embedded Cedar schemas (v1alpha1), operational limits loader, and validation contracts."
+notes = "Embedded Cedar schemas (v1alpha2 runtime), operational limits loader, and validation contracts."
 
 [crates.grdr-model]
 layer = 1
@@ -152,9 +152,9 @@ stability = "experimental"
 spec = "crates/grdr-wire"
 
 [protocols.cedar_schema]
-version = "grdr.cedar.v1alpha1"
+version = "grdr.cedar.v1alpha2"
 stability = "experimental"
-spec = "contracts/cedar/v1alpha1.cedarschema"
+spec = "contracts/cedar/v1alpha2.cedarschema"
 
 [protocols.limits]
 version = "grdr.limits.v1alpha1"
@@ -227,10 +227,6 @@ class = "experimental"
 
 [[proto_package]]
 package = "bootstrap.v1"
-class = "experimental"
-
-[[proto_package]]
-package = "embed.v1alpha1"
 class = "experimental"
 
 [[proto_package]]

@@ -125,13 +125,6 @@ values = ["Guardrails"]
 count = 1
 
 [[allow]]
-path = "crates/grdr-lake/src/parquet_schema.rs"
-owner = "#484"
-reason = "export, compliance, packaging and MDM payload names"
-values = ["Guardrails ADR"]
-count = 1
-
-[[allow]]
 path = "crates/grdr-llm-proto/src/lib.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
@@ -150,7 +143,7 @@ path = "crates/grdr-sensor-windows/src/win_wfp_sys.rs"
 owner = "#288"
 reason = "Windows sensor WFP display names"
 values = ["Guardrails"]
-count = 5
+count = 1
 
 [[allow]]
 path = "crates/grdr-ui-model/src/demo.rs"
@@ -311,7 +304,7 @@ path = "platform/browser-ext/mdm/render-mdm.mjs"
 owner = "#282"
 reason = "browser extension names, ids and MDM policy keys"
 values = ["Guardrails", "Guardrails ADR"]
-count = 25
+count = 22
 
 [[allow]]
 path = "platform/browser-ext/scripts/build.mjs"
@@ -507,7 +500,7 @@ path = "programs/grdr-server/src/store/connect_mdm.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
 values = ["Guardrails"]
-count = 6
+count = 4
 
 [[allow]]
 path = "programs/grdr-server/src/store/surfaces_exports.rs"

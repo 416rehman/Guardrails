@@ -9,10 +9,10 @@ use jiff::Timestamp;
 
 use grdr_agents::{
     AgentCatalogue, AgentDeclaration, BuildingBlockCatalogue, CanaryStatus, DiffState, DriftKind,
-    FourPassDiscoveryInput, HookHealthState, HookInstallState, HookTargetKind, InstallOutcome,
-    MdmTemplateFormat, ObservedAgentState, PresenceState, WindowsProcessEntry, build_agent_bom,
-    classify_process_entry_with_catalogue, discover_four_pass, discover_from_roots,
-    dry_run_hook_diff, install_hook_in_state_dir, install_hook_with_catalogue,
+    FourPassDiscoveryInput, HookHealthState, HookInstallState, HookTargetKind, InspectionPack,
+    InstallOutcome, MdmTemplateFormat, ObservedAgentState, PresenceState, WindowsProcessEntry,
+    build_agent_bom, classify_process_entry_with_catalogue, discover_four_pass,
+    discover_from_roots, dry_run_hook_diff, install_hook_in_state_dir, install_hook_with_catalogue,
     parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect, reconcile_inventory_diff,
     recorded_hook_command, render_mdm_snippet, scan_artifacts_for_roots_with_catalogue,
     uninstall_hook_in_state_dir, uninstall_hook_with_catalogue, verify_hook_canary,
@@ -205,7 +205,8 @@ routes:
   artifacts:
     skills: [.novabot/skills]
     plugins: []
-    rules: [$WORKSPACE/NOVABOT.md]
+    rules:
+      - {path: $WORKSPACE/NOVABOT.md, mode: file}
     commands: []
     subagents: []
     transcripts: []
@@ -346,9 +347,11 @@ hook:
         fs: &TestFs,
         catalogue: &custom_cat,
         blocks: &blocks,
+        inspection: InspectionPack::embedded().unwrap(),
         processes: &procs,
         observations: &obs,
         declarations: &decl,
+        process_facts: &Default::default(),
     });
     let agent = four_pass
         .report
@@ -396,6 +399,7 @@ hook:
     let mut warnings = Vec::new();
     let arts = scan_artifacts_for_roots_with_catalogue(
         &custom_cat,
+        InspectionPack::embedded().unwrap(),
         "dev-win",
         Some(&home),
         Some(&ws),

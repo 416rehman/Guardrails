@@ -4,16 +4,25 @@
 pub(crate) mod access_audit;
 pub(crate) mod activity_reads;
 mod adapters;
+mod approval_decision;
+#[cfg(test)]
+mod approval_decision_tests;
+mod approval_policy;
 mod browser;
 #[cfg(any(test, feature = "demo-seed"))]
 pub(crate) mod browser_demo;
 mod connect;
 #[cfg(any(test, feature = "demo-seed"))]
 pub(crate) mod connect_demo;
+mod connect_installers;
+pub(crate) use connect_installers::InstallerCatalog;
 mod connect_mdm;
 pub(crate) mod connect_mdm_scripts;
 mod connector_ingest;
 mod decision_state;
+mod dry_run;
+#[cfg(test)]
+mod dry_run_tests;
 #[cfg(test)]
 pub(crate) use decision_state::record_attempt_and_receipt;
 pub(crate) mod defaults_source;
@@ -21,16 +30,24 @@ mod deployment_credentials;
 pub(crate) mod detection_packs;
 pub(crate) mod device_admission;
 pub(crate) mod device_audit;
+mod integration_suppression;
 pub(crate) use device_audit::AUDIT_ACCESS;
+#[cfg(test)]
+mod deployment_key_tests;
 mod device_credential_lifecycle;
 pub(crate) mod device_credentials;
 mod device_inventory;
+pub(crate) mod export_download;
+#[cfg(test)]
+mod export_download_tests;
 #[cfg(test)]
 mod ingest_hardening_tests;
 mod integrity;
 #[cfg(test)]
 mod integrity_tests;
+mod inventory_merge;
 pub(crate) mod kv;
+mod lake_blobs;
 pub(crate) mod operations;
 pub(crate) mod operator_ceiling;
 mod operator_realm;
@@ -46,6 +63,7 @@ mod query_ir;
 mod receipt_audit;
 mod receipt_dedup;
 mod response_ops;
+pub(crate) mod rule_tunables;
 mod session_evidence;
 pub(crate) use session_evidence::receipt_matches_attempt;
 mod session_ops;
@@ -137,6 +155,9 @@ mod surfaces_respond_triage;
 )]
 mod surfaces_respond_webauthn;
 mod surfaces_review;
+pub(crate) mod surfaces_suppressions;
+#[cfg(test)]
+mod surfaces_suppressions_tests;
 mod surfaces_types;
 mod surfaces_why;
 pub(crate) mod tls_pins;
@@ -188,7 +209,11 @@ pub use profile::{
 pub use state_types::DeviceOwner;
 pub use state_types::StoreData;
 pub(crate) use state_types::{LiveStreamTicket, RuleAuthor, is_baseline_rule, resolve_rule_author};
-pub(crate) use surfaces_exports::{OutboxMode, org_owns_record, outbox};
+pub(crate) use surfaces_exports::{
+    OutboxMode, org_owns_device, org_owns_finding, org_owns_record, outbox,
+};
+#[cfg(test)]
+pub(crate) use surfaces_types::OperatorConfigSnapshot;
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
 
@@ -259,13 +284,17 @@ pub struct AppState {
     /// Where machines reach this server and the roots its certificate chains to, written into
     /// the enrolment files and MDM scripts the console renders.
     pub(crate) device_endpoint: DeviceEndpoint,
+    /// Keys whose signature makes an offline organisation policy bundle importable; set at boot.
+    pub(crate) org_policy_signers: Arc<[grdr_model::TrustedKeyInfo]>,
 }
 
-/// The origin joining machines use and the private roots that authenticate it, from boot.
+/// The origin joining machines use, the private roots that authenticate it and the installers
+/// the release publishes, from boot.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DeviceEndpoint {
     pub(crate) origin: Option<String>,
     pub(crate) tls_anchors: Option<String>,
+    pub(crate) installers: InstallerCatalog,
 }
 
 impl AppState {
@@ -349,12 +378,10 @@ impl AppState {
         }
         data.respond.validate_on_restore()?;
         if let Some(store) = &storage {
-            let mut org_ids = std::collections::BTreeSet::new();
-            org_ids.insert(crate::auth::DEFAULT_TENANT.to_owned());
-            org_ids.extend(data.respond.device_orgs.values().cloned());
-            org_ids.extend(data.respond.session_orgs.values().cloned());
-            org_ids.extend(data.detections.org_layers.keys().cloned());
+            let org_ids = data.known_tuning_org_ids();
             data.detections.detect = store.load_detect_states(&org_ids)?;
+            data.respond.suppressions = store.load_org_suppressions(&org_ids)?;
+            data.detections.tunable_overrides = store.load_org_tunables(&org_ids)?;
         }
 
         match seed {
@@ -367,20 +394,27 @@ impl AppState {
         let (live_tx, _) = broadcast::channel(256);
         let kv = kv::DurableKv::new(storage.clone())?;
         let operator_kv = kv::DurableKv::new_operator(storage.clone())?;
-        let operator_realm = Arc::new(operator_realm::OperatorRealmStore::load_or_init(
-            &operator_kv,
-            &signing_key,
-            &limits.server.operator,
-            &defaults,
-        )?);
-        let (version, governance) = operator_realm.snapshot_governance(&operator_kv)?;
-        data.held_ceiling = operator_ceiling::HeldCeiling::current(version, &governance.current);
         let identity_dir = match &backend {
             StorageBackend::Disk(dir) => Some(dir.as_path()),
             StorageBackend::Ha { state_dir, .. }
             | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
             StorageBackend::Memory => None,
         };
+        let operator_realm = Arc::new(operator_realm::OperatorRealmStore::load_or_init(
+            &operator_kv,
+            &signing_key,
+            &limits.server.operator,
+            &defaults,
+            operator_realm::anchor::AuditAnchor::in_state_dir(identity_dir),
+        )?);
+        let (version, governance) = operator_realm.snapshot_governance(&operator_kv)?;
+        data.held_ceiling = operator_ceiling::HeldCeiling::current(version, &governance.current);
+        #[cfg(feature = "demo-seed")]
+        if matches!(seed, SeedMode::Demo)
+            && let Some(dir) = identity_dir
+        {
+            crate::fleet_key::ensure_demo_online_keys(dir, &limits.server.keys)?;
+        }
         let (fleet_key, deployment_id) =
             FleetKey::load(identity_dir, &signing_key, &limits.server.keys)?;
         let fleet_replies = Arc::new(FleetReplySigner::new(deployment_id));
@@ -444,6 +478,7 @@ impl AppState {
             vpa: Arc::new(VpaHooks::new(signed_essentials)),
             chat: Arc::new(ChatCallbacks::default()),
             device_endpoint: DeviceEndpoint::default(),
+            org_policy_signers: Arc::from([]),
         };
         #[cfg(any(test, feature = "demo-seed"))]
         if matches!(seed, SeedMode::Demo) {

@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::limits_activity::ActivityLimits;
 pub use crate::limits_airgap::AirgapLimits;
+pub use crate::limits_attribution::EndpointAttributionLimits;
+use crate::limits_detect::DetectLimits;
+use crate::limits_discovery::EndpointDiscoveryLimits;
 use crate::limits_egress::EgressLimits;
 pub use crate::limits_federation::ServerFederationLimits;
 pub use crate::limits_filter::FilterLimits;
@@ -38,11 +41,13 @@ pub struct LimitsConfig {
     pub airgap: AirgapLimits,
     pub updater: UpdaterLimits,
     pub egress: EgressLimits,
+    pub detect: DetectLimits,
     pub cli: CliLimits,
     pub activity: ActivityLimits,
     pub filter: FilterLimits,
     pub model: ModelLimits,
     pub docs: crate::limits_docs::DocsLimits,
+    pub workspace_baseline: crate::limits_workspace_baseline::WorkspaceBaselineLimits,
     pub release_tuf: crate::limits_release_tuf::ReleaseTufLimits,
 }
 
@@ -84,8 +89,10 @@ pub struct EndpointLimits {
     pub windows_sensor: EndpointWindowsSensorLimits,
     pub local_identity: EndpointLocalIdentityLimits,
     pub session_join: EndpointSessionJoinLimits,
+    pub attribution: EndpointAttributionLimits,
     pub hook: crate::limits_hook::EndpointHookLimits,
     pub sandbox: EndpointSandboxLimits,
+    pub discovery: EndpointDiscoveryLimits,
     pub proxy_mitm: EndpointProxyMitmLimits,
     pub mcp: crate::limits_mcp::EndpointMcpLimits,
     pub session: crate::limits_session::EndpointSessionLimits,
@@ -189,6 +196,20 @@ pub struct EndpointWindowsSensorLimits {
     pub wsl_guest_max_connections: usize,
     pub wsl_guest_max_connections_per_vm: usize,
     pub wsl_pipe_poll_ms: u32,
+    /// Largest event payload, in bytes, a guest may send in one stream frame.
+    pub wsl_stream_max_payload_bytes: usize,
+    /// Frames per second one guest connection may send before the host drops it.
+    pub wsl_stream_max_frames_per_s: u32,
+    /// How often a guest sends a heartbeat, in milliseconds.
+    pub wsl_stream_heartbeat_ms: u32,
+    /// How often the guest sensor is polled for events, in milliseconds.
+    pub wsl_guest_poll_ms: u32,
+    /// Silence on a guest connection, in milliseconds, after which the guest counts as missing.
+    pub wsl_stream_heartbeat_timeout_ms: u32,
+    /// Guest events the host holds for the engine before it drops the newest and reports it.
+    pub wsl_stream_queue_events: usize,
+    /// Seconds a missing guest stays reported before the host forgets it.
+    pub wsl_guest_gap_retention_s: u64,
     pub eventlog_xml_queue_max: usize,
     pub ai_payload_max_chars: usize,
     pub odr_output_max_bytes: usize,
@@ -300,6 +321,12 @@ pub struct PackLimits {
     pub intel_base_max_mb: u32,
     pub intel_daily_segment_max_kb: u32,
     pub max_pack_bundle_mb: u32,
+    pub artifact_inspection_max_kb: u32,
+    pub artifact_scan_max_mb: u32,
+    pub artifact_scan_max_files: u32,
+    pub schedule_windows_per_layer_max: usize,
+    pub schedule_ranges_per_window_max: usize,
+    pub schedule_windows_per_bundle_max: usize,
     pub org_intel_max_kb: u32,
     pub org_intel_max_files: u32,
 }
@@ -369,6 +396,7 @@ pub struct ServerLimits {
     pub rpc: ServerRpcLimits,
     pub outbox: ServerOutboxLimits,
     pub integrations: ServerIntegrationsLimits,
+    pub judge: crate::limits_judge::ServerJudgeLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -451,4 +479,16 @@ pub struct ServerLakeLimits {
     pub archive_lag_p99_s: u32,
     pub row_group_max_rows: u32,
     pub segment_max_bytes: u64,
+    pub segment_max_rows: u32,
+    pub zstd_level: u32,
+    pub bloom_filter_fpp: f64,
+    pub bloom_filter_min_rows: u32,
+    pub query_memory_bytes: u64,
+    pub query_prefetch_batches: u32,
+    pub query_batch_rows: u32,
+    pub read_merge_gap_bytes: u32,
+    pub query_default_rows: u32,
+    pub query_max_rows: u32,
+    pub query_max_group_by_keys: u32,
+    pub compaction_merge_buffer_rows: u32,
 }

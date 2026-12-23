@@ -16,8 +16,10 @@ use grdr_wire::device_request::device_id_for_key;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
-use super::attestation::attestation_binding;
-use super::attestation::fixtures::{AkKey, Ca, quote, sign_quote};
+use super::attestation::fixtures::{
+    AkKey, Ca, sign_apple_leaf_pop, sign_device_pop, tpm_evidence_json,
+};
+use super::attestation::{attestation_binding, workload_pop_binding};
 use super::tests::{send_json, test_security_config};
 use crate::federation::FederationState;
 use crate::routes;
@@ -38,15 +40,38 @@ fn grdr_code(body: &Value) -> &str {
 struct Harness {
     app: Router,
     state: AppState,
+    fed: FederationState,
     ring: TokenKeyRing,
 }
 
 impl Harness {
     async fn new() -> Self {
-        let state = AppState::init(StorageBackend::Memory, true).expect("state");
-        let app = routes::build_router_with_security(state.clone(), None, test_security_config());
+        Self::build(true).await
+    }
+
+    async fn new_unplaced() -> Self {
+        Self::build(false).await
+    }
+
+    async fn build(place_fleet_key: bool) -> Self {
+        let mut state = AppState::init(StorageBackend::Memory, true).expect("state");
+        if place_fleet_key {
+            state = state.with_placed_fleet_key();
+        }
+        let fed = FederationState::from_app(state.clone());
+        let app = routes::build_console_router_with_federation(
+            state.clone(),
+            None,
+            test_security_config(),
+            fed.clone(),
+        );
         let ring = TokenKeyRing::from_active(Arc::new(SigningKeypair::generate().expect("ring")));
-        Self { app, state, ring }
+        Self {
+            app,
+            state,
+            fed,
+            ring,
+        }
     }
 
     async fn call(
@@ -120,6 +145,7 @@ impl Harness {
         bearer: Option<&str>,
     ) -> (StatusCode, Value) {
         let (jwt, now) = self.token(repository, jti);
+        let pop_binding = workload_pop_binding(&jwt, TRUST_DOMAIN, &key.public_key_b64());
         self.call(
             "POST",
             &format!("{CONNECT}/EnrolWorkloadOidc"),
@@ -140,6 +166,7 @@ impl Harness {
                 "hostname": "gha-runner",
                 "boot_id": "boot-1",
                 "public_key_b64": key.public_key_b64(),
+                "device_pop_signature_b64": sign_device_pop(key, &pop_binding),
             })),
         )
         .await
@@ -170,6 +197,8 @@ async fn a_workload_matching_a_rule_joins_with_no_console_credential() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["device"]["method"], "workload_oidc");
+    assert_eq!(body["device"]["key_protection"], "file");
+    assert!(body["device"].get("hardware_key_b64").is_none());
     assert_eq!(body["device"]["rule_id"], rule["id"]);
     assert_eq!(body["matched_rule_id"], rule["id"]);
     assert!(
@@ -291,6 +320,7 @@ async fn an_organisation_without_the_issuer_or_with_another_trust_domain_admits_
     h.register_github().await;
     h.create_repository_rule("org/app").await;
     let (jwt, now) = h.token("org/app", "jti-other-org");
+    let other_pop = workload_pop_binding(&jwt, "org-acme", &key.public_key_b64());
     let (status, _) = h
         .call(
             "POST",
@@ -306,6 +336,7 @@ async fn an_organisation_without_the_issuer_or_with_another_trust_domain_admits_
                 },
                 "device_id": dev_id, "hostname": "h", "boot_id": "b",
                 "public_key_b64": key.public_key_b64(),
+                "device_pop_signature_b64": sign_device_pop(&key, &other_pop),
             })),
         )
         .await;
@@ -432,18 +463,8 @@ impl Hardware {
 
     fn tpm_evidence(&self, nonce: &[u8], device_key: &str, model: &str) -> String {
         let ak = self.ca.tpm_ak(self.kind, Some(model));
-        let quote_bytes = quote(&attestation_binding(
-            nonce,
-            TRUST_DOMAIN,
-            "tpm2",
-            device_key,
-        ));
-        json!({
-            "ak_chain_b64": ak.chain_der.iter().map(|d| B64.encode(d)).collect::<Vec<_>>(),
-            "quote_b64": B64.encode(&quote_bytes),
-            "signature_b64": B64.encode(sign_quote(&self.kind, &ak.key, &quote_bytes)),
-        })
-        .to_string()
+        let binding = attestation_binding(nonce, TRUST_DOMAIN, "tpm2", device_key);
+        tpm_evidence_json(&self.kind, &ak, &binding)
     }
 }
 
@@ -454,6 +475,15 @@ async fn enrol_hardware(
     challenge: &str,
     evidence: String,
 ) -> (StatusCode, Value) {
+    let pop_sig = B64_URL
+        .decode(challenge)
+        .ok()
+        .and_then(|raw| raw.get(..16).map(|nonce| nonce.to_vec()))
+        .map(|nonce| {
+            let binding = attestation_binding(&nonce, TRUST_DOMAIN, "tpm2", &key.public_key_b64());
+            sign_device_pop(key, &binding)
+        })
+        .unwrap_or_default();
     h.call(
         "POST",
         &format!("{CONNECT}/EnrolAttestedHardware"),
@@ -461,6 +491,7 @@ async fn enrol_hardware(
         Some(json!({
             "trust_domain": TRUST_DOMAIN, "device_id": device_id, "hostname": "laptop", "boot_id": "boot-hw",
             "hardware_vendor": "tpm2", "public_key_b64": key.public_key_b64(),
+            "device_pop_signature_b64": pop_sig,
             "challenge": challenge, "attestation_evidence": evidence,
         })),
     )
@@ -501,6 +532,8 @@ async fn a_machine_with_a_tpm_quote_over_the_server_challenge_joins_and_appears_
     let (status, body) = enrol_hardware(&h, &dev_id, &key, &challenge, evidence.clone()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["device"]["method"], "attested_hardware");
+    assert_eq!(body["device"]["key_protection"], "file");
+    assert!(body["device"]["hardware_key_b64"].as_str().is_some());
 
     let (_, devices) = h
         .call(
@@ -858,7 +891,9 @@ async fn rule_validation_source_binding_pseudonymisation_and_root_removal_hold()
 
 #[tokio::test]
 async fn cross_tenant_revoke_per_org_cap_agent_lineage_and_route_buckets_hold() {
-    let mut state = AppState::init(StorageBackend::Memory, false).expect("state");
+    let mut state = AppState::init(StorageBackend::Memory, false)
+        .expect("state")
+        .with_placed_fleet_key();
     let mut limits = (*state.limits).clone();
     limits.server.enrolment.max_devices_default = 1;
     limits.server.enrolment.verify_rate_per_min_per_ip = 3;
@@ -866,9 +901,15 @@ async fn cross_tenant_revoke_per_org_cap_agent_lineage_and_route_buckets_hold() 
     let mut security = test_security_config();
     security.trusted_proxies = vec!["10.0.0.0/8".into()];
     let fed = FederationState::from_app(state.clone());
-    let app = routes::build_console_router_with_federation(state.clone(), None, security, fed);
+    let app =
+        routes::build_console_router_with_federation(state.clone(), None, security, fed.clone());
     let ring = TokenKeyRing::from_active(Arc::new(SigningKeypair::generate().expect("ring")));
-    let h = Harness { app, state, ring };
+    let h = Harness {
+        app,
+        state,
+        fed,
+        ring,
+    };
 
     // B1 & H7: per-org cap allows org-acme even after org-default hits cap, and revoked devices
     // free the cap.
@@ -980,4 +1021,394 @@ async fn trusted_proxy_client_ip_and_prefix_boundary_hold() {
         super::runtime::tenant_for_trust_domain(&rt, "org-acme"),
         None
     );
+}
+
+#[tokio::test]
+async fn unplaced_server_checks_auth_first_and_preserves_tokens_challenges_and_keys() {
+    let h = Harness::new_unplaced().await;
+    h.register_github().await;
+    h.create_repository_rule("org/app").await;
+
+    let dep_key = h
+        .state
+        .create_deployment_key(
+            crate::auth::DEFAULT_TENANT,
+            grdr_model::CreateDeploymentKeyRequest {
+                label: "Wave".into(),
+                wave: String::new(),
+                install_profile: Some(grdr_model::InstallProfile::Protected),
+                max_uses: 5,
+                ttl_days: 1,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
+        .await
+        .expect("deployment key");
+    let dev_key = SigningKeypair::generate().expect("device key");
+    let dev_id = device_id_for_key(&dev_key.public_key_b64());
+    let admit_body = json!({
+        "deployment_key_id": dep_key.key.id,
+        "device_id": dev_id,
+        "hostname": "laptop",
+        "boot_id": "boot-1",
+        "public_key_b64": dev_key.public_key_b64(),
+    });
+    let (unauth_status, unauth_body) = h
+        .call(
+            "POST",
+            &format!("{CONNECT}/AdmitDeploymentKey"),
+            None,
+            Some(admit_body.clone()),
+        )
+        .await;
+    assert_eq!(unauth_status, StatusCode::UNAUTHORIZED, "{unauth_body}");
+    let (admin_status, admin_body) = h
+        .call(
+            "POST",
+            &format!("{CONNECT}/AdmitDeploymentKey"),
+            CONSOLE,
+            Some(admit_body),
+        )
+        .await;
+    assert_eq!(
+        admin_status,
+        StatusCode::PRECONDITION_FAILED,
+        "{admin_body}"
+    );
+    assert_eq!(grdr_code(&admin_body), grdr_ports::CODE_KEYS_CONFIG);
+    assert_eq!(
+        h.state
+            .deployment_keys(crate::auth::DEFAULT_TENANT)
+            .expect("keys")[0]
+            .used_count,
+        0
+    );
+
+    let (bad_wl_status, bad_wl_body) = h
+        .call(
+            "POST",
+            &format!("{CONNECT}/EnrolWorkloadOidc"),
+            None,
+            Some(json!({
+                "id_token_jwt": "not-a-valid-jwt",
+                "claim": {
+                    "source": "git_hub_actions_oidc",
+                    "issuer": GITHUB,
+                    "subject": "repo:org/app:ref:refs/heads/main",
+                    "trust_domain": TRUST_DOMAIN,
+                    "cluster_or_repo": "org/app",
+                    "workload_ref": "main",
+                    "digest": null,
+                    "expires_at": Timestamp::from_second(Timestamp::now().as_second().saturating_add(300)).expect("ts").to_string(),
+                },
+                "device_id": dev_id,
+                "hostname": "gha-runner",
+                "boot_id": "boot-1",
+                "public_key_b64": dev_key.public_key_b64(),
+            })),
+        )
+        .await;
+    assert_eq!(bad_wl_status, StatusCode::FORBIDDEN, "{bad_wl_body}");
+
+    let (wl_status, wl_body) = h
+        .enrol_workload("org/app", "jti-unplaced", &dev_id, &dev_key, None)
+        .await;
+    assert_eq!(wl_status, StatusCode::PRECONDITION_FAILED, "{wl_body}");
+    let wl_text = wl_body.to_string();
+    assert!(wl_text.contains("FLEET_KEY_MISSING"), "{wl_text}");
+    assert!(!wl_text.contains("grdr server init"), "{wl_text}");
+    assert!(!wl_text.contains("--phase place"), "{wl_text}");
+
+    let hw = Hardware {
+        ca: Ca::new("TPM Test CA"),
+        kind: AkKey::Ecdsa,
+    };
+    let root_id = hw.pin(&h, "tpm2").await;
+    create_hardware_rule(&h, &root_id, &["Model-A"]).await;
+    let (challenge, nonce) = hw.challenge(&h).await;
+    let evidence = hw.tpm_evidence(&nonce, &dev_key.public_key_b64(), "Model-A");
+    let (bad_hw_status, bad_hw_body) =
+        enrol_hardware(&h, &dev_id, &dev_key, "invalid-challenge", evidence.clone()).await;
+    assert_eq!(bad_hw_status, StatusCode::FORBIDDEN, "{bad_hw_body}");
+
+    let (hw_status, hw_body) =
+        enrol_hardware(&h, &dev_id, &dev_key, &challenge, evidence.clone()).await;
+    assert_eq!(hw_status, StatusCode::PRECONDITION_FAILED, "{hw_body}");
+    let hw_text = hw_body.to_string();
+    assert!(hw_text.contains("FLEET_KEY_MISSING"), "{hw_text}");
+    assert!(!hw_text.contains("grdr server init"), "{hw_text}");
+    assert!(!hw_text.contains("--phase place"), "{hw_text}");
+
+    let placed_state = h.state.clone().with_placed_fleet_key();
+    let placed_fed = FederationState {
+        app: placed_state.clone(),
+        ..h.fed.clone()
+    };
+    let placed_app = routes::build_console_router_with_federation(
+        placed_state,
+        None,
+        test_security_config(),
+        placed_fed,
+    );
+    let (wl_retry, wl_retry_body) = {
+        let (jwt, now) = h.token("org/app", "jti-unplaced");
+        let wl_binding = workload_pop_binding(&jwt, TRUST_DOMAIN, &dev_key.public_key_b64());
+        send_json(
+            &placed_app,
+            "POST",
+            &format!("{CONNECT}/EnrolWorkloadOidc"),
+            None,
+            &[],
+            Some(json!({
+                "id_token_jwt": jwt,
+                "claim": {
+                    "source": "git_hub_actions_oidc",
+                    "issuer": GITHUB,
+                    "subject": "repo:org/app:ref:refs/heads/main",
+                    "trust_domain": TRUST_DOMAIN,
+                    "cluster_or_repo": "org/app",
+                    "workload_ref": "main",
+                    "digest": null,
+                    "expires_at": Timestamp::from_second(now.saturating_add(300)).expect("ts").to_string(),
+                },
+                "device_id": dev_id,
+                "hostname": "gha-runner",
+                "boot_id": "boot-1",
+                "public_key_b64": dev_key.public_key_b64(),
+                "device_pop_signature_b64": sign_device_pop(&dev_key, &wl_binding),
+            })),
+        )
+        .await
+    };
+    assert_eq!(
+        wl_retry,
+        StatusCode::OK,
+        "jti must not have been consumed when unplaced: {wl_retry_body}"
+    );
+
+    let hw_key2 = SigningKeypair::generate().expect("device key 2");
+    let hw_id2 = device_id_for_key(&hw_key2.public_key_b64());
+    let evidence2 = hw.tpm_evidence(&nonce, &hw_key2.public_key_b64(), "Model-A");
+    let hw_binding2 = attestation_binding(&nonce, TRUST_DOMAIN, "tpm2", &hw_key2.public_key_b64());
+    let (hw_retry, hw_retry_body) = send_json(
+        &placed_app,
+        "POST",
+        &format!("{CONNECT}/EnrolAttestedHardware"),
+        None,
+        &[],
+        Some(json!({
+            "trust_domain": TRUST_DOMAIN,
+            "device_id": hw_id2,
+            "hostname": "laptop",
+            "boot_id": "boot-hw",
+            "hardware_vendor": "tpm2",
+            "public_key_b64": hw_key2.public_key_b64(),
+            "device_pop_signature_b64": sign_device_pop(&hw_key2, &hw_binding2),
+            "challenge": challenge,
+            "attestation_evidence": evidence2,
+        })),
+    )
+    .await;
+    assert_eq!(
+        hw_retry,
+        StatusCode::OK,
+        "challenge nonce must not have been consumed when unplaced: {hw_retry_body}"
+    );
+}
+
+#[tokio::test]
+async fn pop_failure_never_consumes_jti_or_challenge_and_apple_mda_enrols_with_hardware_grade() {
+    let h = Harness::new().await;
+    h.register_github().await;
+    h.create_repository_rule("org/app").await;
+    let wl_key = SigningKeypair::generate().expect("wl key");
+    let other_key = SigningKeypair::generate().expect("other key");
+    let wl_dev_id = device_id_for_key(&wl_key.public_key_b64());
+    let (jwt, now) = h.token("org/app", "jti-pop-check");
+    let wl_binding = workload_pop_binding(&jwt, TRUST_DOMAIN, &wl_key.public_key_b64());
+
+    for bad_pop in [
+        None,
+        Some(String::new()),
+        Some(sign_device_pop(&other_key, &wl_binding)),
+    ] {
+        let mut req = json!({
+            "id_token_jwt": jwt,
+            "claim": {
+                "source": "git_hub_actions_oidc",
+                "issuer": GITHUB,
+                "subject": "repo:org/app:ref:refs/heads/main",
+                "trust_domain": TRUST_DOMAIN,
+                "cluster_or_repo": "org/app",
+                "workload_ref": "main",
+                "digest": null,
+                "expires_at": Timestamp::from_second(now.saturating_add(300)).expect("ts").to_string(),
+            },
+            "device_id": wl_dev_id,
+            "hostname": "gha-runner",
+            "boot_id": "boot-1",
+            "public_key_b64": wl_key.public_key_b64(),
+        });
+        if let Some(sig) = bad_pop {
+            req["device_pop_signature_b64"] = Value::String(sig);
+        }
+        let (st, body) = h
+            .call(
+                "POST",
+                &format!("{CONNECT}/EnrolWorkloadOidc"),
+                None,
+                Some(req),
+            )
+            .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(grdr_code(&body), "GRDR-ENROL-0012", "{body}");
+    }
+    let (ok_wl, ok_wl_body) = h
+        .call(
+            "POST",
+            &format!("{CONNECT}/EnrolWorkloadOidc"),
+            None,
+            Some(json!({
+                "id_token_jwt": jwt,
+                "claim": {
+                    "source": "git_hub_actions_oidc",
+                    "issuer": GITHUB,
+                    "subject": "repo:org/app:ref:refs/heads/main",
+                    "trust_domain": TRUST_DOMAIN,
+                    "cluster_or_repo": "org/app",
+                    "workload_ref": "main",
+                    "digest": null,
+                    "expires_at": Timestamp::from_second(now.saturating_add(300)).expect("ts").to_string(),
+                },
+                "device_id": wl_dev_id,
+                "hostname": "gha-runner",
+                "boot_id": "boot-1",
+                "public_key_b64": wl_key.public_key_b64(),
+                "device_pop_signature_b64": sign_device_pop(&wl_key, &wl_binding),
+            })),
+        )
+        .await;
+    assert_eq!(
+        ok_wl,
+        StatusCode::OK,
+        "bad PoP must not burn jti: {ok_wl_body}"
+    );
+    assert_eq!(ok_wl_body["device"]["key_protection"], "file");
+
+    let apple = Hardware {
+        ca: Ca::new("Apple root"),
+        kind: AkKey::Ecdsa,
+    };
+    let apple_root = apple.pin(&h, "apple_mda").await;
+    let (rule_st, rule_body) = h
+        .call(
+            "POST",
+            &format!("{CONNECT}/CreateEnrolmentRule"),
+            CONSOLE,
+            Some(json!({
+                "name": "Macs",
+                "kind": "attested_hardware",
+                "hardware_vendor": "apple_mda",
+                "accepted_root_ids": [apple_root],
+            })),
+        )
+        .await;
+    assert_eq!(rule_st, StatusCode::OK, "{rule_body}");
+    let (ch_st, ch_body) = h
+        .call(
+            "POST",
+            &format!("{CONNECT}/IssueEnrolmentChallenge"),
+            None,
+            Some(json!({"trust_domain": TRUST_DOMAIN, "hardware_vendor": "apple_mda"})),
+        )
+        .await;
+    assert_eq!(ch_st, StatusCode::OK, "{ch_body}");
+    let challenge = ch_body["challenge"].as_str().expect("challenge").to_owned();
+    let nonce = B64_URL.decode(&challenge).expect("b64")[..16].to_vec();
+    let mac_key = SigningKeypair::generate().expect("mac key");
+    let mac_id = device_id_for_key(&mac_key.public_key_b64());
+    let binding = attestation_binding(&nonce, TRUST_DOMAIN, "apple_mda", &mac_key.public_key_b64());
+    let freshness = grdr_crypto::sha256_digest(&binding);
+    let (leaf_key, chain) = apple.ca.apple_leaf_chain_with_props(
+        Some(&freshness),
+        Some("C02MAC123"),
+        Some("00008103-UDID1"),
+    );
+    let apple_ev = json!({
+        "chain_b64": chain.iter().map(|d| B64.encode(d)).collect::<Vec<_>>(),
+        "leaf_pop_signature_b64": sign_apple_leaf_pop(&leaf_key, &binding),
+    })
+    .to_string();
+
+    let (bad_st, bad_body) = h
+        .call(
+            "POST",
+            &format!("{CONNECT}/EnrolAttestedHardware"),
+            None,
+            Some(json!({
+                "trust_domain": TRUST_DOMAIN,
+                "device_id": mac_id,
+                "hostname": "macbook",
+                "boot_id": "boot-mac",
+                "hardware_vendor": "apple_mda",
+                "public_key_b64": mac_key.public_key_b64(),
+                "device_pop_signature_b64": sign_device_pop(&other_key, &binding),
+                "challenge": challenge,
+                "attestation_evidence": apple_ev,
+            })),
+        )
+        .await;
+    assert_eq!(bad_st, StatusCode::FORBIDDEN, "{bad_body}");
+    assert_eq!(grdr_code(&bad_body), "GRDR-ENROL-0012", "{bad_body}");
+
+    let (ok_st, ok_body) = h
+        .call(
+            "POST",
+            &format!("{CONNECT}/EnrolAttestedHardware"),
+            None,
+            Some(json!({
+                "trust_domain": TRUST_DOMAIN,
+                "device_id": mac_id,
+                "hostname": "macbook",
+                "boot_id": "boot-mac",
+                "hardware_vendor": "apple_mda",
+                "public_key_b64": mac_key.public_key_b64(),
+                "device_pop_signature_b64": sign_device_pop(&mac_key, &binding),
+                "challenge": challenge,
+                "attestation_evidence": apple_ev,
+            })),
+        )
+        .await;
+    assert_eq!(
+        ok_st,
+        StatusCode::OK,
+        "bad PoP must not burn challenge: {ok_body}"
+    );
+    assert_eq!(ok_body["device"]["key_protection"], "file");
+    assert!(ok_body["device"]["hardware_key_b64"].as_str().is_some());
+    assert!(ok_body["device"]["hardware_serial_hmac"].as_str().is_some());
+    assert!(ok_body["device"]["hardware_udid_hmac"].as_str().is_some());
+    assert!(!ok_body.to_string().contains("C02MAC123"));
+    assert!(!ok_body.to_string().contains("00008103-UDID1"));
+
+    let legacy_record: super::types::EnrolledDeviceRecord = serde_json::from_value(json!({
+        "device_id": "dev-legacy",
+        "hostname": "legacy",
+        "profile": "protected",
+        "essentials_floor_locked": true,
+        "state": "admitted",
+        "method": "attested_hardware",
+        "rule_id": "enr_1",
+        "key_id": "kid_1",
+        "enrolled_at": Timestamp::now().to_string(),
+    }))
+    .expect("legacy record");
+    assert_eq!(
+        legacy_record.key_protection,
+        super::types::KeyProtectionGrade::File
+    );
+    assert_eq!(legacy_record.hardware_key_b64, None);
+    assert_eq!(legacy_record.hardware_serial_hmac, None);
+    assert_eq!(legacy_record.hardware_udid_hmac, None);
 }

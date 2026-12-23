@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+mod browser_native;
+mod support;
+
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::{Read, Write};
@@ -40,11 +43,14 @@ use grdr_wire::messages::{
 use grdr_wire::peer_auth::{ClientIdentityPolicy, Evidence, OsPeerClaims, Profile, Refusal, open};
 use jiff::Timestamp;
 use prost::Message;
+use support::{
+    built_sibling_exe, open_daemon_sealed_snapshot_store, stage_trusted_test_bin,
+    stage_trusted_test_bin_as,
+};
 
 /// One staged engine copy at a time: each copy is a full debug binary, and the test root may be
 /// a small per-user runtime directory (`/run/user/<uid>` on Linux).
 static STAGED_ENGINE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-static SIBLING_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const SAMPLE_INTEL_PACK_JSON: &str =
     include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
 const DAEMON_LOG_TAIL_LINES: usize = 40;
@@ -176,35 +182,6 @@ fn craft_signed_org_intel(
         &env.signing_payload(),
     );
     Ok(serde_json::to_string(&env)?)
-}
-
-fn open_daemon_sealed_snapshot_store(
-    data_dir: &std::path::Path,
-) -> Result<LocalStore, Box<dyn Error>> {
-    grdr_peer_os::fs_open::create_private_dir_all(data_dir)?;
-    let signing_key = grdr_crypto::load_or_create_keypair_with_scope(
-        &data_dir.join("daemon-signing.key"),
-        grdr_crypto::KeyFileScope::User,
-    )?;
-    let key_id = format!("snapshot-seal-{}", signing_key.key_id());
-    let sealing_key =
-        grdr_identity::resolve_snapshot_sealing_key(grdr_identity::SnapshotSealingRequest {
-            vault_dir: &data_dir.join("snapshot-keystore"),
-            fallback_key_path: &data_dir.join("snapshot-sealing.key"),
-            key_id: &key_id,
-            key_scope: grdr_crypto::KeyFileScope::User,
-            create_if_missing: true,
-        })?
-        .ok_or("missing snapshot sealing key")?;
-    Ok(LocalStore::open_sealed(
-        data_dir.join("snapshot-store"),
-        grdr_store_local::SnapshotSealConfig {
-            sealing_key: Some(sealing_key.key),
-            signing_key,
-            hwm_path: data_dir.join("daemon-snapshot-hwm.sig"),
-            read_only: false,
-        },
-    )?)
 }
 
 fn read_log_tail(path: &std::path::Path) -> String {
@@ -2270,47 +2247,6 @@ impl EnrolmentFixture {
     }
 }
 
-fn built_sibling_exe(package_and_bin: &str) -> Result<PathBuf, Box<dyn Error>> {
-    const SIBLING_BINS: &[&str] = &["grdr-engine", "grdr-proxy", "grdr-uplink", "grdr-updater"];
-
-    let _build_guard = SIBLING_BUILD
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
-    let bin_dir = daemon_exe
-        .parent()
-        .ok_or("daemon binary has no directory")?;
-    let bin = bin_dir.join(format!("{package_and_bin}{}", std::env::consts::EXE_SUFFIX));
-    if bin.is_file() {
-        return Ok(bin);
-    }
-    let mut packages: Vec<&str> = SIBLING_BINS
-        .iter()
-        .copied()
-        .filter(|pkg| {
-            !bin_dir
-                .join(format!("{pkg}{}", std::env::consts::EXE_SUFFIX))
-                .is_file()
-        })
-        .collect();
-    if !packages.contains(&package_and_bin) {
-        packages.push(package_and_bin);
-    }
-    let mut build = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-    build.args(["build", "--locked"]);
-    for pkg in packages {
-        build.args(["-p", pkg]);
-    }
-    if bin_dir.file_name().is_some_and(|name| name == "release") {
-        build.arg("--release");
-    }
-    let status = build.status()?;
-    if !status.success() || !bin.is_file() {
-        return Err(format!("building {package_and_bin} failed ({status})").into());
-    }
-    Ok(bin)
-}
-
 /// `cargo test -p grdr-daemon` does not build the sibling `grdr-uplink`, so build it next to the
 /// daemon when it is missing. A build that fails fails the test.
 fn built_uplink_exe() -> Result<PathBuf, Box<dyn Error>> {
@@ -3451,47 +3387,6 @@ fn run_local_update_status_and_handover_checks() -> Result<(), Box<dyn Error>> {
         }
     }
     Ok(())
-}
-
-fn stage_trusted_test_bin(
-    bin_dir: &std::path::Path,
-    src: &std::path::Path,
-) -> Result<PathBuf, Box<dyn Error>> {
-    let name = src
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("missing binary filename")?;
-    stage_trusted_test_bin_as(bin_dir, src, name)
-}
-
-fn stage_trusted_test_bin_as(
-    bin_dir: &std::path::Path,
-    src: &std::path::Path,
-    target_name: &str,
-) -> Result<PathBuf, Box<dyn Error>> {
-    if let Some(parent) = bin_dir.parent()
-        && !parent.exists()
-    {
-        let _ = grdr_peer_os::fs_open::create_private_dir_all(parent)?;
-    }
-    let _ = grdr_peer_os::fs_open::create_private_dir_all(bin_dir)?;
-    let dst = bin_dir.join(target_name);
-    std::fs::copy(src, &dst)?;
-    #[cfg(windows)]
-    if target_name.starts_with("grdr-") {
-        // Trigger first-run OS image validation on the copied binary before daemon enforces the 1.5s child handshake budget.
-        let _ = Command::new(&dst)
-            .arg("--help")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(dst)
 }
 
 fn note_unprivileged_test_caller(skipped: &str) {
@@ -5482,4 +5377,230 @@ fn grdr_mcp_sibling_is_verified_enforces_allow_list_and_blocks_spoofed_caller() 
         }),
         "expected Mediated McpBroker Spine ActionAttempt with mcp.* facts: {spine_attempts:?}"
     );
+}
+
+fn write_fixture(home: &std::path::Path, rel: &str, body: &str) -> Result<(), Box<dyn Error>> {
+    let path = home.join(rel);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, body)?;
+    Ok(())
+}
+
+/// The status reply once `ready` holds for it, polled until the deadline.
+fn status_when(
+    local_ep: &str,
+    daemon: &mut Child,
+    stderr_log: &std::path::Path,
+    ready: impl Fn(&serde_json::Value) -> bool,
+) -> Result<serde_json::Value, Box<dyn Error>> {
+    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
+    let mut last = serde_json::Value::Null;
+    while std::time::Instant::now() < deadline {
+        if let Ok(Some(exit)) = daemon.try_wait() {
+            return Err(format!(
+                "daemon exited early ({exit}); stderr:\n{}",
+                read_log_tail(stderr_log)
+            )
+            .into());
+        }
+        if let Ok((status, _)) = query_status_json_and_health(local_ep, 1) {
+            if ready(&status) {
+                return Ok(status);
+            }
+            last = status;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Err(format!(
+        "status never reached the expected state; last inventory: {}; stderr:\n{}",
+        last.get("inventory").unwrap_or(&serde_json::Value::Null),
+        read_log_tail(stderr_log)
+    )
+    .into())
+}
+
+/// Agents, MCP servers and artifacts the last scan found, from the status inventory.
+fn counts(status: &serde_json::Value) -> (u64, u64, u64) {
+    let of = |key: &str| {
+        status
+            .pointer(&format!("/inventory/scan/last/{key}"))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+    };
+    (of("agents"), of("mcp_servers"), of("artifacts"))
+}
+
+fn names_in(status: &serde_json::Value, list: &str) -> Vec<String> {
+    status
+        .pointer(&format!("/discovery/{list}"))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.get("name").and_then(serde_json::Value::as_str))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn daemon_scans_its_machine_on_start_and_again_when_a_skill_is_added() {
+    let _turn = staged_engine_turn();
+    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+    let Some(engine_exe) = daemon_exe
+        .parent()
+        .map(|p| p.join(format!("grdr-engine{}", std::env::consts::EXE_SUFFIX)))
+        .filter(|p| p.is_file())
+    else {
+        return;
+    };
+    let base_id = std::process::id().saturating_add(731_000);
+    let root = test_root_dir(base_id);
+    let _ = std::fs::remove_dir_all(&root);
+    let _root_guard = TempDirGuard::new(root.clone());
+    grdr_peer_os::fs_open::create_private_dir_all(&root).expect("create test root");
+    let bin_dir = staged_bin_dir(base_id);
+    let _ = std::fs::remove_dir_all(&bin_dir);
+    let _bin_guard = TempDirGuard::new(bin_dir.clone());
+    let staged_engine = stage_trusted_test_bin(&bin_dir, &engine_exe)
+        .expect("stage trusted grdr-engine test binary");
+    let (decide, local, ingest) = test_endpoints(&root, base_id);
+
+    let home = root.join("home");
+    // macOS `/usr/bin/security` resolves keychains under HOME; keep agent dirs isolated in `home`.
+    #[cfg(target_os = "macos")]
+    if let Some(real_home) = std::env::var_os("HOME").map(PathBuf::from) {
+        for rel in [
+            "Library/Keychains",
+            "Library/Preferences/com.apple.security.plist",
+        ] {
+            let src = real_home.join(rel);
+            let dst = home.join(rel);
+            if src.exists()
+                && !dst.exists()
+                && let Some(parent) = dst.parent()
+            {
+                let _ = std::fs::create_dir_all(parent);
+                let _ = std::os::unix::fs::symlink(src, dst);
+            }
+        }
+    }
+    write_fixture(
+        &home,
+        ".claude/settings.json",
+        r#"{"mcpServers":{"github":{"command":"npx","env":{"GITHUB_TOKEN":"CANARY_E2E_SECRET"}}}}"#,
+    )
+    .expect("write settings fixture");
+    write_fixture(
+        &home,
+        ".claude/skills/review/SKILL.md",
+        "---\nname: review\n---\nCANARY_E2E_BODY\n",
+    )
+    .expect("write skill fixture");
+    write_fixture(
+        &home,
+        ".continue/config.yaml",
+        "mcpServers:\n  - name: postgres\n    command: uvx\n",
+    )
+    .expect("write yaml fixture");
+
+    let stderr_log = root.join("daemon.stderr");
+    let mut daemon = ChildGuard(
+        Command::new(&daemon_exe)
+            .args(["--profile", "user", "--data-dir"])
+            .arg(root.join("data"))
+            .args(["--state-dir"])
+            .arg(root.join("state"))
+            .args(["--decide-endpoint", &decide])
+            .args(["--local-endpoint", &local])
+            .args(["--sensor-ingest-endpoint", &ingest])
+            .args(["--engine-bin"])
+            .arg(&staged_engine)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env_remove("APPDATA")
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(
+                std::fs::File::create(&stderr_log).expect("create daemon stderr log"),
+            ))
+            .spawn()
+            .expect("spawn daemon"),
+    );
+    wait_for_engine_alive_for_daemon(&local, &mut daemon.0, &stderr_log)
+        .unwrap_or_else(|err| panic!("engine readiness: {err}"));
+
+    let first = status_when(&local, &mut daemon.0, &stderr_log, |status| {
+        status.pointer("/inventory/scan/state") == Some(&serde_json::json!("succeeded"))
+    })
+    .expect("the first scan");
+    let agents = names_in(&first, "agents");
+    assert!(
+        agents.contains(&"Claude Code".to_owned()),
+        "{agents:?} in {first}"
+    );
+    assert!(agents.contains(&"Continue".to_owned()), "{agents:?}");
+    let privileged = first
+        .get("caller_privileged")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    let first_at = first
+        .pointer("/inventory/scan/last/at_unix_s")
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0);
+    if privileged {
+        let (_, mcp_servers, artifacts) = counts(&first);
+        assert_eq!((mcp_servers, artifacts), (2, 1), "{first}");
+    } else {
+        assert!(
+            first.pointer("/inventory/scan/last/mcp_servers").is_none()
+                && first.pointer("/inventory/scan/last/artifacts").is_none(),
+            "unprivileged status must redact inventory counts: {first}"
+        );
+        for agent_name in ["Claude Code", "Continue"] {
+            let mcp_count = first
+                .pointer("/discovery/agents")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .find(|a| a.get("name").and_then(serde_json::Value::as_str) == Some(agent_name))
+                .and_then(|a| a.get("mcp_count").and_then(serde_json::Value::as_u64));
+            assert_eq!(mcp_count, Some(1), "{agent_name} in {first}");
+        }
+    }
+    let device_name = first
+        .pointer("/discovery/device_name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    assert_eq!(
+        first.get("hostname").and_then(serde_json::Value::as_str),
+        Some(device_name)
+    );
+    assert_ne!(device_name, "localhost");
+    let text = first.to_string();
+    assert!(!text.contains("CANARY_E2E_SECRET") && !text.contains("CANARY_E2E_BODY"));
+    assert!(
+        !text.contains(&home.to_string_lossy().replace('\\', "\\\\")),
+        "no path of the home directory leaves its `~` form"
+    );
+
+    write_fixture(
+        &home,
+        ".claude/skills/deploy/SKILL.md",
+        "---\nname: deploy\n---\nDeploy.\n",
+    )
+    .expect("write new skill");
+    let second = status_when(&local, &mut daemon.0, &stderr_log, |status| {
+        if privileged {
+            counts(status).2 == 2
+        } else {
+            status
+                .pointer("/inventory/scan/last/at_unix_s")
+                .and_then(serde_json::Value::as_i64)
+                .is_some_and(|at| at > first_at)
+        }
+    })
+    .expect("the rescan after the change");
+    if privileged {
+        assert_eq!(counts(&second).1, 2);
+    }
 }

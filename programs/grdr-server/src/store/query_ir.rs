@@ -249,8 +249,10 @@ impl AppState {
                         QueryCellValue::Text(a.content_digest.clone()),
                     );
                     m.insert(
-                        "risk_flags".into(),
-                        QueryCellValue::List(a.risk_flags.iter().map(json_enum_label).collect()),
+                        "risk_rules".into(),
+                        QueryCellValue::List(
+                            a.risk_signals.iter().map(|s| s.rule_id.clone()).collect(),
+                        ),
                     );
                     m
                 })

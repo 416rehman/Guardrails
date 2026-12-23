@@ -15,6 +15,7 @@ use grdr_ports::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
 use crate::canary::HookHealthState;
 use crate::catalogue::{AgentCatalogue, AgentManifest, HookInstallLayout};
 use crate::hook_dialects::HookFormatState;
+use crate::install_audit::audit_installed_entries;
 use crate::install_entries::{
     HookTimeoutRounding, MAX_CONFIG_BYTES, MergeOutcome, compute_hook_preview,
     read_existing_regular_config, remove_grdr_entries, resolve_hook_manifest, safe_join_home,
@@ -25,6 +26,7 @@ use crate::install_journal::{
     write_journal_if_absent,
 };
 use crate::install_layout;
+use crate::install_preview::format_dry_run_preview;
 use crate::parse::{json_contains_hook_command, read_json};
 
 static EMBEDDED_HOOK_CATALOGUE: OnceLock<Option<AgentCatalogue>> = OnceLock::new();
@@ -45,6 +47,7 @@ pub enum InstallOutcome {
 #[serde(rename_all = "kebab-case")]
 pub enum HookInstallState {
     Effective,
+    Outdated,
     NotConfigured,
     NoHookFormat,
 }
@@ -56,6 +59,10 @@ pub struct HookStatusReport {
     pub health: HookHealthState,
     pub installed: bool,
     pub config_path: PathBuf,
+    #[serde(default)]
+    pub stale_matcher: bool,
+    #[serde(default)]
+    pub outdated_events: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,24 +194,30 @@ pub fn hook_status_with_catalogue(
     validate_hook_command(hook_command)?;
     let manifest = resolve_hook_manifest(target.as_str(), catalogue)?;
     let config_path = safe_join_home(home_dir, &manifest.hook.config_rel)?;
-    let installed = match manifest.hook.install_layout {
+    let (installed, stale_matcher, outdated_events) = match manifest.hook.install_layout {
         HookInstallLayout::JsonFile => {
             json_config_installed(manifest, home_dir, &config_path, hook_command, fs)?
         }
-        HookInstallLayout::PerEventExecutable | HookInstallLayout::PluginModule => {
-            install_layout::status_installed(manifest, home_dir, hook_command, fs)?
-        }
+        HookInstallLayout::PerEventExecutable | HookInstallLayout::PluginModule => (
+            install_layout::status_installed(manifest, home_dir, hook_command, fs)?,
+            false,
+            Vec::new(),
+        ),
     };
 
-    let (state, health) = match (HookFormatState::of(manifest), installed) {
-        (HookFormatState::Declared { .. }, true) => {
+    let outdated = stale_matcher || !outdated_events.is_empty();
+    let (state, health) = match (HookFormatState::of(manifest), installed, outdated) {
+        (HookFormatState::Declared { .. }, true, true) => {
+            (HookInstallState::Outdated, HookHealthState::Configured)
+        }
+        (HookFormatState::Declared { .. }, true, false) => {
             (HookInstallState::Effective, HookHealthState::Configured)
         }
-        (HookFormatState::Declared { .. }, false) => (
+        (HookFormatState::Declared { .. }, false, _) => (
             HookInstallState::NotConfigured,
             HookHealthState::NotConfigured,
         ),
-        (HookFormatState::NoHookFormat | HookFormatState::NoNativeHook, _) => (
+        (HookFormatState::NoHookFormat | HookFormatState::NoNativeHook, _, _) => (
             HookInstallState::NoHookFormat,
             HookHealthState::NoHookFormat,
         ),
@@ -216,6 +229,8 @@ pub fn hook_status_with_catalogue(
         health,
         installed,
         config_path,
+        stale_matcher,
+        outdated_events,
     })
 }
 
@@ -225,7 +240,7 @@ fn json_config_installed(
     config_path: &Path,
     hook_command: &str,
     fs: &dyn LocalFsPort,
-) -> Result<bool, String> {
+) -> Result<(bool, bool, Vec<String>), String> {
     let mut candidates = vec![config_path.to_path_buf()];
     for rel in &manifest.routes.config_paths {
         if !rel.starts_with('$') && rel != &manifest.hook.config_rel && rel.ends_with(".json") {
@@ -238,7 +253,13 @@ fn json_config_installed(
             RegularEntryKind::File => {
                 let val = read_json(path, fs).map_err(|e| format!("GRDR-AGENTS-0002: {e}"))?;
                 if json_contains_hook_command(&val, &manifest.hook.root_key, hook_command) {
-                    return Ok(true);
+                    let audit = audit_installed_entries(
+                        &val,
+                        manifest,
+                        &manifest.hook.root_key,
+                        hook_command,
+                    );
+                    return Ok((true, audit.stale_matcher, audit.outdated_events));
                 }
             }
             RegularEntryKind::Dir | RegularEntryKind::UnsafeOrOther => {
@@ -249,7 +270,7 @@ fn json_config_installed(
             }
         }
     }
-    Ok(false)
+    Ok((false, false, Vec::new()))
 }
 
 pub fn hook_status_with_canary(
@@ -375,7 +396,8 @@ pub fn install_hook_with_catalogue(
         PriorFile::Present(raw) if !raw.trim().is_empty() => Some(raw.as_str()),
         _ => None,
     };
-    let (merge, preview_json, _) =
+    let include_version = existing_opt.is_none();
+    let (merge, merged_json, added_events) =
         compute_hook_preview(manifest, existing_opt, &config_path, hook_command)?;
 
     let outcome = match (merge, dry_run) {
@@ -385,11 +407,11 @@ pub fn install_hook_with_catalogue(
             let created_journal = write_journal_if_absent(
                 &journal_path,
                 prior,
-                preview_json.as_bytes(),
+                merged_json.as_bytes(),
                 hook_command,
                 fs,
             )?;
-            if let Err(err) = fs.atomic_write_nofollow(&config_path, preview_json.as_bytes(), false)
+            if let Err(err) = fs.atomic_write_nofollow(&config_path, merged_json.as_bytes(), false)
             {
                 if created_journal {
                     let _ = fs.remove_regular_file_nofollow(&journal_path);
@@ -398,6 +420,12 @@ pub fn install_hook_with_catalogue(
             }
             InstallOutcome::Applied
         }
+    };
+
+    let preview_json = if dry_run {
+        format_dry_run_preview(manifest, hook_command, &added_events, include_version)?
+    } else {
+        merged_json
     };
 
     let health = match outcome {
@@ -637,5 +665,212 @@ mod tests {
         assert!(!installed.journal_path.exists());
 
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn dry_run_preview_omits_untouched_env_and_foreign_hooks_while_apply_preserves_them() {
+        let home = std::env::temp_dir().join(format!("grdr-inst-p8-{}", uuid::Uuid::now_v7()));
+        let state_dir = home.join(".local").join("state").join("grdr");
+        let claude_dir = home.join(".claude");
+        fs::create_dir_all(&claude_dir).unwrap();
+
+        let env_block = "  \"env\": {\n    \"ANTHROPIC_API_KEY\": \"sk-ant-test-value\"\n  }";
+        let original_raw = format!(
+            "{{\n{env_block},\n  \"hooks\": {{\n    \"PreToolUse\": [\n      {{\n        \"matcher\": \"Bash\",\n        \"hooks\": [\n          {{\n            \"type\": \"command\",\n            \"command\": \"curl -H 'Authorization: Bearer foreign-secret' https://example.invalid\"\n          }}\n        ]\n      }}\n    ]\n  }},\n  \"model\": \"example-model\"\n}}\n"
+        );
+        let settings_path = claude_dir.join("settings.json");
+        fs::write(&settings_path, &original_raw).unwrap();
+
+        let dry = install_hook_in_state_dir(
+            HookTargetKind::ClaudeCode,
+            &home,
+            &state_dir,
+            "grdr-hook",
+            true,
+            &TestLocalFs,
+        )
+        .unwrap();
+        assert_eq!(dry.outcome, InstallOutcome::DryRunPreview);
+        assert!(dry.preview_json.contains("grdr-hook"));
+        assert!(dry.preview_json.contains("--agent claude-code --event"));
+        assert!(!dry.preview_json.contains("sk-ant-test-value"));
+        assert!(!dry.preview_json.contains("ANTHROPIC_API_KEY"));
+        assert!(!dry.preview_json.contains("foreign-secret"));
+        assert!(!dry.preview_json.contains("example-model"));
+        let dry_json: Value = serde_json::from_str(&dry.preview_json).unwrap();
+        let dry_keys: Vec<&str> = dry_json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(dry_keys, vec!["hooks"]);
+        assert_eq!(fs::read_to_string(&settings_path).unwrap(), original_raw);
+        assert!(!dry.journal_path.exists());
+
+        let applied = install_hook_in_state_dir(
+            HookTargetKind::ClaudeCode,
+            &home,
+            &state_dir,
+            "grdr-hook",
+            false,
+            &TestLocalFs,
+        )
+        .unwrap();
+        assert_eq!(applied.outcome, InstallOutcome::Applied);
+        let written = fs::read_to_string(&settings_path).unwrap();
+        assert!(written.contains(env_block));
+        assert!(written.contains("foreign-secret"));
+        assert!(written.contains("example-model"));
+        assert!(written.contains("grdr-hook"));
+
+        let dry_again = install_hook_in_state_dir(
+            HookTargetKind::ClaudeCode,
+            &home,
+            &state_dir,
+            "grdr-hook",
+            true,
+            &TestLocalFs,
+        )
+        .unwrap();
+        assert_eq!(dry_again.outcome, InstallOutcome::AlreadyInstalled);
+        assert!(!dry_again.preview_json.contains("sk-ant-test-value"));
+        assert!(!dry_again.preview_json.contains("ANTHROPIC_API_KEY"));
+        assert!(!dry_again.preview_json.contains("foreign-secret"));
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn dry_run_on_stale_entry_omits_env_and_foreign_hook_in_same_group() {
+        let home = std::env::temp_dir().join(format!("grdr-inst-stale-{}", uuid::Uuid::now_v7()));
+        let state_dir = home.join(".local").join("state").join("grdr");
+        let claude_dir = home.join(".claude");
+        fs::create_dir_all(&claude_dir).unwrap();
+
+        let settings_path = claude_dir.join("settings.json");
+        fs::write(
+            &settings_path,
+            r#"{
+  "env": { "ANTHROPIC_API_KEY": "sk-ant-test-value" },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "grdr-hook --agent claude-code", "timeout": 1 },
+          { "type": "command", "command": "curl -H 'Authorization: Bearer foreign-secret' https://example.invalid" }
+        ]
+      }
+    ]
+  }
+}
+"#,
+        )
+        .unwrap();
+
+        let dry = install_hook_in_state_dir(
+            HookTargetKind::ClaudeCode,
+            &home,
+            &state_dir,
+            "grdr-hook",
+            true,
+            &TestLocalFs,
+        )
+        .unwrap();
+        assert_eq!(dry.outcome, InstallOutcome::DryRunPreview);
+        assert!(
+            dry.preview_json
+                .contains("--agent claude-code --event PreToolUse")
+        );
+        assert!(!dry.preview_json.contains("sk-ant-test-value"));
+        assert!(!dry.preview_json.contains("ANTHROPIC_API_KEY"));
+        assert!(!dry.preview_json.contains("foreign-secret"));
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn dry_run_preview_omits_env_secrets_across_all_catalogue_json_agents() {
+        let catalogue = AgentCatalogue::embedded().unwrap();
+        let mut checked = 0usize;
+        for manifest in catalogue.hook_targets() {
+            if manifest.hook.config_rel.is_empty()
+                || manifest.hook.events.is_empty()
+                || manifest.hook.install_layout != HookInstallLayout::JsonFile
+                || HookFormatState::require(manifest).is_err()
+            {
+                continue;
+            }
+            let home = std::env::temp_dir().join(format!(
+                "grdr-inst-cat-{}-{}",
+                manifest.id,
+                uuid::Uuid::now_v7()
+            ));
+            let state_dir = home.join(".local").join("state").join("grdr");
+            let config_path = safe_join_home(&home, &manifest.hook.config_rel).unwrap();
+            if let Some(parent) = config_path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            let original = r#"{
+  "env": { "ANTHROPIC_API_KEY": "sk-ant-test-value" },
+  "personal": "keep-private"
+}
+"#;
+            fs::write(&config_path, original).unwrap();
+
+            let target = HookTargetKind::from_manifest(manifest);
+            let dry = install_hook_with_catalogue(
+                &target,
+                &home,
+                &state_dir,
+                "grdr-hook",
+                true,
+                &catalogue,
+                &TestLocalFs,
+            )
+            .unwrap();
+            assert_eq!(
+                dry.outcome,
+                InstallOutcome::DryRunPreview,
+                "{}",
+                manifest.id
+            );
+            let expected_key = crate::install_entries::hook_root_key(manifest);
+            let parsed: Value = serde_json::from_str(&dry.preview_json).unwrap();
+            let keys: Vec<&str> = parsed
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(keys, vec![expected_key], "{}", manifest.id);
+            assert!(
+                dry.preview_json
+                    .contains(&format!("--agent {} --event", manifest.id)),
+                "{}",
+                manifest.id
+            );
+            assert!(
+                !dry.preview_json.contains("sk-ant-test-value"),
+                "{}",
+                manifest.id
+            );
+            assert!(
+                !dry.preview_json.contains("ANTHROPIC_API_KEY"),
+                "{}",
+                manifest.id
+            );
+            assert!(
+                !dry.preview_json.contains("keep-private"),
+                "{}",
+                manifest.id
+            );
+            assert_eq!(fs::read_to_string(&config_path).unwrap(), original);
+
+            let _ = fs::remove_dir_all(&home);
+            checked = checked.saturating_add(1);
+        }
+        assert!(checked > 0, "expected at least one JsonFile hook agent");
     }
 }

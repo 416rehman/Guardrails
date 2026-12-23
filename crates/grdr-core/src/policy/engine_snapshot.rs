@@ -19,7 +19,7 @@ use super::engine_snapshot_ext::{
 };
 use super::engine_types::{EngineOutput, EngineSnapshot, VerifiedBundle, push_len};
 use super::{PolicyError, ReceiptDigestInput, compute_receipt_digest};
-use crate::analyze::classify_target;
+use crate::analyze::classify_attempt_with_cwd;
 use crate::session::SessionRuleState;
 
 pub(crate) fn compute_snapshot_mac(snap: &EngineSnapshot, snapshot_key: &[u8; 32]) -> String {
@@ -414,21 +414,23 @@ impl Engine {
         parent_session_id: Option<&str>,
         root_session_id: Option<&str>,
         attempt: &ActionAttempt,
+        cwd: Option<&str>,
         content_sha256: Option<&str>,
         verdict: Verdict,
         label_epoch: u64,
         now: Timestamp,
     ) {
-        let analysis = classify_target(attempt.action_class, &attempt.target);
+        let analysis = classify_attempt_with_cwd(attempt, cwd);
         if !self.allocate_session_slot(state_key, now) {
             self.session_state_seq = self.session_state_seq.saturating_add(1);
             return;
         }
         let written_opt = {
+            let tuned_rules = self.session_rules.clone();
             let session_entry = self
                 .sessions
                 .entry(state_key.to_owned())
-                .or_insert_with(|| SessionRuleState::new(state_key.to_owned()));
+                .or_insert_with(|| SessionRuleState::with_rules(state_key, tuned_rules));
             if session_entry.parent_session_id.is_none()
                 && let Some(parent) = parent_session_id
                 && !parent.is_empty()

@@ -24,6 +24,7 @@ pub(crate) struct MethodParityMeta {
     pub rate_class_tag: i32,
     pub confirm_tag: i32,
     pub mcp_exposed_tag: i32,
+    pub no_store_tag: i32,
     pub audit_nums: BTreeMap<String, i32>,
     pub rate_nums: BTreeMap<String, i32>,
     pub confirm_nums: BTreeMap<String, i32>,
@@ -36,6 +37,7 @@ struct ParsedRpcOptions {
     confirm: Option<i32>,
     idempotency_level: Option<i32>,
     mcp_exposed: Result<Option<bool>, ()>,
+    no_store: Result<Option<bool>, ()>,
 }
 
 pub(crate) fn extract_method_parity_meta(
@@ -48,6 +50,7 @@ pub(crate) fn extract_method_parity_meta(
         rate_class_tag: 0,
         confirm_tag: 0,
         mcp_exposed_tag: 0,
+        no_store_tag: 0,
         audit_nums: BTreeMap::new(),
         rate_nums: BTreeMap::new(),
         confirm_nums: BTreeMap::new(),
@@ -67,6 +70,7 @@ pub(crate) fn extract_method_parity_meta(
                 "rate_class" => meta.rate_class_tag = ext.number,
                 "confirm" => meta.confirm_tag = ext.number,
                 "mcp_exposed" => meta.mcp_exposed_tag = ext.number,
+                "no_store" => meta.no_store_tag = ext.number,
                 _ => {}
             }
         }
@@ -275,27 +279,61 @@ fn check_rpc_parity(
         METHOD_OPTION_IDEMPOTENCY_TAG,
         findings,
     )?;
-    if meta.mcp_exposed_tag > 0 {
-        let desc_mcp = read_varint_option(&dm.raw_options, meta.mcp_exposed_tag)
-            .map_err(|e| LintError::ProtoViolation {
-                file: rel.into(),
-                detail: e.to_string(),
-            })?
-            .map(|v| v != 0);
-        let matches = match (parsed.mcp_exposed, desc_mcp) {
-            (Ok(src), Some(d)) => src.unwrap_or(false) == d,
-            (Ok(src), None) => src != Some(true),
-            (Err(()), _) => false,
-        };
-        if !matches {
-            findings.push(rpc_parity_err(
-                rel,
-                &format!(
-                    "SL09: `.proto` RPC `{svc_name}.{}` mcp_exposed option differs from `proto.binpb`",
-                    srpc.name
-                ),
-            ));
-        }
+    check_rpc_bool_opt(
+        rel,
+        svc_name,
+        &srpc.name,
+        "mcp_exposed",
+        parsed.mcp_exposed,
+        &dm.raw_options,
+        meta.mcp_exposed_tag,
+        findings,
+    )?;
+    check_rpc_bool_opt(
+        rel,
+        svc_name,
+        &srpc.name,
+        "no_store",
+        parsed.no_store,
+        &dm.raw_options,
+        meta.no_store_tag,
+        findings,
+    )?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_rpc_bool_opt(
+    rel: &str,
+    svc_name: &str,
+    method_name: &str,
+    opt_name: &str,
+    parsed: Result<Option<bool>, ()>,
+    raw_options: &[u8],
+    tag: i32,
+    findings: &mut Vec<LintFinding>,
+) -> Result<(), LintError> {
+    if tag <= 0 {
+        return Ok(());
+    }
+    let desc_val = read_varint_option(raw_options, tag)
+        .map_err(|e| LintError::ProtoViolation {
+            file: rel.into(),
+            detail: e.to_string(),
+        })?
+        .map(|v| v != 0);
+    let matches = match (parsed, desc_val) {
+        (Ok(src), Some(d)) => src.unwrap_or(false) == d,
+        (Ok(src), None) => src != Some(true),
+        (Err(()), _) => false,
+    };
+    if !matches {
+        findings.push(rpc_parity_err(
+            rel,
+            &format!(
+                "SL09: `.proto` RPC `{svc_name}.{method_name}` {opt_name} option differs from `proto.binpb`"
+            ),
+        ));
     }
     Ok(())
 }
@@ -323,6 +361,7 @@ fn parse_rpc_options(
         confirm: None,
         idempotency_level: None,
         mcp_exposed: Ok(None),
+        no_store: Ok(None),
     };
     for line in opts {
         let Some(stmt) = line.trim().strip_suffix(';') else {
@@ -347,6 +386,12 @@ fn parse_rpc_options(
             out.confirm = Some(meta.confirm_nums.get(&tok).copied().unwrap_or(-1));
         } else if bounded_option_key_matches(lhs, "mcp_exposed", Some(options_pkg)) {
             out.mcp_exposed = match rhs.trim() {
+                "true" => Ok(Some(true)),
+                "false" => Ok(Some(false)),
+                _ => Err(()),
+            };
+        } else if bounded_option_key_matches(lhs, "no_store", Some(options_pkg)) {
+            out.no_store = match rhs.trim() {
                 "true" => Ok(Some(true)),
                 "false" => Ok(Some(false)),
                 _ => Err(()),

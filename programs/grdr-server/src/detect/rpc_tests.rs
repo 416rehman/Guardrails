@@ -79,7 +79,9 @@ fn temp_dir() -> PathBuf {
 
 #[tokio::test]
 async fn an_allowed_upload_to_a_webhook_host_raises_the_egress_finding() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router(state.clone(), None);
     let endpoint = TestEndpoint::named(&state, DEVICE_NAME);
     endpoint.enrol(&app, &state, "detect-host").await;
@@ -105,7 +107,9 @@ async fn an_allowed_upload_to_a_webhook_host_raises_the_egress_finding() {
 
 #[tokio::test]
 async fn a_credential_read_then_a_paste_upload_raises_the_finding() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router(state.clone(), None);
     let endpoint = TestEndpoint::named(&state, DEVICE_NAME);
     endpoint.enrol(&app, &state, "detect-host").await;
@@ -127,6 +131,7 @@ async fn the_finding_follows_a_restart_between_the_two_events() {
     let dir = temp_dir();
     let now = Timestamp::now();
     {
+        crate::fleet_key::ensure_online_keys(&dir);
         let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
         let app = routes::build_router(state.clone(), None);
         let endpoint = TestEndpoint::named(&state, DEVICE_NAME);
@@ -148,6 +153,7 @@ async fn the_finding_follows_a_restart_between_the_two_events() {
     }
 
     {
+        crate::fleet_key::ensure_online_keys(&dir);
         let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
         let app = routes::build_router(state.clone(), None);
         let endpoint = TestEndpoint::named(&state, DEVICE_NAME);
@@ -160,7 +166,9 @@ async fn the_finding_follows_a_restart_between_the_two_events() {
 
 #[tokio::test]
 async fn a_batch_of_another_device_raises_nothing_for_this_one() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router(state.clone(), None);
     let endpoint = TestEndpoint::named(&state, DEVICE_NAME);
     endpoint.enrol(&app, &state, "detect-host").await;
@@ -189,7 +197,9 @@ async fn a_batch_of_another_device_raises_nothing_for_this_one() {
 
 #[tokio::test]
 async fn an_invalid_attempt_id_is_refused_before_detection() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router(state.clone(), None);
     let endpoint = TestEndpoint::named(&state, DEVICE_NAME);
     endpoint.enrol(&app, &state, "detect-host").await;
@@ -218,13 +228,15 @@ async fn an_invalid_attempt_id_is_refused_before_detection() {
 
 #[tokio::test]
 async fn evaluate_and_record_leaves_memory_unchanged_when_persist_fails() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     state
         .fail_persist
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let input = grdr_model::DecideInput {
-        session_id: None,
-        device_id: None,
+        session_id: Some("sess-detect-persist".into()),
+        device_id: Some("dev-detect-persist".into()),
         device_name: None,
         agent_name: "claude-code".into(),
         action_class: ActionClass::NetRequest,

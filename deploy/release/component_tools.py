@@ -15,34 +15,19 @@ import tomllib
 import sys
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
-import xml.etree.ElementTree as ET
 
 _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from asset_kind_tools import validate_binaries_targets
+from dist_tools import dist_targets_origin as dist_targets_origin
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPONENTS_REL = "deploy/release/components.toml"
-WINDOWS_SERVICES_REL = "deploy/packaging/windows/grdr-services.json"
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
-NFPM_BIN_SRC_RE = re.compile(r"\$\{GRDR_BIN_DIR\}/([A-Za-z0-9_.-]+)")
-WIX_SERVICE_VARS = {
-    "WindowsWslPluginDll": ("wsl_plugin", "dll_name"),
-    "WindowsAmsiProviderDll": ("amsi_provider", "dll_name"),
-    "WslGuestPackage": ("wsl_guest", "package"),
-}
-WIX_VAR_REF_RE = re.compile(r"\$\(var\.([A-Za-z0-9_]+)\)")
 REQUIRED_COMPONENT_FIELDS = (
-    "package",
-    "manifest_path",
-    "workspace",
-    "artifact_stem",
-    "kind",
-    "fips_capable",
-    "os",
-    "archives",
+    "package", "manifest_path", "workspace", "artifact_stem", "kind", "fips_capable", "os", "archives",
 )
 
 
@@ -110,9 +95,9 @@ def load_dist_contract(
         raise ValueError(
             f"dist.toml brand_manifest ({dist.get('brand_manifest')!r}) != components.toml ({brand_rel!r})"
         )
-    release_origin = str(dist.get("endpoints", {}).get("release_origin", "")).strip()
-    if not release_origin.startswith("https://"):
-        raise ValueError(f"dist.toml missing https:// endpoints.release_origin: {release_origin!r}")
+    targets_origin = dist_targets_origin(dist)
+    if not targets_origin.startswith("https://"):
+        raise ValueError(f"dist.toml missing https:// targets update source: {targets_origin!r}")
     workflow_repo = str(dist.get("signing", {}).get("workflow_repository", "")).strip()
     if not REPO_SLUG_RE.match(workflow_repo):
         raise ValueError(f"dist.toml signing.workflow_repository invalid: {workflow_repo!r}")
@@ -141,11 +126,11 @@ def release_uri_for_asset(
     cfg = components_cfg or load_components_config(root)
     dist = load_dist_contract(root, cfg)
     dist_repo = str(dist["signing"]["workflow_repository"]).strip()
-    release_origin = str(dist["endpoints"]["release_origin"]).strip().rstrip("/")
+    release_origin = dist_targets_origin(dist)
     if repo != dist_repo:
         parsed = urlsplit(release_origin)
         if f"/{dist_repo}/" not in f"{parsed.path}/":
-            raise ValueError(f"cannot substitute repo {repo!r} in endpoints.release_origin {release_origin!r}")
+            raise ValueError(f"cannot substitute repo {repo!r} in targets update source {release_origin!r}")
         new_path = parsed.path.replace(dist_repo, repo, 1)
         release_origin = urlunsplit((parsed.scheme, parsed.netloc, new_path, parsed.query, parsed.fragment)).rstrip("/")
     tag = bundle_tag_for_version(bundle_version, root=root, components_cfg=cfg)
@@ -338,18 +323,17 @@ def classify_artefact_name(
         return os_k, arch_k
 
     # Check longest explicit suffixes first so compound suffixes (.o.manifest.json) precede .o.
-    suffix_pairs: list[tuple[str, str]] = []
+    suffix_pairs: list[tuple[str, dict[str, Any]]] = []
     for key, spec in cfg.get("artefact_kinds", {}).items():
         if key == "provenance":
             continue
-        kind_name = str(spec["kind"])
         for suf in spec.get("suffixes", []):
-            suffix_pairs.append((str(suf), kind_name))
+            suffix_pairs.append((str(suf), spec))
     suffix_pairs.sort(key=lambda item: len(item[0]), reverse=True)
-    for suf, kind_name in suffix_pairs:
+    for suf, spec in suffix_pairs:
         if name.endswith(suf):
-            os_k, arch_k = _infer_os_arch(name)
-            return kind_name, os_k, arch_k
+            inferred_os, inferred_arch = _infer_os_arch(name)
+            return str(spec["kind"]), str(spec.get("os", inferred_os)), str(spec.get("arch", inferred_arch))
 
     ver_prefix = re.escape(f"-{bundle_version}-")
     for spec in cfg.get("archives", {}).values():
@@ -439,86 +423,6 @@ def resolve_built_component_paths(
     return results
 
 
-def load_wix_service_vars(root: Path = ROOT) -> dict[str, str]:
-    services_path = confine_repo_path(root, WINDOWS_SERVICES_REL)
-    if not services_path.is_file():
-        return {}
-    decl = json.loads(services_path.read_text("utf-8"))
-    wix_vars: dict[str, str] = {}
-    for wix_var, (section, field) in WIX_SERVICE_VARS.items():
-        value = decl.get(section, {}).get(field)
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"{WINDOWS_SERVICES_REL} missing {section}.{field}")
-        wix_vars[wix_var] = value.strip()
-    return wix_vars
-
-
-def extract_wix_binaries(path: Path, wix_vars: dict[str, str] | None = None) -> set[str]:
-    resolved_vars = load_wix_service_vars(ROOT) if wix_vars is None else wix_vars
-    tree = ET.parse(path)
-    names: set[str] = set()
-    for elem in tree.getroot().iter():
-        if not elem.tag.endswith("File"):
-            continue
-        src = elem.attrib.get("Source", "")
-        if "$(var.BinDir)" not in src and "$(var.WslGuestStageDir)" not in src:
-            continue
-        leaf = src.replace("\\", "/").rsplit("/", 1)[-1].strip()
-        if leaf and resolved_vars:
-            leaf = WIX_VAR_REF_RE.sub(
-                lambda match: resolved_vars.get(match.group(1), match.group(0)),
-                leaf,
-            )
-        if leaf:
-            names.add(leaf)
-    return names
-
-
-def extract_nfpm_binaries(path: Path) -> set[str]:
-    return set(NFPM_BIN_SRC_RE.findall(path.read_text("utf-8")))
-
-
-def check_component_manifest_drift(
-    root: Path = ROOT,
-    components_path: Path | None = None,
-    wix_paths: list[Path] | None = None,
-    nfpm_paths: list[Path] | None = None,
-) -> list[str]:
-    cfg = load_components_config(root, components_path=components_path)
-    known: set[str] = set()
-    for comp in cfg.get("components", []):
-        known.add(str(comp["artifact_stem"]))
-        known.add(str(comp["package"]))
-        for os_name in comp.get("os", []):
-            known.add(component_filename(comp, str(os_name), cfg))
-        for alias in comp.get("aliases", []):
-            known.add(str(alias))
-
-    drift_cfg = cfg.get("drift_checks", {})
-    w_paths = (
-        wix_paths
-        if wix_paths is not None
-        else [confine_repo_path(root, p) for p in drift_cfg.get("wix_manifests", [])]
-    )
-    n_paths = (
-        nfpm_paths
-        if nfpm_paths is not None
-        else [confine_repo_path(root, p) for p in drift_cfg.get("nfpm_manifests", [])]
-    )
-
-    wix_vars = load_wix_service_vars(root)
-    referenced: set[str] = set()
-    for wp in w_paths:
-        referenced |= extract_wix_binaries(wp, wix_vars=wix_vars)
-    for np in n_paths:
-        referenced |= extract_nfpm_binaries(np)
-
-    missing = sorted(referenced - known)
-    if missing:
-        raise ValueError(f"packaging manifests reference programs absent from components.toml: {missing}")
-    return sorted(referenced)
-
-
 def validate_components_config(
     root: Path = ROOT, components_path: Path | None = None
 ) -> dict[str, Any]:
@@ -568,3 +472,15 @@ def validate_components_config(
         "packaging_referenced": len(referenced),
         "binaries_target_kinds": binaries_target_kinds,
     }
+
+
+from component_drift import (
+    NFPM_BIN_SRC_RE,
+    WINDOWS_SERVICES_REL,
+    WIX_SERVICE_VARS,
+    WIX_VAR_REF_RE,
+    check_component_manifest_drift,
+    extract_nfpm_binaries,
+    extract_wix_binaries,
+    load_wix_service_vars,
+)

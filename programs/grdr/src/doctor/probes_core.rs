@@ -7,13 +7,16 @@
 
 use grdr_agents::{AgentCatalogue, HookDialectTable, HookFormatState, HookHealthState};
 use grdr_model::InstallProfile;
+use grdr_ui_model::detect_locale;
+use grdr_wire::install_descriptor::InstallMethod;
 
 use crate::doctor::codes::{
-    CODE_DOC_DAEMON_DEGRADED, CODE_DOC_DAEMON_REACHABLE, CODE_DOC_DAEMON_UNREACHABLE,
-    CODE_DOC_DAEMON_VERIFY_FAILED, CODE_DOC_HOOKS_FORMATS_UNAVAILABLE, CODE_DOC_HOOKS_HEALTHY,
-    CODE_DOC_HOOKS_NO_AGENTS, CODE_DOC_HOOKS_NO_FORMAT, CODE_DOC_HOOKS_UNPROTECTED,
-    CODE_DOC_PROFILE_MISMATCH, CODE_DOC_PROFILE_VERIFIED, CODE_DOC_SERVICE_NOT_INSTALLED,
-    CODE_DOC_SERVICE_RUNNING, CODE_DOC_SERVICE_STOPPED, CODE_DOC_SERVICE_UNAVAILABLE,
+    CODE_DOC_DAEMON_DEGRADED, CODE_DOC_DAEMON_HOST_REFUSED, CODE_DOC_DAEMON_REACHABLE,
+    CODE_DOC_DAEMON_UNREACHABLE, CODE_DOC_DAEMON_VERIFY_FAILED, CODE_DOC_HOOKS_FORMATS_UNAVAILABLE,
+    CODE_DOC_HOOKS_HEALTHY, CODE_DOC_HOOKS_NO_AGENTS, CODE_DOC_HOOKS_NO_FORMAT,
+    CODE_DOC_HOOKS_UNPROTECTED, CODE_DOC_PROFILE_MISMATCH, CODE_DOC_PROFILE_VERIFIED,
+    CODE_DOC_SERVICE_NOT_INSTALLED, CODE_DOC_SERVICE_RUNNING, CODE_DOC_SERVICE_STOPPED,
+    CODE_DOC_SERVICE_UNAVAILABLE,
 };
 use crate::doctor::model::{
     AgentHookHealthEntry, AssuranceRequirement, DaemonProbeResult, DoctorProbeContext,
@@ -69,7 +72,20 @@ pub fn probe_service(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
             manager,
             service_name,
         } => {
-            let (state, fix_line) = if ctx.requested_profile == InstallProfile::User && daemon_up {
+            let packaged = ctx.install.install_method == InstallMethod::Msix;
+            let (state, fix_line) = if packaged && ctx.requested_profile == InstallProfile::User {
+                (
+                    if daemon_up {
+                        DoctorSectionState::Advisory
+                    } else {
+                        DoctorSectionState::Fail
+                    },
+                    format!(
+                        "Turn on the {} startup task in Windows Settings > Apps > Startup, then sign out and in.",
+                        crate::brand::brand_short_name()
+                    ),
+                )
+            } else if ctx.requested_profile == InstallProfile::User && daemon_up {
                 (
                     DoctorSectionState::Advisory,
                     format!(
@@ -161,8 +177,14 @@ pub fn probe_daemon(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
                 if !degraded_reason.trim().is_empty() {
                     problems.push(format!("degraded: {}", degraded_reason.trim()));
                 }
-                if !sensor_gaps.is_empty() {
-                    problems.push(format!("sensor coverage gaps ({})", sensor_gaps.len()));
+                let locale = detect_locale();
+                let mut fix = vec![
+                    "Run `grdr status` and inspect daemon logs to resolve the degraded subsystem."
+                        .to_owned(),
+                ];
+                for gap in sensor_gaps {
+                    problems.push(gap.summary(locale));
+                    fix.push(gap.fix(locale));
                 }
                 (
                     DoctorSectionState::Fail,
@@ -171,10 +193,7 @@ pub fn probe_daemon(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
                         "Daemon (pid {pid}) is reachable over {profile_label} IPC but degraded: {}.",
                         problems.join("; ")
                     ),
-                    Some(
-                        "Run `grdr status` and inspect daemon logs to resolve the degraded subsystem."
-                            .to_owned(),
-                    ),
+                    Some(fix.join(" ")),
                 )
             } else {
                 (
@@ -213,6 +232,15 @@ pub fn probe_daemon(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
                 "Verify daemon binary trust, IPC socket or pipe ownership, and active install profile."
                     .to_owned(),
             ),
+        ),
+        DaemonProbeResult::HostRefused { error_code, detail } => (
+            DoctorSectionState::Fail,
+            CODE_DOC_DAEMON_HOST_REFUSED,
+            format!("The daemon declined to start on this host ({error_code}): {detail}"),
+            Some(format!(
+                "Run {} on a single-session Windows host; enforcement stays off on multi-session hosts.",
+                crate::brand::brand_short_name()
+            )),
         ),
         DaemonProbeResult::Refused { error_code, detail } => (
             DoctorSectionState::Fail,

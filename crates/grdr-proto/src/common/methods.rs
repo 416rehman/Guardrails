@@ -24,6 +24,8 @@ pub struct MethodDescriptor {
     pub rate_class: RateClass,
     pub confirm: ConfirmClass,
     pub mcp_exposed: bool,
+    /// Responses carry one-time secrets and must never be cached or replayed.
+    pub no_store: bool,
     /// The collection a read returns, or the one a mutation writes: its revision is the etag an
     /// `If-Match` on the mutation names (AIP-154).
     pub collection: Option<CollectionKind>,
@@ -31,6 +33,21 @@ pub struct MethodDescriptor {
 
 macro_rules! rpc {
     ($svc:expr, $name:literal, $path:literal, $idem:expr, $permission:literal, $audit:expr, $rate:expr, $confirm:expr, $mcp:expr, $col:expr) => {
+        rpc!(
+            $svc,
+            $name,
+            $path,
+            $idem,
+            $permission,
+            $audit,
+            $rate,
+            $confirm,
+            $mcp,
+            $col,
+            false
+        )
+    };
+    ($svc:expr, $name:literal, $path:literal, $idem:expr, $permission:literal, $audit:expr, $rate:expr, $confirm:expr, $mcp:expr, $col:expr, $no_store:expr) => {
         MethodDescriptor {
             service: $svc,
             method: $name,
@@ -41,6 +58,7 @@ macro_rules! rpc {
             rate_class: $rate,
             confirm: $confirm,
             mcp_exposed: $mcp,
+            no_store: $no_store,
             collection: $col,
         }
     };
@@ -127,6 +145,18 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         "verdict.evaluate",
         AuditClass::Mutation,
         RateClass::Interactive,
+        ConfirmClass::None,
+        false,
+        None
+    ),
+    rpc!(
+        VERDICT_SVC,
+        "EvaluateDryRun",
+        "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun",
+        IdempotencyLevel::NoSideEffects,
+        "policy.read",
+        AuditClass::Read,
+        RateClass::Bulk,
         ConfirmClass::None,
         false,
         None
@@ -333,7 +363,8 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Consequence,
         false,
-        Some(CollectionKind::Keys)
+        Some(CollectionKind::Keys),
+        true
     ),
     rpc!(
         INVENTORY_SVC,
@@ -375,6 +406,30 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         INVENTORY_SVC,
         "CheckIntegrationReadiness",
         "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
+        IdempotencyLevel::Unknown,
+        "integration.write",
+        AuditClass::Mutation,
+        RateClass::Interactive,
+        ConfirmClass::None,
+        false,
+        None
+    ),
+    rpc!(
+        INVENTORY_SVC,
+        "ListSuppressedAddresses",
+        "/grdr.api.inventory.v1alpha1.InventoryService/ListSuppressedAddresses",
+        IdempotencyLevel::NoSideEffects,
+        "integration.read",
+        AuditClass::Read,
+        RateClass::Standard,
+        ConfirmClass::None,
+        false,
+        None
+    ),
+    rpc!(
+        INVENTORY_SVC,
+        "DeleteSuppressedAddress",
+        "/grdr.api.inventory.v1alpha1.InventoryService/DeleteSuppressedAddress",
         IdempotencyLevel::Unknown,
         "integration.write",
         AuditClass::Mutation,

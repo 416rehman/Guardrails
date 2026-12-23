@@ -7,7 +7,8 @@ use std::sync::OnceLock;
 
 pub use grdr_crypto::derive_windows_service_sid;
 pub use grdr_schema::{
-    WindowsAccountKind, WindowsNetworkRule, WindowsServiceModel, WindowsServiceRole,
+    WindowsAccountKind, WindowsChildIntegrity, WindowsChildMitigations, WindowsChildRole,
+    WindowsDaemonChild, WindowsNetworkRule, WindowsServiceModel, WindowsServiceRole,
     WindowsServiceSidType, WindowsServiceStartType,
 };
 
@@ -43,6 +44,7 @@ pub struct DeclaredWindowsIdentities {
     pub short_name: String,
     pub windows_data_dir: String,
     pub services: Vec<DeclaredWindowsService>,
+    pub daemon_children: Vec<WindowsDaemonChild>,
     trusted_service_sids: Vec<String>,
 }
 
@@ -94,6 +96,7 @@ impl DeclaredWindowsIdentities {
             short_name: model.short_name,
             windows_data_dir: model.windows_data_dir,
             services,
+            daemon_children: model.daemon_children,
             trusted_service_sids,
         })
     }
@@ -104,6 +107,12 @@ impl DeclaredWindowsIdentities {
         self.services
             .iter()
             .find(|svc| svc.role == WindowsServiceRole::Daemon)
+    }
+
+    /// Returns the declared daemon-spawned child policy for `role`.
+    #[must_use]
+    pub fn daemon_child(&self, role: WindowsChildRole) -> Option<&WindowsDaemonChild> {
+        self.daemon_children.iter().find(|child| child.role == role)
     }
 
     /// Returns the exact account SID expected on the daemon process token and pipe owner.

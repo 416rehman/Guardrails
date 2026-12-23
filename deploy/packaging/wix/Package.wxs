@@ -84,6 +84,10 @@
         <File Id="TufProjectRootJson" Source="$(var.TufProjectRoot)" Name="project-root.json" KeyPath="yes" />
       </Component>
 
+      <Component Id="DefaultInstallConfig" Guid="C81B09B3-A1E2-4F4B-9C4D-10293847560D" Directory="DataDir" NeverOverwrite="yes" Permanent="yes">
+        <File Id="DefaultInstallToml" Source="$(var.DefaultInstallConfig)" Name="install.toml" KeyPath="yes" />
+      </Component>
+
       <Component Id="CoreDaemon" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475601">
         <File Id="GrdrDaemonExe" Source="$(var.BinDir)\grdr-daemon.exe" KeyPath="yes" />
         <ServiceInstall
@@ -158,6 +162,13 @@
           <PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1200a9;;;AC)(A;OICI;0x1200a9;;;S-1-15-2-2)" />
         </CreateFolder>
         <File Id="GrdrWslGuest" Source="$(var.WslGuestStageDir)\$(var.WslGuestTarget)\$(var.WslGuestPackage)" Name="$(var.WindowsWslGuestFile)" KeyPath="yes" />
+      </Component>
+
+      <Component Id="BrowserNativeMessaging" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475611">
+        <File Id="BrowserNativeHostFirefoxJson" Source="deploy\packaging\browser-native-hosts\windows\grdr.browser.firefox.json" KeyPath="yes" />
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Mozilla\NativeMessagingHosts\grdr.browser">
+          <RegistryValue Type="string" Value="[BinDir]grdr.browser.firefox.json" />
+        </RegistryKey>
       </Component>
     </ComponentGroup>
 
