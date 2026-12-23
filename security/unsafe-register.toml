@@ -5272,8 +5272,8 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/unix_proc/macos_group.rs"
 symbol = "list_members"
-lines = "20-40"
-invariant = "Passes proc_listpgrppids a zero-initialised pid buffer it owns with its exact byte length, then reads only that buffer."
+lines = "20-39"
+invariant = "Passes proc_listpgrppids a zero-initialised pid buffer it owns with its exact byte length, takes the member count from the returned byte count, and treats a zero return with errno set as a failed listing, never an empty group."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 
@@ -5281,7 +5281,16 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/unix_proc/macos_group.rs"
 symbol = "is_live_member"
-lines = "44-76"
-invariant = "Passes proc_pidinfo a zeroed proc_bsdshortinfo it owns with its exact size and reads it only when the kernel reports that full size copied."
+lines = "55-90"
+invariant = "Passes proc_pidinfo a zeroed proc_bsdshortinfo it owns with its exact size and reads it only when the kernel reports that full size copied; a zero return reads errno, any other short copy counts as live."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_proc/macos_group.rs"
+symbol = "clear_errno"
+lines = "94-100"
+invariant = "Writes zero through the calling thread's errno pointer that libc returns, so a later libproc failure is not confused with a stale value."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
