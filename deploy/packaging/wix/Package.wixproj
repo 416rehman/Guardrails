@@ -16,7 +16,7 @@
     <PropertyGroup>
       <GeneratedWxiDir>$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'generated'))).TrimEnd('\'))</GeneratedWxiDir>
       <WslGuestStageDirTrimmed Condition="'$(WslGuestStageDir)' != ''">$([System.String]::Copy('$(WslGuestStageDir)').TrimEnd('\'))</WslGuestStageDirTrimmed>
-      <DefineConstants>ProductVersion=$(ProductVersion);BinDir=$(BinDir);WslGuestStageDir=$(WslGuestStageDirTrimmed);GeneratedWxiDir=$(GeneratedWxiDir);TufProjectRoot=$(MSBuildThisFileDirectory)..\..\release\tuf\1.root.json;DefaultInstallConfig=$(MSBuildThisFileDirectory)..\install.toml</DefineConstants>
+      <DefineConstants>ProductVersion=$(ProductVersion);BinDir=$(BinDir);WslGuestStageDir=$(WslGuestStageDirTrimmed);GeneratedWxiDir=$(GeneratedWxiDir);TufProjectRoot=$(MSBuildThisFileDirectory)..\..\release\tuf\1.root.json;DefaultInstallConfig=$(MSBuildThisFileDirectory)..\install.toml;BrowserNativeHostsDir=$(MSBuildThisFileDirectory)..\browser-native-hosts</DefineConstants>
     </PropertyGroup>
     <MakeDir Directories="$(GeneratedWxiDir)" />
     <Exec Command="node &quot;$(MSBuildThisFileDirectory)generate-services-wxi.mjs&quot; --platform &quot;$(InstallerPlatform)&quot; --out-dir &quot;$(GeneratedWxiDir)&quot;" />
