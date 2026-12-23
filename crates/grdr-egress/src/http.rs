@@ -281,10 +281,7 @@ pub(crate) fn classify_send_error(err: reqwest::Error) -> EgressError {
     }
 }
 
-pub(crate) async fn read_bounded_body(
-    mut resp: Response,
-    cap: usize,
-) -> Result<Vec<u8>, EgressError> {
+pub async fn read_bounded_body(mut resp: Response, cap: usize) -> Result<Vec<u8>, EgressError> {
     let cap_u64 = u64::try_from(cap).unwrap_or(u64::MAX);
     if let Some(len) = resp.content_length()
         && len > cap_u64

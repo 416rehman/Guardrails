@@ -9,10 +9,12 @@ import { loadCiJobs } from "./ci-plan.mjs";
 import {
   buildDeleteBranchArgs,
   buildMergePrArgs,
+  checkOutcome,
   classifyPrAction,
   DEFAULT_GH_TIMEOUT_MS,
   fullLaneHold,
   isReleasePr,
+  isTrainPr,
   runGh,
   shouldIncludeOpenPr,
 } from "./merge-queue.mjs";
@@ -518,4 +520,42 @@ test("a full-lane label on the pull request or a closing issue holds the merge u
   const relabelled = pr([], [fullLane(71, "SUCCESS", "2026-01-01T00:00:00Z"), fullLane(72, "SKIPPED", "2026-01-02T00:00:00Z")]);
   assert.equal(fullLaneHold(relabelled, ["tier:high"], jobs).rerun, "72", "the latest run decides, not an older full one");
   assert.equal(fullLaneHold(pr([], [fullLane(70, "SKIPPED")]), ["tier:high"], { ...jobs, fullCheck: null }).rerun, null);
+});
+
+test("checkOutcome tells pending, passed, skipped, cancelled and failed checks apart", () => {
+  assert.equal(checkOutcome({ status: "QUEUED", conclusion: "" }), "pending");
+  assert.equal(checkOutcome({ status: "IN_PROGRESS" }), "pending");
+  assert.equal(checkOutcome({ context: "ext", state: "EXPECTED" }), "pending");
+  assert.equal(checkOutcome({ status: "COMPLETED", conclusion: "SUCCESS" }), "passed");
+  assert.equal(checkOutcome({ status: "COMPLETED", conclusion: "SKIPPED" }), "skipped");
+  assert.equal(checkOutcome({ status: "COMPLETED", conclusion: "NEUTRAL" }), "skipped");
+  assert.equal(checkOutcome({ status: "COMPLETED", conclusion: "CANCELLED" }), "cancelled");
+  assert.equal(checkOutcome({ status: "COMPLETED", conclusion: "FAILURE" }), "failed");
+  assert.equal(checkOutcome({ status: "COMPLETED", conclusion: "STARTUP_FAILURE" }), "failed");
+  assert.equal(checkOutcome({ context: "ext", state: "ERROR" }), "failed");
+});
+
+test("classifyPrAction waits on a cancelled latest run instead of queueing a fix", () => {
+  const decision = classifyPrAction({
+    state: "OPEN",
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    statusCheckRollup: [
+      { workflowName: "verify", name: "tests", status: "COMPLETED", conclusion: "CANCELLED" },
+      { workflowName: "verify", name: "lint", status: "COMPLETED", conclusion: "SUCCESS" },
+    ],
+  });
+  assert.deepEqual(decision, { action: "wait", pending: ["tests"] });
+});
+
+test("merge train pull requests are never discovered or merged by the queue", () => {
+  const train = { number: 2000, state: "OPEN", isDraft: false, headRefName: "chore/merge-train-0123456789ab", labels: [] };
+  const labelled = { number: 2001, state: "OPEN", isDraft: false, headRefName: "chore/other", labels: [{ name: "merge-train" }] };
+  for (const snap of [train, labelled]) {
+    assert.equal(isTrainPr(snap), true);
+    assert.equal(shouldIncludeOpenPr(snap), false);
+    assert.deepEqual(classifyPrAction({ ...snap, mergeable: "MERGEABLE", statusCheckRollup: [] }), { action: "skip", reason: "merge-train" });
+  }
+  assert.equal(isTrainPr({ headRefName: "chore/merge-trainer", labels: [] }), false);
 });
