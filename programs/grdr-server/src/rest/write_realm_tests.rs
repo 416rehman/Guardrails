@@ -6,7 +6,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use axum::routing::put;
+use axum::routing::post;
 use axum::{Extension, Router, middleware};
 use grdr_proto::common::CollectionKind;
 use serde_json::Value;
@@ -18,8 +18,8 @@ use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, Prin
 use crate::store::write_revision::NAMESPACE;
 use crate::store::{AppState, StorageBackend};
 
-const COLLECTION: CollectionKind = CollectionKind::KillSwitch;
-const ETAG_PATH: &str = "/kill-switch";
+const COLLECTION: CollectionKind = CollectionKind::Containments;
+const ETAG_PATH: &str = "/containments";
 
 fn app() -> AppState {
     AppState::init(StorageBackend::Memory, false).unwrap()
@@ -41,7 +41,7 @@ fn caller(plane: AuthPlane) -> AuthContext {
 /// The listener's `If-Match` layer in front of a handler that always succeeds.
 fn listener(state: &AppState, plane: AuthPlane) -> Router {
     Router::new()
-        .route(ETAG_PATH, put(|| async { StatusCode::OK }))
+        .route(ETAG_PATH, post(|| async { StatusCode::OK }))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             if_match_middleware,
@@ -56,11 +56,11 @@ fn etag_naming(revision: u64) -> String {
     )
 }
 
-async fn put_with(app: &Router, if_match: &str) -> (StatusCode, Value) {
+async fn post_with(app: &Router, if_match: &str) -> (StatusCode, Value) {
     let response = app
         .clone()
         .oneshot(
-            Request::put(ETAG_PATH)
+            Request::post(ETAG_PATH)
                 .header(header::IF_MATCH, if_match)
                 .body(Body::empty())
                 .unwrap(),
@@ -102,7 +102,7 @@ async fn an_operator_mutation_moves_only_the_operator_revision() {
     let state = app();
     let operator = listener(&state, AuthPlane::Operator);
 
-    let (status, _) = put_with(&operator, "*").await;
+    let (status, _) = post_with(&operator, "*").await;
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(revision(&state, AuthPlane::Operator), 1);
@@ -116,7 +116,7 @@ async fn a_console_mutation_leaves_the_operator_revision_alone() {
     let state = app();
     let console = listener(&state, AuthPlane::Console);
 
-    let (status, _) = put_with(&console, "*").await;
+    let (status, _) = post_with(&console, "*").await;
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(revision(&state, AuthPlane::Console), 1);
@@ -130,7 +130,7 @@ async fn operator_if_match_is_checked_against_the_operator_revision_only() {
     advance(&state, AuthPlane::Console, 3);
     let operator = listener(&state, AuthPlane::Operator);
 
-    let (stale, body) = put_with(&operator, &etag_naming(3)).await;
+    let (stale, body) = post_with(&operator, &etag_naming(3)).await;
     assert_eq!(
         stale,
         StatusCode::CONFLICT,
@@ -143,7 +143,7 @@ async fn operator_if_match_is_checked_against_the_operator_revision_only() {
         "a refusal writes nothing"
     );
 
-    let (current, _) = put_with(&operator, &etag_naming(0)).await;
+    let (current, _) = post_with(&operator, &etag_naming(0)).await;
     assert_eq!(current, StatusCode::OK);
     assert_eq!(revision(&state, AuthPlane::Operator), 1);
     assert_eq!(revision(&state, AuthPlane::Console), 3);
@@ -155,7 +155,7 @@ async fn operator_writes_succeed_while_the_tenant_store_refuses_them() {
     state.kv.fail_writes_in(Some(NAMESPACE));
     let operator = listener(&state, AuthPlane::Operator);
 
-    let (status, _) = put_with(&operator, "*").await;
+    let (status, _) = post_with(&operator, "*").await;
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(revision(&state, AuthPlane::Operator), 1);

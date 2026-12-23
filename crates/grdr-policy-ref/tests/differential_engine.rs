@@ -14,10 +14,9 @@ use grdr_model::eval::SigningKeypair;
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, BoundaryObserver, ControlPoint, ControlPointCaps,
     DeriveInput, DeterminingForbid, FailureDisposition, HoldCapability, IdentityMode,
-    InputValidity, InstallProfile, KillSwitchState, LayerKind, LossBehaviour, Mode,
-    NotEvaluableRuleRef, ObligationSupport, PendingRuleRef, PolicyPack, PolicyRule,
-    RemedyCapability, RuleMatch, RuleMutability, SessionLabel, SigningKeypairExt as _, Verdict,
-    VerdictDiscriminant,
+    InputValidity, InstallProfile, LayerKind, LossBehaviour, Mode, NotEvaluableRuleRef,
+    ObligationSupport, PendingRuleRef, PolicyPack, PolicyRule, RemedyCapability, RuleMatch,
+    RuleMutability, SessionLabel, SigningKeypairExt as _, Verdict, VerdictDiscriminant,
 };
 use grdr_policy_ref::{
     RefSessionState, degrade_verdict as ref_degrade_verdict, derive_verdict as ref_derive_verdict,
@@ -357,7 +356,7 @@ fn honeytoken_remains_blocked_for_process_principal_and_untrusted_packs_cannot_s
     assert!(
         compile_packs_with_options(
             &[rogue_base],
-            &KillSwitchState::Inactive,
+            &[],
             "s",
             "d",
             &CompileOptions {
@@ -434,8 +433,8 @@ fn randomized_differential_parity_core_ref_and_binary_floor() {
         let mut att = sample_attempt(&format!("rnd_{iter}"), class, target);
         att.agent_name = agent.into();
 
-        let core_r = evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
-        let ref_r = evaluate_ref(&att, &packs, &[], &KillSwitchState::Inactive, now);
+        let core_r = evaluate(&att, &packs, &[], &[], now);
+        let ref_r = evaluate_ref(&att, &packs, &[], &[], now);
         assert_eq!(
             ref_r.verdict, core_r.verdict,
             "iter {iter} mismatch on {target}"
@@ -475,8 +474,8 @@ fn randomized_differential_parity_core_ref_and_binary_floor() {
 
     for (idx, (class, target)) in samples.iter().enumerate() {
         let att = sample_attempt(&format!("det_{idx}"), *class, target);
-        let core_r = evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
-        let ref_r = evaluate_ref(&att, &packs, &[], &KillSwitchState::Inactive, now);
+        let core_r = evaluate(&att, &packs, &[], &[], now);
+        let ref_r = evaluate_ref(&att, &packs, &[], &[], now);
         assert_eq!(ref_r.verdict, core_r.verdict, "det mismatch on {target}");
         assert_eq!(
             ref_r.rule_id, core_r.rule_id,
@@ -506,7 +505,7 @@ fn randomized_differential_parity_core_ref_and_binary_floor() {
         &sample_attempt("rht", ActionClass::CredUse, "honeytoken_prod"),
         &packs,
         &mut g_empty,
-        &KillSwitchState::Inactive,
+        &[],
         &mut ref_s,
         now,
     );
@@ -660,8 +659,8 @@ fn cross_engine_layer1_boundary_and_uri_authority_parity() {
         ),
     ] {
         let att = sample_attempt("l1-parity", class, target);
-        let core_r = evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
-        let ref_r = evaluate_ref(&att, &packs, &[], &KillSwitchState::Inactive, now);
+        let core_r = evaluate(&att, &packs, &[], &[], now);
+        let ref_r = evaluate_ref(&att, &packs, &[], &[], now);
         assert_eq!(
             core_r.verdict, ref_r.verdict,
             "core/ref verdict mismatch on {class:?} {target}"

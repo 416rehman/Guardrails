@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use grdr_core::policy::{compile_cedar_pack_from_sources, evaluate};
-use grdr_model::{ActionAttempt, ActionClass, ControlPoint, KillSwitchState, Verdict};
+use grdr_model::{ActionAttempt, ActionClass, ControlPoint, Verdict};
 use jiff::Timestamp;
 
 use crate::ConformanceError;
@@ -52,7 +52,7 @@ pub fn execute_essentials_vectors(
             timestamp: now,
             ..Default::default()
         };
-        let receipt = evaluate(&attempt, &packs, &[], &KillSwitchState::Inactive, now);
+        let receipt = evaluate(&attempt, &packs, &[], &[], now);
         if receipt.verdict != vec_item.expect_verdict {
             return Err(conf_err(
                 "ess-vectors",

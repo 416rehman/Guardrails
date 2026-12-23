@@ -7,8 +7,8 @@
 use std::collections::BTreeMap;
 
 use grdr_model::{
-    ActionAttempt, ActionClass, Finding, FindingClass, FindingLifecycle, FindingSeverity, Grant,
-    KillSwitchState,
+    ActionAttempt, ActionClass, ContainmentRecord, Finding, FindingClass, FindingLifecycle,
+    FindingSeverity, Grant, blocking_for,
 };
 use grdr_wire::messages::DecideRequestFrame;
 use jiff::Timestamp;
@@ -89,29 +89,20 @@ impl ProcessSessionTracker {
     }
 }
 
-pub(crate) fn kill_switch_block_reason(
-    kill_switch: &KillSwitchState,
+pub(crate) fn containment_block_reason(
+    containments: &[ContainmentRecord],
     session_id: &str,
     ancestor_session_ids: &[&str],
     device_id: &str,
     now: Timestamp,
 ) -> Option<String> {
-    let active = kill_switch.is_active_for(session_id, device_id, now)
-        || ancestor_session_ids
-            .iter()
-            .any(|ancestor| kill_switch.is_active_for(ancestor, device_id, now));
-    if !active {
-        return None;
-    }
-    Some(match kill_switch {
-        KillSwitchState::Frozen { reason, .. } | KillSwitchState::Killed { reason, .. } => {
-            if reason.trim().is_empty() {
-                "kill switch active".to_string()
-            } else {
-                reason.clone()
-            }
-        }
-        KillSwitchState::Inactive => "kill switch active".to_string(),
+    let blocking = std::iter::once(session_id)
+        .chain(ancestor_session_ids.iter().copied())
+        .find_map(|session| blocking_for(containments, session, device_id, now))?;
+    Some(if blocking.reason.trim().is_empty() {
+        "kill switch active".to_string()
+    } else {
+        blocking.reason.clone()
     })
 }
 

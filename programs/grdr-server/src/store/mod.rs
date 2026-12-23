@@ -19,6 +19,10 @@ pub(crate) use connect_installers::InstallerCatalog;
 mod connect_mdm;
 pub(crate) mod connect_mdm_scripts;
 mod connector_ingest;
+pub(crate) mod containment_delivery;
+mod containment_ops;
+#[cfg(test)]
+mod containment_tests;
 mod decision_state;
 mod dry_run;
 #[cfg(test)]

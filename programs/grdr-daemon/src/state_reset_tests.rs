@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_model::{KillScope, KillSwitchState};
+use grdr_model::{ContainmentAction, ContainmentOrigin, ContainmentRecord, KillScope};
 use grdr_store_local::{
     CODE_STORE_MISSING_SEAL, CODE_STORE_ROLLBACK, PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION,
 };
@@ -44,10 +44,7 @@ fn reset_after_refused_state_starts_healthy_without_the_old_trust() {
     let backup_dir = request(&dirs);
     let reset = dirs.start();
     assert_healthy_fresh(&reset);
-    assert_eq!(
-        reset.inner.lock().unwrap().kill_switch,
-        KillSwitchState::Inactive
-    );
+    assert!(reset.inner.lock().unwrap().containments.is_empty());
     assert!(
         !has_planted_revocation(&reset),
         "kept a revocation from unsealed state"
@@ -90,10 +87,13 @@ fn reset_of_verified_state_keeps_its_revocations_and_last_check_in() {
         Some(LAST_CHECKIN_S)
     );
     assert!(
-        matches!(
-            reset.inner.lock().unwrap().kill_switch,
-            KillSwitchState::Killed { .. }
-        ),
+        reset
+            .inner
+            .lock()
+            .unwrap()
+            .containments
+            .iter()
+            .any(|record| record.action == ContainmentAction::Kill),
         "active kill switch dropped across reset"
     );
 }
@@ -103,15 +103,15 @@ fn reset_of_verified_state_keeps_active_frozen_kill_switch_and_drops_expired() {
     let dirs = Dirs::create();
     let signing_key = dirs.start().inner.lock().unwrap().signing_key.clone();
     let now = crate::state::now_wall();
-    let active_frozen = KillSwitchState::Frozen {
-        scope: KillScope::Device,
-        target_id: derive_device_id(&signing_key),
-        reason: "active freeze".to_owned(),
-        issued_at: now,
-        expires_at: now
-            .checked_add(jiff::SignedDuration::from_secs(3600))
+    let active_frozen = vec![ContainmentRecord::freeze(
+        "cnt-active".to_owned(),
+        ContainmentOrigin::Server,
+        (KillScope::Device, derive_device_id(&signing_key)),
+        "active freeze".to_owned(),
+        now,
+        now.checked_add(jiff::SignedDuration::from_secs(3600))
             .unwrap(),
-    };
+    )];
     open_daemon_snapshot_store(
         &dirs.data,
         &dirs.state,
@@ -121,7 +121,7 @@ fn reset_of_verified_state_keeps_active_frozen_kill_switch_and_drops_expired() {
     )
     .unwrap()
     .save_snapshot(&PersistedDaemonSnapshot {
-        kill_switch: active_frozen.clone(),
+        containments: active_frozen.clone(),
         ..planted_trust_snapshot(SNAPSHOT_SCHEMA_VERSION)
     })
     .unwrap();
@@ -130,18 +130,19 @@ fn reset_of_verified_state_keeps_active_frozen_kill_switch_and_drops_expired() {
     let reset_active = dirs.start();
     assert_healthy_fresh(&reset_active);
     assert_eq!(
-        reset_active.inner.lock().unwrap().kill_switch,
+        reset_active.inner.lock().unwrap().containments,
         active_frozen
     );
     drop(reset_active);
 
-    let expired_frozen = KillSwitchState::Frozen {
-        scope: KillScope::Device,
-        target_id: derive_device_id(&signing_key),
-        reason: "expired freeze".to_owned(),
-        issued_at: jiff::Timestamp::UNIX_EPOCH,
-        expires_at: jiff::Timestamp::from_second(1).unwrap(),
-    };
+    let expired_frozen = vec![ContainmentRecord::freeze(
+        "cnt-expired".to_owned(),
+        ContainmentOrigin::Server,
+        (KillScope::Device, derive_device_id(&signing_key)),
+        "expired freeze".to_owned(),
+        jiff::Timestamp::UNIX_EPOCH,
+        jiff::Timestamp::from_second(1).unwrap(),
+    )];
     open_daemon_snapshot_store(
         &dirs.data,
         &dirs.state,
@@ -151,7 +152,7 @@ fn reset_of_verified_state_keeps_active_frozen_kill_switch_and_drops_expired() {
     )
     .unwrap()
     .save_snapshot(&PersistedDaemonSnapshot {
-        kill_switch: expired_frozen,
+        containments: expired_frozen,
         ..planted_trust_snapshot(SNAPSHOT_SCHEMA_VERSION)
     })
     .unwrap();
@@ -159,10 +160,7 @@ fn reset_of_verified_state_keeps_active_frozen_kill_switch_and_drops_expired() {
     request(&dirs);
     let reset_expired = dirs.start();
     assert_healthy_fresh(&reset_expired);
-    assert_eq!(
-        reset_expired.inner.lock().unwrap().kill_switch,
-        KillSwitchState::Inactive
-    );
+    assert!(reset_expired.inner.lock().unwrap().containments.is_empty());
 }
 
 #[test]

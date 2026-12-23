@@ -7,8 +7,7 @@ use grdr_core::{detect, policy};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, AuditEntry,
-    ControlPoint, Device, Finding, Grant, KillSwitchState, ProvenanceSource, SecondaryAction,
-    SpanKind, Verdict,
+    ControlPoint, Device, Finding, Grant, ProvenanceSource, SecondaryAction, SpanKind, Verdict,
 };
 
 use crate::demo_devices::{demo_devices, demo_user_directory};
@@ -260,7 +259,7 @@ pub fn build_demo_seed(now: Timestamp) -> SeedSnapshot {
             compaction: spec.compaction,
             ..ActionAttempt::default()
         };
-        let receipt = policy::evaluate(&attempt, &packs, &[], &KillSwitchState::Inactive, ts);
+        let receipt = policy::evaluate(&attempt, &packs, &[], &[], ts);
         if receipt.verdict == Verdict::StepUp {
             approvals.push(ApprovalRequest {
                 id: format!("apr-demo-{}", spec.id),
@@ -321,6 +320,40 @@ pub(crate) fn apply_demo_seed(data: &mut crate::store::StoreData, now: Timestamp
         data.devices = seed.devices;
         data.attempts = seed.attempts;
         data.receipts = seed.receipts;
+        let attempts_to_index: Vec<_> = data
+            .attempts
+            .iter()
+            .map(|a| {
+                (
+                    data.org_for_record(&a.session_id, &a.device_id).to_owned(),
+                    a.session_id.clone(),
+                    a.device_id.clone(),
+                )
+            })
+            .collect();
+        for (org_id, session_id, device_id) in attempts_to_index {
+            data.record_session_device(&org_id, &session_id, &device_id, None);
+        }
+        let receipts_to_index: Vec<_> = data
+            .receipts
+            .iter()
+            .map(|r| {
+                (
+                    data.org_for_record(&r.session_id, &r.device_id).to_owned(),
+                    r.session_id.clone(),
+                    r.device_id.clone(),
+                    r.root_session_id.clone(),
+                )
+            })
+            .collect();
+        for (org_id, session_id, device_id, root_session_id) in receipts_to_index {
+            data.record_session_device(
+                &org_id,
+                &session_id,
+                &device_id,
+                root_session_id.as_deref(),
+            );
+        }
         data.approvals = seed.approvals;
         data.grants = seed.grants;
         data.findings = seed.findings;

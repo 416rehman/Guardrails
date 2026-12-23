@@ -192,7 +192,7 @@ pub enum CollectionKind {
     Approvals,
     Findings,
     Incidents,
-    KillSwitch,
+    Containments,
     AuditEvents,
     ReviewQueue,
     ComplianceWorkspace,

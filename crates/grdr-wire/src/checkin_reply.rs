@@ -12,8 +12,8 @@ use std::collections::BTreeSet;
 use grdr_crypto::{SigningKeypair, verify_bytes};
 use grdr_model::enrolment::{DeviceAdmission, validate_server_fields};
 use grdr_model::proto_conv::{
-    device_to_proto, grant_to_proto, key_to_proto, kill_switch_to_proto, pack_to_proto,
-    proto_to_device, proto_to_grant, proto_to_key, proto_to_kill_switch, proto_to_pack,
+    containment_to_proto, device_to_proto, grant_to_proto, key_to_proto, pack_to_proto,
+    proto_to_containment, proto_to_device, proto_to_grant, proto_to_key, proto_to_pack,
     proto_to_signed_org_intel_pack, proto_to_spki_pins, signed_org_intel_pack_to_proto,
 };
 use grdr_model::{DeviceCheckinResponse, DeviceEnrolment, KeyPurpose, TrustedKeyInfo};
@@ -125,7 +125,11 @@ pub fn checkin_reply_to_proto(reply: &DeviceCheckinResponse) -> pb::DeviceChecki
         device: Some(device_to_proto(&reply.device)),
         packs: reply.packs.iter().map(pack_to_proto).collect(),
         grants: reply.grants.iter().map(grant_to_proto).collect(),
-        kill_switch: Some(kill_switch_to_proto(&reply.kill_switch)),
+        containments: reply
+            .containments
+            .iter()
+            .map(containment_to_proto)
+            .collect(),
         server_time: reply.server_time.to_string(),
         trusted_keys: reply.trusted_keys.iter().map(key_to_proto).collect(),
         tls_pins: reply.tls_pins.clone(),
@@ -181,9 +185,6 @@ pub fn decode_checkin_reply(reply_bytes: &[u8]) -> Result<DeviceCheckinResponse,
     let device = message
         .device
         .ok_or_else(|| WireError::Codec("check-in reply has no device".into()))?;
-    let kill_switch = message
-        .kill_switch
-        .ok_or_else(|| WireError::Codec("check-in reply has no kill switch state".into()))?;
     let server_time = message
         .server_time
         .parse()
@@ -200,7 +201,11 @@ pub fn decode_checkin_reply(reply_bytes: &[u8]) -> Result<DeviceCheckinResponse,
             .into_iter()
             .map(|g| proto_to_grant(g).map_err(codec))
             .collect::<Result<_, _>>()?,
-        kill_switch: proto_to_kill_switch(kill_switch).map_err(codec)?,
+        containments: message
+            .containments
+            .into_iter()
+            .map(|c| proto_to_containment(c).map_err(codec))
+            .collect::<Result<_, _>>()?,
         server_time,
         trusted_keys: message
             .trusted_keys
@@ -220,7 +225,10 @@ pub fn decode_checkin_reply(reply_bytes: &[u8]) -> Result<DeviceCheckinResponse,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grdr_model::{Device, InstallProfile, KillScope, KillSwitchState, SigningKeypairExt as _};
+    use grdr_model::{
+        ContainmentOrigin, ContainmentRecord, Device, InstallProfile, KillScope,
+        SigningKeypairExt as _,
+    };
     use jiff::Timestamp;
 
     fn sample_reply(fleet: &SigningKeypair) -> DeviceCheckinResponse {
@@ -270,12 +278,13 @@ mod tests {
             },
             packs: vec![pack],
             grants: Vec::new(),
-            kill_switch: KillSwitchState::Killed {
-                scope: KillScope::Organisation,
-                target_id: "org-1".into(),
-                reason: "drill".into(),
-                issued_at: now,
-            },
+            containments: vec![ContainmentRecord::kill(
+                "cnt-1".into(),
+                ContainmentOrigin::Server,
+                (KillScope::Organisation, "org-1".into()),
+                "drill".into(),
+                now,
+            )],
             server_time: now,
             trusted_keys: vec![fleet.public_info()],
             tls_pins: vec!["a".repeat(64), "b".repeat(64)],

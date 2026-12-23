@@ -30,8 +30,8 @@ use std::sync::{Arc, Mutex};
 use grdr_crypto::{SigningKeypair, load_or_create_keypair};
 use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
 use grdr_model::{
-    ActionAttempt, CodedError, DecisionReceipt, Grant, KillSwitchState, PolicyPack, TrustedKeyInfo,
-    Verdict,
+    ActionAttempt, CodedError, ContainmentRecord, DecisionReceipt, Grant, PolicyPack,
+    TrustedKeyInfo, Verdict,
 };
 use grdr_ports::{PORT_SNAPSHOT_VERSION, PortSnapshot, StorePort};
 use serde::{Deserialize, Serialize};
@@ -48,8 +48,8 @@ pub use crate::snapshot_seal::{
     SnapshotSealConfig, persisted_snapshot_state,
 };
 
-/// The version the store writes. Version 3 introduces AEAD sealing and high-water mark generation binding.
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 3;
+/// Version 4 requires persisted `containments` so older snapshots fail closed without dropping kills.
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 4;
 const SNAPSHOT_FILE: &str = "state.json";
 const DEFAULT_SNAPSHOT_HWM_FILE: &str = "snapshot-hwm.sig";
 const DEFAULT_SNAPSHOT_AEAD_DOMAIN: &str = "grdr.local.snapshot.default-aead.v1";
@@ -105,7 +105,7 @@ pub struct PersistedDaemonSnapshot {
     pub trusted_keys: Vec<TrustedKeyInfo>,
     #[serde(default)]
     pub operator_pins: Vec<OperatorPin>,
-    pub kill_switch: KillSwitchState,
+    pub containments: Vec<ContainmentRecord>,
     pub attempts: Vec<ActionAttempt>,
     pub receipts: Vec<DecisionReceipt>,
     pub pending_attempts: Vec<ActionAttempt>,
@@ -433,7 +433,7 @@ impl From<&PortSnapshot> for PersistedDaemonSnapshot {
             revoked_grant_ids: Vec::new(),
             trusted_keys: s.trusted_keys.clone(),
             operator_pins: Vec::new(),
-            kill_switch: s.kill_switch.clone(),
+            containments: s.containments.clone(),
             attempts: s.attempts.clone(),
             receipts: s.receipts.clone(),
             pending_attempts: s.pending_attempts.clone(),
@@ -457,7 +457,7 @@ impl From<PersistedDaemonSnapshot> for PortSnapshot {
             packs: s.packs,
             grants: s.grants,
             trusted_keys: s.trusted_keys,
-            kill_switch: s.kill_switch,
+            containments: s.containments,
             attempts: s.attempts,
             receipts: s.receipts,
             pending_attempts: s.pending_attempts,
@@ -545,7 +545,7 @@ mod tests {
             operator_pins: vec![OperatorPin {
                 key_id: kp1.key_id().to_owned(),
             }],
-            kill_switch: KillSwitchState::Inactive,
+            containments: Vec::new(),
             attempts: vec![],
             receipts: vec![receipt.clone()],
             pending_attempts: vec![],
@@ -595,7 +595,7 @@ mod tests {
             operator_pins: vec![OperatorPin {
                 key_id: "pinned".into(),
             }],
-            kill_switch: KillSwitchState::Inactive,
+            containments: Vec::new(),
             attempts: vec![],
             receipts: vec![],
             pending_attempts: vec![],
@@ -1052,7 +1052,7 @@ mod tests {
         let err = store.load_snapshot().unwrap_err();
         assert_eq!(err.code(), CODE_STORE_MISSING_SEAL);
 
-        for version in [0, 1, 2, SNAPSHOT_SCHEMA_VERSION + 1] {
+        for version in [0, 1, 2, 3, SNAPSHOT_SCHEMA_VERSION + 1] {
             let bad = base_snapshot(version, "dev-1");
             fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
             assert!(

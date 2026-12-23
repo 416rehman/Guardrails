@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::overview::{InsightTile, SetupStep};
 use super::support_access::SupportGrant;
-use crate::common::{AuditEntry, KillSwitchState, PageInfo, RevisionMeta, server_health_serde};
+use crate::common::{AuditEntry, PageInfo, RevisionMeta, server_health_serde};
 use crate::unknown_fields::KnownFieldTags;
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -130,9 +130,9 @@ pub struct GetOrganisationOverviewResponse {
     #[prost(uint64, tag = "9")]
     #[serde(alias = "open_incidents")]
     pub open_incidents: u64,
-    #[prost(message, optional, tag = "10")]
-    #[serde(alias = "kill_switch")]
-    pub kill_switch: Option<KillSwitchState>,
+    #[prost(uint64, tag = "10")]
+    #[serde(alias = "active_containments")]
+    pub active_containments: u64,
     #[prost(message, repeated, tag = "11")]
     pub tiles: Vec<InsightTile>,
     #[prost(message, repeated, tag = "12")]
@@ -202,7 +202,7 @@ impl From<super::overview::GetOverviewResponse> for GetOrganisationOverviewRespo
             pending_approvals: resp.pending_approvals,
             open_findings: resp.open_findings,
             open_incidents: resp.open_incidents,
-            kill_switch: resp.kill_switch,
+            active_containments: resp.active_containments,
             tiles: resp.tiles,
             setup_steps: resp.setup_steps,
             revision: resp.revision,

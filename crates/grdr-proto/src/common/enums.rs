@@ -269,17 +269,45 @@ proto_enum_codec!(KillAction, kill_action_serde, [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
-pub enum KillState {
+pub enum ContainmentAction {
     Unspecified = 0,
-    Inactive = 1,
-    Frozen = 2,
-    Killed = 3,
+    Freeze = 1,
+    Kill = 2,
 }
-proto_enum_codec!(KillState, kill_state_serde, [
-    KillState::Unspecified => "KILL_STATE_UNSPECIFIED",
-    KillState::Inactive => "KILL_STATE_INACTIVE" | "inactive",
-    KillState::Frozen => "KILL_STATE_FROZEN" | "frozen",
-    KillState::Killed => "KILL_STATE_KILLED" | "killed",
+proto_enum_codec!(ContainmentAction, containment_action_serde, [
+    ContainmentAction::Unspecified => "CONTAINMENT_ACTION_UNSPECIFIED",
+    ContainmentAction::Freeze => "CONTAINMENT_ACTION_FREEZE" | "freeze",
+    ContainmentAction::Kill => "CONTAINMENT_ACTION_KILL" | "kill",
+]);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
+#[repr(i32)]
+pub enum ContainmentOrigin {
+    Unspecified = 0,
+    Server = 1,
+    Local = 2,
+}
+proto_enum_codec!(ContainmentOrigin, containment_origin_serde, [
+    ContainmentOrigin::Unspecified => "CONTAINMENT_ORIGIN_UNSPECIFIED",
+    ContainmentOrigin::Server => "CONTAINMENT_ORIGIN_SERVER" | "server",
+    ContainmentOrigin::Local => "CONTAINMENT_ORIGIN_LOCAL" | "local",
+]);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
+#[repr(i32)]
+pub enum ContainmentStatus {
+    Unspecified = 0,
+    Pending = 1,
+    InForce = 2,
+    Released = 3,
+    Expired = 4,
+}
+proto_enum_codec!(ContainmentStatus, containment_status_serde, [
+    ContainmentStatus::Unspecified => "CONTAINMENT_STATUS_UNSPECIFIED",
+    ContainmentStatus::Pending => "CONTAINMENT_STATUS_PENDING" | "pending",
+    ContainmentStatus::InForce => "CONTAINMENT_STATUS_IN_FORCE" | "in_force",
+    ContainmentStatus::Released => "CONTAINMENT_STATUS_RELEASED" | "released",
+    ContainmentStatus::Expired => "CONTAINMENT_STATUS_EXPIRED" | "expired",
 ]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]

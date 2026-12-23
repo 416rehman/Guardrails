@@ -5,9 +5,10 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::api::inventory_connect::*;
 use crate::common::{
-    ArtifactEntry, CheckinRefusal, Device, DiscoveredAgent, Grant, KillSwitchState, McpServerEntry,
-    PageInfo, PolicyPack, RevisionMeta, TrustedKeyInfo, deployment_key_status_serde,
-    install_profile_serde, integration_category_serde, integration_health_state_serde,
+    ArtifactEntry, CheckinRefusal, ContainmentAck, ContainmentRecord, Device, DiscoveredAgent,
+    Grant, McpServerEntry, PageInfo, PolicyPack, RevisionMeta, TrustedKeyInfo,
+    deployment_key_status_serde, install_profile_serde, integration_category_serde,
+    integration_health_state_serde,
 };
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -221,9 +222,8 @@ pub struct EnrolDeviceResponse {
     pub packs: Vec<PolicyPack>,
     #[prost(message, repeated, tag = "3")]
     pub grants: Vec<Grant>,
-    #[prost(message, optional, tag = "4")]
-    #[serde(alias = "kill_switch")]
-    pub kill_switch: Option<KillSwitchState>,
+    #[prost(message, repeated, tag = "4")]
+    pub containments: Vec<ContainmentRecord>,
     #[prost(string, tag = "5")]
     #[serde(alias = "server_time")]
     pub server_time: String,
@@ -285,6 +285,9 @@ pub struct DeviceCheckinRequest {
     #[prost(message, optional, tag = "17")]
     #[serde(alias = "inventory_delta")]
     pub inventory_delta: Option<InventoryDelta>,
+    #[prost(message, repeated, tag = "18")]
+    #[serde(alias = "containment_acks")]
+    pub containment_acks: Vec<ContainmentAck>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -380,9 +383,8 @@ pub struct DeviceCheckinResponse {
     pub packs: Vec<PolicyPack>,
     #[prost(message, repeated, tag = "3")]
     pub grants: Vec<Grant>,
-    #[prost(message, optional, tag = "4")]
-    #[serde(alias = "kill_switch")]
-    pub kill_switch: Option<KillSwitchState>,
+    #[prost(message, repeated, tag = "4")]
+    pub containments: Vec<ContainmentRecord>,
     #[prost(string, tag = "5")]
     #[serde(alias = "server_time")]
     pub server_time: String,
@@ -527,6 +529,7 @@ impl From<EnrolDeviceRequest> for DeviceCheckinRequest {
             last_refusal: req.last_refusal,
             server_tls: req.server_tls,
             leaving: false,
+            containment_acks: Vec::new(),
             inventory_delta: None,
         }
     }
@@ -538,7 +541,7 @@ impl From<DeviceCheckinResponse> for EnrolDeviceResponse {
             device: resp.device,
             packs: resp.packs,
             grants: resp.grants,
-            kill_switch: resp.kill_switch,
+            containments: resp.containments,
             server_time: resp.server_time,
             trusted_keys: resp.trusted_keys,
             tls_pins: resp.tls_pins,

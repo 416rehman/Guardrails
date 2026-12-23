@@ -52,6 +52,7 @@ OPERATIONS: dict[str, Operation] = {
     "cancel_policy_change": Operation("cancel_policy_change", "POST", "/policy-changes/{id}:cancel", "Cancel or halt a PolicyChange", True, False, None),
     "challenge_gitops_operation": Operation("challenge_gitops_operation", "POST", "/gitops-operations/{id}:challenge", "Issue the calling operator a one-time challenge for a GitOps operation", True, False, None),
     "check_policy_change": Operation("check_policy_change", "POST", "/policy-changes/{id}:check", "Check Cedar policy compilation and semantic diff", False, False, None),
+    "create_containment": Operation("create_containment", "POST", "/containments", "Freeze or kill one session, device or organisation", True, False, None),
     "create_deployment_key": Operation("create_deployment_key", "POST", "/deployment-keys", "Create deployment key", True, False, None),
     "create_policy_change": Operation("create_policy_change", "POST", "/policy-changes", "Create candidate PolicyChange", True, False, None),
     "create_rule": Operation("create_rule", "POST", "/rules", "Create a policy rule (GitOps-lock aware)", True, False, None),
@@ -66,7 +67,6 @@ OPERATIONS: dict[str, Operation] = {
     "get_gitops_binding": Operation("get_gitops_binding", "GET", "/gitops-binding", "Get active GitOps repository binding and drift state", False, False, None),
     "get_gitops_bundle": Operation("get_gitops_bundle", "GET", "/gitops-bundle", "Export the signed policy bundle for Git or Terraform", False, False, None),
     "get_health": Operation("get_health", "GET", "/health", "Service health status", False, False, None),
-    "get_kill_switch": Operation("get_kill_switch", "GET", "/kill-switch", "Get kill switch state", False, False, None),
     "get_openapi": Operation("get_openapi", "GET", "/openapi.json", "OpenAPI 3.1 specification document", False, False, None),
     "get_operation": Operation("get_operation", "GET", "/operations/{id}", "Get async operation job status", False, False, None),
     "get_operator_gitops_binding": Operation("get_operator_gitops_binding", "GET", "/operator/gitops-binding", "Get full operator GitOps repository binding, signers, and drift state", False, False, None),
@@ -84,6 +84,7 @@ OPERATIONS: dict[str, Operation] = {
     "list_audit_events": Operation("list_audit_events", "GET", "/audit-events", "List tamper-evident audit events", False, True, "entries"),
     "list_browser_policies": Operation("list_browser_policies", "GET", "/browser-policies", "List Browser AI policies", False, False, None),
     "list_change_feed": Operation("list_change_feed", "GET", "/change-feed", "Poll signed export change feed", False, False, "events"),
+    "list_containments": Operation("list_containments", "GET", "/containments", "List freeze and kill records with their state", False, True, "containments"),
     "list_deployment_keys": Operation("list_deployment_keys", "GET", "/deployment-keys", "List deployment keys without their secrets", False, False, None),
     "list_devices": Operation("list_devices", "GET", "/devices", "List devices with cursor pagination and AIP-160 filters", False, True, "devices"),
     "list_findings": Operation("list_findings", "GET", "/findings", "List findings", False, True, "findings"),
@@ -95,8 +96,8 @@ OPERATIONS: dict[str, Operation] = {
     "list_sessions": Operation("list_sessions", "GET", "/sessions", "List sessions", False, True, "sessions"),
     "list_users": Operation("list_users", "GET", "/users", "List tenant users", False, True, "users"),
     "list_webhook_endpoints": Operation("list_webhook_endpoints", "GET", "/webhook-endpoints", "List webhook endpoints", False, False, "endpoints"),
-    "put_kill_switch": Operation("put_kill_switch", "PUT", "/kill-switch", "Update kill switch state", True, False, None),
     "reconcile_gitops_binding": Operation("reconcile_gitops_binding", "POST", "/gitops-binding:reconcile", "Reconcile GitOps bundle commit hash", True, False, None),
+    "release_containment": Operation("release_containment", "POST", "/containments/{id}:release", "Release one containment record", True, False, None),
     "replay_rule": Operation("replay_rule", "POST", "/rules/{id}:replay", "Replay rule against historical telemetry", False, False, None),
     "request_binding_change": Operation("request_binding_change", "POST", "/gitops-binding:change", "Request replacing or removing the GitOps lock; two operators must prove it", True, False, None),
     "request_edit_anyway": Operation("request_edit_anyway", "POST", "/gitops-binding:edit-anyway", "Request a policy edit that bypasses the GitOps lock; two operators must prove it", True, False, None),
@@ -153,6 +154,10 @@ class GeneratedOperations:
         """Check Cedar policy compilation and semantic diff"""
         return self._invoke(OPERATIONS["check_policy_change"], (policy_change_id,), body=body)
 
+    def create_containment(self, body: JsonObject | None = None, *, idempotency_key: str | None = None) -> JsonObject:
+        """Freeze or kill one session, device or organisation"""
+        return self._invoke(OPERATIONS["create_containment"], (), body=body, idempotency_key=idempotency_key)
+
     def create_deployment_key(self, body: JsonObject | None = None, *, idempotency_key: str | None = None) -> JsonObject:
         """Create deployment key"""
         return self._invoke(OPERATIONS["create_deployment_key"], (), body=body, idempotency_key=idempotency_key)
@@ -208,10 +213,6 @@ class GeneratedOperations:
     def get_health(self) -> JsonObject:
         """Service health status"""
         return self._invoke(OPERATIONS["get_health"], ())
-
-    def get_kill_switch(self) -> JsonObject:
-        """Get kill switch state"""
-        return self._invoke(OPERATIONS["get_kill_switch"], ())
 
     def get_openapi(self) -> JsonObject:
         """OpenAPI 3.1 specification document"""
@@ -281,6 +282,10 @@ class GeneratedOperations:
         """Poll signed export change feed"""
         return self._invoke(OPERATIONS["list_change_feed"], ())
 
+    def list_containments(self, *, page_size: int | None = None, page_token: str | None = None, filter_expr: str | None = None, order_by: str | None = None) -> JsonObject:
+        """List freeze and kill records with their state"""
+        return self._invoke(OPERATIONS["list_containments"], (), query=_page_query(page_size, page_token, filter_expr, order_by))
+
     def list_deployment_keys(self) -> JsonObject:
         """List deployment keys without their secrets"""
         return self._invoke(OPERATIONS["list_deployment_keys"], ())
@@ -325,13 +330,13 @@ class GeneratedOperations:
         """List webhook endpoints"""
         return self._invoke(OPERATIONS["list_webhook_endpoints"], ())
 
-    def put_kill_switch(self, body: JsonObject | None = None, *, idempotency_key: str | None = None) -> JsonObject:
-        """Update kill switch state"""
-        return self._invoke(OPERATIONS["put_kill_switch"], (), body=body, idempotency_key=idempotency_key)
-
     def reconcile_gitops_binding(self, body: JsonObject | None = None, *, idempotency_key: str | None = None) -> JsonObject:
         """Reconcile GitOps bundle commit hash"""
         return self._invoke(OPERATIONS["reconcile_gitops_binding"], (), body=body, idempotency_key=idempotency_key)
+
+    def release_containment(self, containment_id: str, body: JsonObject | None = None, *, idempotency_key: str | None = None) -> JsonObject:
+        """Release one containment record"""
+        return self._invoke(OPERATIONS["release_containment"], (containment_id,), body=body, idempotency_key=idempotency_key)
 
     def replay_rule(self, rule_id: str, body: JsonObject | None = None) -> JsonObject:
         """Replay rule against historical telemetry"""

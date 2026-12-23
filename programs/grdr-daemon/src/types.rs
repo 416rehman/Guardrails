@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use grdr_crypto::SigningKeypair;
 use grdr_model::{
-    CheckinRefusal, DecisionReceipt, DiscoveryReport, Grant, InstallProfile, KillSwitchState,
+    CheckinRefusal, ContainmentRecord, DecisionReceipt, DiscoveryReport, Grant, InstallProfile,
     PolicyPack, TrustedKeyInfo,
 };
 use grdr_os_service::ladder::LadderRung;
@@ -160,7 +160,7 @@ pub struct DaemonData {
     pub operator_pinned_keys: Vec<TrustedKeyInfo>,
     /// Pins read from the enrolment record on each start, kept out of the snapshot.
     pub fleet_pinned_keys: Vec<TrustedKeyInfo>,
-    pub kill_switch: KillSwitchState,
+    pub containments: Vec<ContainmentRecord>,
     pub last_checkin_server_s: Option<i64>,
     pub last_state_reset_id: Option<String>,
     pub last_refusal: Option<CheckinRefusal>,

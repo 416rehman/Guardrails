@@ -128,7 +128,7 @@ describe("Server-checked confirmations web client and UI", () => {
     expect(calls[3].headers.get("x-grdr-confirm-nonce")).toBe("nonce-single-use-1");
     expect(calls[3].headers.get("x-grdr-confirm-typed")).toBe("rule-1");
 
-    const prev = await previewAction(CONNECT_PATHS.setKillSwitch, { action: "kill" });
+    const prev = await previewAction(CONNECT_PATHS.setContainment, { action: "kill" });
     expect(prev.expected_typed_name).toBe("server-secret-rule-id");
   });
 
@@ -213,13 +213,6 @@ describe("Server-checked confirmations web client and UI", () => {
     const triggers: Array<{ action: string; typed?: string }> = [];
     render(
       <KillSwitchSection
-        killSwitch={{
-          state: "killed",
-          scope: "organisation",
-          target_id: "*",
-          reason: "Drill",
-          issued_at: "2026-11-24T00:00:00Z",
-        }}
         scope="organisation"
         targetId="*"
         killReason="Drill"
@@ -248,16 +241,6 @@ describe("Server-checked confirmations web client and UI", () => {
 
     await waitFor(() => {
       expect(triggers).toContainEqual({ action: "kill", typed: "wrong-phrase" });
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Release" }));
-    fireEvent.change(screen.getByLabelText("Type release to confirm"), {
-      target: { value: "release" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Confirm release" }));
-
-    await waitFor(() => {
-      expect(triggers).toContainEqual({ action: "release", typed: "release" });
     });
   });
 
@@ -631,7 +614,7 @@ describe("Server-checked confirmations web client and UI", () => {
           pending_approvals: 0,
           open_findings: 0,
           open_incidents: 0,
-          kill_switch: { state: "inactive" },
+          active_containments: 0,
           tiles: [],
           setup_steps: [{ id: "scan", label: "Scan", done: true, detail: "Ready", action: "" }],
         };
@@ -642,7 +625,7 @@ describe("Server-checked confirmations web client and UI", () => {
       if (url === CONNECT_PATHS.getPrivacyConfig) {
         return { config: { identity_mode: "named", user_risk_scoring: true } };
       }
-      if (url === CONNECT_PATHS.getKillSwitch) {
+      if (url === CONNECT_PATHS.listContainments) {
         return { state: { state: "inactive" } };
       }
       return {
@@ -951,7 +934,7 @@ describe("Server-checked confirmations web client and UI", () => {
         return jsonResp({
           nonce: "nonce-ks-1",
           confirm_class: "typed",
-          method: CONNECT_PATHS.setKillSwitch,
+          method: CONNECT_PATHS.setContainment,
           request_digest: "sha256:ks",
           expected_typed_name: "fleet-kill",
           summary: "Update kill switch",
@@ -1007,13 +990,22 @@ describe("Server-checked confirmations web client and UI", () => {
             last_seen: "2026-11-24T10:00:00Z",
           },
         ]}
-        killSwitch={{
-          state: "killed",
-          scope: "organisation",
+        containments={[{
+          id: "cnt-1",
+          scope: "organisation" as const,
           target_id: "*",
+          action: "kill" as const,
           reason: "Active incident containment",
+          actor: "responder",
           issued_at: "2026-11-24T09:00:00Z",
-        }}
+          expires_at: null,
+          status: "pending" as const,
+          enforced_at: null,
+          released_at: null,
+          released_by: null,
+          expired_at: null,
+          device_acks: [],
+        }]}
         defaultSessionId="sess-1"
         onUpdated={() => {}}
       />,
@@ -1046,7 +1038,7 @@ describe("Server-checked confirmations web client and UI", () => {
     expect(screen.queryByText(/Typed phrase did not match\./)).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Release" }));
-    const releaseDialog = await screen.findByRole("alertdialog", { name: "Confirm kill switch release" });
+    const releaseDialog = await screen.findByRole("alertdialog", { name: "Confirm containment release" });
     expect(within(releaseDialog).queryByRole("alert")).toBeNull();
 
     fireEvent.change(within(releaseDialog).getByLabelText("Type release to confirm"), {
@@ -1064,7 +1056,7 @@ describe("Server-checked confirmations web client and UI", () => {
 
     fireEvent.click(within(releaseDialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => {
-      expect(screen.queryByRole("alertdialog", { name: "Confirm kill switch release" })).toBeNull();
+      expect(screen.queryByRole("alertdialog", { name: "Confirm containment release" })).toBeNull();
     });
     expect(screen.queryByText(/Typed phrase did not match\./)).toBeNull();
 

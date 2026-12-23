@@ -10,7 +10,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use grdr_core::policy;
-use grdr_model::{ActionAttempt, ActionClass, AuditEntry, ControlPoint, KillSwitchState};
+use grdr_model::{ActionAttempt, ActionClass, AuditEntry, ControlPoint};
 use jiff::Timestamp;
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -106,13 +106,7 @@ async fn seed_user_and_session(state: &AppState) {
         turn_index: 1,
         ..Default::default()
     };
-    let receipt = policy::evaluate(
-        &attempt,
-        &[policy::essentials_pack()],
-        &[],
-        &KillSwitchState::Inactive,
-        now,
-    );
+    let receipt = policy::evaluate(&attempt, &[policy::essentials_pack()], &[], &[], now);
     let mut guard = state.inner.write().await;
     guard
         .respond
@@ -575,13 +569,7 @@ async fn rest_sensitive_read_path_parameters_remain_authoritative_over_query_par
             turn_index: 1,
             ..Default::default()
         };
-        let receipt = policy::evaluate(
-            &attempt,
-            &[policy::essentials_pack()],
-            &[],
-            &KillSwitchState::Inactive,
-            now,
-        );
+        let receipt = policy::evaluate(&attempt, &[policy::essentials_pack()], &[], &[], now);
         let mut guard = state.inner.write().await;
         guard
             .respond

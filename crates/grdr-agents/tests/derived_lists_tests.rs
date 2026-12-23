@@ -22,7 +22,7 @@ use grdr_discover::yaml::{YamlValue, parse_yaml};
 #[cfg(feature = "content-scan")]
 use grdr_fastpath::{FastActionClass, FastVerdict, evaluate_failsafe};
 #[cfg(feature = "content-scan")]
-use grdr_model::{ActionAttempt, ActionClass, ControlPoint, KillSwitchState, Verdict};
+use grdr_model::{ActionAttempt, ActionClass, ControlPoint, Verdict};
 #[cfg(feature = "content-scan")]
 use jiff::Timestamp;
 
@@ -190,7 +190,7 @@ fn write_denied(target: &str) -> TestResult<[bool; 3]> {
             &attempt(ActionClass::FileWrite, target),
             packs,
             &[],
-            &KillSwitchState::Inactive,
+            &[],
             now(),
         )
         .verdict

@@ -7,8 +7,8 @@ use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{
     ArtifactEntry, AuditEntry, CheckinRefusal, CodedError, Device, DeviceCheckinRequest,
-    DeviceCheckinResponse, Grant, IdentityMode, Inventory, InventorySummary, KillSwitchState,
-    SignatureStatus, verify_grant, verify_pack,
+    DeviceCheckinResponse, Grant, IdentityMode, Inventory, InventorySummary, SignatureStatus,
+    verify_grant, verify_pack,
 };
 use jiff::Timestamp;
 use uuid::Uuid;
@@ -21,6 +21,7 @@ use crate::connect_error::ApiError;
 use crate::device_auth::EndpointRequest;
 use crate::rpc::check_filter_privacy;
 
+use super::containment_delivery;
 use super::device_admission::unaudited_change;
 use super::device_credentials::{CredentialStatus, EnrolRollback, forbidden, invalid_proof};
 use super::inventory_merge::stored_inventory;
@@ -192,7 +193,7 @@ impl AppState {
             .get(&device_id)
             .cloned()
             .unwrap_or_else(|| enrolment.org_id.clone());
-        let (packs, grants, kill_switch) = {
+        let (confirmed, packs, grants, containments) = {
             let code_before = previous
                 .as_ref()
                 .and_then(|d| d.last_refusal.as_ref().map(|r| r.code.as_str()));
@@ -303,12 +304,40 @@ impl AppState {
                 }
                 return Err(self.undo_checkin(&device_id, rollback.as_ref(), left_from, err));
             }
+            let confirmed = if admitted {
+                match self.confirm_containments(
+                    &mut guard,
+                    &device_org,
+                    &device_id,
+                    &req.containment_acks,
+                    now,
+                ) {
+                    Ok(confirmed) => confirmed,
+                    Err(err) => {
+                        if let Some(storage) = &self.storage {
+                            let _ = match &previous {
+                                Some(prev) => storage.persist_inventory_device(prev),
+                                None => storage.delete_inventory_device(&device_id),
+                            };
+                        }
+                        return Err(self.undo_checkin(
+                            &device_id,
+                            rollback.as_ref(),
+                            left_from,
+                            err,
+                        ));
+                    }
+                }
+            } else {
+                Vec::new()
+            };
             if let Some(existing) = guard.devices.iter_mut().find(|d| d.id == device_id) {
                 *existing = device.clone();
             } else {
                 guard.devices.push(device.clone());
             }
             (
+                confirmed,
                 guard
                     .packs_for(&device_org)
                     .iter()
@@ -328,14 +357,17 @@ impl AppState {
                     .cloned()
                     .collect(),
                 if admitted {
-                    guard.kill_switch_for(&device_org).clone()
+                    containment_delivery::records_for_device(&guard, &device_org, &device_id, now)
                 } else {
-                    KillSwitchState::Inactive
+                    Vec::new()
                 },
             )
         };
 
         drop(guard);
+        for record in &confirmed {
+            self.announce_containment(&device_org, record);
+        }
         let org_intel_packs = self
             .checkin_org_intel_packs(admitted, &device_org, &device.id, now)
             .await;
@@ -358,7 +390,7 @@ impl AppState {
             device,
             packs,
             grants,
-            kill_switch,
+            containments,
             server_time: now,
             trusted_keys,
             tls_pins: self.tls_rotation.published_pins(),

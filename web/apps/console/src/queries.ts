@@ -9,7 +9,7 @@ import {
   type Device,
   type Finding,
   type Incident,
-  type KillSwitchState,
+  type ContainmentRecord,
   type OrgPrivacyConfig,
   type OverviewResponse,
   type PolicyPack,
@@ -61,7 +61,7 @@ export const consoleQueryKeys = {
     [CONSOLE_SCOPE, "incidents", params] as const,
   incidentsPage: (params: Record<string, unknown>) =>
     [CONSOLE_SCOPE, "incidentsPage", params] as const,
-  killSwitch: () => [CONSOLE_SCOPE, "killSwitch", {}] as const,
+  containments: () => [CONSOLE_SCOPE, "containments", {}] as const,
   connectConfig: () => [CONSOLE_SCOPE, "connectConfig", {}] as const,
   browserPolicies: () => [CONSOLE_SCOPE, "browserPolicies", {}] as const,
   reviewQueue: (params: Record<string, unknown> = {}) =>
@@ -151,8 +151,8 @@ export function useConsoleSnapshotQueries(streamVersion: number): ConsoleSnapsho
         queryFn: (): Promise<Incident[]> => api.getIncidents(),
       },
       {
-        queryKey: [CONSOLE_SCOPE, "killSwitch", { streamVersion }],
-        queryFn: (): Promise<KillSwitchState> => api.getKillSwitch(),
+        queryKey: [CONSOLE_SCOPE, "containments", { streamVersion }],
+        queryFn: (): Promise<ContainmentRecord[]> => api.getContainments(),
       },
     ],
   });
@@ -175,7 +175,7 @@ export function useConsoleSnapshotQueries(streamVersion: number): ConsoleSnapsho
     approvals: results[6].data ?? EMPTY_CONSOLE_SNAPSHOT.approvals,
     findings: results[7].data ?? EMPTY_CONSOLE_SNAPSHOT.findings,
     incidents: results[8].data ?? EMPTY_CONSOLE_SNAPSHOT.incidents,
-    killSwitch: results[9].data ?? EMPTY_CONSOLE_SNAPSHOT.killSwitch,
+    containments: results[9].data ?? EMPTY_CONSOLE_SNAPSHOT.containments,
   };
 
   return {

@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use grdr_model::{
-    ActionAttempt, ApprovalRequest, AuditEntry, BrowserAppPolicy, DecisionReceipt, Device, Finding,
-    Grant, IntegrationEntry, KillSwitchState, OrgPrivacyConfig, OtlpFanoutConfig, PolicyPack,
-    UpdateReport,
+    ActionAttempt, ApprovalRequest, AuditEntry, BrowserAppPolicy, ContainmentRecord,
+    DecisionReceipt, Device, Finding, Grant, IntegrationEntry, OrgPrivacyConfig, OtlpFanoutConfig,
+    PolicyPack, UpdateReport,
 };
 use grdr_ports::{ErasureReceipt, LakeManifest};
 #[cfg(test)]
@@ -114,9 +114,10 @@ pub struct StoreData {
     pub device_owners: BTreeMap<String, DeviceOwner>,
     #[serde(default)]
     pub rule_authors: BTreeMap<String, RuleAuthor>,
-    pub kill_switch: KillSwitchState,
     #[serde(default)]
-    pub kill_switch_by_org: BTreeMap<String, KillSwitchState>,
+    pub containments_by_org: BTreeMap<String, Vec<ContainmentRecord>>,
+    #[serde(default)]
+    pub session_devices_by_org: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
     pub audit: Vec<AuditEntry>,
     #[serde(default)]
     pub retained: RetainedHorizons,
@@ -177,11 +178,80 @@ impl StoreData {
         self.operator_ceiling().privacy(self.org_privacy(org_id))
     }
 
-    /// The effective kill-switch state for `org_id`.
-    pub fn kill_switch_for(&self, org_id: &str) -> &KillSwitchState {
-        self.kill_switch_by_org
+    /// Every containment record of `org_id`, newest first.
+    pub fn containments_for(&self, org_id: &str) -> &[ContainmentRecord] {
+        self.containments_by_org
             .get(org_id)
-            .unwrap_or(&self.kill_switch)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Records that `device_id` ran `session_id` (and its root lineage session, when present) so
+    /// session-scoped containment survives eviction of the `attempts` ring.
+    pub fn record_session_device(
+        &mut self,
+        org_id: &str,
+        session_id: &str,
+        device_id: &str,
+        root_session_id: Option<&str>,
+    ) {
+        if org_id.trim().is_empty() || device_id.trim().is_empty() {
+            return;
+        }
+        let sessions = self
+            .session_devices_by_org
+            .entry(org_id.to_owned())
+            .or_default();
+        if !session_id.trim().is_empty() {
+            sessions
+                .entry(session_id.to_owned())
+                .or_default()
+                .insert(device_id.to_owned());
+        }
+        if let Some(root) = root_session_id
+            .map(str::trim)
+            .filter(|root| !root.is_empty() && *root != session_id)
+        {
+            sessions
+                .entry(root.to_owned())
+                .or_default()
+                .insert(device_id.to_owned());
+        }
+    }
+
+    /// Drops session-device entries for `org_id` once no retained attempt or open session
+    /// containment references them. Returns whether anything was removed.
+    pub fn prune_session_devices(&mut self, org_id: &str) -> bool {
+        let mut keep: BTreeSet<String> = self
+            .containments_for(org_id)
+            .iter()
+            .filter(|record| {
+                record.scope == grdr_model::KillScope::Session && record.state.is_open()
+            })
+            .map(|record| record.target_id.clone())
+            .collect();
+        for attempt in &self.attempts {
+            if self.org_for_record(&attempt.session_id, &attempt.device_id) == org_id {
+                keep.insert(attempt.session_id.clone());
+            }
+        }
+        for receipt in &self.receipts {
+            if self.org_for_record(&receipt.session_id, &receipt.device_id) == org_id
+                && let Some(root) = &receipt.root_session_id
+            {
+                keep.insert(root.clone());
+            }
+        }
+        let Some(sessions) = self.session_devices_by_org.get_mut(org_id) else {
+            return false;
+        };
+        let before = sessions.len();
+        sessions.retain(|sid, devices| keep.contains(sid) && !devices.is_empty());
+        let empty = sessions.is_empty();
+        let removed = sessions.len() < before;
+        if empty {
+            self.session_devices_by_org.remove(org_id);
+        }
+        removed
     }
 
     /// The effective integrations slice for `org_id`.
@@ -382,8 +452,8 @@ impl Default for StoreData {
             update_reports: Vec::new(),
             device_owners: BTreeMap::new(),
             rule_authors: BTreeMap::new(),
-            kill_switch: KillSwitchState::Inactive,
-            kill_switch_by_org: BTreeMap::new(),
+            containments_by_org: BTreeMap::new(),
+            session_devices_by_org: BTreeMap::new(),
             audit: Vec::new(),
             retained: RetainedHorizons::default(),
             surfaces: surfaces_types::SurfacesGovernanceState::default(),

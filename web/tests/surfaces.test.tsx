@@ -89,7 +89,7 @@ function installSurfacesMock(opts?: {
         pending_approvals: opts?.emptyHome ? 0 : 1,
         open_findings: 0,
         open_incidents: 0,
-        kill_switch: { state: "inactive" },
+        active_containments: 0,
         tiles: [],
         setup_steps: [{ id: "scan", label: "Scan", done: true, detail: "Ready", action: "" }],
       });
@@ -163,7 +163,7 @@ function installSurfacesMock(opts?: {
     }
     if (path === CONNECT_PATHS.listFindings) return jsonResp({ findings: [], pageInfo: { totalSizeEstimate: 0 } });
     if (path === CONNECT_PATHS.listIncidents) return jsonResp({ incidents: [], pageInfo: { totalSizeEstimate: 0 } });
-    if (path === CONNECT_PATHS.getKillSwitch) return jsonResp({ killSwitch: { state: "inactive" } });
+    if (path === CONNECT_PATHS.listContainments) return jsonResp({ containments: [] });
     if (path === CONNECT_PATHS.listKeys || path === CONNECT_PATHS.listDeploymentKeys) return jsonResp({ keys: [] });
     if (path === CONNECT_PATHS.listAuditEvents) return jsonResp({ entries: [], pageInfo: { totalSizeEstimate: 0 } });
     if (path === CONNECT_PATHS.issueLiveTicket) return jsonResp({ ticket: "test-live-ticket" });

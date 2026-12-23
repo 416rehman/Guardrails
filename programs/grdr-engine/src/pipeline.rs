@@ -15,15 +15,15 @@ use grdr_core::policy::{
 };
 use grdr_core::session::taint::{DigestDeclassificationGrant, QuarantinedSubSession};
 use grdr_crypto::fill_random;
-use grdr_model::{ApprovalGrade, InstallProfile, KillScope, KillSwitchState, Mode, TrustedKeyInfo};
+use grdr_model::{ApprovalGrade, InstallProfile, Mode, TrustedKeyInfo};
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::BundleLoadFrame;
 use jiff::Timestamp;
 
 use crate::codec::{
     build_compiled_down_payload, build_verified_bundle, decode_and_verify_grants,
-    decode_and_verify_packs, decode_hex_32, grants_require_scrub, resolve_bundle_detect_modes,
-    scrub_grants_bundle,
+    decode_and_verify_packs, decode_containments, decode_hex_32, grants_require_scrub,
+    resolve_bundle_detect_modes, scrub_grants_bundle,
 };
 use crate::detections::DetectorBridge;
 use crate::step_counters::StepCounters;
@@ -241,6 +241,7 @@ impl StatelessEngine {
             &self.trusted_keys,
             self.enforce_signatures,
         )?;
+        let containments = decode_containments(&bundle.containment_blobs, max_blob_bytes)?;
 
         let new_bundle = build_verified_bundle(
             "daemon-bundle".to_owned(),
@@ -274,25 +275,14 @@ impl StatelessEngine {
             .map_err(|err| EngineError::InvalidBundle(format!("policy reload failed: {err}")))?;
         self.bundle = new_bundle;
 
-        let kill_switch = if bundle.kill_switch_active {
-            KillSwitchState::Frozen {
-                scope: KillScope::Device,
-                target_id: "*".to_owned(),
-                reason: bundle.kill_switch_reason.clone(),
-                issued_at: now_wall,
-                expires_at: Timestamp::MAX,
-            }
-        } else {
-            KillSwitchState::Inactive
-        };
         self.policy
             .step(
-                EngineInput::UpdateKillSwitch { kill_switch },
+                EngineInput::UpdateContainments { containments },
                 &mut entropy,
                 now_wall,
             )
             .map_err(|err| {
-                EngineError::InvalidBundle(format!("kill switch update failed: {err}"))
+                EngineError::InvalidBundle(format!("containment update failed: {err}"))
             })?;
 
         let post_reload_snap = self.policy.snapshot();
@@ -466,7 +456,7 @@ impl StatelessEngine {
     fn refresh_compiled_down(&mut self, now_wall: Timestamp) -> Result<(), EngineError> {
         self.pending_compiled_down = Some(build_compiled_down_payload(
             &self.bundle,
-            self.policy.kill_switch(),
+            self.policy.containments(),
             &self.default_device_id,
             now_wall,
         )?);
@@ -535,8 +525,7 @@ mod tests {
             epoch: 2,
             pack_blobs: vec![p1_blob.clone()],
             grant_blobs: Vec::new(),
-            kill_switch_active: false,
-            kill_switch_reason: String::new(),
+            containment_blobs: Vec::new(),
             device_max_grade: 0,
         };
         engine.apply_bundle(&b1, now).expect("apply v1");
@@ -582,8 +571,7 @@ mod tests {
             epoch: 3,
             pack_blobs: vec![p2_blob.clone()],
             grant_blobs: Vec::new(),
-            kill_switch_active: false,
-            kill_switch_reason: String::new(),
+            containment_blobs: Vec::new(),
             device_max_grade: 0,
         };
         engine.apply_bundle(&b2, now).expect("apply v2");

@@ -6,8 +6,8 @@ use std::collections::BTreeSet;
 
 use grdr_crypto::{constant_time_eq, domain_hmac_sha256};
 use grdr_model::{
-    APPROVAL_STREAK_LIMIT, ActionAttempt, DecisionReceipt, FindingLifecycle, FindingSeverity,
-    GrantScope, Incident, KillSwitchState, Mode, Verdict,
+    APPROVAL_STREAK_LIMIT, ActionAttempt, ContainmentRecord, ContainmentState, DecisionReceipt,
+    FindingLifecycle, FindingSeverity, GrantScope, Incident, Mode, Verdict,
 };
 use jiff::Timestamp;
 
@@ -41,36 +41,41 @@ fn canonical_snapshot_bytes(snap: &EngineSnapshot) -> Vec<u8> {
     push_len(&mut buf, &snap.bundle_hash);
     push_len(&mut buf, &snap.effective_hash);
     buf.push_str(&format!("{};", snap.session_state_seq));
-    match &snap.kill_switch {
-        KillSwitchState::Inactive => push_len(&mut buf, "inactive"),
-        KillSwitchState::Frozen {
-            scope,
-            target_id,
-            reason,
-            issued_at,
-            expires_at,
-        } => {
-            push_len(&mut buf, "frozen");
-            push_len(&mut buf, &format!("{scope:?}"));
-            push_len(&mut buf, target_id);
-            push_len(&mut buf, reason);
-            buf.push_str(&format!(
-                "{}:{};",
-                issued_at.as_nanosecond(),
-                expires_at.as_nanosecond(),
-            ));
+    buf.push_str(&format!("C{};", snap.containments.len()));
+    for record in &snap.containments {
+        push_len(&mut buf, &record.id);
+        push_len(&mut buf, record.action.as_str());
+        push_len(&mut buf, record.scope.as_str());
+        push_len(&mut buf, &record.target_id);
+        push_len(&mut buf, &record.reason);
+        push_len(&mut buf, &record.actor);
+        push_len(&mut buf, record.origin.as_str());
+        buf.push_str(&format!(
+            "{}:{};",
+            record.issued_at.as_nanosecond(),
+            record.expires_at.map_or(0, |at| at.as_nanosecond()),
+        ));
+        push_len(&mut buf, record.state.as_str());
+        match &record.state {
+            ContainmentState::Pending => {}
+            ContainmentState::InForce { enforced_at } => {
+                buf.push_str(&format!("{};", enforced_at.as_nanosecond()));
+            }
+            ContainmentState::Released {
+                released_at,
+                released_by,
+            } => {
+                buf.push_str(&format!("{};", released_at.as_nanosecond()));
+                push_len(&mut buf, released_by);
+            }
+            ContainmentState::Expired { expired_at } => {
+                buf.push_str(&format!("{};", expired_at.as_nanosecond()));
+            }
         }
-        KillSwitchState::Killed {
-            scope,
-            target_id,
-            reason,
-            issued_at,
-        } => {
-            push_len(&mut buf, "killed");
-            push_len(&mut buf, &format!("{scope:?}"));
-            push_len(&mut buf, target_id);
-            push_len(&mut buf, reason);
-            buf.push_str(&format!("{};", issued_at.as_nanosecond()));
+        buf.push_str(&format!("A{};", record.device_acks.len()));
+        for ack in &record.device_acks {
+            push_len(&mut buf, &ack.device_id);
+            buf.push_str(&format!("{};", ack.enforced_at.as_nanosecond()));
         }
     }
     buf.push_str(&format!("G{};", snap.grants.len()));
@@ -235,6 +240,38 @@ pub(crate) fn parse_note_epoch(note: &str) -> Result<Option<u64>, PolicyError> {
         })
 }
 
+pub(crate) fn validate_containments(
+    records: &[ContainmentRecord],
+    max_records: usize,
+    max_acks: usize,
+    max_id_bytes: usize,
+) -> Result<(), PolicyError> {
+    if records.len() > max_records {
+        return Err(PolicyError::SnapshotCorrupt {
+            detail: format!(
+                "containment count {} exceeds limit {max_records}",
+                records.len()
+            ),
+        });
+    }
+    let mut seen_ids = BTreeSet::new();
+    for record in records {
+        if !seen_ids.insert(record.id.as_str()) {
+            return Err(PolicyError::SnapshotCorrupt {
+                detail: format!("duplicate containment id `{}` in snapshot", record.id),
+            });
+        }
+        record
+            .validate_invariants(max_acks, max_id_bytes)
+            .map_err(|detail| PolicyError::SnapshotCorrupt { detail })?;
+    }
+    Ok(())
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "validates snapshot envelope against caller-provided bounds from contracts/limits.toml"
+)]
 pub(crate) fn validate_snapshot_envelope(
     bundle: &VerifiedBundle,
     snapshot: &EngineSnapshot,
@@ -242,6 +279,7 @@ pub(crate) fn validate_snapshot_envelope(
     max_grants: usize,
     max_sessions: usize,
     max_tombstones: usize,
+    containment_limits: (usize, usize, usize),
 ) -> Result<(), PolicyError> {
     if *snapshot_key == [0u8; 32] {
         return Err(PolicyError::SnapshotCorrupt {
@@ -274,6 +312,12 @@ pub(crate) fn validate_snapshot_envelope(
             detail: "snapshot collection exceeds bounded limits".into(),
         });
     }
+    validate_containments(
+        &snapshot.containments,
+        containment_limits.0,
+        containment_limits.1,
+        containment_limits.2,
+    )?;
     let mut seen_grants = BTreeSet::new();
     for grant in &snapshot.grants {
         if !seen_grants.insert(grant.grant_id.as_str()) {
@@ -481,5 +525,125 @@ impl Engine {
             self.verdict_cache.clear();
         }
         self.session_state_seq = self.session_state_seq.saturating_add(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::{VerifiedBundle, essentials_pack};
+    use grdr_model::{
+        ApprovalGrade, ContainmentAction, ContainmentDeviceAck, ContainmentOrigin, IdentityMode,
+        InstallProfile, KillScope,
+    };
+
+    fn test_bundle() -> VerifiedBundle {
+        let packs = vec![essentials_pack()];
+        let hash = VerifiedBundle::compute_bundle_hash(
+            &packs,
+            &[],
+            IdentityMode::Pseudonymous,
+            InstallProfile::Protected,
+            false,
+            ApprovalGrade::G3,
+        );
+        VerifiedBundle::new_verified(
+            "snap-test".into(),
+            hash,
+            "1.0.0".into(),
+            packs,
+            Vec::new(),
+            IdentityMode::Pseudonymous,
+            InstallProfile::Protected,
+            false,
+            ApprovalGrade::G3,
+            Vec::new(),
+        )
+        .expect("bundle")
+    }
+
+    fn base_record() -> ContainmentRecord {
+        let now = Timestamp::from_second(1_700_000_000).expect("ts");
+        let exp = Timestamp::from_second(1_700_003_600).expect("ts");
+        let mut rec = ContainmentRecord::freeze(
+            "cnt-1".into(),
+            ContainmentOrigin::Server,
+            (KillScope::Device, "dev-1".into()),
+            "drill".into(),
+            now,
+            exp,
+        );
+        rec.actor = "responder".into();
+        rec.state = ContainmentState::InForce { enforced_at: now };
+        rec.device_acks.push(ContainmentDeviceAck {
+            device_id: "dev-1".into(),
+            enforced_at: now,
+        });
+        rec
+    }
+
+    #[test]
+    fn snapshot_mac_rejects_tampered_state_origin_actor_and_acks() {
+        let now = Timestamp::from_second(1_700_000_000).expect("ts");
+        let key = [7u8; 32];
+        let bundle = test_bundle();
+        let mut engine = Engine::load(bundle.clone(), key, now).expect("engine");
+        let mut entropy = crate::policy::DeterministicEntropy::from_seed_bytes(b"seed");
+        engine
+            .step(
+                crate::policy::EngineInput::UpdateContainments {
+                    containments: vec![base_record()],
+                },
+                &mut entropy,
+                now,
+            )
+            .expect("set containments");
+        let snap = engine.snapshot();
+        assert!(verify_snapshot_mac(&snap, &key));
+
+        let mut flipped_state = snap.clone();
+        flipped_state.containments[0].state = ContainmentState::Released {
+            released_at: now,
+            released_by: "attacker".into(),
+        };
+        assert!(!verify_snapshot_mac(&flipped_state, &key));
+
+        let mut flipped_origin = snap.clone();
+        flipped_origin.containments[0].origin = ContainmentOrigin::Local;
+        assert!(!verify_snapshot_mac(&flipped_origin, &key));
+
+        let mut flipped_actor = snap.clone();
+        flipped_actor.containments[0].actor = "attacker".into();
+        assert!(!verify_snapshot_mac(&flipped_actor, &key));
+
+        let mut flipped_ack = snap;
+        flipped_ack.containments[0].device_acks[0].device_id = "dev-2".into();
+        assert!(!verify_snapshot_mac(&flipped_ack, &key));
+    }
+
+    #[test]
+    fn validate_snapshot_envelope_rejects_duplicate_and_inconsistent_containments() {
+        let now = Timestamp::from_second(1_700_000_000).expect("ts");
+        let key = [7u8; 32];
+        let bundle = test_bundle();
+        let engine = Engine::load(bundle.clone(), key, now).expect("engine");
+
+        let mut dup = engine.snapshot();
+        dup.containments = vec![base_record(), base_record()];
+        dup.snapshot_mac = compute_snapshot_mac(&dup, &key);
+        assert!(
+            validate_snapshot_envelope(&bundle, &dup, &key, 16, 16, 16, (16, 16, 128)).is_err()
+        );
+
+        let mut bad_freeze = engine.snapshot();
+        let mut rec = base_record();
+        rec.action = ContainmentAction::Freeze;
+        rec.expires_at = None;
+        bad_freeze.containments = vec![rec];
+        bad_freeze.snapshot_mac = compute_snapshot_mac(&bad_freeze, &key);
+        assert!(
+            validate_snapshot_envelope(&bundle, &bad_freeze, &key, 16, 16, 16, (16, 16, 128))
+                .is_err()
+        );
     }
 }

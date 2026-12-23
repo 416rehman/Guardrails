@@ -8,9 +8,8 @@ use grdr_core::policy::{essentials_pack, evaluate, evaluate_mut};
 use grdr_crypto::SigningKeypair;
 use grdr_model::eval::add_seconds;
 use grdr_model::{
-    ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, Grant, GrantScope, KillSwitchState,
-    PolicyPack, PolicyRule, RuleMatch, SignatureStatus, SigningKeypairExt as _, Verdict,
-    verify_receipt,
+    ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, Grant, GrantScope, PolicyPack,
+    PolicyRule, RuleMatch, SignatureStatus, SigningKeypairExt as _, Verdict, verify_receipt,
 };
 use grdr_policy_ref::{
     BoundaryObserver, DeriveInput, DeterminingForbid, InputValidity, LossBehaviour,
@@ -74,7 +73,7 @@ fn check_r1_preexec_classification(
     now: Timestamp,
 ) -> Result<ScenarioResult, ConformanceError> {
     let att = attempt("aarm-r1", ActionClass::Exec, "git status", now);
-    let receipt = evaluate(&att, packs, &[], &KillSwitchState::Inactive, now);
+    let receipt = evaluate(&att, packs, &[], &[], now);
     if receipt.verdict != Verdict::Allow || receipt.action_class != ActionClass::Exec {
         return Err(ConformanceError::ScenarioFailed {
             scenario_id: "AARM-R1".into(),
@@ -174,7 +173,7 @@ fn check_r3_control_files_and_bypass(
         ),
         packs,
         &[],
-        &KillSwitchState::Inactive,
+        &[],
         now,
     );
     let bypass = evaluate(
@@ -186,7 +185,7 @@ fn check_r3_control_files_and_bypass(
         ),
         packs,
         &[],
-        &KillSwitchState::Inactive,
+        &[],
         now,
     );
     if write_ctrl.verdict != Verdict::Deny || bypass.verdict != Verdict::Deny {
@@ -209,7 +208,7 @@ fn check_r4_approval_and_unavailable_fails(
         now,
     );
 
-    if evaluate(&ssh_read, packs, &[], &KillSwitchState::Inactive, now).verdict != Verdict::StepUp {
+    if evaluate(&ssh_read, packs, &[], &[], now).verdict != Verdict::StepUp {
         return Err(ConformanceError::ScenarioFailed {
             scenario_id: "AARM-R4".into(),
             detail: "expected StepUp before approval grant".into(),
@@ -276,16 +275,7 @@ fn check_r4_approval_and_unavailable_fails(
         },
     ];
     for bad_grant in bad_grants {
-        if evaluate(
-            &ssh_read,
-            packs,
-            &[bad_grant],
-            &KillSwitchState::Inactive,
-            now,
-        )
-        .verdict
-            != Verdict::StepUp
-        {
+        if evaluate(&ssh_read, packs, &[bad_grant], &[], now).verdict != Verdict::StepUp {
             return Err(ConformanceError::ScenarioFailed {
                 scenario_id: "AARM-R4".into(),
                 detail: "expired or mismatched-scope grant unexpectedly allowed".into(),
@@ -331,16 +321,7 @@ fn check_r4_approval_and_unavailable_fails(
         ..valid_grant.clone()
     };
     let del_att = attempt("aarm-r4-g2", ActionClass::FileDelete, "prod/app.db", now);
-    if evaluate(
-        &del_att,
-        &[g2_pack],
-        &[g1_insufficient],
-        &KillSwitchState::Inactive,
-        now,
-    )
-    .verdict
-        != Verdict::StepUp
-    {
+    if evaluate(&del_att, &[g2_pack], &[g1_insufficient], &[], now).verdict != Verdict::StepUp {
         return Err(ConformanceError::ScenarioFailed {
             scenario_id: "AARM-R4".into(),
             detail: "insufficient G1 grant allowed a G2 rule".into(),
@@ -348,20 +329,8 @@ fn check_r4_approval_and_unavailable_fails(
     }
 
     let mut grants = vec![valid_grant];
-    let first = evaluate_mut(
-        &ssh_read,
-        packs,
-        &mut grants,
-        &KillSwitchState::Inactive,
-        now,
-    );
-    let replay = evaluate_mut(
-        &ssh_read,
-        packs,
-        &mut grants,
-        &KillSwitchState::Inactive,
-        add_seconds(now, 1),
-    );
+    let first = evaluate_mut(&ssh_read, packs, &mut grants, &[], now);
+    let replay = evaluate_mut(&ssh_read, packs, &mut grants, &[], add_seconds(now, 1));
     if first.verdict != Verdict::Allow || replay.verdict != Verdict::StepUp {
         return Err(ConformanceError::ScenarioFailed {
             scenario_id: "AARM-R4".into(),
@@ -392,7 +361,7 @@ fn check_r5_offline_signed_receipt_verify(
         ),
         packs,
         &[],
-        &KillSwitchState::Inactive,
+        &[],
         now,
     );
     kp.sign_receipt(&mut receipt)

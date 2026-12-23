@@ -12,7 +12,7 @@ use serde_json::json;
 
 use grdr_model::proto_conv::{attempt_to_proto, receipt_to_proto};
 use grdr_model::{
-    ActionAttempt, ActionClass, ControlPoint, KillSwitchState, SigningKeypairExt as _, Verdict,
+    ActionAttempt, ActionClass, ControlPoint, SigningKeypairExt as _, Verdict,
     receipt_target_fingerprint,
 };
 
@@ -36,13 +36,8 @@ async fn ingest(
     let receipts: Vec<_> = allowed
         .iter()
         .map(|attempt| {
-            let mut receipt = grdr_core::policy::evaluate(
-                attempt,
-                &[],
-                &[],
-                &KillSwitchState::Inactive,
-                attempt.timestamp,
-            );
+            let mut receipt =
+                grdr_core::policy::evaluate(attempt, &[], &[], &[], attempt.timestamp);
             assert_eq!(receipt.verdict, Verdict::Allow);
             receipt.target = receipt_target_fingerprint(&attempt.target);
             endpoint.key.sign_receipt(&mut receipt).unwrap();

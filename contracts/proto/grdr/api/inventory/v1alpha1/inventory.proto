@@ -186,8 +186,8 @@ message EnrolDeviceResponse {
   repeated grdr.common.v1alpha1.PolicyPack packs = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Active signed temporary grants targeting this device.
   repeated grdr.common.v1alpha1.Grant grants = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Current emergency kill-switch state.
-  grdr.common.v1alpha1.KillSwitchState kill_switch = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Containment records that apply to this device, its sessions or its organisation.
+  repeated grdr.common.v1alpha1.ContainmentRecord containments = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // RFC 3339 authoritative server timestamp.
   string server_time = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Trusted Ed25519 public keys for local signature verification.
@@ -237,6 +237,8 @@ message DeviceCheckinRequest {
   bool leaving = 16 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
   // Set when the agents, MCP servers and artifacts hold only what changed since the inventory the server last held for this device. Unset: they are the whole inventory.
   optional InventoryDelta inventory_delta = 17 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Containment records this device enforces, until the server lists the device as having confirmed them.
+  repeated grdr.common.v1alpha1.ContainmentAck containment_acks = 18 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
 }
 
 // What a check-in changed in a device's inventory, so an unchanged rescan sends no item bodies.
@@ -316,8 +318,8 @@ message DeviceCheckinResponse {
   repeated grdr.common.v1alpha1.PolicyPack packs = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Active signed temporary grants targeting this device.
   repeated grdr.common.v1alpha1.Grant grants = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Current emergency kill-switch state.
-  grdr.common.v1alpha1.KillSwitchState kill_switch = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Containment records that apply to this device, its sessions or its organisation.
+  repeated grdr.common.v1alpha1.ContainmentRecord containments = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // RFC 3339 authoritative server timestamp.
   string server_time = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Trusted Ed25519 public keys for local signature verification.

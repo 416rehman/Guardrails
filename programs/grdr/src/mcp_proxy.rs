@@ -433,7 +433,7 @@ mod tests {
 
     use grdr_core::policy;
     use grdr_llm_proto::JSONRPC_ERR_DENIED;
-    use grdr_model::{ApprovalGrade, KillSwitchState, Mode, PolicyPack, PolicyRule, RuleMatch};
+    use grdr_model::{ApprovalGrade, Mode, PolicyPack, PolicyRule, RuleMatch};
     use serde_json::Value;
 
     #[test]
@@ -569,7 +569,7 @@ mod tests {
                     attempt,
                     std::slice::from_ref(&pack),
                     &[],
-                    &KillSwitchState::Inactive,
+                    &[],
                     attempt.timestamp,
                 )
             },

@@ -276,7 +276,7 @@ mod tests {
     use grdr_crypto::SigningKeypair;
     use grdr_model::{
         ActionClass, ControlPoint, DecisionReceipt, Device, DeviceCheckinRequest,
-        DeviceCheckinResponse, InstallProfile, KillSwitchState, TrustedKeyInfo, Verdict,
+        DeviceCheckinResponse, InstallProfile, TrustedKeyInfo, Verdict,
     };
     use grdr_os_clock::SystemClock;
     use grdr_wire::checkin_reply::{checkin_reply_to_proto, sign_checkin_reply};
@@ -589,7 +589,7 @@ mod tests {
             },
             packs: Vec::new(),
             grants: Vec::new(),
-            kill_switch: KillSwitchState::Inactive,
+            containments: Vec::new(),
             server_time: now_ts,
             trusted_keys: vec![TrustedKeyInfo::general(
                 "srv-connect-key-1",
@@ -694,6 +694,7 @@ mod tests {
             server_tls: None,
             leaving: false,
             inventory_delta: None,
+            containment_acks: Vec::new(),
         })
         .expect("req json");
 
@@ -933,7 +934,7 @@ mod tests {
                 },
                 packs: Vec::new(),
                 grants: Vec::new(),
-                kill_switch: KillSwitchState::Inactive,
+                containments: Vec::new(),
                 server_time: now_ts,
                 trusted_keys: Vec::new(),
                 tls_pins: Vec::new(),
@@ -1045,6 +1046,7 @@ mod tests {
                     server_tls: None,
                     leaving,
                     inventory_delta: None,
+                    containment_acks: Vec::new(),
                 },
             })
             .expect("cmd json")
@@ -1273,7 +1275,7 @@ mod tests {
                     },
                     packs: Vec::new(),
                     grants: Vec::new(),
-                    kill_switch: KillSwitchState::Inactive,
+                    containments: Vec::new(),
                     server_time: now_ts,
                     trusted_keys: Vec::new(),
                     tls_pins: Vec::new(),
@@ -1366,6 +1368,7 @@ mod tests {
                     server_tls: None,
                     leaving: false,
                     inventory_delta: None,
+                    containment_acks: Vec::new(),
                 },
             })
             .expect("cmd json")

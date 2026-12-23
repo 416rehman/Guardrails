@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use grdr_model::eval::CacheScope;
 use grdr_model::{
-    ActionClass, ControlPoint, ExecutedVerb, Grant, GrantScope, KillSwitchState, Mode, PolicyPack,
-    Verdict,
+    ActionClass, ContainmentRecord, ControlPoint, ExecutedVerb, Grant, GrantScope, Mode,
+    PolicyPack, Verdict,
 };
 use grdr_schema::limits::EndpointSessionJoinLimits;
 use jiff::Timestamp;
@@ -19,7 +19,9 @@ use super::compiler::{CompileOptions, CompiledPolicyBundle, compile_packs_with_o
 use super::engine_bundle::{
     CompiledBundleParts, compile_verified_bundle, profile_layer, verify_grant_signature_for_bundle,
 };
-use super::engine_snapshot::{compute_snapshot_mac, parse_note_epoch, validate_snapshot_envelope};
+use super::engine_snapshot::{
+    compute_snapshot_mac, parse_note_epoch, validate_containments, validate_snapshot_envelope,
+};
 use super::engine_types::{
     EngineInput, EngineOutput, EngineSnapshot, InterestSet, SessionSnapshotEntry, VerifiedBundle,
 };
@@ -85,7 +87,7 @@ pub struct Engine {
     pub(crate) schedule_windows: Arc<ScheduleWindowCatalog>,
     pub(crate) interest: InterestSet,
     pub(crate) snapshot_key: [u8; 32],
-    pub(crate) kill_switch: KillSwitchState,
+    pub(crate) containments: Vec<ContainmentRecord>,
     pub(crate) grants: Vec<Grant>,
     pub(crate) grant_label_epochs: BTreeMap<String, u64>,
     pub(crate) session_label_epochs: BTreeMap<String, u64>,
@@ -146,7 +148,7 @@ impl Engine {
             schedule_windows: Arc::new(schedule_windows),
             interest,
             snapshot_key,
-            kill_switch: KillSwitchState::Inactive,
+            containments: Vec::new(),
             grants: Vec::new(),
             grant_label_epochs: BTreeMap::new(),
             session_label_epochs: BTreeMap::new(),
@@ -197,8 +199,8 @@ impl Engine {
         &self.interest
     }
 
-    pub fn kill_switch(&self) -> &KillSwitchState {
-        &self.kill_switch
+    pub fn containments(&self) -> &[ContainmentRecord] {
+        &self.containments
     }
 
     pub fn effective_hash(&self) -> &str {
@@ -289,8 +291,10 @@ impl Engine {
                     session_state_seq: self.session_state_seq,
                 })
             }
-            EngineInput::UpdateKillSwitch { kill_switch } => {
-                self.kill_switch = kill_switch;
+            EngineInput::UpdateContainments { containments } => {
+                let limits = load_containment_limits()?;
+                validate_containments(&containments, limits.0, limits.1, limits.2)?;
+                self.containments = containments;
                 self.verdict_cache.clear();
                 self.session_state_seq = self.session_state_seq.saturating_add(1);
                 Ok(EngineOutput::StateAdvanced {
@@ -391,7 +395,7 @@ impl Engine {
             bundle_hash: self.bundle.bundle_hash.clone(),
             effective_hash: self.compiled.effective_hash.clone(),
             session_state_seq: self.session_state_seq,
-            kill_switch: self.kill_switch.clone(),
+            containments: self.containments.clone(),
             grants: self.grants.clone(),
             grant_label_epochs: self.grant_label_epochs.clone(),
             session_label_epochs: self.session_label_epochs.clone(),
@@ -414,6 +418,7 @@ impl Engine {
         now: Timestamp,
     ) -> Result<Self, PolicyError> {
         let session_join_limits = load_session_join_limits()?;
+        let containment_limits = load_containment_limits()?;
         validate_snapshot_envelope(
             &bundle,
             &snapshot,
@@ -421,6 +426,7 @@ impl Engine {
             MAX_ACTIVE_GRANTS,
             tracked_sessions_limit()?,
             MAX_SPENT_TOMBSTONES,
+            containment_limits,
         )?;
         let mut engine =
             Self::load_with_session_join_limits(bundle, *snapshot_key, session_join_limits, now)?;
@@ -432,7 +438,7 @@ impl Engine {
                 ),
             });
         }
-        engine.kill_switch = snapshot.kill_switch;
+        engine.containments = snapshot.containments;
         engine.grants = snapshot
             .grants
             .into_iter()
@@ -512,7 +518,7 @@ impl Engine {
     ) -> Result<CompiledPolicyBundle, PolicyError> {
         compile_packs_with_options(
             &self.effective_packs,
-            &self.kill_switch,
+            &self.containments,
             session_id,
             device_id,
             &CompileOptions {
@@ -622,4 +628,13 @@ fn tracked_sessions_limit() -> Result<usize, PolicyError> {
 
 fn load_session_join_limits() -> Result<EndpointSessionJoinLimits, PolicyError> {
     Ok(super::caps::cached_limits()?.endpoint.session_join.clone())
+}
+
+fn load_containment_limits() -> Result<(usize, usize, usize), PolicyError> {
+    let m = &super::caps::cached_limits()?.model.max_repeated_items;
+    Ok((
+        usize::try_from(m.containment_records).unwrap_or(usize::MAX),
+        usize::try_from(m.containment_record_acks).unwrap_or(usize::MAX),
+        usize::try_from(m.containment_id_bytes).unwrap_or(usize::MAX),
+    ))
 }

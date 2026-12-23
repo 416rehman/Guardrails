@@ -7,28 +7,31 @@ use axum::http::Request;
 use axum::response::Response;
 
 use grdr_model::proto_conv::{
-    approval_to_proto, audit_to_proto, finding_to_proto, incident_to_proto, kill_switch_to_proto,
-    proto_to_finding_lifecycle, proto_to_grant_scope, proto_to_kill_action, proto_to_kill_scope,
+    approval_to_proto, audit_to_proto, containment_to_proto, finding_to_proto, incident_to_proto,
+    proto_to_containment_action, proto_to_finding_lifecycle, proto_to_grant_scope,
+    proto_to_kill_scope,
 };
-use grdr_model::{DecideApprovalInput, KillSwitchInput, UpdateFindingInput};
+use grdr_model::{
+    DecideApprovalInput, ReleaseContainmentInput, SetContainmentInput, UpdateFindingInput,
+};
 use grdr_proto::api::response::{
-    DecideApprovalRequest, DecideApprovalResponse, GetKillSwitchRequest, GetKillSwitchResponse,
-    ListApprovalsRequest, ListApprovalsResponse, ListAuditEventsRequest, ListAuditEventsResponse,
-    ListFindingsRequest, ListFindingsResponse, ListIncidentsRequest, ListIncidentsResponse,
-    SetKillSwitchRequest, SetKillSwitchResponse, UpdateFindingRequest, UpdateFindingResponse,
+    DecideApprovalRequest, DecideApprovalResponse, ListApprovalsRequest, ListApprovalsResponse,
+    ListAuditEventsRequest, ListAuditEventsResponse, ListContainmentsRequest,
+    ListContainmentsResponse, ListFindingsRequest, ListFindingsResponse, ListIncidentsRequest,
+    ListIncidentsResponse, ReleaseContainmentRequest, ReleaseContainmentResponse,
+    SetContainmentRequest, SetContainmentResponse, UpdateFindingRequest, UpdateFindingResponse,
 };
 use grdr_proto::common::CollectionKind;
 
 use crate::aip::collections_ops::{
     APPROVAL_DEFAULT_ORDER, APPROVAL_FILTERS, APPROVAL_SORT, AUDIT_DEFAULT_ORDER, AUDIT_FILTERS,
-    AUDIT_SORT, FINDING_DEFAULT_ORDER, FINDING_FILTERS, FINDING_SORT, INCIDENT_DEFAULT_ORDER,
-    INCIDENT_FILTERS, INCIDENT_SORT,
+    AUDIT_SORT, CONTAINMENT_DEFAULT_ORDER, CONTAINMENT_FILTERS, CONTAINMENT_SORT,
+    FINDING_DEFAULT_ORDER, FINDING_FILTERS, FINDING_SORT, INCIDENT_DEFAULT_ORDER, INCIDENT_FILTERS,
+    INCIDENT_SORT,
 };
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 use crate::device_auth::require_tenant_console;
-use crate::rpc::{
-    CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc_ctx,
-};
+use crate::rpc::{CollectionPageSpec, PageParams, page_collection_ctx, run_rpc_ctx};
 use crate::store::AppState;
 
 pub async fn list_approvals(State(state): State<AppState>, request: Request<Body>) -> Response {
@@ -216,22 +219,35 @@ pub async fn list_incidents(State(state): State<AppState>, request: Request<Body
     .await
 }
 
-pub async fn get_kill_switch(State(state): State<AppState>, request: Request<Body>) -> Response {
+pub async fn list_containments(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
-        "/grdr.api.response.v1alpha1.ResponseService/GetKillSwitch",
+        "/grdr.api.response.v1alpha1.ResponseService/ListContainments",
         state,
         request,
-        |state, auth, _req: GetKillSwitchRequest| async move {
-            let rev = revision_for_ctx(&state, &auth, CollectionKind::KillSwitch, "kill_switch");
-            let ks = state
-                .inner
-                .read()
-                .await
-                .kill_switch_for(&auth.tenant_id)
-                .clone();
+        |state, auth, req: ListContainmentsRequest| async move {
+            let records = state.list_containments_for(&auth.tenant_id).await;
+            let (paged, rev) = page_collection_ctx(
+                &state,
+                &auth,
+                records,
+                PageParams {
+                    page_size: req.page_size,
+                    page_token: &req.page_token,
+                    filter: &req.filter,
+                    order_by: &req.order_by,
+                },
+                CollectionPageSpec {
+                    collection: CollectionKind::Containments,
+                    method: "ListContainments",
+                    allowed_filters: CONTAINMENT_FILTERS,
+                    allowed_sort: CONTAINMENT_SORT,
+                    default_order: CONTAINMENT_DEFAULT_ORDER,
+                },
+            )?;
             Ok((
-                GetKillSwitchResponse {
-                    kill_switch: Some(kill_switch_to_proto(&ks)),
+                ListContainmentsResponse {
+                    containments: paged.items.iter().map(containment_to_proto).collect(),
+                    page_info: Some(paged.page_info),
                     revision: Some(rev.clone()),
                 },
                 Some(rev),
@@ -241,33 +257,33 @@ pub async fn get_kill_switch(State(state): State<AppState>, request: Request<Bod
     .await
 }
 
-pub async fn set_kill_switch(State(state): State<AppState>, request: Request<Body>) -> Response {
+pub async fn set_containment(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
-        "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
+        "/grdr.api.response.v1alpha1.ResponseService/SetContainment",
         state,
         request,
-        |state, auth, req: SetKillSwitchRequest| async move {
-            let action = proto_to_kill_action(req.action).ok_or_else(|| {
+        |state, auth, req: SetContainmentRequest| async move {
+            let action = proto_to_containment_action(req.action).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
-                    "INVALID_KILL_ACTION",
-                    "Missing or invalid kill-switch action.",
-                    "Supply Freeze, Kill, or Release.",
+                    "INVALID_CONTAINMENT_ACTION",
+                    "Missing or invalid containment action.",
+                    "Supply Freeze or Kill.",
                 )
             })?;
             let scope = proto_to_kill_scope(req.scope).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
                     "INVALID_KILL_SCOPE",
-                    "Missing or invalid kill-switch scope.",
+                    "Missing or invalid containment scope.",
                     "Supply Session, Device, or Organisation.",
                 )
             })?;
             crate::access::require_kill_scope(&state, &auth, scope)?;
-            let ks = state
-                .set_kill_switch_as(
+            let record = state
+                .set_containment_as(
                     &auth,
-                    KillSwitchInput {
+                    SetContainmentInput {
                         action,
                         scope,
                         target_id: req.target_id,
@@ -276,11 +292,38 @@ pub async fn set_kill_switch(State(state): State<AppState>, request: Request<Bod
                     },
                 )
                 .await?;
-            state.bump_revision(CollectionKind::KillSwitch);
-            state.bump_revision(CollectionKind::AuditEvents);
             Ok((
-                SetKillSwitchResponse {
-                    kill_switch: Some(kill_switch_to_proto(&ks)),
+                SetContainmentResponse {
+                    containment: Some(containment_to_proto(&record)),
+                },
+                None,
+            ))
+        },
+    )
+    .await
+}
+
+pub async fn release_containment(
+    State(state): State<AppState>,
+    request: Request<Body>,
+) -> Response {
+    run_rpc_ctx(
+        "/grdr.api.response.v1alpha1.ResponseService/ReleaseContainment",
+        state,
+        request,
+        |state, auth, req: ReleaseContainmentRequest| async move {
+            let record = state
+                .release_containment_as(
+                    &auth,
+                    ReleaseContainmentInput {
+                        id: req.id,
+                        reason: req.reason,
+                    },
+                )
+                .await?;
+            Ok((
+                ReleaseContainmentResponse {
+                    containment: Some(containment_to_proto(&record)),
                 },
                 None,
             ))

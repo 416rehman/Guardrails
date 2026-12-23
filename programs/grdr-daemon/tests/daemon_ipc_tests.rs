@@ -21,8 +21,8 @@ use grdr_model::enrolment::{
 };
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, ApprovalState, ControlPoint, Grant, GrantScope,
-    InstallProfile, KillSwitchState, LocalApproval, Mode, PolicyPack, PolicyRule, ProvenanceSource,
-    RuleMatch, SigningKeypairExt, Verdict, verify_receipt,
+    InstallProfile, LocalApproval, Mode, PolicyPack, PolicyRule, ProvenanceSource, RuleMatch,
+    SigningKeypairExt, Verdict, verify_receipt,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::pipe_dacl::{
@@ -326,18 +326,12 @@ fn assert_missing_seal_recovery(
 /// Checks whether the grant, pack, device id and kill switch planted in the e2e snapshot are live.
 fn assert_planted_trust(status: &serde_json::Value, loaded: bool) {
     let field = |name: &str| status.get(name).cloned().unwrap_or_default();
-    let (packs, grants, kill_state) = if loaded {
-        (2, 1, "killed")
-    } else {
-        (0, 0, "inactive")
-    };
+    let (packs, grants, containments) = if loaded { (2, 1, 1) } else { (0, 0, 0) };
     assert_eq!(field("packs_count").as_u64(), Some(packs), "{status:?}");
     assert_eq!(field("grants_count").as_u64(), Some(grants), "{status:?}");
     assert_eq!(
-        field("kill_switch")
-            .get("state")
-            .and_then(serde_json::Value::as_str),
-        Some(kill_state),
+        field("containments").as_array().map(std::vec::Vec::len),
+        Some(containments),
         "{status:?}"
     );
     assert_eq!(
@@ -416,7 +410,7 @@ fn run_live_approval_deny() -> Result<(), Box<dyn Error>> {
         revoked_grant_ids: vec![],
         trusted_keys: vec![],
         operator_pins: vec![],
-        kill_switch: KillSwitchState::Inactive,
+        containments: Vec::new(),
         attempts: vec![],
         receipts: vec![],
         pending_attempts: vec![],
@@ -647,7 +641,7 @@ fn run_relative_read_checks(root: &std::path::Path, pid: u32) -> Result<(), Box<
             &[grdr_model::KeyPurpose::PolicyBundle],
         )],
         operator_pins: vec![],
-        kill_switch: KillSwitchState::Inactive,
+        containments: Vec::new(),
         attempts: vec![],
         receipts: vec![],
         pending_attempts: vec![],
@@ -1197,12 +1191,13 @@ fn daemon_sealing_hwm_rollback_and_missing_seal_e2e() {
         operator_pins: vec![grdr_store_local::OperatorPin {
             key_id: grant_key.key_id().to_owned(),
         }],
-        kill_switch: KillSwitchState::Killed {
-            scope: grdr_model::KillScope::Device,
-            target_id: E2E_PLANTED_DEVICE_ID.into(),
-            reason: "planted".into(),
-            issued_at: now,
-        },
+        containments: vec![grdr_model::ContainmentRecord::kill(
+            "cnt-e2e-planted".into(),
+            grdr_model::ContainmentOrigin::Server,
+            (grdr_model::KillScope::Device, E2E_PLANTED_DEVICE_ID.into()),
+            "planted".into(),
+            now,
+        )],
         attempts: Vec::new(),
         receipts: Vec::new(),
         pending_attempts: Vec::new(),
@@ -4433,7 +4428,7 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
             operator_pins: vec![grdr_store_local::OperatorPin {
                 key_id: pack_key.key_id().to_owned(),
             }],
-            kill_switch: KillSwitchState::Inactive,
+            containments: Vec::new(),
             attempts: vec![],
             receipts: vec![],
             pending_attempts: vec![],
@@ -4732,7 +4727,7 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
             operator_pins: vec![grdr_store_local::OperatorPin {
                 key_id: pack_key.key_id().to_owned(),
             }],
-            kill_switch: KillSwitchState::Inactive,
+            containments: Vec::new(),
             attempts: vec![],
             receipts: vec![],
             pending_attempts: vec![],
@@ -5160,7 +5155,7 @@ fn grdr_mcp_sibling_is_verified_enforces_allow_list_and_blocks_spoofed_caller() 
             operator_pins: vec![grdr_store_local::OperatorPin {
                 key_id: pack_key.key_id().to_owned(),
             }],
-            kill_switch: KillSwitchState::Inactive,
+            containments: Vec::new(),
             attempts: vec![],
             receipts: vec![],
             pending_attempts: vec![],

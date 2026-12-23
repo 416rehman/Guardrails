@@ -107,8 +107,7 @@ fn shim_bounds_enforce_signed_handover_250ms_ack_and_2s_max_ceiling() {
 fn catalogue_aliases_match_canonical_agent_ids_across_core_and_ref() {
     use grdr_core::policy::evaluate;
     use grdr_model::{
-        ActionAttempt, ApprovalGrade, ControlPoint, KillSwitchState, Mode, PolicyPack, PolicyRule,
-        RuleMatch,
+        ActionAttempt, ApprovalGrade, ControlPoint, Mode, PolicyPack, PolicyRule, RuleMatch,
     };
     use grdr_policy_ref::evaluate_ref;
 
@@ -158,8 +157,8 @@ fn catalogue_aliases_match_canonical_agent_ids_across_core_and_ref() {
             timestamp: now,
             ..Default::default()
         };
-        let core_res = evaluate(&attempt, &packs, &[], &KillSwitchState::Inactive, now);
-        let ref_res = evaluate_ref(&attempt, &packs, &[], &KillSwitchState::Inactive, now);
+        let core_res = evaluate(&attempt, &packs, &[], &[], now);
+        let ref_res = evaluate_ref(&attempt, &packs, &[], &[], now);
         assert_eq!(core_res.verdict, Verdict::Deny, "core missed {canon}");
         assert_eq!(ref_res.verdict, Verdict::Deny, "ref missed {canon}");
     }
@@ -177,7 +176,7 @@ fn catalogue_aliases_match_canonical_agent_ids_across_core_and_ref() {
         ..Default::default()
     };
     assert_eq!(
-        evaluate(&other, &packs, &[], &KillSwitchState::Inactive, now).verdict,
+        evaluate(&other, &packs, &[], &[], now).verdict,
         Verdict::Allow
     );
 }

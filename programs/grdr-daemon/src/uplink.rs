@@ -19,7 +19,7 @@ use grdr_wire::messages::UplinkCheckinCommand;
 use jiff::Timestamp;
 
 use crate::receipt_audit::now_wall_checked;
-use crate::state::{DaemonData, DaemonState, UplinkState};
+use crate::state::{DaemonData, DaemonState, UplinkState, now_wall};
 
 #[path = "uplink_rejected.rs"]
 mod rejected;
@@ -207,6 +207,7 @@ pub fn build_checkin_request(data: &DaemonData) -> DeviceCheckinRequest {
         server_tls: data.server_pins.report.clone(),
         leaving: false,
         inventory_delta: None,
+        containment_acks: crate::containment::unconfirmed_acks(data, now_wall()),
     }
 }
 
@@ -448,9 +449,8 @@ fn apply_validated_checkin_response(
                 .starts_with(grdr_model::Grant::LOCAL_APPROVAL_PREFIX)
     });
     data.grants.extend(resp.grants);
-    if data.kill_switch != resp.kill_switch {
+    if crate::containment::apply_server_records(data, resp.containments, now) {
         crate::approval_ops::invalidate_kill_switch_approvals(data);
-        data.kill_switch = resp.kill_switch;
     }
     Ok(())
 }
@@ -461,7 +461,10 @@ mod tests {
     use crate::state::DaemonState;
     use grdr_crypto::SigningKeypair;
     use grdr_model::enrolment::DeviceAdmission;
-    use grdr_model::{Device, Grant, InstallProfile, KillScope, KillSwitchState, PolicyPack};
+    use grdr_model::{
+        ContainmentDeviceAck, ContainmentOrigin, ContainmentRecord, ContainmentState, Device,
+        Grant, InstallProfile, KillScope, PolicyPack, holds_equal,
+    };
     use grdr_wire::checkin_reply::{checkin_reply_to_proto, sign_checkin_reply};
 
     const NOW_S: i64 = 1_760_000_000;
@@ -640,7 +643,7 @@ mod tests {
             },
             packs: Vec::new(),
             grants: Vec::new(),
-            kill_switch: KillSwitchState::Inactive,
+            containments: Vec::new(),
             server_time: at,
             trusted_keys: Vec::new(),
             tls_pins: Vec::new(),
@@ -690,13 +693,14 @@ mod tests {
         grant
     }
 
-    fn killed(at: Timestamp) -> KillSwitchState {
-        KillSwitchState::Killed {
-            scope: KillScope::Organisation,
-            target_id: "org-default".to_owned(),
-            reason: "containment drill".to_owned(),
-            issued_at: at,
-        }
+    fn killed(at: Timestamp) -> Vec<ContainmentRecord> {
+        vec![ContainmentRecord::kill(
+            "cnt-org".to_owned(),
+            ContainmentOrigin::Server,
+            (KillScope::Organisation, "org-default".to_owned()),
+            "containment drill".to_owned(),
+            at,
+        )]
     }
 
     #[test]
@@ -949,7 +953,7 @@ mod tests {
             let guard = state.inner.lock().expect("lock");
             assert!(guard.trusted_keys.is_empty());
             let mut resp = reply_for(&guard, now);
-            resp.kill_switch = killed(now);
+            resp.containments = killed(now);
             let bytes = reply_json(&resp);
             let sig = chain.sign(&bytes);
             (bytes, sig)
@@ -965,7 +969,7 @@ mod tests {
         .expect_err("a device with no pinned key refuses the reply");
         assert!(err.contains("GRDR-WIRE-0006"), "{err}");
         let guard = state.inner.lock().expect("lock");
-        assert_eq!(guard.kill_switch, KillSwitchState::Inactive);
+        assert!(guard.containments.is_empty());
         assert!(
             matches!(&guard.uplink, UplinkState::Degraded { reason } if reason.contains("GRDR-WIRE-0006"))
         );
@@ -988,7 +992,7 @@ mod tests {
         let mut reply = reply_for(&guard, at);
         reply.packs = vec![signed_pack(&chain.fleet)];
         reply.grants = vec![signed_grant(&chain.fleet, &guard.device_id, at)];
-        reply.kill_switch = killed(at);
+        reply.containments = killed(at);
         reply.trusted_keys = chain.pinned();
         reply
     }
@@ -1039,6 +1043,77 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
     }
 
+    fn accept(state: &DaemonState, chain: &Chain, reply: &DeviceCheckinResponse) {
+        let bytes = reply_json(reply);
+        let sig = chain.sign(&bytes);
+        apply_checkin_reply(
+            state,
+            "https://fleet.example.test",
+            &bytes,
+            &sig,
+            &chain.cert_b64,
+        )
+        .expect("reply certified back to the pinned key is accepted");
+    }
+
+    #[test]
+    fn the_device_confirms_each_record_until_the_server_lists_its_confirmation() {
+        let now = Timestamp::now();
+        let chain = Chain::new(now);
+        let (state, base) = pinned_state("ack", &chain);
+        let mut reply = full_reply(&state, &chain, now);
+        accept(&state, &chain, &reply);
+
+        let device_id = {
+            let guard = state.inner.lock().expect("lock");
+            let acks = build_checkin_request(&guard).containment_acks;
+            assert_eq!(acks.len(), 1);
+            assert_eq!(acks[0].record_id, "cnt-org");
+            guard.device_id.clone()
+        };
+
+        if let Some(record) = reply.containments.first_mut() {
+            record.device_acks.push(ContainmentDeviceAck {
+                device_id,
+                enforced_at: now,
+            });
+        }
+        accept(&state, &chain, &reply);
+        let guard = state.inner.lock().expect("lock");
+        assert!(build_checkin_request(&guard).containment_acks.is_empty());
+        drop(guard);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_reply_replaces_the_fleet_records_and_keeps_the_local_freeze() {
+        let now = Timestamp::now();
+        let chain = Chain::new(now);
+        let (state, base) = pinned_state("local", &chain);
+        let mut reply = full_reply(&state, &chain, now);
+        {
+            let mut guard = state.inner.lock().expect("lock");
+            let device_id = guard.device_id.clone();
+            crate::grant_ops::apply_local_containment(&mut guard, true, "owner freeze", now)
+                .expect("local freeze");
+            assert!(
+                guard
+                    .containments
+                    .iter()
+                    .any(|record| record.target_id == device_id)
+            );
+        }
+        accept(&state, &chain, &reply);
+        reply.containments = Vec::new();
+        accept(&state, &chain, &reply);
+
+        let guard = state.inner.lock().expect("lock");
+        assert_eq!(guard.containments.len(), 1);
+        assert_eq!(guard.containments[0].origin, ContainmentOrigin::Local);
+        drop(guard);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
     #[test]
     fn signed_reply_is_applied_and_state_matches_the_reply() {
         let now = Timestamp::now();
@@ -1067,7 +1142,13 @@ mod tests {
         let guard = state.inner.lock().expect("lock");
         assert_eq!(guard.packs, reply.packs);
         assert_eq!(guard.grants, reply.grants);
-        assert_eq!(guard.kill_switch, reply.kill_switch);
+        assert!(holds_equal(&guard.containments, &reply.containments));
+        assert!(
+            guard
+                .containments
+                .iter()
+                .all(|record| matches!(record.state, ContainmentState::InForce { .. }))
+        );
         assert_eq!(guard.trusted_keys, reply.trusted_keys);
         assert!(matches!(guard.uplink, UplinkState::Connected { .. }));
         assert_eq!(
@@ -1156,7 +1237,7 @@ mod tests {
                 "{label}: refusal must be recorded in daemon status"
             );
             assert!(guard.packs.is_empty() && guard.grants.is_empty(), "{label}");
-            assert_eq!(guard.kill_switch, KillSwitchState::Inactive, "{label}");
+            assert!(guard.containments.is_empty(), "{label}");
             let reported = build_checkin_request(&guard).last_refusal;
             assert_eq!(
                 reported.as_ref().map(|r| r.code.as_str()),

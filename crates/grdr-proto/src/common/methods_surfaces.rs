@@ -138,27 +138,39 @@ pub const SURFACES_METHODS: &[MethodDescriptor] = &[
     ),
     ext_rpc!(
         RESPONSE_SVC,
-        "GetKillSwitch",
-        "/grdr.api.response.v1alpha1.ResponseService/GetKillSwitch",
+        "ListContainments",
+        "/grdr.api.response.v1alpha1.ResponseService/ListContainments",
         IdempotencyLevel::NoSideEffects,
         "finding.read",
         AuditClass::Read,
         RateClass::Standard,
         ConfirmClass::None,
         false,
-        Some(CollectionKind::KillSwitch)
+        Some(CollectionKind::Containments)
     ),
     ext_rpc!(
         RESPONSE_SVC,
-        "SetKillSwitch",
-        "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
+        "SetContainment",
+        "/grdr.api.response.v1alpha1.ResponseService/SetContainment",
         IdempotencyLevel::Unknown,
         "response.execute",
         AuditClass::CriticalMutation,
         RateClass::Critical,
         ConfirmClass::Typed,
         false,
-        Some(CollectionKind::KillSwitch)
+        Some(CollectionKind::Containments)
+    ),
+    ext_rpc!(
+        RESPONSE_SVC,
+        "ReleaseContainment",
+        "/grdr.api.response.v1alpha1.ResponseService/ReleaseContainment",
+        IdempotencyLevel::Unknown,
+        "response.execute",
+        AuditClass::CriticalMutation,
+        RateClass::Critical,
+        ConfirmClass::Typed,
+        false,
+        Some(CollectionKind::Containments)
     ),
     ext_rpc!(
         RESPONSE_SVC,

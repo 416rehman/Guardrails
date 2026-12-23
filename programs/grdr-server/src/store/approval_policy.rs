@@ -7,9 +7,7 @@
 use grdr_comply::{CoApproverQuorumPolicy, PrivacyCeilingProfile, validate_works_council_quorum};
 use grdr_core::policy::{CompileOptions, compile_packs_with_options};
 use grdr_model::error::{CODE_POLICY_DENIED, CODE_POLICY_STEP_UP, CODE_STORE_IO};
-use grdr_model::{
-    ApprovalGrade, ApprovalRequest, CodedError, Grant, InstallProfile, KillSwitchState, PolicyPack,
-};
+use grdr_model::{ApprovalGrade, ApprovalRequest, CodedError, Grant, InstallProfile, PolicyPack};
 use jiff::Timestamp;
 
 use crate::auth::ApprovalProofMeta;
@@ -47,7 +45,7 @@ pub(super) fn rule_approval_policy(
 ) -> RuleApprovalPolicy {
     if let Ok(compiled) = compile_packs_with_options(
         packs,
-        &KillSwitchState::Inactive,
+        &[],
         EVAL_SESSION,
         EVAL_SESSION,
         &CompileOptions::default(),

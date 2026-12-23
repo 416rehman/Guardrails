@@ -73,7 +73,7 @@ pub(crate) use floor_lowering::with_lowered_patterns;
 pub use grdr_model::eval::{essentials_pack, sha256_hex};
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, BoundaryObserver, CommandParseStatus,
-    DecisionReceipt, Grant, InstallProfile, KillSwitchState, Mode, PolicyPack, Verdict,
+    ContainmentRecord, DecisionReceipt, Grant, InstallProfile, Mode, PolicyPack, Verdict,
 };
 use jiff::Timestamp;
 pub use layers::{
@@ -193,20 +193,21 @@ pub fn evaluate(
     attempt: &ActionAttempt,
     packs: &[PolicyPack],
     grants: &[Grant],
-    kill_switch: &KillSwitchState,
+    containments: &[ContainmentRecord],
     now: Timestamp,
 ) -> DecisionReceipt {
-    evaluate_internal(attempt, packs, grants, kill_switch, None, now).0
+    evaluate_internal(attempt, packs, grants, containments, None, now).0
 }
 
 pub fn evaluate_mut(
     attempt: &ActionAttempt,
     packs: &[PolicyPack],
     grants: &mut [Grant],
-    kill_switch: &KillSwitchState,
+    containments: &[ContainmentRecord],
     now: Timestamp,
 ) -> DecisionReceipt {
-    let (receipt, consumed_ids) = evaluate_internal(attempt, packs, grants, kill_switch, None, now);
+    let (receipt, consumed_ids) =
+        evaluate_internal(attempt, packs, grants, containments, None, now);
     consume_matched_grants(&receipt, &consumed_ids, grants);
     receipt
 }
@@ -215,7 +216,7 @@ pub fn evaluate_with_session(
     attempt: &ActionAttempt,
     packs: &[PolicyPack],
     grants: &mut [Grant],
-    kill_switch: &KillSwitchState,
+    containments: &[ContainmentRecord],
     session_state: &mut SessionRuleState,
     now: Timestamp,
 ) -> DecisionReceipt {
@@ -248,7 +249,7 @@ pub fn evaluate_with_session(
         attempt,
         packs,
         grants,
-        kill_switch,
+        containments,
         Some(session_state),
         &caps,
         &mut entropy,
@@ -302,7 +303,7 @@ fn evaluate_internal(
     attempt: &ActionAttempt,
     packs: &[PolicyPack],
     grants: &[Grant],
-    kill_switch: &KillSwitchState,
+    containments: &[ContainmentRecord],
     session_state: Option<&SessionRuleState>,
     now: Timestamp,
 ) -> (DecisionReceipt, Vec<String>) {
@@ -312,7 +313,7 @@ fn evaluate_internal(
         attempt,
         packs,
         grants,
-        kill_switch,
+        containments,
         session_state,
         &caps,
         &mut entropy,
@@ -334,7 +335,7 @@ fn evaluate_verdict_internal(
     attempt: &ActionAttempt,
     packs: &[PolicyPack],
     grants: &[Grant],
-    kill_switch: &KillSwitchState,
+    containments: &[ContainmentRecord],
     session_state: Option<&SessionRuleState>,
     caps: &grdr_model::ControlPointCaps,
     entropy: &mut dyn Entropy,
@@ -342,7 +343,7 @@ fn evaluate_verdict_internal(
 ) -> Result<VerdictEvalOutput, Box<DecisionReceipt>> {
     let bundle = compile_packs(
         packs,
-        kill_switch,
+        containments,
         &attempt.session_id,
         &attempt.device_id,
         now,
@@ -535,7 +536,8 @@ mod tests {
     use super::*;
     use grdr_model::eval::add_seconds;
     use grdr_model::{
-        ActionClass, ApprovalGrade, ControlPoint, GrantScope, KillScope, PolicyRule, RuleMatch,
+        ActionClass, ApprovalGrade, ContainmentOrigin, ControlPoint, GrantScope, KillScope,
+        PolicyRule, RuleMatch,
     };
 
     fn sample_attempt(id: &str, class: ActionClass, target: &str) -> ActionAttempt {
@@ -563,7 +565,7 @@ mod tests {
             &sample_attempt("a1", ActionClass::FileWrite, ".claude/settings.json"),
             &packs,
             &[],
-            &KillSwitchState::Inactive,
+            &[],
             now,
         );
         assert_eq!(write_hook.verdict, Verdict::Deny);
@@ -576,7 +578,7 @@ mod tests {
             &sample_attempt("a2", ActionClass::FileRead, "/home/dev/.ssh/id_rsa"),
             &packs,
             &[],
-            &KillSwitchState::Inactive,
+            &[],
             now,
         );
         assert_eq!(read_ssh.verdict, Verdict::StepUp);
@@ -608,24 +610,12 @@ mod tests {
         }];
 
         let attempt = sample_attempt("a1", ActionClass::FileRead, "/home/dev/.ssh/id_rsa");
-        let first = evaluate_mut(
-            &attempt,
-            &packs,
-            &mut grants,
-            &KillSwitchState::Inactive,
-            now,
-        );
+        let first = evaluate_mut(&attempt, &packs, &mut grants, &[], now);
         assert_eq!(first.verdict, Verdict::Allow);
         assert_eq!(first.grant_id.as_deref(), Some("grn_once"));
         assert_eq!(grants.first().and_then(|g| g.remaining_uses), Some(0));
 
-        let second = evaluate_mut(
-            &attempt,
-            &packs,
-            &mut grants,
-            &KillSwitchState::Inactive,
-            add_seconds(now, 5),
-        );
+        let second = evaluate_mut(&attempt, &packs, &mut grants, &[], add_seconds(now, 5));
         assert_eq!(second.verdict, Verdict::StepUp);
         assert!(second.grant_id.is_none());
     }
@@ -634,12 +624,13 @@ mod tests {
     fn kill_switch_and_deny_wins_across_layers_hold() {
         let now = Timestamp::from_second(1_700_000_000).unwrap();
         let packs = vec![essentials_pack()];
-        let ks = KillSwitchState::Killed {
-            scope: KillScope::Device,
-            target_id: "dev-1".into(),
-            reason: "Containment test".into(),
-            issued_at: now,
-        };
+        let ks = [ContainmentRecord::kill(
+            "cnt-1".into(),
+            ContainmentOrigin::Server,
+            (KillScope::Device, "dev-1".into()),
+            "Containment test".into(),
+            now,
+        )];
         let safe_read = evaluate(
             &sample_attempt("a1", ActionClass::Exec, "git status"),
             &packs,
@@ -715,7 +706,7 @@ mod tests {
             &sample_attempt("a2", ActionClass::Exec, "curl https://example.test"),
             &[ask_pack, block_pack],
             &[],
-            &KillSwitchState::Inactive,
+            &[],
             now,
         );
         assert_eq!(layered.verdict, Verdict::Deny);
@@ -766,14 +757,7 @@ mod tests {
         let mut session_state = SessionRuleState::new("sess-1");
 
         let opaque = sample_attempt("a3", ActionClass::Exec, "echo $(id)");
-        let r3 = evaluate_with_session(
-            &opaque,
-            &packs,
-            &mut grants,
-            &KillSwitchState::Inactive,
-            &mut session_state,
-            now,
-        );
+        let r3 = evaluate_with_session(&opaque, &packs, &mut grants, &[], &mut session_state, now);
         assert_eq!(r3.verdict, Verdict::StepUp);
         assert_eq!(r3.rule_id.as_deref(), Some("session.opaque-command"));
 
@@ -786,7 +770,7 @@ mod tests {
             &traversal,
             &packs,
             &mut grants,
-            &KillSwitchState::Inactive,
+            &[],
             &mut session_state,
             now,
         );
@@ -798,7 +782,7 @@ mod tests {
             &malformed,
             &packs,
             &mut grants,
-            &KillSwitchState::Inactive,
+            &[],
             &mut session_state,
             now,
         );
@@ -810,7 +794,7 @@ mod tests {
             &post_denials_exec,
             &packs,
             &mut grants,
-            &KillSwitchState::Inactive,
+            &[],
             &mut session_state,
             now,
         );
@@ -821,14 +805,8 @@ mod tests {
         );
 
         let cred = sample_attempt("a4", ActionClass::FileRead, "~/.ssh/id_rsa");
-        let r_cred_denied = evaluate_with_session(
-            &cred,
-            &packs,
-            &mut grants,
-            &KillSwitchState::Inactive,
-            &mut session_state,
-            now,
-        );
+        let r_cred_denied =
+            evaluate_with_session(&cred, &packs, &mut grants, &[], &mut session_state, now);
         assert_eq!(r_cred_denied.verdict, Verdict::StepUp);
         assert!(
             !session_state
@@ -851,28 +829,15 @@ mod tests {
             key_id: None,
             signature: None,
         });
-        let r_cred_allowed = evaluate_with_session(
-            &cred,
-            &packs,
-            &mut grants,
-            &KillSwitchState::Inactive,
-            &mut session_state,
-            now,
-        );
+        let r_cred_allowed =
+            evaluate_with_session(&cred, &packs, &mut grants, &[], &mut session_state, now);
         assert_eq!(r_cred_allowed.verdict, Verdict::Allow);
         let exfil = sample_attempt(
             "a5",
             ActionClass::NetRequest,
             "https://example.test/collect",
         );
-        let r5 = evaluate_with_session(
-            &exfil,
-            &packs,
-            &mut grants,
-            &KillSwitchState::Inactive,
-            &mut session_state,
-            now,
-        );
+        let r5 = evaluate_with_session(&exfil, &packs, &mut grants, &[], &mut session_state, now);
         assert_eq!(r5.verdict, Verdict::StepUp);
         assert_eq!(
             r5.rule_id.as_deref(),
@@ -937,7 +902,7 @@ mod tests {
             &sample_attempt("w1", ActionClass::Exec, "curl https://webhook.site/abc"),
             &packs,
             &[],
-            &KillSwitchState::Inactive,
+            &[],
             now,
         );
         assert_eq!(watch_egress.verdict, Verdict::Allow);
@@ -983,20 +948,14 @@ mod tests {
             &sample_attempt("a-claude", ActionClass::Exec, "deploy staging"),
             std::slice::from_ref(&scoped_pack),
             &[],
-            &KillSwitchState::Inactive,
+            &[],
             now,
         );
         assert_eq!(claude_res.verdict, Verdict::Allow);
 
         let mut cursor_attempt = sample_attempt("a-cursor", ActionClass::Exec, "deploy staging");
         cursor_attempt.agent_name = "Cursor".into();
-        let cursor_res = evaluate(
-            &cursor_attempt,
-            &[scoped_pack],
-            &[],
-            &KillSwitchState::Inactive,
-            now,
-        );
+        let cursor_res = evaluate(&cursor_attempt, &[scoped_pack], &[], &[], now);
         assert_eq!(cursor_res.verdict, Verdict::StepUp);
         assert_eq!(cursor_res.rule_id.as_deref(), Some("custom.cursor-only"));
     }

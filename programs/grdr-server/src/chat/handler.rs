@@ -9,9 +9,7 @@ use grdr_integrations::notifications::NotificationAlert;
 use grdr_integrations::{
     chat_callback_json, verify_chat_callback_action, verify_chat_callback_signature,
 };
-use grdr_model::{
-    ApprovalGrade, ApprovalRequest, ApprovalState, FindingClass, KillSwitchState, PolicyPack,
-};
+use grdr_model::{ApprovalGrade, ApprovalRequest, ApprovalState, FindingClass, PolicyPack};
 use jiff::Timestamp;
 use serde_json::Value;
 
@@ -73,7 +71,7 @@ fn alert_of(approval: &ApprovalRequest, author: &str) -> NotificationAlert {
 fn chat_may_decide(packs: &[PolicyPack], rule_id: &str, now: Timestamp) -> bool {
     let Ok(compiled) = compile_packs_with_options(
         packs,
-        &KillSwitchState::Inactive,
+        &[],
         CHAT_SESSION,
         CHAT_SESSION,
         &CompileOptions::default(),

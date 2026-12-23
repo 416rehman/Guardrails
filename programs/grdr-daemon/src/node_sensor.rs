@@ -88,7 +88,7 @@ mod tests {
     use super::*;
     use crate::node_settings::KERNEL_OBJECT_KEY_ID;
     use grdr_crypto::SigningKeypair;
-    use grdr_model::{Device, DeviceCheckinResponse, InstallProfile, KeyPurpose, KillSwitchState};
+    use grdr_model::{Device, DeviceCheckinResponse, InstallProfile, KeyPurpose};
     use grdr_sensor_host::select_kernel_object_key;
     use grdr_wire::checkin_reply::{checkin_reply_to_proto, sign_checkin_reply};
     use grdr_wire::fleet_response::ResponseKeyCertificate;
@@ -156,7 +156,7 @@ mod tests {
                 },
                 packs: Vec::new(),
                 grants: Vec::new(),
-                kill_switch: KillSwitchState::Inactive,
+                containments: Vec::new(),
                 server_time: now,
                 trusted_keys: vec![grdr_model::TrustedKeyInfo::new(
                     "server-grant-key",

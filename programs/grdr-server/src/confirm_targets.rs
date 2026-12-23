@@ -46,9 +46,9 @@ use grdr_proto::api::policy::{
     UpdateRuleModeRequest, UpdateRuleRequest, UpsertOrgIntelPackRequest,
 };
 use grdr_proto::api::response::{
-    DecideApprovalRequest, GetKillSwitchRequest, ListApprovalsRequest, ListAuditEventsRequest,
-    ListFindingsRequest, ListIncidentsRequest, ListSuppressionsRequest, SetKillSwitchRequest,
-    UpdateFindingRequest,
+    DecideApprovalRequest, ListApprovalsRequest, ListAuditEventsRequest, ListContainmentsRequest,
+    ListFindingsRequest, ListIncidentsRequest, ListSuppressionsRequest, ReleaseContainmentRequest,
+    SetContainmentRequest, UpdateFindingRequest,
 };
 use grdr_proto::api::support_access::{
     ApproveSupportAccessRequest, DenySupportAccessRequest, ListActiveSupportAccessRequest,
@@ -72,7 +72,7 @@ use grdr_proto::api::verdict::{
 };
 use grdr_proto::canonical::fleet::{PendingCommandsRequest, ReportUpdateRequest};
 use grdr_proto::canonical::operator::ListOperatorAuditRequest;
-use grdr_proto::common::{KillAction, MethodDescriptor};
+use grdr_proto::common::{ContainmentAction, MethodDescriptor};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthPlane;
@@ -234,7 +234,7 @@ impl_non_typed_confirm_target!(
     ListFindingsRequest,
     UpdateFindingRequest,
     ListIncidentsRequest,
-    GetKillSwitchRequest,
+    ListContainmentsRequest,
     ListAuditEventsRequest,
     ListSuppressionsRequest,
     ListRuleTunablesRequest,
@@ -358,25 +358,28 @@ impl ConfirmRequestTarget for RevokeDeploymentKeyRequest {
     }
 }
 
-impl ConfirmRequestTarget for SetKillSwitchRequest {
+impl ConfirmRequestTarget for SetContainmentRequest {
     fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
-        let action = if self.action == KillAction::Release as i32 {
-            "Release"
-        } else if self.action == KillAction::Kill as i32 {
+        let action = if self.action == ContainmentAction::Kill as i32 {
             "Kill"
         } else {
             "Freeze"
         };
-        format!("{action} kill switch target {}", self.target_id)
+        format!("{action} containment target {}", self.target_id)
     }
 
     fn expected_typed_name(&self) -> Option<String> {
-        let phrase = if self.action == KillAction::Release as i32 {
-            "release"
-        } else {
-            "fleet-kill"
-        };
-        Some(phrase.to_owned())
+        Some("fleet-kill".to_owned())
+    }
+}
+
+impl ConfirmRequestTarget for ReleaseContainmentRequest {
+    fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
+        format!("Release containment record {}", self.id)
+    }
+
+    fn expected_typed_name(&self) -> Option<String> {
+        Some("release".to_owned())
     }
 }
 

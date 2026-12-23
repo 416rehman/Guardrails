@@ -650,7 +650,7 @@ mod suite {
 
         let compiled = grdr_core::policy::compile_packs_with_options(
             &legacy_packs,
-            &grdr_model::KillSwitchState::Inactive,
+            &[],
             "sess-taint",
             "dev-610",
             &grdr_core::policy::CompileOptions::default(),

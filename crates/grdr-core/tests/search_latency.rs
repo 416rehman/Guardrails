@@ -12,7 +12,7 @@ mod suite {
     };
     use grdr_model::{
         ActionAttempt, ActionClass, ApprovalGrade, BoundaryObserver, ControlPoint, IdentityMode,
-        InstallProfile, KillSwitchState,
+        InstallProfile,
     };
     use grdr_schema::limits::load_embedded_limits;
     use jiff::Timestamp;
@@ -106,7 +106,7 @@ mod suite {
 
         let compiled = compile_packs_with_options(
             &packs,
-            &KillSwitchState::Inactive,
+            &[],
             "sess-lat",
             "dev-lat",
             &CompileOptions::default(),

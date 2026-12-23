@@ -201,7 +201,7 @@ function RespondRouteView({ page }: { page: RespondPageId }) {
       findings={snapshot.findings}
       incidents={snapshot.incidents}
       devices={snapshot.devices}
-      killSwitch={snapshot.killSwitch}
+      containments={snapshot.containments}
       defaultSessionId={snapshot.sessions[0]?.id ?? ""}
       urlSearch={urlSearch}
       onUpdateSearch={onUpdateSearch}

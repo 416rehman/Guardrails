@@ -30,7 +30,7 @@ struct StatusPayload<'a> {
     daemon_version: Option<&'a str>,
     enforcement_mode: Option<&'static str>,
     stale_bundle: Option<bool>,
-    kill_switch_active: bool,
+    contained: bool,
     active_pack_ids: &'a [String],
     engine: SubsystemHealthState,
     uplink: SubsystemHealthState,
@@ -103,7 +103,7 @@ pub(super) fn print_status_success(
                 daemon_version: health.daemon_version.as_deref(),
                 enforcement_mode: enforcement_mode_label(health),
                 stale_bundle: health.stale_bundle,
-                kill_switch_active: health.kill_switch_active,
+                contained: health.contained,
                 active_pack_ids: &health.active_pack_ids,
                 engine: subsystem_state(health.engine_alive),
                 uplink: subsystem_state(health.uplink_alive),
@@ -157,16 +157,12 @@ pub(super) fn print_status_success(
         health.active_pack_ids.join(", ")
     };
     println!(
-        "{brand_short} daemon status ({profile_label})\nDevice: {device_id} ({hostname}) | PID: {} | Epoch: {epoch} | Key custody: {key_custody_tier}\nVersion: {} | Mode: {} | Rule bundle: {} | Kill switch: {}\nEngine: {} | Uplink: {} ({uplink_state}) | Updater: {}\nPacks: {packs_count} ({}) | Active grants: {grants_count} | Receipts: {} | Discovered agents: {agent_count}",
+        "{brand_short} daemon status ({profile_label})\nDevice: {device_id} ({hostname}) | PID: {} | Epoch: {epoch} | Key custody: {key_custody_tier}\nVersion: {} | Mode: {} | Rule bundle: {} | Contained: {}\nEngine: {} | Uplink: {} ({uplink_state}) | Updater: {}\nPacks: {packs_count} ({}) | Active grants: {grants_count} | Receipts: {} | Discovered agents: {agent_count}",
         health.pid,
         health.daemon_version.as_deref().unwrap_or("unavailable"),
         enforcement_mode_label(health).unwrap_or("unavailable"),
         bundle_label(health.stale_bundle),
-        if health.kill_switch_active {
-            "active"
-        } else {
-            "off"
-        },
+        if health.contained { "active" } else { "off" },
         if health.engine_alive {
             "running"
         } else {

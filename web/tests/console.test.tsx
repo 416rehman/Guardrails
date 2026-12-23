@@ -17,7 +17,6 @@ import {
   type Finding,
   type HealthResponse,
   type Incident,
-  type KillSwitchState,
   type OrgPrivacyConfig,
   type OverviewResponse,
   type PolicyPack,
@@ -48,7 +47,7 @@ const overviewFixture: OverviewResponse = {
   pending_approvals: 1,
   open_findings: 1,
   open_incidents: 1,
-  kill_switch: { state: "inactive" },
+  active_containments: 0,
   tiles: [
     {
       id: "tile-blocked",
@@ -523,9 +522,8 @@ function installFetchMock(opts?: {
       const { slice, pageInfo } = paginateItems(incidentsFixture, init);
       return mockJsonResponse({ incidents: slice, pageInfo });
     }
-    if (path === CONNECT_PATHS.getKillSwitch) {
-      const ks: KillSwitchState = { state: "inactive" };
-      return mockJsonResponse({ killSwitch: ks });
+    if (path === CONNECT_PATHS.listContainments) {
+      return mockJsonResponse({ containments: [] });
     }
     if (path === CONNECT_PATHS.listKeys || path === CONNECT_PATHS.listDeploymentKeys) {
       return mockJsonResponse({ keys: keysFixture });
@@ -1371,8 +1369,8 @@ describe("Console and Operator Plane workflows", () => {
         const { slice, pageInfo } = paginateItems(incidentsFixture, init);
         return mockJsonResponse({ incidents: slice, pageInfo });
       }
-      if (path === CONNECT_PATHS.getKillSwitch) {
-        return mockJsonResponse({ killSwitch: { state: "inactive" } });
+      if (path === CONNECT_PATHS.listContainments) {
+        return mockJsonResponse({ containments: [] });
       }
       if (path === CONNECT_PATHS.issueLiveTicket) {
         return mockJsonResponse({ ticket: "test-live-ticket" });

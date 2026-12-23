@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use grdr_crypto::domain_sha256_hex;
 use grdr_model::{
-    ActionAttempt, ActionClass, ApprovalGrade, BoundaryObserver, DecisionReceipt, ExecutedVerb,
-    Grant, IdentityMode, Incident, InstallProfile, KillSwitchState, PolicyPack, SessionLabel,
-    TrustedKeyInfo,
+    ActionAttempt, ActionClass, ApprovalGrade, BoundaryObserver, ContainmentRecord,
+    DecisionReceipt, ExecutedVerb, Grant, IdentityMode, Incident, InstallProfile, PolicyPack,
+    SessionLabel, TrustedKeyInfo,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -68,8 +68,8 @@ pub enum EngineInput {
         approved: bool,
         at: Timestamp,
     },
-    UpdateKillSwitch {
-        kill_switch: KillSwitchState,
+    UpdateContainments {
+        containments: Vec<ContainmentRecord>,
     },
     ReloadBundle {
         bundle: VerifiedBundle,
@@ -180,7 +180,7 @@ pub struct EngineSnapshot {
     pub bundle_hash: String,
     pub effective_hash: String,
     pub session_state_seq: u64,
-    pub kill_switch: KillSwitchState,
+    pub containments: Vec<ContainmentRecord>,
     pub grants: Vec<Grant>,
     pub grant_label_epochs: BTreeMap<String, u64>,
     pub session_label_epochs: BTreeMap<String, u64>,

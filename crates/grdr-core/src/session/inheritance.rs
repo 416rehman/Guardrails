@@ -750,14 +750,15 @@ rules: []
             .unwrap();
         ks_engine
             .step(
-                EngineInput::UpdateKillSwitch {
-                    kill_switch: grdr_model::KillSwitchState::Frozen {
-                        scope: grdr_model::KillScope::Session,
-                        target_id: "obs-b".into(),
-                        reason: "freeze B".into(),
-                        issued_at: now,
-                        expires_at: Timestamp::from_second(1_700_003_600).unwrap(),
-                    },
+                EngineInput::UpdateContainments {
+                    containments: vec![grdr_model::ContainmentRecord::freeze(
+                        "cnt-b".into(),
+                        grdr_model::ContainmentOrigin::Server,
+                        (grdr_model::KillScope::Session, "obs-b".into()),
+                        "freeze B".into(),
+                        now,
+                        Timestamp::from_second(1_700_003_600).unwrap(),
+                    )],
                 },
                 &mut entropy,
                 now,

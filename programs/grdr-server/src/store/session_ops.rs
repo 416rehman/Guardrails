@@ -53,12 +53,12 @@ impl AppState {
                 super::rule_tunables::tuned_session_rules(&staged, &org_id, &attempt.device_id);
             let mut receipt = {
                 let packs = staged.packs_for(&org_id).to_vec();
-                let kill_switch = staged.kill_switch_for(&org_id).clone();
+                let containments = staged.containments_for(&org_id).to_vec();
                 policy::evaluate_with_session(
                     &attempt,
                     &packs,
                     &mut staged.grants,
-                    &kill_switch,
+                    &containments,
                     &mut sess_state,
                     now,
                 )
@@ -318,6 +318,12 @@ impl AppState {
                 let rec_org = staged
                     .org_for_record(&receipt.session_id, device_id)
                     .to_owned();
+                staged.record_session_device(
+                    &rec_org,
+                    &receipt.session_id,
+                    device_id,
+                    receipt.root_session_id.as_deref(),
+                );
                 record_receipt_side_effects(&mut staged, &rec_org, &device_name, receipt, now);
                 if staged.findings.len() > findings_before {
                     findings_created = findings_created.saturating_add(1);

@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 
-use grdr_model::{KillSwitchState, PolicyPack, TrustedKeyInfo};
+use grdr_model::{ContainmentRecord, PolicyPack, TrustedKeyInfo};
 use grdr_wire::floor_bin::FloorRuleRecord;
 
 use crate::floor_compiler::CompiledFloorCache;
@@ -21,7 +21,7 @@ pub(crate) struct RuleStateBackup {
     approval_targets: std::collections::BTreeMap<String, String>,
     approval_streaks: std::collections::BTreeMap<String, grdr_store_local::StoredApprovalStreak>,
     pending_approvals: Vec<crate::approval_ops::PendingApproval>,
-    kill_switch: KillSwitchState,
+    containments: Vec<ContainmentRecord>,
     trusted_keys: Vec<TrustedKeyInfo>,
     org_intel_packs: Vec<grdr_intel::SignedOrgIntelPack>,
     org_intel_watermarks: std::collections::BTreeMap<String, grdr_intel::OrgIntelWatermark>,
@@ -43,7 +43,7 @@ impl RuleStateBackup {
             approval_targets: guard.approval_targets.clone(),
             approval_streaks: guard.approval_streaks.clone(),
             pending_approvals: guard.pending_approvals.clone(),
-            kill_switch: guard.kill_switch.clone(),
+            containments: guard.containments.clone(),
             trusted_keys: guard.trusted_keys.clone(),
             org_intel_packs: guard.org_intel_packs.clone(),
             org_intel_watermarks: guard.org_intel_watermarks.clone(),
@@ -64,7 +64,7 @@ impl RuleStateBackup {
         guard.approval_targets = self.approval_targets;
         guard.approval_streaks = self.approval_streaks;
         guard.pending_approvals = self.pending_approvals;
-        guard.kill_switch = self.kill_switch;
+        guard.containments = self.containments;
         guard.trusted_keys = self.trusted_keys;
         guard.org_intel_packs = self.org_intel_packs;
         guard.org_intel_watermarks = self.org_intel_watermarks;

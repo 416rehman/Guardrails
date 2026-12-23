@@ -70,7 +70,7 @@ enum OneOrMany<T> {
 #[serde(rename_all = "snake_case")]
 pub enum EtagSource {
     Packs,
-    KillSwitch,
+    Containments,
     BrowserPolicies,
     Findings,
     Approvals,

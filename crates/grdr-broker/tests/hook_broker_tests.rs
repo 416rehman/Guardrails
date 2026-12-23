@@ -18,7 +18,7 @@ use grdr_core::policy::{essentials_pack, evaluate_mut};
 use grdr_model::eval::SigningKeypair;
 use grdr_model::{
     ActionAttempt, ActionClass, CodedError, ControlPoint, DecisionReceipt, Grant, KeyPurpose,
-    KillSwitchState, PolicyPack, TrustedKeyInfo,
+    PolicyPack, TrustedKeyInfo,
 };
 use grdr_ports::{DecisionEnginePort, LocalFsPort, RegularEntryKind};
 use jiff::Timestamp;
@@ -125,7 +125,7 @@ impl DecisionEnginePort for CorePolicyAdapter {
             attempt,
             &self.packs,
             &mut self.grants,
-            &KillSwitchState::Inactive,
+            &[],
             attempt.timestamp,
         ))
     }

@@ -216,8 +216,8 @@ impl DaemonState {
                 }
             }
             let ancestors = resolved.ancestor_lineage_ids();
-            let ks = crate::session_claims::kill_switch_block_reason(
-                &guard.kill_switch,
+            let ks = crate::session_claims::containment_block_reason(
+                &guard.containments,
                 &resolved.session_id,
                 &ancestors,
                 &guard.device_id,
@@ -292,8 +292,8 @@ impl DaemonState {
                     .map_err(|_| "daemon state lock poisoned".to_string())?;
                 let now = now_wall_checked()?;
                 let ancestors = resolved.ancestor_lineage_ids();
-                let live_ks = crate::session_claims::kill_switch_block_reason(
-                    &guard.kill_switch,
+                let live_ks = crate::session_claims::containment_block_reason(
+                    &guard.containments,
                     &resolved.session_id,
                     &ancestors,
                     &guard.device_id,
@@ -436,8 +436,8 @@ impl DaemonState {
                 return Err("GRDR-DAEM-0004: current policy unavailable for the action".into());
             }
             let ancestors = resolved.ancestor_lineage_ids();
-            if let Some(reason) = crate::session_claims::kill_switch_block_reason(
-                &guard.kill_switch,
+            if let Some(reason) = crate::session_claims::containment_block_reason(
+                &guard.containments,
                 &resolved.session_id,
                 &ancestors,
                 &guard.device_id,
@@ -447,6 +447,7 @@ impl DaemonState {
                 out.rule_id = "system.kill-switch".to_owned();
                 out.reason = reason;
                 out.approval = None;
+                out.consumed_grant_ids.clear();
             } else if crate::approval_streaks::any_frozen(
                 &guard,
                 &principal,
@@ -457,6 +458,7 @@ impl DaemonState {
                 out.rule_id = "system.approval-streak".to_owned();
                 out.reason = "session frozen after repeated refusals".to_owned();
                 out.approval = None;
+                out.consumed_grant_ids.clear();
             }
             commit_outcome_and_queue_with_trust(
                 &mut guard,

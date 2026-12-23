@@ -84,6 +84,12 @@ pub(super) fn resolve_batch_provenance(
         attempt.provenance =
             resolve_source(attempt, &receipts, |receipt| is_signed_by(receipt, keys));
     }
+    for attempt in &batch.attempts {
+        let org_id = data
+            .org_for_record(&attempt.session_id, &attempt.device_id)
+            .to_owned();
+        data.record_session_device(&org_id, &attempt.session_id, &attempt.device_id, None);
+    }
     data.attempts.extend(batch.attempts.iter().cloned());
     batch.attempts.extend(updated);
 }

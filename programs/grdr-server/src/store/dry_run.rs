@@ -53,7 +53,7 @@ impl AppState {
         let now = Timestamp::now();
         let attempt = input.into_dry_run_attempt("Dry-run action attempt", now);
 
-        let (session_attempts, session_receipts, mut grants, packs, kill_switch) = {
+        let (session_attempts, session_receipts, mut grants, packs, containments) = {
             let guard = self.inner.read().await;
             let attempt_org_ok = org_owns_record(
                 &guard,
@@ -104,13 +104,13 @@ impl AppState {
                 .cloned()
                 .collect();
             let packs = draft.unwrap_or_else(|| guard.packs_for(org_id).to_vec());
-            let kill_switch = guard.kill_switch_for(org_id).clone();
+            let containments = guard.containments_for(org_id).to_vec();
             (
                 session_attempts,
                 session_receipts,
                 grants,
                 packs,
-                kill_switch,
+                containments,
             )
         };
 
@@ -126,7 +126,7 @@ impl AppState {
             &attempt,
             &packs,
             &mut grants,
-            &kill_switch,
+            &containments,
             &mut session_state,
             now,
         ))

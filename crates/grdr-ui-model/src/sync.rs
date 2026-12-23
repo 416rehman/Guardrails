@@ -55,7 +55,7 @@ pub struct LiveSyncInput {
     /// `None` while the daemon does not report a version.
     pub daemon_version: Option<String>,
     pub organization_name: Option<String>,
-    pub kill_switch_active: bool,
+    pub contained: bool,
     pub daemon_degraded_reason: Option<String>,
     /// `None` while the daemon does not report whether its rules are stale.
     pub stale_bundle: Option<bool>,
@@ -314,7 +314,7 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
     let (summary_line, agents_summary) = build_home_summary(
         locale,
         input.install_profile,
-        input.kill_switch_active,
+        input.contained,
         &agents,
         degraded.as_ref().map(|text| text.sentence.as_str()),
         input.agent_scan,
@@ -474,7 +474,7 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
     app.settings.status_detail = sanitized_detail;
     app.settings.install_profile = input.install_profile;
     app.settings.organization_name = sanitized_org;
-    let reported_pause = if input.kill_switch_active {
+    let reported_pause = if input.contained {
         PauseState::Paused
     } else {
         PauseState::Active

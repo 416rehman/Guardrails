@@ -152,10 +152,9 @@ pub struct BundleLoadFrame {
     pub pack_blobs: Vec<Vec<u8>>,
     #[prost(bytes = "vec", repeated, tag = "3")]
     pub grant_blobs: Vec<Vec<u8>>,
-    #[prost(bool, tag = "4")]
-    pub kill_switch_active: bool,
-    #[prost(string, tag = "5")]
-    pub kill_switch_reason: String,
+    /// Each blob is the JSON of one `grdr_model::ContainmentRecord` the daemon holds.
+    #[prost(bytes = "vec", repeated, tag = "4")]
+    pub containment_blobs: Vec<Vec<u8>>,
     // grdr:allow-s4 prost enum wire representation backed by ApprovalGrade
     #[prost(int32, tag = "6")]
     pub device_max_grade: i32,

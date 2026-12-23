@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use grdr_model::eval::{CacheScope, ObligationKind};
-use grdr_model::{ActionAttempt, Grant, GrantScope, Verdict};
+use grdr_model::{ActionAttempt, Grant, GrantScope, Verdict, blocking_for};
 use jiff::Timestamp;
 
 use super::caps::{Entropy, Obligation, control_point_caps, control_point_hold};
@@ -87,7 +87,7 @@ impl Engine {
             .chain(std::iter::once(state_key.as_str()))
             .chain(lineage.raw_ancestors.iter().map(String::as_str))
             .chain(lineage.scoped_ancestors.iter().map(String::as_str))
-            .find(|sid| self.kill_switch.is_active_for(sid, &attempt.device_id, now));
+            .find(|sid| blocking_for(&self.containments, sid, &attempt.device_id, now).is_some());
         let ks_active = ks_target_session.is_some();
         let has_local_grant = options
             .eligible_grant_ids

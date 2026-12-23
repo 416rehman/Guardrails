@@ -481,6 +481,7 @@ async fn checkin_keeps_server_owned_install_profile_and_rejects_unknown_tag() {
                 server_tls: None,
                 leaving: false,
                 inventory_delta: None,
+                containment_acks: Vec::new(),
             },
             now,
         )
@@ -513,6 +514,7 @@ async fn checkin_keeps_server_owned_install_profile_and_rejects_unknown_tag() {
                 server_tls: None,
                 leaving: false,
                 inventory_delta: None,
+                containment_acks: Vec::new(),
             },
             now,
         )
@@ -557,6 +559,7 @@ async fn checkin_keeps_server_owned_install_profile_and_rejects_unknown_tag() {
                 server_tls: None,
                 leaving: false,
                 inventory_delta: None,
+                containment_acks: Vec::new(),
             },
             now,
         )
@@ -584,6 +587,7 @@ async fn checkin_keeps_server_owned_install_profile_and_rejects_unknown_tag() {
                 server_tls: None,
                 leaving: false,
                 inventory_delta: None,
+                containment_acks: Vec::new(),
             },
             now,
         )

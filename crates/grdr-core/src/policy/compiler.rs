@@ -8,8 +8,9 @@ use std::sync::LazyLock;
 
 use cedar_policy::{Effect, Policy, PolicySet, Schema};
 use grdr_model::{
-    ActionClass, ApprovalGrade, IdentityMode, KillSwitchState, LayerKind, LayerLock, LossBehaviour,
-    Mode, PolicyPack, PolicyRule, RemedyCapability, RuleMutability,
+    ActionClass, ApprovalGrade, ContainmentAction, ContainmentRecord, IdentityMode, LayerKind,
+    LayerLock, LossBehaviour, Mode, PolicyPack, PolicyRule, RemedyCapability, RuleMutability,
+    blocking_for,
 };
 use grdr_schema::cedar::{CedarPlane, parse_schema};
 use jiff::Timestamp;
@@ -104,14 +105,14 @@ pub(crate) fn runtime_schema() -> Result<&'static Schema, PolicyError> {
 
 pub(crate) fn compile_packs(
     packs: &[PolicyPack],
-    kill_switch: &KillSwitchState,
+    containments: &[ContainmentRecord],
     session_id: &str,
     device_id: &str,
     now: Timestamp,
 ) -> Result<CompiledPolicyBundle, PolicyError> {
     compile_packs_with_options(
         packs,
-        kill_switch,
+        containments,
         session_id,
         device_id,
         &CompileOptions::default(),
@@ -121,7 +122,7 @@ pub(crate) fn compile_packs(
 
 pub fn compile_packs_with_options(
     packs: &[PolicyPack],
-    kill_switch: &KillSwitchState,
+    containments: &[ContainmentRecord],
     session_id: &str,
     device_id: &str,
     opts: &CompileOptions,
@@ -144,7 +145,7 @@ pub fn compile_packs_with_options(
     }
     let mut seen_rule_ids = BTreeSet::new();
 
-    if kill_switch.is_active_for(session_id, device_id, now) {
+    if let Some(blocking) = blocking_for(containments, session_id, device_id, now) {
         let ks_policy = Policy::parse_with_depth_limit(
             Some(parse_policy_id(KILL_SWITCH_ID)?),
             KILL_SWITCH_CEDAR,
@@ -177,7 +178,7 @@ pub fn compile_packs_with_options(
                 actions: Vec::new(),
                 reads: BTreeSet::new(),
                 approver: "admin".into(),
-                reason_template: kill_switch_reason(kill_switch),
+                reason_template: containment_reason(blocking),
                 steer: "Release the active freeze or kill switch on Respond.".into(),
                 protect_list: BTreeSet::new(),
                 allow_list: BTreeSet::new(),
@@ -514,10 +515,9 @@ fn unique_policy_id(
     }
 }
 
-fn kill_switch_reason(ks: &KillSwitchState) -> String {
-    match ks {
-        KillSwitchState::Frozen { reason, .. } => format!("Session frozen: {reason}"),
-        KillSwitchState::Killed { reason, .. } => format!("Kill switch active: {reason}"),
-        KillSwitchState::Inactive => String::new(),
+fn containment_reason(record: &ContainmentRecord) -> String {
+    match record.action {
+        ContainmentAction::Freeze => format!("Session frozen: {}", record.reason),
+        ContainmentAction::Kill => format!("Kill switch active: {}", record.reason),
     }
 }

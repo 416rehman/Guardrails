@@ -14,8 +14,8 @@ use grdr_export::{
 use grdr_mcp_proto::{McpAttemptContext, ToolDescriptor, parse_mcp_request};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
-    ActionAttempt, ActionClass, CodedError, ControlPoint, DecisionReceipt, Grant, KillSwitchState,
-    PolicyPack, SessionLabel, Verdict,
+    ActionAttempt, ActionClass, CodedError, ControlPoint, DecisionReceipt, Grant, PolicyPack,
+    SessionLabel, Verdict,
 };
 use grdr_ports::DecisionEnginePort;
 use grdr_sandbox_engine::{ContainmentMode, SandboxSpec, prepare_contained_command};
@@ -47,7 +47,7 @@ impl DecisionEnginePort for CorePort {
             attempt,
             &self.packs,
             &mut self.grants,
-            &KillSwitchState::Inactive,
+            &[],
             attempt.timestamp,
         ))
     }
@@ -58,7 +58,7 @@ pub(crate) fn check_r6_attribution_and_principal(
     now: Timestamp,
 ) -> Result<ScenarioResult, ConformanceError> {
     let att = attempt("aarm-r6", ActionClass::Exec, "git status", now);
-    let receipt = evaluate(&att, packs, &[], &KillSwitchState::Inactive, now);
+    let receipt = evaluate(&att, packs, &[], &[], now);
     if receipt.agent_name != "claude-code"
         || receipt.session_id != "ses_aarm_1"
         || receipt.device_id != "dev_aarm_1"
@@ -77,7 +77,7 @@ pub(crate) fn check_r6_attribution_and_principal(
         &cred_att,
         packs,
         &mut grants,
-        &KillSwitchState::Inactive,
+        &[],
         &mut session,
         add_seconds(now, 1),
     );
@@ -91,7 +91,7 @@ pub(crate) fn check_r6_attribution_and_principal(
         &exfil_att,
         packs,
         &mut grants,
-        &KillSwitchState::Inactive,
+        &[],
         &mut session,
         add_seconds(now, 2),
     );
@@ -185,7 +185,7 @@ pub(crate) fn check_r8_export_digest_integrity(
         ".claude/settings.json",
         now,
     );
-    let receipt = evaluate(&att, packs, &[], &KillSwitchState::Inactive, now);
+    let receipt = evaluate(&att, packs, &[], &[], now);
     let recomputed = compute_receipt_digest(&ReceiptDigestInput {
         attempt_id: &receipt.attempt_id,
         session_id: &receipt.session_id,

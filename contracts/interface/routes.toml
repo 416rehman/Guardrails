@@ -52,8 +52,8 @@ id = "finding.updated"
 query_keys = ["findings", "findingsPage", "incidents", "incidentsPage", "overview"]
 
 [[topic]]
-id = "kill_switch.updated"
-query_keys = ["killSwitch", "overview"]
+id = "containment.updated"
+query_keys = ["containments", "overview"]
 
 [[topic]]
 id = "privacy.updated"
@@ -606,7 +606,7 @@ title = "route.respond.kill_switch"
 purpose = "route.respond.kill_switch.purpose"
 icon = "nav.kill_switch"
 permission = "response.execute"
-live_topics = ["kill_switch.updated"]
+live_topics = ["containment.updated"]
 renderers = ["web"]
 
 [[route]]

@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use grdr_model::{
-    ActionAttempt, ActionClass, ControlPoint, DecisionReceipt, KillSwitchState, ProvenanceSource,
+    ActionAttempt, ActionClass, ControlPoint, DecisionReceipt, ProvenanceSource,
     SigningKeypairExt as _, Verdict, receipt_target_fingerprint,
 };
 use jiff::Timestamp;
@@ -47,8 +47,7 @@ fn sign_policy_violation_receipt(
     grant_id: Option<String>,
     decided_at: Timestamp,
 ) -> DecisionReceipt {
-    let mut receipt =
-        grdr_core::policy::evaluate(attempt, &[], &[], &KillSwitchState::Inactive, decided_at);
+    let mut receipt = grdr_core::policy::evaluate(attempt, &[], &[], &[], decided_at);
     receipt.receipt_id = receipt_id.into();
     receipt.verdict = Verdict::Deny;
     receipt.rule_id = Some("rule-hardening-test".into());

@@ -8,8 +8,8 @@ use grdr_core::policy::{essentials_pack, evaluate_mut};
 use grdr_crypto::{SigningKeypair, verify_bytes};
 use grdr_mcp_proto::{McpAttemptContext, ToolDescriptor, parse_mcp_request};
 use grdr_model::{
-    ActionAttempt, ActionClass, CodedError, DecisionReceipt, KillSwitchState, PolicyPack,
-    SigningKeypairExt as _, TrustedKeyInfo, Verdict,
+    ActionAttempt, ActionClass, CodedError, DecisionReceipt, PolicyPack, SigningKeypairExt as _,
+    TrustedKeyInfo, Verdict,
 };
 use grdr_ports::DecisionEnginePort;
 use jiff::Timestamp;
@@ -76,7 +76,7 @@ impl DecisionEnginePort for LiveBrokerEngine {
             attempt,
             &self.packs,
             &mut [],
-            &KillSwitchState::Inactive,
+            &[],
             attempt.timestamp,
         ))
     }

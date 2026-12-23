@@ -8,7 +8,7 @@ Everyone who writes Rust in this repository, and anyone embedding the decision e
 
 ## What it holds
 
-- The vocabulary as types: `Mode` (`Off`, `Watch`, `Ask`, `Block`), `Verdict` (`Allow`, `Modify`, `StepUp`, `Defer`, `Deny`), `ActionClass`, `AssuranceLevel`, `GrantScope`, `KillSwitchState`, finding classes and severities.
+- The vocabulary as types: `Mode` (`Off`, `Watch`, `Ask`, `Block`), `Verdict` (`Allow`, `Modify`, `StepUp`, `Defer`, `Deny`), `ActionClass`, `AssuranceLevel`, `GrantScope`, containment records (`ContainmentRecord`, one per session, device or organisation, with the one evaluator `blocking_for`), finding classes and severities.
 - `ActionAttempt` (the request to judge) and `DecisionReceipt` (the signed answer), plus policy packs and rules.
 - API shapes for devices, sessions, findings, rules and approvals, and a conversion layer to the wire messages in [`grdr-proto`](../grdr-proto/).
 - A small query model for hunting through events (`query_ir`, `query_catalog`).

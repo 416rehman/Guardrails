@@ -56,7 +56,7 @@ fn snapshot(agent_scan: AgentScanState) -> LiveSyncInput {
         device_name: "host".to_owned(),
         daemon_version: None,
         organization_name: None,
-        kill_switch_active: false,
+        contained: false,
         daemon_degraded_reason: None,
         stale_bundle: None,
         active_pack_ids: Vec::new(),
@@ -364,7 +364,7 @@ fn a_refresh_keeps_the_freeze_confirmation_until_the_daemon_reports_the_change()
     hydrate_from_live(&mut vm, snapshot(AgentScanState::Complete));
     assert_eq!(vm.settings.pause_state, PauseState::PendingConfirm);
     let mut frozen = snapshot(AgentScanState::Complete);
-    frozen.kill_switch_active = true;
+    frozen.contained = true;
     hydrate_from_live(&mut vm, frozen);
     assert_eq!(vm.settings.pause_state, PauseState::Paused);
 }

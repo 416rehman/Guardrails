@@ -471,8 +471,7 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
                 serde_json::to_vec(&grant)?,
                 serde_json::to_vec(&second_grant)?,
             ],
-            kill_switch_active: false,
-            kill_switch_reason: String::new(),
+            containment_blobs: Vec::new(),
             device_max_grade: 0,
         }),
     ))?;
@@ -655,8 +654,7 @@ fn run_decision_behind_the_engine_checks() -> Result<(), Box<dyn Error>> {
             epoch: 2,
             pack_blobs: Vec::new(),
             grant_blobs: Vec::new(),
-            kill_switch_active: false,
-            kill_switch_reason: String::new(),
+            containment_blobs: Vec::new(),
             device_max_grade: 0,
         }),
     ))?;
@@ -823,8 +821,7 @@ fn run_engine_negative_and_churn_checks() -> Result<(), Box<dyn Error>> {
                 epoch: 2,
                 pack_blobs: vec![blob],
                 grant_blobs: Vec::new(),
-                kill_switch_active: false,
-                kill_switch_reason: String::new(),
+                containment_blobs: Vec::new(),
                 device_max_grade: 0,
             }),
         ))?;
@@ -844,8 +841,7 @@ fn run_engine_negative_and_churn_checks() -> Result<(), Box<dyn Error>> {
                 epoch: 5,
                 pack_blobs: Vec::new(),
                 grant_blobs: Vec::new(),
-                kill_switch_active: false,
-                kill_switch_reason: String::new(),
+                containment_blobs: Vec::new(),
                 device_max_grade: 0,
             }),
         ))?;
@@ -856,8 +852,7 @@ fn run_engine_negative_and_churn_checks() -> Result<(), Box<dyn Error>> {
                 epoch: 4,
                 pack_blobs: Vec::new(),
                 grant_blobs: Vec::new(),
-                kill_switch_active: false,
-                kill_switch_reason: String::new(),
+                containment_blobs: Vec::new(),
                 device_max_grade: 0,
             }),
         ))?;
@@ -879,8 +874,7 @@ fn run_engine_negative_and_churn_checks() -> Result<(), Box<dyn Error>> {
                 epoch: 2,
                 pack_blobs: vec![oversized_blob],
                 grant_blobs: Vec::new(),
-                kill_switch_active: false,
-                kill_switch_reason: String::new(),
+                containment_blobs: Vec::new(),
                 device_max_grade: 0,
             }),
         ));
@@ -1480,8 +1474,7 @@ fn run_adversarial_engine_security_checks() -> Result<(), Box<dyn Error>> {
                 epoch: 2,
                 pack_blobs: vec![signed_pack_blob.clone()],
                 grant_blobs: vec![signed_grant_blob],
-                kill_switch_active: false,
-                kill_switch_reason: String::new(),
+                containment_blobs: Vec::new(),
                 device_max_grade: 0,
             }),
         ))?;
@@ -1519,8 +1512,7 @@ fn run_adversarial_engine_security_checks() -> Result<(), Box<dyn Error>> {
                 epoch: 3,
                 pack_blobs: vec![signed_pack_blob],
                 grant_blobs: Vec::new(),
-                kill_switch_active: false,
-                kill_switch_reason: String::new(),
+                containment_blobs: Vec::new(),
                 device_max_grade: 0,
             }),
         ))?;
@@ -1572,8 +1564,7 @@ fn run_adversarial_engine_security_checks() -> Result<(), Box<dyn Error>> {
                 epoch: 4,
                 pack_blobs: vec![serde_json::to_vec(&unsigned_pack)?],
                 grant_blobs: Vec::new(),
-                kill_switch_active: false,
-                kill_switch_reason: String::new(),
+                containment_blobs: Vec::new(),
                 device_max_grade: 0,
             }),
         ));
@@ -1648,8 +1639,7 @@ fn run_cwd_context_checks() -> Result<(), Box<dyn Error>> {
             epoch: 2,
             pack_blobs: vec![serde_json::to_vec(&pack)?],
             grant_blobs: Vec::new(),
-            kill_switch_active: false,
-            kill_switch_reason: String::new(),
+            containment_blobs: Vec::new(),
             device_max_grade: 0,
         }),
     ))?;
@@ -1736,8 +1726,7 @@ fn run_field_budget_checks(class: WireActionClass) -> Result<(), Box<dyn Error>>
             epoch: 3,
             pack_blobs: Vec::new(),
             grant_blobs: Vec::new(),
-            kill_switch_active: false,
-            kill_switch_reason: String::new(),
+            containment_blobs: Vec::new(),
             device_max_grade: 0,
         }),
     ))?;
@@ -1979,8 +1968,7 @@ fn run_issue_676_engine_ipc_e2e() -> Result<(), Box<dyn Error>> {
                 epoch: 2,
                 pack_blobs: vec![pack_blob.clone()],
                 grant_blobs: grant_blobs.clone(),
-                kill_switch_active: false,
-                kill_switch_reason: String::new(),
+                containment_blobs: Vec::new(),
                 device_max_grade: 3,
             }),
         ))?;
@@ -2553,8 +2541,7 @@ fn engine_preserves_claimed_and_unspecified_proxy_provenance_without_promoting_t
             epoch: 2,
             pack_blobs: vec![pack_blob],
             grant_blobs: Vec::new(),
-            kill_switch_active: false,
-            kill_switch_reason: String::new(),
+            containment_blobs: Vec::new(),
             device_max_grade: 3,
         }),
     ))?;

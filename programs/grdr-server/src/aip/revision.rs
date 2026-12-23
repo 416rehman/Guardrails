@@ -38,7 +38,7 @@ collections! {
     Approvals => "approvals",
     Findings => "findings",
     Incidents => "incidents",
-    KillSwitch => "kill_switch",
+    Containments => "containments",
     AuditEvents => "audit_events",
     ReviewQueue => "review_queue",
     ComplianceWorkspace => "compliance_workspace",

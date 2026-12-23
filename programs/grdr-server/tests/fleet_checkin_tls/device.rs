@@ -136,6 +136,7 @@ impl Device {
             server_tls: None,
             leaving: false,
             inventory_delta: None,
+            containment_acks: Vec::new(),
         };
         let payload = serde_json::to_vec(&UplinkCheckinCommand { intent, request })
             .expect("check-in command json");

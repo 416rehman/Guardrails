@@ -11,8 +11,8 @@ mod suite {
     use grdr_model::{
         ActionAttempt, ActionClass, ApprovalGrade, BoundaryObserver, ControlPoint,
         ControlPointCaps, DeriveInput, DeterminingForbid, ExecutedVerb, FailureDisposition, Grant,
-        GrantScope, HoldCapability, IdentityMode, InputValidity, InstallProfile, KillSwitchState,
-        LayerKind, LayerLock, LossBehaviour, Mode, ObligationSupport, PolicyPack, PolicyRule,
+        GrantScope, HoldCapability, IdentityMode, InputValidity, InstallProfile, LayerKind,
+        LayerLock, LossBehaviour, Mode, ObligationSupport, PolicyPack, PolicyRule,
         ProvenanceSource, RemedyCapability, RuleMatch, RuleMutability, TimelockAllowance, Verdict,
         VerdictDiscriminant,
     };
@@ -502,7 +502,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource);"#
 
         let mut restored =
             Engine::restore(bundle.clone(), snap, &TEST_SNAP_KEY, add_seconds(now, 26)).unwrap();
-        assert_eq!(restored.kill_switch(), &KillSwitchState::Inactive);
+        assert!(restored.containments().is_empty());
         let frozen_attempt = attempt("a3", ActionClass::Exec, ControlPoint::Hook, "ls");
         let frozen_out = restored
             .step(
@@ -713,7 +713,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource);"#
             };
             let compiled = compile_packs_with_options(
                 std::slice::from_ref(&pack),
-                &KillSwitchState::Inactive,
+                &[],
                 "s1",
                 "d1",
                 &CompileOptions {
@@ -1073,7 +1073,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
         let now = ts(1_700_000_000);
         let bundle = compile_packs_with_options(
             std::slice::from_ref(&snap_pack),
-            &KillSwitchState::Inactive,
+            &[],
             "s1",
             "d1",
             &crate::policy::CompileOptions::default(),
@@ -2165,7 +2165,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
         };
         let compiled_fa = compile_packs_with_options(
             &[final_ask_pack],
-            &KillSwitchState::Inactive,
+            &[],
             "s",
             "d",
             &CompileOptions::default(),
@@ -3115,7 +3115,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
         let multi_packs = vec![ess_multi];
         let multi_compiled = compile_packs_with_options(
             &multi_packs,
-            &KillSwitchState::Inactive,
+            &[],
             "s-multi",
             "d-multi",
             &CompileOptions::default(),
@@ -3501,7 +3501,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                 "/secret/key",
             );
             att.agent_name = canon_agent.into();
-            let res = crate::policy::evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
+            let res = crate::policy::evaluate(&att, &packs, &[], &[], now);
             assert_eq!(res.verdict, Verdict::Deny, "core missed {canon_agent}");
             let floor_hit = crate::compile::evaluate_binary_floor(
                 &bin,
@@ -3522,8 +3522,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
         );
         codex_att.agent_name = "codex".into();
         assert_ne!(
-            crate::policy::evaluate(&codex_att, &packs, &[], &KillSwitchState::Inactive, now)
-                .verdict,
+            crate::policy::evaluate(&codex_att, &packs, &[], &[], now).verdict,
             Verdict::Deny
         );
 
@@ -3704,8 +3703,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                 "risk_score {} exceeded {max_risk} on {target}",
                 analysis.risk_score
             );
-            let receipt =
-                crate::policy::evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
+            let receipt = crate::policy::evaluate(&att, &packs, &[], &[], now);
             assert_ne!(
                 receipt.verdict,
                 Verdict::Deny,
@@ -3728,8 +3726,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                 ControlPoint::Hook,
                 real_control,
             );
-            let receipt =
-                crate::policy::evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
+            let receipt = crate::policy::evaluate(&att, &packs, &[], &[], now);
             assert_eq!(
                 receipt.verdict,
                 Verdict::Deny,

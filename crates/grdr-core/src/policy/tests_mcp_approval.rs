@@ -397,7 +397,7 @@ fn signed_pack_with_declared_reads_survives_proto_round_trip_and_compiles() {
     );
     crate::policy::compile_packs_with_options(
         std::slice::from_ref(&decoded),
-        &grdr_model::KillSwitchState::Inactive,
+        &[],
         "sess-rt",
         "dev-rt",
         &crate::policy::CompileOptions::default(),
@@ -419,7 +419,7 @@ fn wildcard_declared_reads_is_rejected_by_lint_and_compiler() {
     wildcard_pack.declared_reads = std::collections::BTreeSet::from(["*".into()]);
     let err = crate::policy::compile_packs_with_options(
         &[wildcard_pack],
-        &grdr_model::KillSwitchState::Inactive,
+        &[],
         "sess-wc",
         "dev-wc",
         &crate::policy::CompileOptions::default(),

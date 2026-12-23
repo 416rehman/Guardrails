@@ -87,6 +87,11 @@ The device owner must confirm local grant revocation and policy reload with the 
 
 For a device managed by a team, use fleet controls to release a freeze or widen policy.
 
+The daemon holds a set of containment records, not one switch. The fleet server's records replace the
+previous ones on every verified check-in, and the daemon confirms each record it enforces back to the
+server with the time it began. A freeze you set on the device is a record of the same kind that a
+check-in never changes: only you release it, and only with an enrolled approval.
+
 ## Limits
 
 - The `protected` profile refuses helper, server, and endpoint overrides.

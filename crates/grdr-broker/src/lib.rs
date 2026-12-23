@@ -54,8 +54,7 @@ mod tests {
     use grdr_llm_proto::LlmRequestMeta;
     use grdr_mcp_proto::{McpAttemptContext, ToolDescriptor, parse_mcp_request};
     use grdr_model::{
-        ActionAttempt, ActionClass, CodedError, ControlPoint, DecisionReceipt, Grant,
-        KillSwitchState, PolicyPack,
+        ActionAttempt, ActionClass, CodedError, ControlPoint, DecisionReceipt, Grant, PolicyPack,
     };
     use grdr_ports::DecisionEnginePort;
     use jiff::Timestamp;
@@ -83,7 +82,7 @@ mod tests {
                 attempt,
                 &self.packs,
                 &mut self.grants,
-                &KillSwitchState::Inactive,
+                &[],
                 attempt.timestamp,
             ))
         }

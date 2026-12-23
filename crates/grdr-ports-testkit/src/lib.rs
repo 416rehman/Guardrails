@@ -45,8 +45,8 @@ use jiff::Timestamp;
 
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
 use grdr_model::{
-    ActionAttempt, ActionClass, CodedError, ControlPoint, DecisionReceipt, Grant, KillSwitchState,
-    LiveEvent, Verdict,
+    ActionAttempt, ActionClass, CodedError, ControlPoint, DecisionReceipt, Grant, LiveEvent,
+    Verdict,
 };
 use grdr_ports::{
     Clock, ContainmentMode, DecisionEnginePort, EventSinkPort, PORT_SNAPSHOT_VERSION, PortSnapshot,
@@ -268,7 +268,7 @@ pub fn assert_store_port_contract(store: &impl StorePort) -> Result<(), String> 
         packs: Vec::new(),
         grants: Vec::new(),
         trusted_keys: Vec::new(),
-        kill_switch: KillSwitchState::Inactive,
+        containments: Vec::new(),
         attempts: Vec::new(),
         receipts: Vec::new(),
         pending_attempts: Vec::new(),
@@ -460,7 +460,7 @@ mod tests {
                 attempt,
                 &self.packs,
                 &mut self.grants,
-                &KillSwitchState::Inactive,
+                &[],
                 &mut self.session_state,
                 attempt.timestamp,
             ))

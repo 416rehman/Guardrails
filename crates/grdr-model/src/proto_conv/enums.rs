@@ -7,7 +7,7 @@ use crate::error::CodedError;
 use crate::{
     ActionClass, ApprovalGrade, AssuranceLevel, BrowserDlpClass, ControlPoint, ControlStrength,
     DeploymentKeyStatus, GrantScope, IdentityMode, InstallProfile, IntegrationCategory,
-    IntegrationHealthState, KillAction, KillScope, MdmFormat, Mode, OnFailure, OrgIntelSignerRole,
+    IntegrationHealthState, KillScope, MdmFormat, Mode, OnFailure, OrgIntelSignerRole,
     ProvenanceSource, RiskTier, SchemaDataClass, ServerHealth, SessionLabel, SpanKind, TamperGrade,
     Verdict, Visibility,
 };
@@ -286,15 +286,6 @@ pub fn proto_to_kill_scope(val: i32) -> Option<KillScope> {
         pb::KillScope::Device => Some(KillScope::Device),
         pb::KillScope::Organisation => Some(KillScope::Organisation),
         pb::KillScope::Unspecified => None,
-    }
-}
-
-pub fn proto_to_kill_action(val: i32) -> Option<KillAction> {
-    match pb::KillAction::try_from(val).ok()? {
-        pb::KillAction::Freeze => Some(KillAction::Freeze),
-        pb::KillAction::Kill => Some(KillAction::Kill),
-        pb::KillAction::Release => Some(KillAction::Release),
-        pb::KillAction::Unspecified => None,
     }
 }
 

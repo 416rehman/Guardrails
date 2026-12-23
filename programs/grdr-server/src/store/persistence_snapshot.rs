@@ -72,11 +72,11 @@ impl EmbeddedStorage {
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "otlp_config")? {
             data.otlp_config = v;
         }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "kill_switch")? {
-            data.kill_switch = v;
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "containments_by_org")? {
+            data.containments_by_org = v;
         }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "kill_switch_by_org")? {
-            data.kill_switch_by_org = v;
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "session_devices_by_org")? {
+            data.session_devices_by_org = v;
         }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "integrations")? {
             data.integrations = v;
@@ -174,14 +174,14 @@ impl EmbeddedStorage {
         put_kv_json(
             &self.relational,
             &self.org_ctx,
-            "kill_switch",
-            &data.kill_switch,
+            "containments_by_org",
+            &data.containments_by_org,
         )?;
         put_kv_json(
             &self.relational,
             &self.org_ctx,
-            "kill_switch_by_org",
-            &data.kill_switch_by_org,
+            "session_devices_by_org",
+            &data.session_devices_by_org,
         )?;
         put_kv_json(
             &self.relational,

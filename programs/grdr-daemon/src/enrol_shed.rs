@@ -5,7 +5,7 @@
 //! Sheds organisation policy and organisation intel when a machine returns to standalone,
 //! keeping locally signed packs and local approvals.
 
-use grdr_model::{Grant, KillSwitchState};
+use grdr_model::{ContainmentOrigin, Grant};
 
 use crate::state::DaemonState;
 
@@ -23,7 +23,10 @@ pub(crate) fn has_non_local_policy_for_standalone(state: &DaemonState) -> bool {
         .grants
         .iter()
         .any(|grant| !is_local_grant(&guard.local_grant_owners, grant));
-    let has_org_kill_switch = guard.kill_switch != KillSwitchState::Inactive;
+    let has_org_containment = guard
+        .containments
+        .iter()
+        .any(|record| record.origin == ContainmentOrigin::Server);
     let has_non_local_floor_rule = guard.floor.doc.rules.iter().any(|rule| {
         !essentials.rules.iter().any(|e| e.id == rule.rule_id)
             && !guard
@@ -35,7 +38,7 @@ pub(crate) fn has_non_local_policy_for_standalone(state: &DaemonState) -> bool {
     has_non_local_pack
         || !guard.org_intel_packs.is_empty()
         || has_non_local_grant
-        || has_org_kill_switch
+        || has_org_containment
         || has_non_local_floor_rule
         || guard.fleet != crate::state::FleetEnrollment::Unenrolled
         || !matches!(guard.uplink, crate::state::UplinkState::LocalOnly)
@@ -120,9 +123,15 @@ fn retain_local_policy_for_standalone(guard: &mut crate::state::DaemonData, now:
     guard
         .grants
         .retain(|grant| is_local_grant(local_grant_owners, grant));
-    if guard.kill_switch != KillSwitchState::Inactive {
+    if guard
+        .containments
+        .iter()
+        .any(|record| record.origin == ContainmentOrigin::Server)
+    {
         crate::approval_ops::invalidate_kill_switch_approvals(guard);
-        guard.kill_switch = KillSwitchState::Inactive;
+        guard
+            .containments
+            .retain(|record| record.origin == ContainmentOrigin::Local);
     }
     guard.prior_floor_rules.clear();
     guard.org_intel_packs.clear();

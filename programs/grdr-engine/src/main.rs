@@ -8,6 +8,8 @@
 //! and returns unsigned `EngineResultFrame` verdicts and authored records.
 
 mod codec;
+#[cfg(test)]
+mod containment_tests;
 mod detections;
 mod discovery;
 mod infer_client;

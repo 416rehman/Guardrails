@@ -417,6 +417,7 @@ mod tests {
             server_tls: None,
             leaving: false,
             inventory_delta: None,
+            containment_acks: Vec::new(),
         }
     }
 

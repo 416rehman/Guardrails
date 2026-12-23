@@ -45,6 +45,7 @@ export const OPERATIONS = {
   cancelPolicyChange: { id: "cancel_policy_change", method: "POST", path: "/policy-changes/{id}:cancel", summary: "Cancel or halt a PolicyChange", idempotent: true, paginated: false, itemsField: null },
   challengeGitopsOperation: { id: "challenge_gitops_operation", method: "POST", path: "/gitops-operations/{id}:challenge", summary: "Issue the calling operator a one-time challenge for a GitOps operation", idempotent: true, paginated: false, itemsField: null },
   checkPolicyChange: { id: "check_policy_change", method: "POST", path: "/policy-changes/{id}:check", summary: "Check Cedar policy compilation and semantic diff", idempotent: false, paginated: false, itemsField: null },
+  createContainment: { id: "create_containment", method: "POST", path: "/containments", summary: "Freeze or kill one session, device or organisation", idempotent: true, paginated: false, itemsField: null },
   createDeploymentKey: { id: "create_deployment_key", method: "POST", path: "/deployment-keys", summary: "Create deployment key", idempotent: true, paginated: false, itemsField: null },
   createPolicyChange: { id: "create_policy_change", method: "POST", path: "/policy-changes", summary: "Create candidate PolicyChange", idempotent: true, paginated: false, itemsField: null },
   createRule: { id: "create_rule", method: "POST", path: "/rules", summary: "Create a policy rule (GitOps-lock aware)", idempotent: true, paginated: false, itemsField: null },
@@ -59,7 +60,6 @@ export const OPERATIONS = {
   getGitopsBinding: { id: "get_gitops_binding", method: "GET", path: "/gitops-binding", summary: "Get active GitOps repository binding and drift state", idempotent: false, paginated: false, itemsField: null },
   getGitopsBundle: { id: "get_gitops_bundle", method: "GET", path: "/gitops-bundle", summary: "Export the signed policy bundle for Git or Terraform", idempotent: false, paginated: false, itemsField: null },
   getHealth: { id: "get_health", method: "GET", path: "/health", summary: "Service health status", idempotent: false, paginated: false, itemsField: null },
-  getKillSwitch: { id: "get_kill_switch", method: "GET", path: "/kill-switch", summary: "Get kill switch state", idempotent: false, paginated: false, itemsField: null },
   getOpenapi: { id: "get_openapi", method: "GET", path: "/openapi.json", summary: "OpenAPI 3.1 specification document", idempotent: false, paginated: false, itemsField: null },
   getOperation: { id: "get_operation", method: "GET", path: "/operations/{id}", summary: "Get async operation job status", idempotent: false, paginated: false, itemsField: null },
   getOperatorGitopsBinding: { id: "get_operator_gitops_binding", method: "GET", path: "/operator/gitops-binding", summary: "Get full operator GitOps repository binding, signers, and drift state", idempotent: false, paginated: false, itemsField: null },
@@ -77,6 +77,7 @@ export const OPERATIONS = {
   listAuditEvents: { id: "list_audit_events", method: "GET", path: "/audit-events", summary: "List tamper-evident audit events", idempotent: false, paginated: true, itemsField: "entries" },
   listBrowserPolicies: { id: "list_browser_policies", method: "GET", path: "/browser-policies", summary: "List Browser AI policies", idempotent: false, paginated: false, itemsField: null },
   listChangeFeed: { id: "list_change_feed", method: "GET", path: "/change-feed", summary: "Poll signed export change feed", idempotent: false, paginated: false, itemsField: "events" },
+  listContainments: { id: "list_containments", method: "GET", path: "/containments", summary: "List freeze and kill records with their state", idempotent: false, paginated: true, itemsField: "containments" },
   listDeploymentKeys: { id: "list_deployment_keys", method: "GET", path: "/deployment-keys", summary: "List deployment keys without their secrets", idempotent: false, paginated: false, itemsField: null },
   listDevices: { id: "list_devices", method: "GET", path: "/devices", summary: "List devices with cursor pagination and AIP-160 filters", idempotent: false, paginated: true, itemsField: "devices" },
   listFindings: { id: "list_findings", method: "GET", path: "/findings", summary: "List findings", idempotent: false, paginated: true, itemsField: "findings" },
@@ -88,8 +89,8 @@ export const OPERATIONS = {
   listSessions: { id: "list_sessions", method: "GET", path: "/sessions", summary: "List sessions", idempotent: false, paginated: true, itemsField: "sessions" },
   listUsers: { id: "list_users", method: "GET", path: "/users", summary: "List tenant users", idempotent: false, paginated: true, itemsField: "users" },
   listWebhookEndpoints: { id: "list_webhook_endpoints", method: "GET", path: "/webhook-endpoints", summary: "List webhook endpoints", idempotent: false, paginated: false, itemsField: "endpoints" },
-  putKillSwitch: { id: "put_kill_switch", method: "PUT", path: "/kill-switch", summary: "Update kill switch state", idempotent: true, paginated: false, itemsField: null },
   reconcileGitopsBinding: { id: "reconcile_gitops_binding", method: "POST", path: "/gitops-binding:reconcile", summary: "Reconcile GitOps bundle commit hash", idempotent: true, paginated: false, itemsField: null },
+  releaseContainment: { id: "release_containment", method: "POST", path: "/containments/{id}:release", summary: "Release one containment record", idempotent: true, paginated: false, itemsField: null },
   replayRule: { id: "replay_rule", method: "POST", path: "/rules/{id}:replay", summary: "Replay rule against historical telemetry", idempotent: false, paginated: false, itemsField: null },
   requestBindingChange: { id: "request_binding_change", method: "POST", path: "/gitops-binding:change", summary: "Request replacing or removing the GitOps lock; two operators must prove it", idempotent: true, paginated: false, itemsField: null },
   requestEditAnyway: { id: "request_edit_anyway", method: "POST", path: "/gitops-binding:edit-anyway", summary: "Request a policy edit that bypasses the GitOps lock; two operators must prove it", idempotent: true, paginated: false, itemsField: null },
@@ -141,6 +142,11 @@ export abstract class GeneratedOperations {
   /** Check Cedar policy compilation and semantic diff */
   checkPolicyChange(policyChangeId: string, body?: JsonObject): Promise<JsonObject> {
     return this.invoke(OPERATIONS.checkPolicyChange, { pathParams: [policyChangeId], body });
+  }
+
+  /** Freeze or kill one session, device or organisation */
+  createContainment(body?: JsonObject, options?: CallOptions): Promise<JsonObject> {
+    return this.invoke(OPERATIONS.createContainment, { pathParams: [], body, idempotencyKey: options?.idempotencyKey });
   }
 
   /** Create deployment key */
@@ -211,11 +217,6 @@ export abstract class GeneratedOperations {
   /** Service health status */
   getHealth(): Promise<JsonObject> {
     return this.invoke(OPERATIONS.getHealth, { pathParams: [] });
-  }
-
-  /** Get kill switch state */
-  getKillSwitch(): Promise<JsonObject> {
-    return this.invoke(OPERATIONS.getKillSwitch, { pathParams: [] });
   }
 
   /** OpenAPI 3.1 specification document */
@@ -303,6 +304,11 @@ export abstract class GeneratedOperations {
     return this.invoke(OPERATIONS.listChangeFeed, { pathParams: [] });
   }
 
+  /** List freeze and kill records with their state */
+  listContainments(query?: ListQuery): Promise<JsonObject> {
+    return this.invoke(OPERATIONS.listContainments, { pathParams: [], query });
+  }
+
   /** List deployment keys without their secrets */
   listDeploymentKeys(): Promise<JsonObject> {
     return this.invoke(OPERATIONS.listDeploymentKeys, { pathParams: [] });
@@ -358,14 +364,14 @@ export abstract class GeneratedOperations {
     return this.invoke(OPERATIONS.listWebhookEndpoints, { pathParams: [] });
   }
 
-  /** Update kill switch state */
-  putKillSwitch(body?: JsonObject, options?: CallOptions): Promise<JsonObject> {
-    return this.invoke(OPERATIONS.putKillSwitch, { pathParams: [], body, idempotencyKey: options?.idempotencyKey });
-  }
-
   /** Reconcile GitOps bundle commit hash */
   reconcileGitopsBinding(body?: JsonObject, options?: CallOptions): Promise<JsonObject> {
     return this.invoke(OPERATIONS.reconcileGitopsBinding, { pathParams: [], body, idempotencyKey: options?.idempotencyKey });
+  }
+
+  /** Release one containment record */
+  releaseContainment(containmentId: string, body?: JsonObject, options?: CallOptions): Promise<JsonObject> {
+    return this.invoke(OPERATIONS.releaseContainment, { pathParams: [containmentId], body, idempotencyKey: options?.idempotencyKey });
   }
 
   /** Replay rule against historical telemetry */

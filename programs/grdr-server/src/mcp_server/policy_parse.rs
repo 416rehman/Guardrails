@@ -371,7 +371,6 @@ fn invalid_proposal(detail: impl Into<String>) -> ApiError {
 mod tests {
     use super::*;
     use grdr_core::policy::{CompileOptions, compile_packs_with_options};
-    use grdr_model::KillSwitchState;
     use jiff::Timestamp;
     use serde_json::json;
 
@@ -448,7 +447,7 @@ mod tests {
         );
         compile_packs_with_options(
             packs,
-            &KillSwitchState::Inactive,
+            &[],
             "sess-1",
             "dev-1",
             &CompileOptions::default(),

@@ -729,6 +729,7 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
         server_tls: None,
         leaving: false,
         inventory_delta: None,
+        containment_acks: Vec::new(),
     };
     let (st_c1, _) = crate::device_auth_tests::post(
         &app,
@@ -761,6 +762,7 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
         server_tls: None,
         leaving: false,
         inventory_delta: None,
+        containment_acks: Vec::new(),
     };
     let (st_c2, _) = crate::device_auth_tests::post(
         &app,
@@ -1296,6 +1298,7 @@ async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
         server_tls: None,
         leaving: false,
         inventory_delta: None,
+        containment_acks: Vec::new(),
     };
     let (st_chk, _) = crate::device_auth_tests::post(
         &app,

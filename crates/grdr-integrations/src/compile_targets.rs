@@ -35,7 +35,7 @@ pub fn compile_down_to_target(
 
     let (d12_eligible, d12_skipped) = match compile_packs_with_options(
         packs,
-        &grdr_model::KillSwitchState::Inactive,
+        &[],
         "",
         "",
         &CompileOptions::default(),

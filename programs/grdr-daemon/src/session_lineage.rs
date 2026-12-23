@@ -578,7 +578,8 @@ mod tests {
     use std::sync::Arc;
 
     use grdr_model::{
-        ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile, KillScope, KillSwitchState,
+        ActionClass, ApprovalGrade, ContainmentOrigin, ContainmentRecord, Grant, GrantScope,
+        InstallProfile, KillScope,
     };
     use grdr_peer_os::decision::{
         ExeIdentity, ParentChainNode, PeerObservation, ProcessKey, TrustBasis,
@@ -1059,15 +1060,15 @@ mod tests {
                         && r.root_session_id.as_deref() == Some(root_sid.as_str())),
                 "stored receipt must carry both claimed and root session ids"
             );
-            guard.kill_switch = KillSwitchState::Frozen {
-                scope: KillScope::Session,
-                target_id: root_sid.clone(),
-                reason: "parent root frozen".into(),
-                issued_at: now,
-                expires_at: now
-                    .checked_add(jiff::SignedDuration::from_secs(3600))
+            guard.containments = vec![ContainmentRecord::freeze(
+                "cnt-lineage".into(),
+                ContainmentOrigin::Server,
+                (KillScope::Session, root_sid.clone()),
+                "parent root frozen".into(),
+                now,
+                now.checked_add(jiff::SignedDuration::from_secs(3600))
                     .unwrap(),
-            };
+            )];
         }
 
         let blocked_resp = eval(&child_caller, &child_req);
@@ -1082,7 +1083,7 @@ mod tests {
 
         {
             let mut guard = state.inner.lock().unwrap();
-            guard.kill_switch = KillSwitchState::Inactive;
+            guard.containments.clear();
         }
 
         let spoof_caller = make_held_caller(301, 50);
@@ -1367,15 +1368,15 @@ mod tests {
         // Kill-switch on intermediate agent B blocks C and D, leaving unrelated E allowed.
         {
             let mut guard = state.inner.lock().unwrap();
-            guard.kill_switch = KillSwitchState::Frozen {
-                scope: KillScope::Session,
-                target_id: res_b.session_id.clone(),
-                reason: "intermediate B frozen".into(),
-                issued_at: now,
-                expires_at: now
-                    .checked_add(jiff::SignedDuration::from_secs(3600))
+            guard.containments = vec![ContainmentRecord::freeze(
+                "cnt-lineage".into(),
+                ContainmentOrigin::Server,
+                (KillScope::Session, res_b.session_id.clone()),
+                "intermediate B frozen".into(),
+                now,
+                now.checked_add(jiff::SignedDuration::from_secs(3600))
                     .unwrap(),
-            };
+            )];
         }
         let c_ks = state.decide_request(&req_c, Some(&caller_c)).unwrap();
         assert_eq!(c_ks.verdict, WireVerdict::Block as i32);
@@ -1400,7 +1401,7 @@ mod tests {
 
         {
             let mut guard = state.inner.lock().unwrap();
-            guard.kill_switch = KillSwitchState::Inactive;
+            guard.containments.clear();
         }
 
         // Interactive approval-streak freeze on intermediate B blocks C and D, leaving E allowed.

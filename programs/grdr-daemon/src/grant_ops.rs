@@ -9,11 +9,13 @@ use std::collections::VecDeque;
 use std::sync::LazyLock;
 
 use grdr_model::{
-    ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile, KeyPurpose, KillScope,
-    KillSwitchState, Mode, SignatureStatus, keys_for, verify_grant,
+    ActionClass, ApprovalGrade, ContainmentOrigin, ContainmentRecord, ContainmentState, Grant,
+    GrantScope, InstallProfile, KeyPurpose, KillScope, Mode, SignatureStatus, keys_for,
+    verify_grant,
 };
 use grdr_wire::messages::{DecideRequestFrame, WireActionClass};
 use jiff::Timestamp;
+use uuid::Uuid;
 
 use crate::approval_ops::{
     accept_grant_proof, approval_action_digest, device_max_grade, grant_action_digest,
@@ -291,32 +293,43 @@ pub(crate) fn revoke_grant_entry(guard: &mut DaemonData, grant_id: &str) -> Resu
     Ok(())
 }
 
-pub(crate) fn apply_local_kill_switch(
+pub(crate) fn apply_local_containment(
     guard: &mut DaemonData,
     active: bool,
     reason: &str,
     now: Timestamp,
 ) -> Result<(), String> {
-    if matches!(
-        guard.kill_switch,
-        KillSwitchState::Frozen {
-            scope: KillScope::Session | KillScope::Organisation,
-            ..
-        } | KillSwitchState::Killed { .. }
-    ) {
-        return Err("GRDR-DAEM-0004: this kill switch requires fleet control".to_owned());
-    }
-    guard.kill_switch = if active {
-        KillSwitchState::Frozen {
-            scope: KillScope::Device,
-            target_id: guard.device_id.clone(),
-            reason: reason.to_string(),
-            issued_at: now,
-            expires_at: Timestamp::MAX,
+    let held_by_fleet = guard
+        .containments
+        .iter()
+        .any(|record| record.origin == ContainmentOrigin::Server && record.is_enforcing(now));
+    let held_locally = guard
+        .containments
+        .iter()
+        .any(|record| record.origin == ContainmentOrigin::Local);
+    if !active && held_by_fleet {
+        if !held_locally {
+            return Err("GRDR-DAEM-0004: this kill switch requires fleet control".to_owned());
         }
-    } else {
-        KillSwitchState::Inactive
-    };
+        tracing::warn!(
+            "local freeze released while fleet containment remains active on this device"
+        );
+    }
+    guard
+        .containments
+        .retain(|record| record.origin != ContainmentOrigin::Local);
+    if active {
+        let mut record = ContainmentRecord::freeze(
+            format!("local-{}", Uuid::now_v7().simple()),
+            ContainmentOrigin::Local,
+            (KillScope::Device, guard.device_id.clone()),
+            reason.to_string(),
+            now,
+            Timestamp::MAX,
+        );
+        record.state = ContainmentState::InForce { enforced_at: now };
+        guard.containments.push(record);
+    }
     Ok(())
 }
 

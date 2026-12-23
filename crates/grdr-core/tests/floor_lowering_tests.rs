@@ -12,9 +12,7 @@ use grdr_core::policy::{
     canonical_essentials_pack, compile_down_claude_code, compile_down_codex,
     compile_packs_with_options, render_claude_settings_json, verify_compile_down_subset,
 };
-use grdr_model::{
-    ActionAttempt, ActionClass, ControlPoint, KillSwitchState, PolicyPack, PolicyRule, Verdict,
-};
+use grdr_model::{ActionAttempt, ActionClass, ControlPoint, PolicyPack, PolicyRule, Verdict};
 use jiff::Timestamp;
 
 const WRITE_RULE: &str = "essentials.control-files.write";
@@ -39,7 +37,7 @@ fn rule<'a>(pack: &'a PolicyPack, id: &str) -> Result<&'a PolicyRule, String> {
 fn metas(pack: &PolicyPack) -> Result<Vec<CompiledRuleMeta>, PolicyError> {
     Ok(compile_packs_with_options(
         std::slice::from_ref(pack),
-        &KillSwitchState::Inactive,
+        &[],
         "sess",
         "device",
         &CompileOptions::default(),

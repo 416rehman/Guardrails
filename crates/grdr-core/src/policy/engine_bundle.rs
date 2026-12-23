@@ -9,9 +9,8 @@ use cedar_policy::PolicySet;
 use grdr_crypto::domain_sha256_hex;
 use grdr_model::eval::is_essentials_rule_id;
 use grdr_model::{
-    ActionClass, ApprovalGrade, Grant, IdentityMode, InstallProfile, KillSwitchState, LayerKind,
-    LayerLock, Mode, PolicyPack, PolicyRule, SignatureStatus, TrustedKeyInfo, verify_grant,
-    verify_pack,
+    ActionClass, ApprovalGrade, Grant, IdentityMode, InstallProfile, LayerKind, LayerLock, Mode,
+    PolicyPack, PolicyRule, SignatureStatus, TrustedKeyInfo, verify_grant, verify_pack,
 };
 use grdr_schema::limits::{LimitsConfig, LimitsError};
 use jiff::Timestamp;
@@ -314,7 +313,7 @@ pub(crate) fn compile_verified_bundle(
     }
     let mut compiled = compile_packs_with_options(
         &effective_packs,
-        &KillSwitchState::Inactive,
+        &[],
         "",
         "",
         &CompileOptions {

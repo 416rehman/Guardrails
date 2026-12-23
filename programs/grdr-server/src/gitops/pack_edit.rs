@@ -73,7 +73,7 @@ pub(super) fn replace_pack(packs: &mut Vec<PolicyPack>, replacement: PolicyPack)
 mod tests {
     use super::*;
     use grdr_core::policy::{CompileOptions, compile_packs_with_options};
-    use grdr_model::{ApprovalGrade, KillSwitchState, RuleMatch};
+    use grdr_model::{ApprovalGrade, RuleMatch};
     use jiff::Timestamp;
     use std::collections::BTreeSet;
 
@@ -114,7 +114,7 @@ mod tests {
         assert!(packs[0].declared_reads.is_empty());
         let err = compile_packs_with_options(
             &packs,
-            &KillSwitchState::Inactive,
+            &[],
             "sess-1",
             "dev-1",
             &CompileOptions::default(),
@@ -145,7 +145,7 @@ mod tests {
         assert!(packs[0].declared_reads.is_empty());
         let err = compile_packs_with_options(
             &packs,
-            &KillSwitchState::Inactive,
+            &[],
             "sess-1",
             "dev-1",
             &CompileOptions::default(),

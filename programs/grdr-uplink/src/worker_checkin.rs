@@ -257,6 +257,7 @@ mod tests {
                     removed_item_keys: vec!["agent:gone".to_owned()],
                     inventory_digest: "0".repeat(64),
                 }),
+                containment_acks: Vec::new(),
             },
         };
         let frame = UplinkCommandFrame {

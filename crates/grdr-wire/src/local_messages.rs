@@ -115,9 +115,9 @@ pub struct DaemonHealthSummary {
     pub rss_bytes: u64,
     #[prost(uint64, tag = "11")]
     pub receipts_total: u64,
-    /// True while the daemon's kill switch holds the device frozen or killed.
+    /// True while a containment record holds this device frozen or killed.
     #[prost(bool, tag = "12")]
-    pub kill_switch_active: bool,
+    pub contained: bool,
     /// The daemon's build version; absent when the daemon did not report one.
     #[prost(string, optional, tag = "13")]
     pub daemon_version: Option<String>,
@@ -396,7 +396,7 @@ mod tests {
             stale_bundle: Some(false),
             active_pack_ids: vec!["essentials".to_owned(), "org.team".to_owned()],
             enforcement_mode: WireEnforcementMode::Ask as i32,
-            kill_switch_active: true,
+            contained: true,
             ..DaemonHealthSummary::default()
         };
         let decoded = DaemonHealthSummary::decode(health.encode_to_vec().as_slice())

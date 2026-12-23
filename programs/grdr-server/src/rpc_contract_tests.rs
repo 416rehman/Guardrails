@@ -866,9 +866,9 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
         UpdateRuleRequest,
     };
     use grdr_proto::api::response::{
-        DecideApprovalRequest, SetKillSwitchRequest, UpdateFindingRequest,
+        DecideApprovalRequest, SetContainmentRequest, UpdateFindingRequest,
     };
-    use grdr_proto::common::{KillAction, KillScope, RuleMatch};
+    use grdr_proto::common::{ContainmentAction, KillScope, RuleMatch};
 
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
     let alpha_key =
@@ -1112,9 +1112,9 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             .unwrap(),
         ),
         (
-            "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
-            serde_json::to_value(SetKillSwitchRequest {
-                action: KillAction::Freeze as i32,
+            "/grdr.api.response.v1alpha1.ResponseService/SetContainment",
+            serde_json::to_value(SetContainmentRequest {
+                action: ContainmentAction::Freeze as i32,
                 scope: KillScope::Device as i32,
                 target_id: "dev-alpha-neg-1".into(),
                 reason: "cross-tenant freeze".into(),
@@ -1160,7 +1160,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             json!({ "reference": "rcpt-alpha-neg-1" }),
         ),
     ] {
-        let tok = if rpc.ends_with("SetKillSwitch") || rpc.ends_with("UpdateFinding") {
+        let tok = if rpc.ends_with("SetContainment") || rpc.ends_with("UpdateFinding") {
             BETA_RESPONDER_TOK
         } else {
             BETA_TOK
@@ -1187,13 +1187,14 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             Some(json!({ "approve": true })),
         ),
         (
-            axum::http::Method::PUT,
-            "/v1/kill-switch".to_owned(),
+            axum::http::Method::POST,
+            "/v1/containments".to_owned(),
             Some(json!({
                 "action": "freeze",
                 "scope": "session",
                 "targetId": "sess-alpha-neg-1",
-                "reason": "cross-tenant session freeze"
+                "reason": "cross-tenant session freeze",
+                "durationMinutes": 15
             })),
         ),
         (
@@ -1220,7 +1221,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
     .into_iter()
     .enumerate()
     {
-        let tok = if path == "/v1/kill-switch" || path.starts_with("/v1/findings/") {
+        let tok = if path == "/v1/containments" || path.starts_with("/v1/findings/") {
             BETA_RESPONDER_TOK
         } else {
             BETA_TOK
@@ -1428,9 +1429,9 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
     let ks = call(
         &app,
         ALPHA_RESPONDER_TOK,
-        "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
-        serde_json::to_value(SetKillSwitchRequest {
-            action: KillAction::Freeze as i32,
+        "/grdr.api.response.v1alpha1.ResponseService/SetContainment",
+        serde_json::to_value(SetContainmentRequest {
+            action: ContainmentAction::Freeze as i32,
             scope: KillScope::Session as i32,
             target_id: "sess-alpha-neg-1".into(),
             reason: "isolate alpha session".into(),
@@ -1442,56 +1443,13 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
     .await;
     assert_eq!(ks.status, StatusCode::OK, "{}", ks.body);
 
-    // BETA_RESPONDER_TOK kill switch release/freeze is isolated per org and never alters ALPHA_TENANT or DEFAULT_TENANT.
-    let beta_ks = call(
+    // Containment is isolated per org: org-beta's records never alter ALPHA_TENANT or DEFAULT_TENANT.
+    let beta_org_kill = call(
         &app,
         BETA_RESPONDER_TOK,
-        "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
-        serde_json::to_value(SetKillSwitchRequest {
-            action: KillAction::Release as i32,
-            scope: KillScope::Organisation as i32,
-            target_id: "org-beta".into(),
-            reason: "release beta only".into(),
-            duration_minutes: None,
-        })
-        .unwrap(),
-        &[],
-    )
-    .await;
-    assert_eq!(beta_ks.status, StatusCode::OK, "{}", beta_ks.body);
-    let alpha_ks_get = call(
-        &app,
-        ALPHA_TOK,
-        "/grdr.api.response.v1alpha1.ResponseService/GetKillSwitch",
-        json!({}),
-        &[],
-    )
-    .await;
-    assert_eq!(alpha_ks_get.status, StatusCode::OK);
-    assert_eq!(
-        alpha_ks_get.body["killSwitch"]["targetId"].as_str(),
-        Some("sess-alpha-neg-1")
-    );
-    let beta_ks_rest = call_rest(
-        &app,
-        axum::http::Method::GET,
-        BETA_TOK,
-        "/v1/kill-switch",
-        None,
-    )
-    .await;
-    assert_eq!(beta_ks_rest.status, StatusCode::OK);
-    assert_eq!(
-        beta_ks_rest.body["killSwitch"]["state"].as_str(),
-        Some("KILL_STATE_INACTIVE")
-    );
-
-    let beta_wildcard_freeze = call(
-        &app,
-        BETA_RESPONDER_TOK,
-        "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
-        serde_json::to_value(SetKillSwitchRequest {
-            action: KillAction::Freeze as i32,
+        "/grdr.api.response.v1alpha1.ResponseService/SetContainment",
+        serde_json::to_value(SetContainmentRequest {
+            action: ContainmentAction::Kill as i32,
             scope: KillScope::Organisation as i32,
             target_id: "*".into(),
             reason: "fleet-wide org-beta containment".into(),
@@ -1502,30 +1460,30 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
     )
     .await;
     assert_eq!(
-        beta_wildcard_freeze.status,
+        beta_org_kill.status,
         StatusCode::OK,
         "KillScope::Organisation with target_id `*` must succeed: {}",
-        beta_wildcard_freeze.body
+        beta_org_kill.body
     );
+    let beta_record_id = beta_org_kill.body["containment"]["id"]
+        .as_str()
+        .expect("record id")
+        .to_owned();
     assert_eq!(
-        beta_wildcard_freeze.body["killSwitch"]["targetId"].as_str(),
-        Some("*")
-    );
-    assert_eq!(
-        beta_wildcard_freeze.body["killSwitch"]["state"].as_str(),
-        Some("KILL_STATE_FROZEN")
+        beta_org_kill.body["containment"]["status"].as_str(),
+        Some("CONTAINMENT_STATUS_PENDING")
     );
 
     let beta_foreign_org = call(
         &app,
         BETA_RESPONDER_TOK,
-        "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
-        serde_json::to_value(SetKillSwitchRequest {
-            action: KillAction::Freeze as i32,
+        "/grdr.api.response.v1alpha1.ResponseService/SetContainment",
+        serde_json::to_value(SetContainmentRequest {
+            action: ContainmentAction::Freeze as i32,
             scope: KillScope::Organisation as i32,
             target_id: ALPHA_TENANT.into(),
             reason: "foreign org probe".into(),
-            duration_minutes: None,
+            duration_minutes: Some(15),
         })
         .unwrap(),
         &[],
@@ -1538,14 +1496,46 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
         beta_foreign_org.body
     );
 
-    let beta_rest_body = json!({
-        "action": "release",
-        "scope": "organisation",
-        "targetId": "*",
-        "reason": "resume org-beta"
-    })
-    .to_string()
-    .into_bytes();
+    let alpha_listed = call(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.response.v1alpha1.ResponseService/ListContainments",
+        json!({}),
+        &[],
+    )
+    .await;
+    assert_eq!(alpha_listed.status, StatusCode::OK);
+    let alpha_records = alpha_listed.body["containments"]
+        .as_array()
+        .expect("records");
+    assert_eq!(alpha_records.len(), 1);
+    assert_eq!(
+        alpha_records[0]["targetId"].as_str(),
+        Some("sess-alpha-neg-1")
+    );
+
+    let beta_listed = call_rest(
+        &app,
+        axum::http::Method::GET,
+        BETA_TOK,
+        "/v1/containments",
+        None,
+    )
+    .await;
+    assert_eq!(beta_listed.status, StatusCode::OK);
+    let beta_records = beta_listed.body["containments"]
+        .as_array()
+        .expect("records");
+    assert_eq!(beta_records.len(), 1);
+    assert_eq!(
+        beta_records[0]["id"].as_str(),
+        Some(beta_record_id.as_str())
+    );
+
+    let beta_rest_body = json!({ "reason": "resume org-beta" })
+        .to_string()
+        .into_bytes();
+    let beta_rest_uri = format!("/v1/containments/{beta_record_id}:release");
     let beta_rest_auth = format!("Bearer {BETA_RESPONDER_TOK}");
     let beta_rest_src = crate::confirm::test_support::pair_headers(&[
         ("authorization", &beta_rest_auth),
@@ -1553,18 +1543,18 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
     ]);
     let beta_rest_confirm = crate::confirm::test_support::preview_confirm_headers(
         &app,
-        axum::http::Method::PUT,
-        "/v1/kill-switch",
+        axum::http::Method::POST,
+        &beta_rest_uri,
         &beta_rest_src,
         &beta_rest_body,
     )
     .await;
     let mut beta_rest_builder = Request::builder()
-        .method(axum::http::Method::PUT)
-        .uri("/v1/kill-switch")
+        .method(axum::http::Method::POST)
+        .uri(&beta_rest_uri)
         .header(header::AUTHORIZATION, &beta_rest_auth)
         .header(header::CONTENT_TYPE, "application/json")
-        .header("idempotency-key", "idem-beta-wildcard-release");
+        .header("idempotency-key", "idem-beta-containment-release");
     for (k, v) in beta_rest_confirm {
         beta_rest_builder = beta_rest_builder.header(k, v);
     }
@@ -1577,22 +1567,22 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
     let beta_rest_release: Value = serde_json::from_slice(&beta_rest_bytes).unwrap_or(Value::Null);
     assert_eq!(beta_rest_status, StatusCode::OK, "{beta_rest_release}");
     assert_eq!(
-        beta_rest_release["killSwitch"]["state"].as_str(),
-        Some("KILL_STATE_INACTIVE")
+        beta_rest_release["containment"]["status"].as_str(),
+        Some("CONTAINMENT_STATUS_RELEASED")
     );
 
-    let alpha_ks_still = call(
+    let alpha_still = call(
         &app,
         ALPHA_TOK,
-        "/grdr.api.response.v1alpha1.ResponseService/GetKillSwitch",
+        "/grdr.api.response.v1alpha1.ResponseService/ListContainments",
         json!({}),
         &[],
     )
     .await;
     assert_eq!(
-        alpha_ks_still.body["killSwitch"]["targetId"].as_str(),
+        alpha_still.body["containments"][0]["targetId"].as_str(),
         Some("sess-alpha-neg-1"),
-        "org-beta wildcard freeze/release must leave ALPHA_TENANT kill switch intact"
+        "releasing org-beta's record must leave ALPHA_TENANT containment intact"
     );
 
     // Verify per-org isolation across packs, integrations, grants, and kill switch in StoreData.
@@ -1613,10 +1603,10 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
                 .any(|r| r.id == rule_id),
             "ALPHA_TENANT custom rule must stay partitioned out of shared packs"
         );
-        assert_eq!(
-            data.kill_switch,
-            grdr_model::KillSwitchState::Inactive,
-            "DEFAULT_TENANT kill_switch must remain Inactive"
+        assert!(
+            data.containments_for(crate::auth::DEFAULT_TENANT)
+                .is_empty(),
+            "DEFAULT_TENANT must hold no containment record"
         );
         assert_eq!(data.grants.len(), 1);
     }
@@ -1674,16 +1664,16 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
     assert!(
         !live_events
             .iter()
-            .any(|ev| ev.event.topic == "kill_switch.updated"
-                && ev.event.summary.contains("release beta only")
+            .any(|ev| ev.event.topic == "containment.updated"
+                && ev.event.summary.contains("on organisation")
                 && ev.tenant == ALPHA_TENANT),
-        "org-beta kill_switch live event leaked to org-alpha"
+        "org-beta containment live event leaked to org-alpha"
     );
     for topic in [
         "policy.changed",
         "approval.decided",
         "finding.updated",
-        "kill_switch.updated",
+        "containment.updated",
     ] {
         assert!(
             live_events
@@ -1720,7 +1710,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
         "policy.rule.updated",
         "approval.granted",
         "finding.lifecycle_updated",
-        "kill_switch.updated",
+        "containment.set",
     ] {
         assert!(
             alpha_audit.iter().any(|a| a.kind == kind),
@@ -1778,9 +1768,9 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
     let ks_alpha = call(
         &app,
         ALPHA_RESPONDER_TOK,
-        "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
+        "/grdr.api.response.v1alpha1.ResponseService/SetContainment",
         json!({
-            "action": "KILL_ACTION_FREEZE",
+            "action": "CONTAINMENT_ACTION_FREEZE",
             "scope": "KILL_SCOPE_ORGANISATION",
             "targetId": ALPHA_TENANT,
             "reason": "alpha containment",
@@ -1816,14 +1806,16 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
                 server_tls: None,
                 leaving: false,
                 inventory_delta: None,
+                containment_acks: Vec::new(),
             },
             jiff::Timestamp::now(),
         )
         .await
         .expect("checkin");
-    assert_ne!(
-        checkin_reply.kill_switch,
-        grdr_model::KillSwitchState::Inactive
+    assert_eq!(
+        checkin_reply.containments.len(),
+        1,
+        "org-alpha's organisation record reaches its device"
     );
 
     // 2. Key rotation denial + success both stamp owning org-alpha rather than DEFAULT_TENANT.

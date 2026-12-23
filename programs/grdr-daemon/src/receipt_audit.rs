@@ -8,8 +8,7 @@ use std::collections::BTreeMap;
 
 use grdr_crypto::SigningKeypair;
 use grdr_model::{
-    ActionClass, DecisionReceipt, KillSwitchState, Mode, SigningKeypairExt, Verdict,
-    sanitize_log_fragment,
+    ActionClass, DecisionReceipt, Mode, SigningKeypairExt, Verdict, sanitize_log_fragment,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_store_local::checkpoint::{
@@ -70,7 +69,7 @@ pub(crate) fn persist_snapshot(guard: &mut DaemonData) -> Result<(), String> {
                 key_id: key.key_id.clone(),
             })
             .collect(),
-        kill_switch: guard.kill_switch.clone(),
+        containments: guard.containments.clone(),
         attempts: Vec::new(),
         receipts: guard.recent_receipts.clone(),
         pending_attempts: Vec::new(),
@@ -104,10 +103,10 @@ pub(crate) fn restore_daemon_snapshot(
     Vec<grdr_model::Grant>,
     std::collections::VecDeque<String>,
     Vec<grdr_model::TrustedKeyInfo>,
-    KillSwitchState,
+    Vec<grdr_model::ContainmentRecord>,
     Vec<DecisionReceipt>,
 ) {
-    let (device_id, packs, mut grants, raw_revoked, trusted_keys, kill_switch, recent_receipts) =
+    let (device_id, packs, mut grants, raw_revoked, trusted_keys, containments, recent_receipts) =
         match snap {
             Some(s) => (
                 if s.device_id.trim().is_empty() {
@@ -119,7 +118,7 @@ pub(crate) fn restore_daemon_snapshot(
                 s.grants,
                 s.revoked_grant_ids,
                 s.trusted_keys,
-                s.kill_switch,
+                s.containments,
                 s.receipts,
             ),
             None => (
@@ -128,7 +127,7 @@ pub(crate) fn restore_daemon_snapshot(
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
-                KillSwitchState::Inactive,
+                Vec::new(),
                 Vec::new(),
             ),
         };
@@ -139,7 +138,7 @@ pub(crate) fn restore_daemon_snapshot(
         grants,
         revoked_grant_ids,
         trusted_keys,
-        kill_switch,
+        containments,
         recent_receipts,
     )
 }
@@ -156,18 +155,15 @@ pub(crate) fn build_bundle_frame(guard: &DaemonData) -> Result<BundleLoadFrame, 
         }
         grant_blobs.push(encode_grant_json(grant).map_err(|e| e.to_string())?);
     }
-    let (kill_switch_active, kill_switch_reason) = match &guard.kill_switch {
-        KillSwitchState::Inactive => (false, String::new()),
-        KillSwitchState::Frozen { reason, .. } | KillSwitchState::Killed { reason, .. } => {
-            (true, reason.clone())
-        }
-    };
+    let mut containment_blobs = Vec::with_capacity(guard.containments.len());
+    for record in &guard.containments {
+        containment_blobs.push(serde_json::to_vec(record).map_err(|e| e.to_string())?);
+    }
     Ok(BundleLoadFrame {
         epoch: guard.epoch,
         pack_blobs,
         grant_blobs,
-        kill_switch_active,
-        kill_switch_reason,
+        containment_blobs,
         device_max_grade: grdr_model::proto_conv::approval_grade_to_proto(
             crate::approval_ops::device_max_grade(guard),
         ),

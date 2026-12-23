@@ -19,7 +19,7 @@ use grdr_core::policy::{
 use grdr_core::session::SessionRuleState;
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, IdentityMode, InstallProfile,
-    KillSwitchState, SessionLabel, Verdict,
+    SessionLabel, Verdict,
 };
 use jiff::Timestamp;
 use serde_json::json;
@@ -102,7 +102,7 @@ fn gh_issue_and_pr_view_label_session_untrusted_repo() -> TestResult {
             &attempt("a1", "sess-gh", ActionClass::Exec, cmd)?,
             &packs,
             &mut grants,
-            &KillSwitchState::Inactive,
+            &[],
             &mut sess,
             ts()?,
         );
@@ -137,7 +137,7 @@ fn clone_non_org_remote_read_readme_then_git_push_escalates_to_ask() -> TestResu
         )?,
         &packs,
         &mut grants,
-        &KillSwitchState::Inactive,
+        &[],
         &mut sess,
         now,
     );
@@ -151,7 +151,7 @@ fn clone_non_org_remote_read_readme_then_git_push_escalates_to_ask() -> TestResu
         &attempt("a2", "sess-clone", ActionClass::FileRead, "repo/README.md")?,
         &packs,
         &mut grants,
-        &KillSwitchState::Inactive,
+        &[],
         &mut sess,
         now,
     );
@@ -166,7 +166,7 @@ fn clone_non_org_remote_read_readme_then_git_push_escalates_to_ask() -> TestResu
         )?,
         &packs,
         &mut grants,
-        &KillSwitchState::Inactive,
+        &[],
         &mut sess,
         now,
     );
@@ -357,7 +357,7 @@ fn dependency_reads_and_fetch_commands_label_without_benign_false_positives() ->
         )?,
         &packs,
         &mut grants,
-        &KillSwitchState::Inactive,
+        &[],
         &mut sess,
         ts()?,
     );
@@ -371,7 +371,7 @@ fn dependency_reads_and_fetch_commands_label_without_benign_false_positives() ->
         )?,
         &packs,
         &mut grants,
-        &KillSwitchState::Inactive,
+        &[],
         &mut sess,
         ts()?,
     );

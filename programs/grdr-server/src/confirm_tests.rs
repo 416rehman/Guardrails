@@ -22,13 +22,15 @@ use grdr_proto::api::operator_support::{
     RevokeBreakGlassRequest,
 };
 use grdr_proto::api::policy::DeleteRuleRequest;
-use grdr_proto::api::response::{DecideApprovalRequest, SetKillSwitchRequest};
+use grdr_proto::api::response::{DecideApprovalRequest, SetContainmentRequest};
 use grdr_proto::api::surfaces::{
     ApproveLegalHoldRequest, ApproveReidentificationRequest, CreateLegalHoldRequest,
     RequestReidentificationRequest, UpdateCompliancePolicyRequest,
 };
 use grdr_proto::api::tenancy::UpdatePrivacyConfigRequest;
-use grdr_proto::common::{ConfirmClass, IdentityMode, KillAction, KillScope, served_methods};
+use grdr_proto::common::{
+    ConfirmClass, ContainmentAction, IdentityMode, KillScope, served_methods,
+};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -54,7 +56,7 @@ const CREATE_KEY: &str = "/grdr.api.inventory.v1alpha1.InventoryService/CreateDe
 const REVOKE_KEY: &str = "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDeploymentKey";
 const REVOKE_DEVICE: &str = "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDevice";
 const DELETE_RULE: &str = "/grdr.api.policy.v1alpha1.PolicyService/DeleteRule";
-const SET_KILL_SWITCH: &str = "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch";
+const SET_CONTAINMENT: &str = "/grdr.api.response.v1alpha1.ResponseService/SetContainment";
 const CREATE_HOLD: &str = "/grdr.api.surfaces.v1alpha1.SurfaceService/CreateLegalHold";
 const APPROVE_HOLD: &str = "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveLegalHold";
 const REQ_REID: &str = "/grdr.api.surfaces.v1alpha1.SurfaceService/RequestReidentification";
@@ -711,24 +713,24 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
         .key
         .clone();
 
-    // 1. SetKillSwitch Kill -> server expects "fleet-kill"; wrong phrase refused without mutating.
+    // 1. SetContainment Kill -> server expects "fleet-kill"; wrong phrase refused without mutating.
     let responder_auth = format!("Bearer {RESPONDER_TOK}");
-    let kill_bytes = serde_json::to_vec(&SetKillSwitchRequest {
-        action: KillAction::Kill as i32,
+    let kill_bytes = serde_json::to_vec(&SetContainmentRequest {
+        action: ContainmentAction::Kill as i32,
         scope: KillScope::Organisation as i32,
         target_id: "*".into(),
         reason: "Containment drill".into(),
         duration_minutes: Some(15),
     })
     .unwrap();
-    let preview = rpc_preview(&console, RESPONDER_TOK, SET_KILL_SWITCH, &kill_bytes).await;
+    let preview = rpc_preview(&console, RESPONDER_TOK, SET_CONTAINMENT, &kill_bytes).await;
     assert_eq!(preview.expected_typed_name.as_deref(), Some("fleet-kill"));
     let nonce = preview.nonce.as_deref().unwrap();
 
     let (st_wrong, _, body_wrong) = send_raw(
         &console,
         Method::POST,
-        SET_KILL_SWITCH,
+        SET_CONTAINMENT,
         &[
             ("authorization", &responder_auth),
             ("content-type", "application/json"),
@@ -745,7 +747,7 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
     let (st_kill, _, body_kill) = send_raw(
         &console,
         Method::POST,
-        SET_KILL_SWITCH,
+        SET_CONTAINMENT,
         &[
             ("authorization", &responder_auth),
             ("content-type", "application/json"),
@@ -759,7 +761,7 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
     assert_eq!(st_kill, StatusCode::OK, "{body_kill}");
     {
         let g = state.inner.read().await;
-        let audit = g.audit.first().expect("kill switch audit");
+        let audit = g.audit.first().expect("containment audit");
         assert_eq!(audit.actor, "responder@acme.example");
         assert!(
             audit.summary.contains("typed=fleet-kill"),
@@ -773,26 +775,16 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
         );
     }
 
-    // 2. REST PUT /v1/kill-switch Release -> server expects "release".
-    let release_bytes =
-        br#"{"action":"release","scope":"organisation","targetId":"org-default","reason":"Clear"}"#;
+    // 2. REST POST /v1/containments/{id}:release -> server expects "release".
+    let release_uri = format!(
+        "/v1/containments/{}:release",
+        body_kill["containment"]["id"].as_str().unwrap()
+    );
+    let release_bytes = br#"{"reason":"Clear"}"#;
     let (st_rel_pre, _, rel_pre) = send_raw(
         &console,
         Method::POST,
-        "/v1/kill-switch",
-        &[
-            ("authorization", &responder_auth),
-            ("content-type", "application/json"),
-            (PREVIEW_HEADER, "true"),
-        ],
-        release_bytes.to_vec(),
-    )
-    .await;
-    assert_eq!(st_rel_pre, StatusCode::METHOD_NOT_ALLOWED, "{rel_pre}");
-    let (st_rel_pre, _, rel_pre) = send_raw(
-        &console,
-        Method::PUT,
-        "/v1/kill-switch",
+        &release_uri,
         &[
             ("authorization", &responder_auth),
             ("content-type", "application/json"),
@@ -807,8 +799,8 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
 
     let (st_rel_ok, _, body_rel_ok) = send_raw(
         &console,
-        Method::PUT,
-        "/v1/kill-switch",
+        Method::POST,
+        &release_uri,
         &[
             ("authorization", &responder_auth),
             ("content-type", "application/json"),

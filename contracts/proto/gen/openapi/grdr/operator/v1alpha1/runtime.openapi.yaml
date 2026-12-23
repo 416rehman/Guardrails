@@ -1591,64 +1591,6 @@ components:
       title: ConfigSchemaOptions
       additionalProperties: false
       description: Allowed configuration option catalogues served from defaults.toml.
-    grdr.common.v1alpha1.KillScope:
-      type: string
-      title: KillScope
-      enum:
-        - KILL_SCOPE_UNSPECIFIED
-        - KILL_SCOPE_SESSION
-        - KILL_SCOPE_DEVICE
-        - KILL_SCOPE_ORGANISATION
-      description: Target scope for emergency kill-switch or freeze actions.
-    grdr.common.v1alpha1.KillState:
-      type: string
-      title: KillState
-      enum:
-        - KILL_STATE_UNSPECIFIED
-        - KILL_STATE_INACTIVE
-        - KILL_STATE_FROZEN
-        - KILL_STATE_KILLED
-      description: Current active state of the emergency kill switch.
-    grdr.common.v1alpha1.KillSwitchState:
-      type: object
-      properties:
-        state:
-          title: state
-          description: Current emergency switch state.
-          $ref: '#/components/schemas/grdr.common.v1alpha1.KillState'
-        scope:
-          oneOf:
-            - $ref: '#/components/schemas/grdr.common.v1alpha1.KillScope'
-            - type: "null"
-          title: scope
-          description: Target scope when frozen or killed.
-        targetId:
-          type:
-            - string
-            - "null"
-          title: target_id
-          description: Target entity id when frozen or killed.
-        reason:
-          type:
-            - string
-            - "null"
-          title: reason
-          description: Operator rationale when frozen or killed.
-        issuedAt:
-          type:
-            - string
-            - "null"
-          title: issued_at
-          description: RFC 3339 activation timestamp.
-        expiresAt:
-          type:
-            - string
-            - "null"
-          title: expires_at
-          description: RFC 3339 automatic expiration timestamp when frozen.
-      title: KillSwitchState
-      additionalProperties: false
-      description: Active emergency kill-switch or freeze state.
     grdr.common.v1alpha1.Mode:
       type: string
       title: Mode
@@ -2278,10 +2220,11 @@ components:
           title: open_incidents
           format: int64
           description: Open correlated security incidents in the organisation.
-        killSwitch:
-          title: kill_switch
-          description: Current emergency kill-switch state.
-          $ref: '#/components/schemas/grdr.common.v1alpha1.KillSwitchState'
+        activeContainments:
+          type: string
+          title: active_containments
+          format: int64
+          description: Freeze and kill records currently in effect.
         tiles:
           type: array
           items:

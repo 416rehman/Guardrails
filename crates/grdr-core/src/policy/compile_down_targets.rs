@@ -249,8 +249,8 @@ mod tests {
 
     use super::*;
     use crate::policy::{
-        CompileDownSkipReason, CompileOptions, KillSwitchState, compile_down_claude_code,
-        compile_down_codex, compile_packs_with_options, verify_compile_down_subset,
+        CompileDownSkipReason, CompileOptions, compile_down_claude_code, compile_down_codex,
+        compile_packs_with_options, verify_compile_down_subset,
     };
     use grdr_model::{
         ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, IdentityMode, RuleMatch,
@@ -365,7 +365,7 @@ mod tests {
         );
         let compiled = compile_packs_with_options(
             std::slice::from_ref(&vault_pack),
-            &KillSwitchState::Inactive,
+            &[],
             "s1",
             "d1",
             &CompileOptions {
@@ -490,7 +490,7 @@ mod tests {
         let arb_pack = single_pack("p.arb", arb_unless);
         let compiled_arb = compile_packs_with_options(
             std::slice::from_ref(&arb_pack),
-            &KillSwitchState::Inactive,
+            &[],
             "s",
             "d",
             &CompileOptions {

@@ -6,8 +6,8 @@ use grdr_core::policy::{essentials_pack, evaluate, evaluate_mut, evaluate_with_s
 use grdr_core::session::SessionRuleState;
 use grdr_model::eval::add_seconds;
 use grdr_model::{
-    ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, Grant, GrantScope, KillScope,
-    KillSwitchState, Mode, PolicyPack, PolicyRule, RuleMatch, Verdict,
+    ActionAttempt, ActionClass, ApprovalGrade, ContainmentOrigin, ContainmentRecord, ControlPoint,
+    Grant, GrantScope, KillScope, Mode, PolicyPack, PolicyRule, RuleMatch, Verdict,
 };
 use grdr_policy_ref::{RefSessionState, evaluate_ref, evaluate_ref_mut, evaluate_ref_with_session};
 use jiff::Timestamp;
@@ -204,8 +204,8 @@ fn differential_vectors_match_core_policy_across_classes_paths_chains_and_cedar(
     ];
 
     for attempt in &vectors {
-        let core_res = evaluate(attempt, &packs, &[], &KillSwitchState::Inactive, now);
-        let ref_res = evaluate_ref(attempt, &packs, &[], &KillSwitchState::Inactive, now);
+        let core_res = evaluate(attempt, &packs, &[], &[], now);
+        let ref_res = evaluate_ref(attempt, &packs, &[], &[], now);
 
         assert_eq!(
             ref_res.verdict, core_res.verdict,
@@ -247,22 +247,8 @@ fn differential_vectors_match_core_policy_across_classes_paths_chains_and_cedar(
         "git status",
     );
     assert_eq!(
-        evaluate(
-            &safe_att,
-            &invalid_cedar_pack,
-            &[],
-            &KillSwitchState::Inactive,
-            now
-        )
-        .verdict,
-        evaluate_ref(
-            &safe_att,
-            &invalid_cedar_pack,
-            &[],
-            &KillSwitchState::Inactive,
-            now
-        )
-        .verdict
+        evaluate(&safe_att, &invalid_cedar_pack, &[], &[], now).verdict,
+        evaluate_ref(&safe_att, &invalid_cedar_pack, &[], &[], now).verdict
     );
 }
 
@@ -352,16 +338,10 @@ fn differential_grants_final_annotation_grades_and_session_taint_match_core_poli
         &vault_attempt,
         &packs,
         std::slice::from_ref(&final_grant),
-        &KillSwitchState::Inactive,
+        &[],
         now,
     );
-    let ref_final = evaluate_ref(
-        &vault_attempt,
-        &packs,
-        &[final_grant],
-        &KillSwitchState::Inactive,
-        now,
-    );
+    let ref_final = evaluate_ref(&vault_attempt, &packs, &[final_grant], &[], now);
     assert_eq!(ref_final.verdict, core_final.verdict);
     assert_eq!(ref_final.grant_id, core_final.grant_id);
 
@@ -399,32 +379,18 @@ fn differential_grants_final_annotation_grades_and_session_taint_match_core_poli
             &del_attempt,
             &packs,
             std::slice::from_ref(&unattributed_grant),
-            &KillSwitchState::Inactive,
+            &[],
             now
         )
         .verdict,
         Verdict::Deny
     );
     assert_eq!(
-        evaluate_ref(
-            &del_attempt,
-            &packs,
-            &[unattributed_grant],
-            &KillSwitchState::Inactive,
-            now
-        )
-        .verdict,
+        evaluate_ref(&del_attempt, &packs, &[unattributed_grant], &[], now).verdict,
         Verdict::Deny
     );
     assert_eq!(
-        evaluate(
-            &del_attempt,
-            &packs,
-            &[weak_grant],
-            &KillSwitchState::Inactive,
-            now
-        )
-        .verdict,
+        evaluate(&del_attempt, &packs, &[weak_grant], &[], now).verdict,
         evaluate_ref(
             &del_attempt,
             &packs,
@@ -444,7 +410,7 @@ fn differential_grants_final_annotation_grades_and_session_taint_match_core_poli
                 key_id: None,
                 signature: None,
             }],
-            &KillSwitchState::Inactive,
+            &[],
             now
         )
         .verdict
@@ -452,20 +418,8 @@ fn differential_grants_final_annotation_grades_and_session_taint_match_core_poli
 
     let mut core_grants = vec![strong_grant.clone()];
     let mut ref_grants = vec![strong_grant];
-    let core_lifted = evaluate_mut(
-        &del_attempt,
-        &packs,
-        &mut core_grants,
-        &KillSwitchState::Inactive,
-        now,
-    );
-    let ref_lifted = evaluate_ref_mut(
-        &del_attempt,
-        &packs,
-        &mut ref_grants,
-        &KillSwitchState::Inactive,
-        now,
-    );
+    let core_lifted = evaluate_mut(&del_attempt, &packs, &mut core_grants, &[], now);
+    let ref_lifted = evaluate_ref_mut(&del_attempt, &packs, &mut ref_grants, &[], now);
     assert_eq!(ref_lifted.verdict, core_lifted.verdict);
     assert_eq!(ref_lifted.grant_id, core_lifted.grant_id);
     assert_eq!(
@@ -496,22 +450,8 @@ fn differential_grants_final_annotation_grades_and_session_taint_match_core_poli
     ];
 
     for att in &session_seq {
-        let c = evaluate_with_session(
-            att,
-            &packs,
-            &mut g_none_core,
-            &KillSwitchState::Inactive,
-            &mut core_sess,
-            now,
-        );
-        let r = evaluate_ref_with_session(
-            att,
-            &packs,
-            &mut g_none_ref,
-            &KillSwitchState::Inactive,
-            &mut ref_sess,
-            now,
-        );
+        let c = evaluate_with_session(att, &packs, &mut g_none_core, &[], &mut core_sess, now);
+        let r = evaluate_ref_with_session(att, &packs, &mut g_none_ref, &[], &mut ref_sess, now);
         assert_eq!(
             r.verdict, c.verdict,
             "session verdict mismatch on {}",
@@ -525,12 +465,13 @@ fn differential_grants_final_annotation_grades_and_session_taint_match_core_poli
     }
     assert_eq!(ref_sess.labels, core_sess.labels);
 
-    let ks = KillSwitchState::Killed {
-        scope: KillScope::Device,
-        target_id: "dev-diff-1".into(),
-        reason: "Differential kill switch".into(),
-        issued_at: now,
-    };
+    let ks = [ContainmentRecord::kill(
+        "cnt-diff".into(),
+        ContainmentOrigin::Server,
+        (KillScope::Device, "dev-diff-1".into()),
+        "Differential kill switch".into(),
+        now,
+    )];
     let safe_attempt = sample_attempt("ks1", "claude-code", ActionClass::Exec, "git status");
     let core_ks = evaluate(&safe_attempt, &packs, &[], &ks, now);
     let ref_ks = evaluate_ref(&safe_attempt, &packs, &[], &ks, now);
@@ -643,25 +584,11 @@ fn differential_grants_final_annotation_grades_and_session_taint_match_core_poli
         ..mm_self.clone()
     };
     assert_eq!(
-        evaluate(
-            &mm_att,
-            &p_packs,
-            std::slice::from_ref(&mm_self),
-            &KillSwitchState::Inactive,
-            now
-        )
-        .verdict,
+        evaluate(&mm_att, &p_packs, std::slice::from_ref(&mm_self), &[], now).verdict,
         Verdict::StepUp
     );
     assert_eq!(
-        evaluate_ref(
-            &mm_att,
-            &p_packs,
-            std::slice::from_ref(&mm_self),
-            &KillSwitchState::Inactive,
-            now
-        )
-        .verdict,
+        evaluate_ref(&mm_att, &p_packs, std::slice::from_ref(&mm_self), &[], now).verdict,
         Verdict::StepUp
     );
     assert_eq!(
@@ -669,36 +596,22 @@ fn differential_grants_final_annotation_grades_and_session_taint_match_core_poli
             &mm_att,
             &p_packs,
             std::slice::from_ref(&mm_g1_sponsor),
-            &KillSwitchState::Inactive,
+            &[],
             now
         )
         .verdict,
         Verdict::StepUp
     );
     assert_eq!(
-        evaluate_ref(
-            &mm_att,
-            &p_packs,
-            &[mm_g1_sponsor],
-            &KillSwitchState::Inactive,
-            now
-        )
-        .verdict,
+        evaluate_ref(&mm_att, &p_packs, &[mm_g1_sponsor], &[], now).verdict,
         Verdict::StepUp
     );
     assert_eq!(
-        evaluate(
-            &mm_att,
-            &p_packs,
-            std::slice::from_ref(&mm_ok),
-            &KillSwitchState::Inactive,
-            now
-        )
-        .verdict,
+        evaluate(&mm_att, &p_packs, std::slice::from_ref(&mm_ok), &[], now).verdict,
         Verdict::Allow
     );
     assert_eq!(
-        evaluate_ref(&mm_att, &p_packs, &[mm_ok], &KillSwitchState::Inactive, now).verdict,
+        evaluate_ref(&mm_att, &p_packs, &[mm_ok], &[], now).verdict,
         Verdict::Allow
     );
 
@@ -718,11 +631,11 @@ fn differential_grants_final_annotation_grades_and_session_taint_match_core_poli
     let mut cg = vec![g_m1.clone(), g_m2.clone()];
     let mut rg = vec![g_m1, g_m2];
     assert_eq!(
-        evaluate_mut(&m_att, &p_packs, &mut cg, &KillSwitchState::Inactive, now).verdict,
+        evaluate_mut(&m_att, &p_packs, &mut cg, &[], now).verdict,
         Verdict::Allow
     );
     assert_eq!(
-        evaluate_ref_mut(&m_att, &p_packs, &mut rg, &KillSwitchState::Inactive, now).verdict,
+        evaluate_ref_mut(&m_att, &p_packs, &mut rg, &[], now).verdict,
         Verdict::Allow
     );
     assert_eq!(cg[0].remaining_uses, Some(0));
@@ -747,8 +660,8 @@ fn differential_grants_final_annotation_grades_and_session_taint_match_core_poli
     ] {
         let a = sample_attempt(id, "claude-code", cls, tgt);
         assert_eq!(
-            evaluate(&a, &p_packs, &[], &KillSwitchState::Inactive, now).verdict,
-            evaluate_ref(&a, &p_packs, &[], &KillSwitchState::Inactive, now).verdict,
+            evaluate(&a, &p_packs, &[], &[], now).verdict,
+            evaluate_ref(&a, &p_packs, &[], &[], now).verdict,
             "essentials signal mismatch on {tgt}"
         );
     }
@@ -786,8 +699,8 @@ fn differential_parity_bare_control_names_dir_stems_and_web_exec() {
         ("/ws/.cursor-backup/mcp.json", false),
     ] {
         let a = sample_attempt("ctl", "claude-code", ActionClass::FileWrite, tgt);
-        let c = evaluate(&a, &packs, &[], &KillSwitchState::Inactive, now);
-        let r = evaluate_ref(&a, &packs, &[], &KillSwitchState::Inactive, now);
+        let c = evaluate(&a, &packs, &[], &[], now);
+        let r = evaluate_ref(&a, &packs, &[], &[], now);
         assert_eq!(r.verdict, c.verdict, "verdict mismatch on {tgt}");
         assert_eq!(r.rule_id, c.rule_id, "rule_id mismatch on {tgt}");
         assert_eq!(
@@ -807,22 +720,8 @@ fn differential_parity_bare_control_names_dir_stems_and_web_exec() {
         ActionClass::NetRequest,
         "https://example.com/readme.txt",
     );
-    let _ = evaluate_with_session(
-        &fetch,
-        &packs,
-        &mut cg,
-        &KillSwitchState::Inactive,
-        &mut core_sess,
-        now,
-    );
-    let _ = evaluate_ref_with_session(
-        &fetch,
-        &packs,
-        &mut rg,
-        &KillSwitchState::Inactive,
-        &mut ref_sess,
-        now,
-    );
+    let _ = evaluate_with_session(&fetch, &packs, &mut cg, &[], &mut core_sess, now);
+    let _ = evaluate_ref_with_session(&fetch, &packs, &mut rg, &[], &mut ref_sess, now);
 
     for (id, cmd, expect_deny) in [
         ("exec-claude-json", "cat .claude.json", true),
@@ -831,22 +730,8 @@ fn differential_parity_bare_control_names_dir_stems_and_web_exec() {
         ("exec-safe-md", "cat docs/subagents.md", false),
     ] {
         let a = sample_attempt(id, "claude-code", ActionClass::Exec, cmd);
-        let c = evaluate_with_session(
-            &a,
-            &packs,
-            &mut cg,
-            &KillSwitchState::Inactive,
-            &mut core_sess,
-            now,
-        );
-        let r = evaluate_ref_with_session(
-            &a,
-            &packs,
-            &mut rg,
-            &KillSwitchState::Inactive,
-            &mut ref_sess,
-            now,
-        );
+        let c = evaluate_with_session(&a, &packs, &mut cg, &[], &mut core_sess, now);
+        let r = evaluate_ref_with_session(&a, &packs, &mut rg, &[], &mut ref_sess, now);
         assert_eq!(r.verdict, c.verdict, "session verdict mismatch on {cmd}");
         assert_eq!(r.rule_id, c.rule_id, "session rule_id mismatch on {cmd}");
         assert_eq!(
@@ -888,33 +773,14 @@ fn differential_parity_bare_control_names_dir_stems_and_web_exec() {
     };
     for canon in ["gemini-cli", "claude-code", "github-copilot"] {
         let att = sample_attempt("al", canon, ActionClass::FileRead, "/vault/key");
-        let c = evaluate(
-            &att,
-            std::slice::from_ref(&alias_pack),
-            &[],
-            &KillSwitchState::Inactive,
-            now,
-        );
-        let r = evaluate_ref(
-            &att,
-            std::slice::from_ref(&alias_pack),
-            &[],
-            &KillSwitchState::Inactive,
-            now,
-        );
+        let c = evaluate(&att, std::slice::from_ref(&alias_pack), &[], &[], now);
+        let r = evaluate_ref(&att, std::slice::from_ref(&alias_pack), &[], &[], now);
         assert_eq!(r.verdict, c.verdict, "alias verdict mismatch for {canon}");
         assert_eq!(c.verdict, Verdict::Deny, "expected Deny for {canon}");
     }
     let unrelated = sample_attempt("al-miss", "codex", ActionClass::FileRead, "/vault/key");
     assert_eq!(
-        evaluate_ref(
-            &unrelated,
-            &[alias_pack],
-            &[],
-            &KillSwitchState::Inactive,
-            now
-        )
-        .verdict,
+        evaluate_ref(&unrelated, &[alias_pack], &[], &[], now).verdict,
         Verdict::Allow
     );
 
@@ -1023,20 +889,8 @@ fn differential_parity_bare_control_names_dir_stems_and_web_exec() {
         ),
     ] {
         let att = sample_attempt(id, "claude-code", class, target);
-        let c = evaluate(
-            &att,
-            std::slice::from_ref(&subpath_pack),
-            &[],
-            &KillSwitchState::Inactive,
-            now,
-        );
-        let r = evaluate_ref(
-            &att,
-            std::slice::from_ref(&subpath_pack),
-            &[],
-            &KillSwitchState::Inactive,
-            now,
-        );
+        let c = evaluate(&att, std::slice::from_ref(&subpath_pack), &[], &[], now);
+        let r = evaluate_ref(&att, std::slice::from_ref(&subpath_pack), &[], &[], now);
         assert_eq!(r.verdict, c.verdict, "subpath verdict mismatch on {target}");
         assert_eq!(r.rule_id, c.rule_id, "subpath rule_id mismatch on {target}");
         assert_eq!(c.verdict, Verdict::Deny, "expected Deny on {target}");

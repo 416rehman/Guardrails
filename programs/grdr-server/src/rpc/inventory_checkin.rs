@@ -12,8 +12,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use grdr_model::proto_conv::{
-    capped_collect, proto_to_agent, proto_to_artifact, proto_to_key, proto_to_mcp,
-    proto_to_refusal, proto_to_requested_install_profile, proto_to_spki_pins,
+    capped_collect, proto_to_agent, proto_to_artifact, proto_to_containment_ack, proto_to_key,
+    proto_to_mcp, proto_to_refusal, proto_to_requested_install_profile, proto_to_spki_pins,
 };
 use grdr_model::{
     DeviceCheckinRequest as ModelCheckinReq, InstallProfile, InventoryDelta, ServerTlsReport,
@@ -200,6 +200,19 @@ pub(crate) fn decode_checkin_request(
                 "Report SHA-256 hex pins within the server_tls_pins limit.",
             )
         })?;
+    let containment_acks = capped_collect(
+        req.containment_acks,
+        item_limits.containment_acks,
+        "checkin.containment_acks",
+        proto_to_containment_ack,
+    )
+    .map_err(|msg| {
+        bad_checkin_field(
+            "INVALID_CONTAINMENT_ACK",
+            msg,
+            "Provide bounded record ids with RFC 3339 enforced_at timestamps.",
+        )
+    })?;
     let install_profile = proto_to_requested_install_profile(req.install_profile)
         .map_err(|err| {
             bad_checkin_field(
@@ -227,6 +240,7 @@ pub(crate) fn decode_checkin_request(
         server_tls,
         leaving: req.leaving,
         inventory_delta,
+        containment_acks,
     })
 }
 

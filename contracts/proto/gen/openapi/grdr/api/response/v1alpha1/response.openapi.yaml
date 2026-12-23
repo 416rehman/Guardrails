@@ -121,110 +121,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.response.v1alpha1.DeleteSuppressionResponse'
-  /grdr.api.response.v1alpha1.ResponseService/GetKillSwitch:
-    get:
-      tags:
-        - grdr.api.response.v1alpha1.ResponseService
-      summary: GetKillSwitch
-      description: Returns the current emergency kill-switch or freeze state.
-      operationId: grdr.api.response.v1alpha1.ResponseService.GetKillSwitch.get
-      parameters:
-        - name: Connect-Protocol-Version
-          in: header
-          description: Define the version of the Connect protocol
-          schema:
-            $ref: '#/components/schemas/connect-protocol-version'
-          example: 1
-        - name: Connect-Timeout-Ms
-          in: header
-          description: Define the timeout, in ms
-          schema:
-            $ref: '#/components/schemas/connect-timeout-header'
-          example: 1000
-        - name: message
-          in: query
-          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/grdr.api.response.v1alpha1.GetKillSwitchRequest'
-        - name: encoding
-          in: query
-          description: Define which encoding or 'Message-Codec' to use
-          required: true
-          schema:
-            $ref: '#/components/schemas/encoding'
-          example: json
-        - name: base64
-          in: query
-          description: Specifies if the message query param is base64 encoded, which may be required for binary data
-          schema:
-            $ref: '#/components/schemas/base64'
-          example: false
-        - name: compression
-          in: query
-          description: Which compression algorithm to use for this request
-          schema:
-            $ref: '#/components/schemas/compression'
-          example: gzip
-        - name: connect
-          in: query
-          description: Define the version of the Connect protocol
-          required: true
-          schema:
-            $ref: '#/components/schemas/connect'
-          example: v1
-      responses:
-        default:
-          description: Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/connect.error'
-        "200":
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/grdr.api.response.v1alpha1.GetKillSwitchResponse'
-    post:
-      tags:
-        - grdr.api.response.v1alpha1.ResponseService
-      summary: GetKillSwitch
-      description: Returns the current emergency kill-switch or freeze state.
-      operationId: grdr.api.response.v1alpha1.ResponseService.GetKillSwitch
-      parameters:
-        - name: Connect-Protocol-Version
-          in: header
-          description: Define the version of the Connect protocol
-          schema:
-            $ref: '#/components/schemas/connect-protocol-version'
-          example: 1
-        - name: Connect-Timeout-Ms
-          in: header
-          description: Define the timeout, in ms
-          schema:
-            $ref: '#/components/schemas/connect-timeout-header'
-          example: 1000
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/grdr.api.response.v1alpha1.GetKillSwitchRequest'
-        required: true
-      responses:
-        default:
-          description: Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/connect.error'
-        "200":
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/grdr.api.response.v1alpha1.GetKillSwitchResponse'
   /grdr.api.response.v1alpha1.ResponseService/ListApprovals:
     get:
       tags:
@@ -433,6 +329,110 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListAuditEventsResponse'
+  /grdr.api.response.v1alpha1.ResponseService/ListContainments:
+    get:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: ListContainments
+      description: Lists the freeze and kill records of the organisation with their lifecycle state.
+      operationId: grdr.api.response.v1alpha1.ResponseService.ListContainments.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListContainmentsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListContainmentsResponse'
+    post:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: ListContainments
+      description: Lists the freeze and kill records of the organisation with their lifecycle state.
+      operationId: grdr.api.response.v1alpha1.ResponseService.ListContainments
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListContainmentsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListContainmentsResponse'
   /grdr.api.response.v1alpha1.ResponseService/ListFindings:
     get:
       tags:
@@ -745,6 +745,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListSuppressionsResponse'
+  /grdr.api.response.v1alpha1.ResponseService/ReleaseContainment:
+    post:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: ReleaseContainment
+      description: Releases one containment record without touching the others.
+      operationId: grdr.api.response.v1alpha1.ResponseService.ReleaseContainment
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.response.v1alpha1.ReleaseContainmentRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ReleaseContainmentResponse'
   /grdr.api.response.v1alpha1.ResponseService/RenewSuppression:
     post:
       tags:
@@ -784,13 +823,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.response.v1alpha1.RenewSuppressionResponse'
-  /grdr.api.response.v1alpha1.ResponseService/SetKillSwitch:
+  /grdr.api.response.v1alpha1.ResponseService/SetContainment:
     post:
       tags:
         - grdr.api.response.v1alpha1.ResponseService
-      summary: SetKillSwitch
-      description: Activates, updates, or releases an emergency freeze or kill switch.
-      operationId: grdr.api.response.v1alpha1.ResponseService.SetKillSwitch
+      summary: SetContainment
+      description: Freezes or kills one session, device or organisation; other targets stay as they are.
+      operationId: grdr.api.response.v1alpha1.ResponseService.SetContainment
       parameters:
         - name: Connect-Protocol-Version
           in: header
@@ -808,7 +847,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/grdr.api.response.v1alpha1.SetKillSwitchRequest'
+              $ref: '#/components/schemas/grdr.api.response.v1alpha1.SetContainmentRequest'
         required: true
       responses:
         default:
@@ -822,7 +861,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/grdr.api.response.v1alpha1.SetKillSwitchResponse'
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.SetContainmentResponse'
   /grdr.api.response.v1alpha1.ResponseService/UpdateFinding:
     post:
       tags:
@@ -1080,25 +1119,6 @@ components:
       title: DeleteSuppressionResponse
       additionalProperties: false
       description: Response for DeleteSuppression.
-    grdr.api.response.v1alpha1.GetKillSwitchRequest:
-      type: object
-      title: GetKillSwitchRequest
-      additionalProperties: false
-      description: Request for GetKillSwitch.
-    grdr.api.response.v1alpha1.GetKillSwitchResponse:
-      type: object
-      properties:
-        killSwitch:
-          title: kill_switch
-          description: Active emergency kill-switch or freeze state.
-          $ref: '#/components/schemas/grdr.common.v1alpha1.KillSwitchState'
-        revision:
-          title: revision
-          description: Revision and ETag metadata.
-          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
-      title: GetKillSwitchResponse
-      additionalProperties: false
-      description: Response for GetKillSwitch.
     grdr.api.response.v1alpha1.ListApprovalsRequest:
       type: object
       properties:
@@ -1183,6 +1203,48 @@ components:
       title: ListAuditEventsResponse
       additionalProperties: false
       description: Response for ListAuditEvents.
+    grdr.api.response.v1alpha1.ListContainmentsRequest:
+      type: object
+      properties:
+        pageSize:
+          type: integer
+          title: page_size
+          description: Requested page size (default 50, maximum 1000).
+        pageToken:
+          type: string
+          title: page_token
+          description: AEAD-sealed opaque page cursor token.
+        filter:
+          type: string
+          title: filter
+          description: Bounded AIP-160 filter expression over filterable ContainmentRecord fields.
+        orderBy:
+          type: string
+          title: order_by
+          description: Sort specification over sortable ContainmentRecord fields.
+      title: ListContainmentsRequest
+      additionalProperties: false
+      description: Request for ListContainments using AIP-158 cursor pagination and AIP-160 filters.
+    grdr.api.response.v1alpha1.ListContainmentsResponse:
+      type: object
+      properties:
+        containments:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ContainmentRecord'
+          title: containments
+          description: Current page of containment records.
+        pageInfo:
+          title: page_info
+          description: AIP-158 cursor pagination metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PageInfo'
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListContainmentsResponse
+      additionalProperties: false
+      description: Response for ListContainments.
     grdr.api.response.v1alpha1.ListFindingsRequest:
       type: object
       properties:
@@ -1299,6 +1361,30 @@ components:
       title: ListSuppressionsResponse
       additionalProperties: false
       description: Response for ListSuppressions.
+    grdr.api.response.v1alpha1.ReleaseContainmentRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Identifier of the record to release.
+        reason:
+          type: string
+          title: reason
+          description: Operator rationale recorded with the release.
+      title: ReleaseContainmentRequest
+      additionalProperties: false
+      description: Request for ReleaseContainment.
+    grdr.api.response.v1alpha1.ReleaseContainmentResponse:
+      type: object
+      properties:
+        containment:
+          title: containment
+          description: The record in its released state.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ContainmentRecord'
+      title: ReleaseContainmentResponse
+      additionalProperties: false
+      description: Response for ReleaseContainment.
     grdr.api.response.v1alpha1.RenewSuppressionRequest:
       type: object
       properties:
@@ -1333,45 +1419,45 @@ components:
       title: RenewSuppressionResponse
       additionalProperties: false
       description: Response for RenewSuppression.
-    grdr.api.response.v1alpha1.SetKillSwitchRequest:
+    grdr.api.response.v1alpha1.SetContainmentRequest:
       type: object
       properties:
         action:
           title: action
-          description: Emergency action (freeze, kill, or release).
-          $ref: '#/components/schemas/grdr.common.v1alpha1.KillAction'
+          description: Freeze or kill.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ContainmentAction'
         scope:
           title: scope
-          description: Target containment scope.
+          description: What the record targets.
           $ref: '#/components/schemas/grdr.common.v1alpha1.KillScope'
         targetId:
           type: string
           title: target_id
-          description: Target session, device, or organisation identifier.
+          description: Session, device, or organisation identifier to contain.
         reason:
           type: string
           title: reason
-          description: Operator rationale required for audit trail.
+          description: Operator rationale required for the audit trail.
         durationMinutes:
           type:
             - string
             - "null"
           title: duration_minutes
           format: int64
-          description: Optional freeze duration in minutes (clamped safely on server).
-      title: SetKillSwitchRequest
+          description: Freeze duration in minutes; ignored for a kill.
+      title: SetContainmentRequest
       additionalProperties: false
-      description: Request for SetKillSwitch.
-    grdr.api.response.v1alpha1.SetKillSwitchResponse:
+      description: Request for SetContainment.
+    grdr.api.response.v1alpha1.SetContainmentResponse:
       type: object
       properties:
-        killSwitch:
-          title: kill_switch
-          description: Updated kill-switch state.
-          $ref: '#/components/schemas/grdr.common.v1alpha1.KillSwitchState'
-      title: SetKillSwitchResponse
+        containment:
+          title: containment
+          description: The record that now holds the target.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ContainmentRecord'
+      title: SetContainmentResponse
       additionalProperties: false
-      description: Response for SetKillSwitch.
+      description: Response for SetContainment.
     grdr.api.response.v1alpha1.UpdateFindingRequest:
       type: object
       properties:
@@ -1569,6 +1655,124 @@ components:
       title: AuditEntry
       additionalProperties: false
       description: Tamper-evident control-plane audit log record.
+    grdr.common.v1alpha1.ContainmentAction:
+      type: string
+      title: ContainmentAction
+      enum:
+        - CONTAINMENT_ACTION_UNSPECIFIED
+        - CONTAINMENT_ACTION_FREEZE
+        - CONTAINMENT_ACTION_KILL
+      description: What a containment record does to its target.
+    grdr.common.v1alpha1.ContainmentDeviceAck:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: Endpoint device identifier.
+        enforcedAt:
+          type: string
+          title: enforced_at
+          description: RFC 3339 time the endpoint started enforcing the record.
+      title: ContainmentDeviceAck
+      additionalProperties: false
+      description: One endpoint's confirmation that it enforces a containment record.
+    grdr.common.v1alpha1.ContainmentOrigin:
+      type: string
+      title: ContainmentOrigin
+      enum:
+        - CONTAINMENT_ORIGIN_UNSPECIFIED
+        - CONTAINMENT_ORIGIN_SERVER
+        - CONTAINMENT_ORIGIN_LOCAL
+      description: Where a containment record came from.
+    grdr.common.v1alpha1.ContainmentRecord:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique record identifier.
+        scope:
+          title: scope
+          description: What the record targets.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.KillScope'
+        targetId:
+          type: string
+          title: target_id
+          description: Session, device or organisation identifier the record targets.
+        action:
+          title: action
+          description: Freeze or kill.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ContainmentAction'
+        reason:
+          type: string
+          title: reason
+          description: Operator rationale recorded for the audit trail.
+        actor:
+          type: string
+          title: actor
+          description: Principal that issued the record.
+        origin:
+          title: origin
+          description: Where the record came from.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ContainmentOrigin'
+        issuedAt:
+          type: string
+          title: issued_at
+          description: RFC 3339 issue time.
+        expiresAt:
+          type:
+            - string
+            - "null"
+          title: expires_at
+          description: RFC 3339 time a freeze ends by itself; absent for a kill.
+        status:
+          title: status
+          description: Lifecycle state.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ContainmentStatus'
+        enforcedAt:
+          type:
+            - string
+            - "null"
+          title: enforced_at
+          description: RFC 3339 time the first endpoint confirmed enforcement.
+        releasedAt:
+          type:
+            - string
+            - "null"
+          title: released_at
+          description: RFC 3339 time the record was released.
+        releasedBy:
+          type:
+            - string
+            - "null"
+          title: released_by
+          description: Principal that released the record.
+        expiredAt:
+          type:
+            - string
+            - "null"
+          title: expired_at
+          description: RFC 3339 time the record expired.
+        deviceAcks:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ContainmentDeviceAck'
+          title: device_acks
+          description: Endpoints that confirmed enforcement.
+      title: ContainmentRecord
+      additionalProperties: false
+      description: A freeze or kill for one session, device or organisation, with its lifecycle.
+    grdr.common.v1alpha1.ContainmentStatus:
+      type: string
+      title: ContainmentStatus
+      enum:
+        - CONTAINMENT_STATUS_UNSPECIFIED
+        - CONTAINMENT_STATUS_PENDING
+        - CONTAINMENT_STATUS_IN_FORCE
+        - CONTAINMENT_STATUS_RELEASED
+        - CONTAINMENT_STATUS_EXPIRED
+      description: Lifecycle state of one containment record.
     grdr.common.v1alpha1.Finding:
       type: object
       properties:
@@ -1743,15 +1947,6 @@ components:
       title: Incident
       additionalProperties: false
       description: Correlated security incident grouping one or more findings.
-    grdr.common.v1alpha1.KillAction:
-      type: string
-      title: KillAction
-      enum:
-        - KILL_ACTION_UNSPECIFIED
-        - KILL_ACTION_FREEZE
-        - KILL_ACTION_KILL
-        - KILL_ACTION_RELEASE
-      description: Emergency control action requested against the kill switch.
     grdr.common.v1alpha1.KillScope:
       type: string
       title: KillScope
@@ -1761,55 +1956,6 @@ components:
         - KILL_SCOPE_DEVICE
         - KILL_SCOPE_ORGANISATION
       description: Target scope for emergency kill-switch or freeze actions.
-    grdr.common.v1alpha1.KillState:
-      type: string
-      title: KillState
-      enum:
-        - KILL_STATE_UNSPECIFIED
-        - KILL_STATE_INACTIVE
-        - KILL_STATE_FROZEN
-        - KILL_STATE_KILLED
-      description: Current active state of the emergency kill switch.
-    grdr.common.v1alpha1.KillSwitchState:
-      type: object
-      properties:
-        state:
-          title: state
-          description: Current emergency switch state.
-          $ref: '#/components/schemas/grdr.common.v1alpha1.KillState'
-        scope:
-          oneOf:
-            - $ref: '#/components/schemas/grdr.common.v1alpha1.KillScope'
-            - type: "null"
-          title: scope
-          description: Target scope when frozen or killed.
-        targetId:
-          type:
-            - string
-            - "null"
-          title: target_id
-          description: Target entity id when frozen or killed.
-        reason:
-          type:
-            - string
-            - "null"
-          title: reason
-          description: Operator rationale when frozen or killed.
-        issuedAt:
-          type:
-            - string
-            - "null"
-          title: issued_at
-          description: RFC 3339 activation timestamp.
-        expiresAt:
-          type:
-            - string
-            - "null"
-          title: expires_at
-          description: RFC 3339 automatic expiration timestamp when frozen.
-      title: KillSwitchState
-      additionalProperties: false
-      description: Active emergency kill-switch or freeze state.
     grdr.common.v1alpha1.Mode:
       type: string
       title: Mode

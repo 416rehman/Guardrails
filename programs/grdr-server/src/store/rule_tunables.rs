@@ -72,7 +72,7 @@ impl StoreData {
         org_ids.extend(self.respond.session_orgs.values().cloned());
         org_ids.extend(self.detections.org_layers.keys().cloned());
         org_ids.extend(self.packs_by_org.keys().cloned());
-        org_ids.extend(self.kill_switch_by_org.keys().cloned());
+        org_ids.extend(self.containments_by_org.keys().cloned());
         org_ids.extend(self.detections.org_tuning_index.iter().cloned());
         org_ids
     }

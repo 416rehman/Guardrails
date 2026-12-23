@@ -636,6 +636,23 @@ pub static CONFIRM_CLASS_VALUES: EnumValueTable = EnumValueTable {
     ],
 };
 
+pub static CONTAINMENT_ACTION_VALUES: EnumValueTable = EnumValueTable {
+    enum_name: "ContainmentAction",
+    unspecified_name: "CONTAINMENT_ACTION_UNSPECIFIED",
+    entries: &[
+        EnumValueEntry {
+            number: 1,
+            proto_name: "CONTAINMENT_ACTION_FREEZE",
+            wire_name: "freeze",
+        },
+        EnumValueEntry {
+            number: 2,
+            proto_name: "CONTAINMENT_ACTION_KILL",
+            wire_name: "kill",
+        },
+    ],
+};
+
 pub static CONTAINMENT_MODE_VALUES: EnumValueTable = EnumValueTable {
     enum_name: "ContainmentMode",
     unspecified_name: "CONTAINMENT_MODE_UNSPECIFIED",
@@ -659,6 +676,50 @@ pub static CONTAINMENT_MODE_VALUES: EnumValueTable = EnumValueTable {
             number: 4,
             proto_name: "CONTAINMENT_MODE_WRAP_AGENT",
             wire_name: "wrap_agent",
+        },
+    ],
+};
+
+pub static CONTAINMENT_ORIGIN_VALUES: EnumValueTable = EnumValueTable {
+    enum_name: "ContainmentOrigin",
+    unspecified_name: "CONTAINMENT_ORIGIN_UNSPECIFIED",
+    entries: &[
+        EnumValueEntry {
+            number: 1,
+            proto_name: "CONTAINMENT_ORIGIN_SERVER",
+            wire_name: "server",
+        },
+        EnumValueEntry {
+            number: 2,
+            proto_name: "CONTAINMENT_ORIGIN_LOCAL",
+            wire_name: "local",
+        },
+    ],
+};
+
+pub static CONTAINMENT_STATUS_VALUES: EnumValueTable = EnumValueTable {
+    enum_name: "ContainmentStatus",
+    unspecified_name: "CONTAINMENT_STATUS_UNSPECIFIED",
+    entries: &[
+        EnumValueEntry {
+            number: 1,
+            proto_name: "CONTAINMENT_STATUS_PENDING",
+            wire_name: "pending",
+        },
+        EnumValueEntry {
+            number: 2,
+            proto_name: "CONTAINMENT_STATUS_IN_FORCE",
+            wire_name: "in_force",
+        },
+        EnumValueEntry {
+            number: 3,
+            proto_name: "CONTAINMENT_STATUS_RELEASED",
+            wire_name: "released",
+        },
+        EnumValueEntry {
+            number: 4,
+            proto_name: "CONTAINMENT_STATUS_EXPIRED",
+            wire_name: "expired",
         },
     ],
 };
@@ -1362,28 +1423,6 @@ pub static KILL_SCOPE_VALUES: EnumValueTable = EnumValueTable {
     ],
 };
 
-pub static KILL_STATE_VALUES: EnumValueTable = EnumValueTable {
-    enum_name: "KillState",
-    unspecified_name: "KILL_STATE_UNSPECIFIED",
-    entries: &[
-        EnumValueEntry {
-            number: 1,
-            proto_name: "KILL_STATE_INACTIVE",
-            wire_name: "inactive",
-        },
-        EnumValueEntry {
-            number: 2,
-            proto_name: "KILL_STATE_FROZEN",
-            wire_name: "frozen",
-        },
-        EnumValueEntry {
-            number: 3,
-            proto_name: "KILL_STATE_KILLED",
-            wire_name: "killed",
-        },
-    ],
-};
-
 pub static LANE_VALUES: EnumValueTable = EnumValueTable {
     enum_name: "Lane",
     unspecified_name: "LANE_UNSPECIFIED",
@@ -2074,7 +2113,10 @@ pub static COMMON_ENUM_TABLES: &[&EnumValueTable] = &[
     &COMPAT_OUTCOME_KIND_VALUES,
     &CONFIG_REVISION_LIFECYCLE_VALUES,
     &CONFIRM_CLASS_VALUES,
+    &CONTAINMENT_ACTION_VALUES,
     &CONTAINMENT_MODE_VALUES,
+    &CONTAINMENT_ORIGIN_VALUES,
+    &CONTAINMENT_STATUS_VALUES,
     &CONTENT_KIND_VALUES,
     &CONTROL_POINT_VALUES,
     &CONTROL_STRENGTH_VALUES,
@@ -2102,7 +2144,6 @@ pub static COMMON_ENUM_TABLES: &[&EnumValueTable] = &[
     &INTEGRATION_HEALTH_STATE_VALUES,
     &KILL_ACTION_VALUES,
     &KILL_SCOPE_VALUES,
-    &KILL_STATE_VALUES,
     &LANE_VALUES,
     &MDM_FORMAT_VALUES,
     &MODE_VALUES,
@@ -2165,6 +2206,21 @@ pub static FILTERABLE_ENUM_FIELDS: &[FilterableEnumField] = &[
         message: "ArtifactEntry",
         field: "scope",
         table: &ARTIFACT_SCOPE_VALUES,
+    },
+    FilterableEnumField {
+        message: "ContainmentRecord",
+        field: "action",
+        table: &CONTAINMENT_ACTION_VALUES,
+    },
+    FilterableEnumField {
+        message: "ContainmentRecord",
+        field: "scope",
+        table: &KILL_SCOPE_VALUES,
+    },
+    FilterableEnumField {
+        message: "ContainmentRecord",
+        field: "status",
+        table: &CONTAINMENT_STATUS_VALUES,
     },
     FilterableEnumField {
         message: "Device",

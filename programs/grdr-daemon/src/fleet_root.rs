@@ -146,9 +146,7 @@ mod tests {
 
     use grdr_crypto::SigningKeypair;
     use grdr_model::enrolment::{CaptureLevel, DeviceAdmission, FleetTrust, LOCAL_ORG_ID};
-    use grdr_model::{
-        Device, DeviceCheckinResponse, InstallProfile, KillSwitchState, SigningKeypairExt as _,
-    };
+    use grdr_model::{Device, DeviceCheckinResponse, InstallProfile, SigningKeypairExt as _};
     use grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir;
     use grdr_update::{RootKeyRole, TufRole, TufRootKind, root_fingerprint, sign_metadata};
     use grdr_wire::checkin_reply::{checkin_reply_to_proto, sign_checkin_reply};
@@ -324,7 +322,7 @@ mod tests {
                 },
                 packs: Vec::new(),
                 grants: Vec::new(),
-                kill_switch: KillSwitchState::Inactive,
+                containments: Vec::new(),
                 server_time: self.now,
                 trusted_keys: Vec::new(),
                 tls_pins: Vec::new(),
@@ -563,7 +561,7 @@ mod tests {
             },
             packs: Vec::new(),
             grants: Vec::new(),
-            kill_switch: KillSwitchState::Inactive,
+            containments: Vec::new(),
             server_time: future_server_time,
             trusted_keys: Vec::new(),
             tls_pins: Vec::new(),

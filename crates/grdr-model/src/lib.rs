@@ -23,6 +23,8 @@ mod catalogue_generated;
 #[cfg(feature = "runtime")]
 pub mod connect;
 #[cfg(feature = "runtime")]
+pub mod containment;
+#[cfg(feature = "runtime")]
 pub mod content_recognisers;
 #[cfg(feature = "runtime")]
 pub mod decode;
@@ -125,6 +127,8 @@ pub use capture_filter::{
 };
 #[cfg(feature = "runtime")]
 pub use connect::*;
+#[cfg(feature = "runtime")]
+pub use containment::*;
 #[cfg(feature = "runtime")]
 pub use domain::*;
 pub use error::*;

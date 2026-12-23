@@ -5,19 +5,13 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_model::error::CODE_NOT_FOUND;
-use grdr_model::eval::add_seconds;
-use grdr_model::{
-    AuditEntry, CodedError, Finding, KillAction, KillScope, KillSwitchInput, KillSwitchState,
-    UpdateFindingInput,
-};
+use grdr_model::{AuditEntry, CodedError, Finding, UpdateFindingInput};
 use grdr_proto::common::CollectionKind;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::AuthContext;
-
 use super::AppState;
 use super::kv::{Expect, tenant_key, tenant_prefix};
-use super::surfaces_exports::{OutboxMode, org_owns_device, org_owns_finding, owns_unassigned};
+use super::surfaces_exports::{OutboxMode, org_owns_finding};
 
 const NS_SESSION_SPONSORS: &str = "access.session_sponsors";
 
@@ -209,90 +203,6 @@ impl AppState {
             None,
         );
         Ok(finding)
-    }
-
-    pub(crate) async fn set_kill_switch_as(
-        &self,
-        auth: &AuthContext,
-        input: KillSwitchInput,
-    ) -> Result<KillSwitchState, CodedError> {
-        let org_id = auth.tenant_id.as_str();
-        let now = Timestamp::now();
-        let local = self.outbox_mode() != OutboxMode::Shared;
-        let target_id = input.target_id.clone();
-        let scope = input.scope;
-        let actor = auth.principal_id.clone();
-        let next = match input.action {
-            KillAction::Release => KillSwitchState::Inactive,
-            KillAction::Freeze => {
-                let mins = input.duration_minutes.unwrap_or(60).max(1);
-                let secs = mins.saturating_mul(60);
-                KillSwitchState::Frozen {
-                    scope: input.scope,
-                    target_id: input.target_id,
-                    reason: input.reason,
-                    issued_at: now,
-                    expires_at: add_seconds(now, secs),
-                }
-            }
-            KillAction::Kill => KillSwitchState::Killed {
-                scope: input.scope,
-                target_id: input.target_id,
-                reason: input.reason,
-                issued_at: now,
-            },
-        };
-        let base_summary = format!("Updated kill switch state: {next:?}");
-        let summary = auth.with_confirm_note(base_summary);
-
-        {
-            let mut guard = self.inner.write().await;
-            if input.action != KillAction::Release && !target_id.trim().is_empty() {
-                let owns_target = match scope {
-                    KillScope::Device => org_owns_device(&guard, org_id, &target_id, local),
-                    KillScope::Session => guard
-                        .respond
-                        .session_orgs
-                        .get(&target_id)
-                        .map_or_else(|| owns_unassigned(org_id, local), |owner| owner == org_id),
-                    KillScope::Organisation => target_id == "*" || target_id == org_id,
-                };
-                if !owns_target {
-                    return Err(CodedError::new(
-                        CODE_NOT_FOUND,
-                        format!("Kill-switch target `{target_id}` not found in this organisation."),
-                        "Select a target owned by your organisation.",
-                    ));
-                }
-            }
-            guard
-                .kill_switch_by_org
-                .insert(org_id.to_owned(), next.clone());
-            guard.audit.insert(
-                0,
-                AuditEntry {
-                    policy_change: None,
-                    id: format!("aud_{}", Uuid::now_v7().simple()),
-                    timestamp: now,
-                    kind: "kill_switch.updated".into(),
-                    actor,
-                    summary,
-                    target: "kill-switch".into(),
-                    org_id: Some(org_id.to_owned()),
-                },
-            );
-            self.persist_store(&guard)?;
-            auth.mark_confirm_audit_recorded();
-        }
-
-        self.emit_live(
-            org_id,
-            crate::access::perm::FINDING_READ,
-            "kill_switch.updated",
-            "Kill switch state updated".into(),
-            None,
-        );
-        Ok(next)
     }
 
     /// Records a fallback audit entry when a confirmed tenant call succeeded without emitting one.

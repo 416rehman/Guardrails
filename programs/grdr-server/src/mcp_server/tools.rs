@@ -344,7 +344,8 @@ fn is_direct_mutation_name(name: &str) -> bool {
             | "delete_rule"
             | "update_rule_mode"
             | "approve_policy_change"
-            | "set_kill_switch"
+            | "set_containment"
+            | "release_containment"
             | "decide_approval"
             | "update_finding"
     )
