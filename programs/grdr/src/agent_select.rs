@@ -2,27 +2,18 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! Picks the agent a command acts on when `--agent` is not given: the one agent found on this
-//! host, or an error that lists the candidates.
+//! host, an unattributed action when none is found, or an error that lists the candidates.
 
 use std::process::ExitCode;
 
-use grdr_agents::{HookTargetKind, discover_local_agents};
+use grdr_agents::discover_local_agents;
 use grdr_model::UNATTRIBUTED_AGENT;
 
 use crate::check;
 
-const CODE_NO_AGENT: &str = "GRDR-CLI-0007";
-const CODE_AMBIGUOUS_AGENT: &str = "GRDR-CLI-0008";
+const CODE_NO_AGENT: &str = "GRDR-CLI-0010";
+const CODE_AMBIGUOUS_AGENT: &str = "GRDR-CLI-0011";
 const DISCOVERY_HOOK_COMMAND: &str = "grdr-hook";
-
-/// Which discovered agents a command can act on, and what happens when none is found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AgentScope {
-    /// Agents Guardrails can install hooks into. Finding none is an error.
-    HookTargets,
-    /// Every agent found on the host. Finding none leaves the action unattributed.
-    Discovered,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct AgentCandidate {
@@ -48,13 +39,12 @@ pub(crate) fn choose_agent(mut candidates: Vec<AgentCandidate>) -> AgentChoice {
 }
 
 /// The agent named by `--agent`, or the only one found on this host.
-pub(crate) fn resolve_agent(explicit: Option<&str>, scope: AgentScope) -> Result<String, ExitCode> {
-    resolve_agent_with(explicit, scope, || discovered_candidates(scope))
+pub(crate) fn resolve_agent(explicit: Option<&str>) -> Result<String, ExitCode> {
+    resolve_agent_with(explicit, discovered_candidates)
 }
 
 fn resolve_agent_with(
     explicit: Option<&str>,
-    scope: AgentScope,
     discover: impl FnOnce() -> Vec<AgentCandidate>,
 ) -> Result<String, ExitCode> {
     if let Some(agent) = explicit {
@@ -67,13 +57,7 @@ fn resolve_agent_with(
     }
     match choose_agent(discover()) {
         AgentChoice::Chosen(id) => Ok(id),
-        AgentChoice::NoneFound if scope == AgentScope::Discovered => {
-            Ok(UNATTRIBUTED_AGENT.to_owned())
-        }
-        AgentChoice::NoneFound => {
-            eprintln!("{CODE_NO_AGENT}: no agent found on this host. Name one with --agent <id>.");
-            Err(ExitCode::from(2))
-        }
+        AgentChoice::NoneFound => Ok(UNATTRIBUTED_AGENT.to_owned()),
         AgentChoice::Ambiguous(candidates) => {
             eprintln!(
                 "{CODE_AMBIGUOUS_AGENT}: more than one agent found. Pass --agent with one of:"
@@ -86,15 +70,11 @@ fn resolve_agent_with(
     }
 }
 
-fn discovered_candidates(scope: AgentScope) -> Vec<AgentCandidate> {
+fn discovered_candidates() -> Vec<AgentCandidate> {
     let profile = check::wire_to_install_profile(check::active_default_profile());
     discover_local_agents(profile, DISCOVERY_HOOK_COMMAND, &grdr_peer_os::OsLocalFs)
         .agents
         .into_iter()
-        .filter(|agent| match scope {
-            AgentScope::Discovered => true,
-            AgentScope::HookTargets => HookTargetKind::from_name(&agent.kind).is_ok(),
-        })
         .map(|agent| AgentCandidate {
             id: agent.kind,
             name: agent.name,
@@ -156,40 +136,33 @@ mod tests {
     #[test]
     fn an_explicit_agent_skips_discovery() {
         let discovered = std::cell::Cell::new(false);
-        let resolved = resolve_agent_with(Some("custom-bot"), AgentScope::HookTargets, || {
+        let resolved = resolve_agent_with(Some("custom-bot"), || {
             discovered.set(true);
             Vec::new()
         });
         assert_eq!(resolved.ok().as_deref(), Some("custom-bot"));
         assert!(!discovered.get());
-        assert!(resolve_agent_with(Some(""), AgentScope::Discovered, Vec::new).is_err());
-        assert!(resolve_agent_with(Some("   "), AgentScope::HookTargets, Vec::new).is_err());
-    }
-
-    #[test]
-    fn a_hook_command_with_no_candidate_is_a_usage_error() {
-        assert!(resolve_agent_with(None, AgentScope::HookTargets, Vec::new).is_err());
+        assert!(resolve_agent_with(Some(""), Vec::new).is_err());
+        assert!(resolve_agent_with(Some("   "), Vec::new).is_err());
     }
 
     #[test]
     fn an_action_with_no_candidate_is_left_unattributed() {
-        let resolved = resolve_agent_with(None, AgentScope::Discovered, Vec::new);
+        let resolved = resolve_agent_with(None, Vec::new);
         assert_eq!(resolved.ok().as_deref(), Some(UNATTRIBUTED_AGENT));
     }
 
     #[test]
     fn a_missing_agent_with_two_candidates_is_a_usage_error() {
         let found = || vec![candidate("a-one", "A"), candidate("b-two", "B")];
-        assert!(resolve_agent_with(None, AgentScope::Discovered, found).is_err());
+        assert!(resolve_agent_with(None, found).is_err());
     }
 
     #[test]
     fn a_missing_agent_with_one_candidate_picks_it() {
         let found = || vec![candidate("a-one", "A")];
         assert_eq!(
-            resolve_agent_with(None, AgentScope::HookTargets, found)
-                .ok()
-                .as_deref(),
+            resolve_agent_with(None, found).ok().as_deref(),
             Some("a-one")
         );
     }

@@ -8,7 +8,10 @@ pub mod abom_formats;
 mod artifact_identity;
 mod artifact_tables;
 pub mod artifacts;
-mod artifacts_entry;
+mod artifacts_hash;
+mod artifacts_plugin_meta;
+mod artifacts_plugins;
+mod artifacts_refs;
 mod artifacts_scan;
 pub mod blocks_catalogue;
 mod blocks_env_scan;
@@ -16,6 +19,7 @@ pub mod blocks_scan;
 pub mod canary;
 mod canary_exec;
 pub mod catalogue;
+mod catalogue_artifacts;
 mod catalogue_attribution;
 mod catalogue_hook;
 mod catalogue_keys;
@@ -72,7 +76,10 @@ pub use abom_formats::{
     AbomChangeKind, AbomDiffEntry, AgentDeclarationToml, DeclaredToolSpec, IdentityProofLevel,
     diff_agent_boms, export_cyclonedx_1_7, export_ocsf_5020, parse_grdr_agent_toml,
 };
-pub use artifacts::{scan_artifacts_for_roots, scan_artifacts_for_roots_with_catalogue};
+pub use artifacts::{
+    ArtifactScanLimits, ArtifactScanRoots, scan_artifacts_for_roots,
+    scan_artifacts_for_roots_with_catalogue, scan_artifacts_with_options,
+};
 pub use blocks_scan::{
     BuildingBlockScanResult, DetectedBuildingBlock, ScanBudget, has_corroborated_mcp_sdk,
     scan_embedded_binary_markers, scan_workspace_building_blocks,
@@ -88,9 +95,9 @@ pub use catalogue::{
     AdminConfigPaths, AgentArtifactRoutes, AgentAttributionSpec, AgentCatalogue, AgentIcon,
     AgentManifest, AgentRoutes, AgentSupportTier, ArtifactRoute, ArtifactRouteMode,
     BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages, HookEntryStyle, HookFormat,
-    HookInstallLayout, HookSpec, HostPlatform, MacosSandbox, MdmIds, ModelCredentialHandoff,
-    NativeSandbox, ObserveResponse, SandboxDelegation, SharedHostSurfaceSpec, TimeoutUnit,
-    VendorLoginHandoff,
+    HookInstallLayout, HookSpec, HostPlatform, MacosSandbox, ManagedArtifactRoutes, MdmIds,
+    ModelCredentialHandoff, NativeSandbox, ObserveResponse, PluginLayoutSpec, SandboxDelegation,
+    SharedHostSurfaceSpec, TimeoutUnit, VendorLoginHandoff,
 };
 pub use catalogue_parse_hook::FORBIDDEN_OBSERVE_TOKENS;
 pub use discover::{

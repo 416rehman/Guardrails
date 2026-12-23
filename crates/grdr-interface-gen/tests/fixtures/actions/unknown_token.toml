@@ -1,0 +1,8 @@
+# expect: language token 'actions.nope.title'
+# target: actions
+[[action]]
+id = "x.nope"
+title = "actions.nope.title"
+icon = "action.filter"
+area = "console"
+effect = { kind = "client", verb = "toggle-theme" }

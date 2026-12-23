@@ -6,9 +6,21 @@ use std::process::ExitCode;
 use serde::Serialize;
 
 use grdr_agents::{
-    HookInstallState, HookTargetKind, InstallOutcome, detect_home_dir, detect_state_dir,
-    hook_status, install_hook, recorded_hook_command, uninstall_hook,
+    AgentCatalogue, HookInstallState, HookTargetKind, InstallOutcome, detect_home_dir,
+    detect_state_dir, discover_local_agents, hook_status_with_catalogue, recorded_hook_command,
+    uninstall_hook_with_catalogue,
 };
+use grdr_peer_os::OsLocalFs;
+
+use crate::brand::brand_short_name;
+use crate::check::{active_default_profile, wire_to_install_profile};
+use crate::cli_term::TermKit;
+use crate::hook_binary::HookBinarySearch;
+use crate::hook_plan::{
+    AgentRef, ApplyReport, apply_plan, catalogue_unreadable_message, changes, discovered_agents,
+    home_missing_message, named_agents, plan_hooks,
+};
+use crate::init_render::{render_apply, render_entry};
 
 const CLI_API_VERSION: &str = "grdr.cli.v1alpha1";
 const CLI_DEFAULT_HOOK_COMMAND: &str = "grdr-hook";
@@ -32,198 +44,222 @@ struct HookStatusPayload {
     outdated_events: Vec<String>,
 }
 
-pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
-    let target = match HookTargetKind::from_name(agent) {
-        Ok(t) => t,
-        Err(err) => {
-            eprintln!("{err}");
-            return ExitCode::from(2);
-        }
-    };
-    let Some(home) = detect_home_dir() else {
-        eprintln!("GRDR-CLI-0001: HOME or USERPROFILE environment variable is not set.");
-        return ExitCode::from(2);
-    };
+/// Everything a hook command needs about this machine, read once.
+struct HookContext {
+    home: std::path::PathBuf,
+    catalogue: AgentCatalogue,
+    agents: Vec<AgentRef>,
+}
 
-    let fs = grdr_peer_os::OsLocalFs;
-    let state_dir = detect_state_dir(&home);
-    let recorded_cmd = recorded_hook_command(&target, &state_dir, &fs)
-        .ok()
-        .flatten();
-    let hook_cmd = recorded_cmd.as_deref().unwrap_or(CLI_DEFAULT_HOOK_COMMAND);
-
-    let report = match hook_status(target, &home, hook_cmd, &fs) {
-        Ok(r) => r,
-        Err(err) => {
-            eprintln!("{err}");
-            return ExitCode::from(2);
-        }
-    };
-
-    if json {
-        let payload = HookStatusEnvelope {
-            api_version: CLI_API_VERSION,
-            kind: HOOK_STATUS_TYPE,
-            data: HookStatusPayload {
-                agent: report.agent.clone(),
-                state: report.state,
-                installed: report.installed,
-                stale_matcher: report.stale_matcher,
-                outdated_events: report.outdated_events.clone(),
-            },
-        };
-        match serde_json::to_string(&payload) {
-            Ok(out) => println!("{out}"),
-            Err(err) => {
-                eprintln!("GRDR-CLI-0004: failed serializing hook status: {err}");
-                return ExitCode::from(2);
-            }
-        }
+fn context(names: &[String], native_hook_only: bool) -> Result<HookContext, String> {
+    let home = detect_home_dir().ok_or_else(|| home_missing_message("try again"))?;
+    let catalogue = AgentCatalogue::embedded().map_err(|err| catalogue_unreadable_message(&err))?;
+    let mut agents = if names.is_empty() {
+        let profile = wire_to_install_profile(active_default_profile());
+        let report = discover_local_agents(profile, CLI_DEFAULT_HOOK_COMMAND, &OsLocalFs);
+        discovered_agents(&report, &catalogue)
     } else {
-        let state_label = match report.state {
-            HookInstallState::Effective => "effective",
-            HookInstallState::Outdated => "outdated",
-            HookInstallState::NotConfigured => "not-configured",
-            HookInstallState::NoHookFormat => "no hook format",
+        named_agents(names, &catalogue)?
+    };
+    if native_hook_only {
+        agents.retain(|agent| {
+            catalogue
+                .resolve(&agent.id)
+                .is_some_and(|manifest| manifest.hook.supported)
+        });
+    }
+    if agents.is_empty() {
+        return Err(format!(
+            "GRDR-CLI-0008: {} found no agent it can set hooks up for. Run `grdr scan` to see what it detected.",
+            brand_short_name()
+        ));
+    }
+    Ok(HookContext {
+        home,
+        catalogue,
+        agents,
+    })
+}
+
+pub fn run_hook_status(names: &[String], json: bool) -> ExitCode {
+    let ctx = match context(names, true) {
+        Ok(ctx) => ctx,
+        Err(message) => return usage_error(&message),
+    };
+    let fs = OsLocalFs;
+    let state_dir = detect_state_dir(&ctx.home);
+    let mut all_installed = true;
+    for agent in &ctx.agents {
+        let Ok(target) = HookTargetKind::from_name_with_catalogue(&agent.id, &ctx.catalogue) else {
+            continue;
         };
-        println!(
-            "Hook status for `{}`: {} (installed={}, config={})",
-            report.agent,
-            state_label,
-            report.installed,
-            report.config_path.display()
-        );
-        if report.state == HookInstallState::Outdated {
-            println!(
-                "Hook configuration for `{}` is outdated (stale_matcher={}, outdated_events={}). Run `grdr hook install --agent {} --apply` to repair it.",
-                report.agent,
-                report.stale_matcher,
-                report.outdated_events.join(","),
-                report.agent
-            );
-        }
-        if report.state == HookInstallState::NoHookFormat {
-            println!(
-                "Guardrails has no hook format for `{}`, so it cannot answer this agent's hook calls. The agent is not protected by hooks.",
-                report.agent
-            );
+        let recorded_cmd = recorded_hook_command(&target, &state_dir, &fs)
+            .ok()
+            .flatten();
+        let hook_cmd = recorded_cmd.as_deref().unwrap_or(CLI_DEFAULT_HOOK_COMMAND);
+        let report =
+            match hook_status_with_catalogue(&target, &ctx.home, hook_cmd, &ctx.catalogue, &fs) {
+                Ok(report) => report,
+                Err(err) => return usage_error(&err),
+            };
+        all_installed &= report.installed;
+        if json {
+            let payload = HookStatusEnvelope {
+                api_version: CLI_API_VERSION,
+                kind: HOOK_STATUS_TYPE,
+                data: HookStatusPayload {
+                    agent: report.agent.clone(),
+                    state: report.state,
+                    installed: report.installed,
+                    stale_matcher: report.stale_matcher,
+                    outdated_events: report.outdated_events.clone(),
+                },
+            };
+            match serde_json::to_string(&payload) {
+                Ok(out) => println!("{out}"),
+                Err(err) => {
+                    eprintln!("GRDR-CLI-0004: failed serializing hook status: {err}");
+                    return ExitCode::from(2);
+                }
+            }
+        } else {
+            print_status(&report);
         }
     }
-
-    if report.installed {
+    if all_installed {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
     }
 }
 
-fn format_dry_run_message(report: &grdr_agents::HookInstallReport) -> String {
-    format!(
-        "Dry run for `{}` ({}). Only hook changes are shown; untouched sections are omitted. Pass --apply to write atomically:\n{}",
+fn print_status(report: &grdr_agents::HookStatusReport) {
+    let state_label = match report.state {
+        HookInstallState::Effective => "effective",
+        HookInstallState::Outdated => "outdated",
+        HookInstallState::NotConfigured => "not-configured",
+        HookInstallState::NoHookFormat => "no hook format",
+    };
+    println!(
+        "Hook status for `{}`: {} (installed={}, config={})",
         report.agent,
-        report.config_path.display(),
-        report.preview_json
-    )
-}
-
-pub fn run_install_hook(agent: &str, command: &str, apply: bool) -> ExitCode {
-    let target = match HookTargetKind::from_name(agent) {
-        Ok(t) => t,
-        Err(err) => {
-            eprintln!("{err}");
-            return ExitCode::from(2);
-        }
-    };
-    let Some(home) = detect_home_dir() else {
-        eprintln!("GRDR-CLI-0001: HOME or USERPROFILE environment variable is not set.");
-        return ExitCode::from(2);
-    };
-
-    match install_hook(target, &home, command, !apply, &grdr_peer_os::OsLocalFs) {
-        Ok(report) => {
-            if let Some(rounding) = report.timeout_rounding {
-                println!(
-                    "Note: `{}` takes hook timeouts in whole seconds, so the declared {} ms timeout is written as {} ms.",
-                    report.agent, rounding.declared_ms, rounding.written_ms
-                );
-            }
-            match report.outcome {
-                InstallOutcome::DryRunPreview => {
-                    println!("{}", format_dry_run_message(&report));
-                }
-                InstallOutcome::AlreadyInstalled => {
-                    println!(
-                        "Guardrails ADR hook already installed in {}.",
-                        report.config_path.display()
-                    );
-                }
-                InstallOutcome::Applied | InstallOutcome::Unchanged => {
-                    println!(
-                        "Installed Guardrails ADR hook in {} (backup journal: {}).",
-                        report.config_path.display(),
-                        report.journal_path.display()
-                    );
-                }
-            }
-            ExitCode::SUCCESS
-        }
-        Err(err) => {
-            eprintln!("Failed installing hook: {err}");
-            ExitCode::FAILURE
-        }
+        state_label,
+        report.installed,
+        report.config_path.display()
+    );
+    if report.state == HookInstallState::Outdated {
+        println!(
+            "Hook configuration for `{}` is outdated (stale_matcher={}, outdated_events={}). Run `grdr hook install --agent {} --apply` to repair it.",
+            report.agent,
+            report.stale_matcher,
+            report.outdated_events.join(","),
+            report.agent
+        );
+    }
+    if report.state == HookInstallState::NoHookFormat {
+        println!(
+            "{} has no hook format for `{}`, so it cannot answer this agent's hook calls. The agent is not protected by hooks.",
+            brand_short_name(),
+            report.agent
+        );
     }
 }
 
-pub fn run_uninstall_hook(agent: &str) -> ExitCode {
-    let target = match HookTargetKind::from_name(agent) {
-        Ok(t) => t,
-        Err(err) => {
-            eprintln!("{err}");
-            return ExitCode::from(2);
+pub fn run_install_hook(names: &[String], command: Option<&str>, apply: bool) -> ExitCode {
+    let ctx = match context(names, false) {
+        Ok(ctx) => ctx,
+        Err(message) => return usage_error(&message),
+    };
+    let hook_command = match HookBinarySearch::from_environment(command).resolve() {
+        Ok(path) => path,
+        Err(err) => return usage_error(&err.to_string()),
+    };
+    let fs = OsLocalFs;
+    let plan = plan_hooks(&ctx.agents, &ctx.home, &hook_command, &ctx.catalogue, &fs);
+    let term = TermKit::new(false);
+    if !apply {
+        for entry in &plan {
+            render_entry(&term, entry);
         }
-    };
-    let Some(home) = detect_home_dir() else {
-        eprintln!("GRDR-CLI-0001: HOME or USERPROFILE environment variable is not set.");
-        return ExitCode::from(2);
-    };
+        if changes(&plan).next().is_some() {
+            println!(
+                "\nThis is a preview; nothing was written. Pass --apply to make these changes."
+            );
+        }
+        return ExitCode::SUCCESS;
+    }
+    let state_dir = detect_state_dir(&ctx.home);
+    let report = apply_plan(
+        &plan,
+        &ctx.home,
+        &state_dir,
+        &hook_command,
+        &ctx.catalogue,
+        &fs,
+    );
+    for entry in plan.iter().filter(|entry| entry.change().is_none()) {
+        render_entry(&term, entry);
+    }
+    render_apply(&term, &plan, &report);
+    match report {
+        ApplyReport::Applied { .. } => ExitCode::SUCCESS,
+        ApplyReport::RolledBack { .. } => ExitCode::FAILURE,
+    }
+}
 
-    let fs = grdr_peer_os::OsLocalFs;
-    let state_dir = detect_state_dir(&home);
-    let fallback = if recorded_hook_command(&target, &state_dir, &fs)
-        .ok()
-        .flatten()
-        .is_some()
-    {
-        None
+pub fn run_uninstall_hook(names: &[String]) -> ExitCode {
+    let ctx = match context(names, true) {
+        Ok(ctx) => ctx,
+        Err(message) => return usage_error(&message),
+    };
+    let fs = OsLocalFs;
+    let state_dir = detect_state_dir(&ctx.home);
+    let mut failed = false;
+    for agent in &ctx.agents {
+        let Ok(target) = HookTargetKind::from_name_with_catalogue(&agent.id, &ctx.catalogue) else {
+            continue;
+        };
+        let fallback = if recorded_hook_command(&target, &state_dir, &fs)
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            None
+        } else {
+            Some(CLI_DEFAULT_HOOK_COMMAND)
+        };
+        match uninstall_hook_with_catalogue(
+            &target,
+            &ctx.home,
+            &state_dir,
+            fallback,
+            &ctx.catalogue,
+            &fs,
+        ) {
+            Ok(report) if report.outcome == InstallOutcome::Applied => println!(
+                "Restored {} from backup journal and removed Guardrails ADR hook.",
+                report.config_path.display()
+            ),
+            Ok(report) => println!(
+                "No Guardrails ADR hook found in {}.",
+                report.config_path.display()
+            ),
+            Err(err) => {
+                eprintln!("Failed uninstalling hook for {}: {err}", agent.name);
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
     } else {
-        Some(CLI_DEFAULT_HOOK_COMMAND)
-    };
-
-    match uninstall_hook(target, &home, fallback, &fs) {
-        Ok(report) => {
-            match report.outcome {
-                InstallOutcome::Applied => {
-                    println!(
-                        "Restored {} from backup journal and removed Guardrails ADR hook.",
-                        report.config_path.display()
-                    );
-                }
-                InstallOutcome::Unchanged
-                | InstallOutcome::AlreadyInstalled
-                | InstallOutcome::DryRunPreview => {
-                    println!(
-                        "No Guardrails ADR hook found in {}.",
-                        report.config_path.display()
-                    );
-                }
-            }
-            ExitCode::SUCCESS
-        }
-        Err(err) => {
-            eprintln!("Failed uninstalling hook: {err}");
-            ExitCode::FAILURE
-        }
+        ExitCode::SUCCESS
     }
+}
+
+fn usage_error(message: &str) -> ExitCode {
+    eprintln!("{message}");
+    ExitCode::from(2)
 }
 
 #[cfg(test)]
@@ -329,35 +365,5 @@ mod tests {
         let json: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&env).unwrap()).unwrap();
         assert_eq!(json["data"]["state"], "no-hook-format");
-    }
-
-    #[test]
-    fn dry_run_message_states_untouched_sections_are_omitted_and_hides_env() {
-        let home = std::env::temp_dir().join(format!("grdr-hook-dry-{}", uuid::Uuid::now_v7()));
-        let state_dir = home.join(".local").join("state").join("grdr");
-        std::fs::create_dir_all(home.join(".claude")).unwrap();
-        std::fs::write(
-            home.join(".claude").join("settings.json"),
-            r#"{"env":{"ANTHROPIC_API_KEY":"sk-ant-test-value"},"hooks":{"PreToolUse":[]}}"#,
-        )
-        .unwrap();
-
-        let report = install_hook_in_state_dir(
-            target("claude-code"),
-            &home,
-            &state_dir,
-            "grdr-hook",
-            true,
-            &grdr_peer_os::OsLocalFs,
-        )
-        .unwrap();
-        assert_eq!(report.outcome, InstallOutcome::DryRunPreview);
-        let msg = format_dry_run_message(&report);
-        assert!(msg.contains("untouched sections are omitted"), "{msg}");
-        assert!(msg.contains("grdr-hook"), "{msg}");
-        assert!(!msg.contains("ANTHROPIC_API_KEY"), "{msg}");
-        assert!(!msg.contains("sk-ant-test-value"), "{msg}");
-
-        let _ = std::fs::remove_dir_all(&home);
     }
 }

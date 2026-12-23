@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+pub mod action_registry;
 #[cfg(feature = "app")]
 mod approval_args;
 #[cfg(all(feature = "demo", not(debug_assertions)))]
