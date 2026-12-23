@@ -86,6 +86,8 @@ mod win_wfp_bfe;
 #[cfg(windows)]
 mod win_wfp_filters;
 #[cfg(windows)]
+mod win_wfp_purge;
+#[cfg(windows)]
 mod win_wfp_sys;
 #[cfg(windows)]
 mod win_wfp_tier;
@@ -189,7 +191,7 @@ pub use win_process::{
 pub use win_wfp::{
     AppliedWfpRules, WfpCoexistenceReport, WfpEngineAccess, WfpProviderInfo,
     apply_wfp_sublayer_plan, probe_wfp_coexistence, remove_applied_wfp_filters,
-    sync_persistent_service_wfp_plan,
+    remove_persistent_wfp_objects, sync_persistent_service_wfp_plan,
 };
 #[cfg(windows)]
 pub use win_wfp_bfe::{BfeWfpEngine, WfpBfeWatch};

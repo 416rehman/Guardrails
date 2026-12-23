@@ -8,7 +8,6 @@ use grdr_model::{ApprovalState, LocalApproval, RequesterContainment};
 use grdr_wire::messages::{
     AnswerApprovalFrame, ApprovalAnswer, GetApprovalFrame, LocalCommandKind,
 };
-use grdr_wire::peer_auth::Profile;
 
 use crate::cli_contract::{CliErrorDetail, emit_json_success};
 use crate::cli_inspect::OutputFlags;
@@ -97,10 +96,7 @@ fn approval_ipc<T: serde::de::DeserializeOwned>(
     kind: LocalCommandKind,
     payload: Vec<u8>,
 ) -> Result<T, String> {
-    let profile = match crate::cli_term::detect_install_profile() {
-        grdr_model::InstallProfile::Protected => Profile::Protected,
-        _ => Profile::User,
-    };
+    let profile = crate::check::active_default_profile();
     let (_, timeout) = crate::brand::ipc_budget_ms()?;
     let reply = crate::status::query_local_command(kind, "", payload, profile, None, timeout)
         .map_err(crate::brand::IpcCallError::into_message)?;
