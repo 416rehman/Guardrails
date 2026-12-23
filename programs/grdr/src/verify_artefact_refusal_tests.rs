@@ -4,8 +4,9 @@
 
 use std::collections::BTreeSet;
 
-use sigstore_verify::types::MediaType;
-use sigstore_verify::{IdentityMatcher, TimestampError};
+use sigstore_verify::crypto::SigningScheme;
+use sigstore_verify::types::{LogKeyId, MediaType, Sha256Hash};
+use sigstore_verify::{ArtifactBinding, IdentityMatcher, SignedContent, TimestampError};
 
 use super::*;
 
@@ -32,8 +33,21 @@ fn table() -> Vec<(Error, SigstoreRefusal)> {
     let t = Default::default();
     let media = MediaType::Bundle0_3;
     vec![
-        (Error::ArtifactMismatch(s("x")), R::ArtefactMismatch),
-        (Error::SignatureInvalid(s("x")), R::ArtefactMismatch),
+        (
+            Error::ArtifactMismatch {
+                binding: ArtifactBinding::MessageDigest,
+            },
+            R::ArtefactMismatch,
+        ),
+        (
+            Error::SignatureInvalid {
+                content: SignedContent::Artifact,
+                source: sigstore_verify::crypto::Error::SignatureInvalid {
+                    scheme: SigningScheme::EcdsaP256Sha256,
+                },
+            },
+            R::ArtefactMismatch,
+        ),
         (Error::UnsupportedArtifact(s("x")), R::Bundle),
         (
             Error::IdentityMismatch {
@@ -80,11 +94,46 @@ fn table() -> Vec<(Error, SigstoreRefusal)> {
             R::CertificateValidity,
         ),
         (
-            Error::TransparencyLog(TransparencyLogError::IntegratedTime(s("x"))),
+            Error::TransparencyLog(TransparencyLogError::IntegratedTimeInFuture {
+                time: t,
+                now: t,
+            }),
             R::CertificateValidity,
         ),
         (
-            Error::TransparencyLog(TransparencyLogError::UnknownLog { log_id: s("x") }),
+            Error::TransparencyLog(TransparencyLogError::IntegratedTimeOutsideCertificate {
+                time: t,
+                not_before: t,
+                not_after: t,
+            }),
+            R::CertificateValidity,
+        ),
+        (
+            Error::TransparencyLog(TransparencyLogError::UnknownLog {
+                log_id: LogKeyId::new(vec![0; 32]),
+            }),
+            R::TransparencyLog,
+        ),
+        (
+            Error::TransparencyLog(TransparencyLogError::MissingInclusionPromise),
+            R::TransparencyLog,
+        ),
+        (
+            Error::TransparencyLog(TransparencyLogError::MissingCheckpoint),
+            R::TransparencyLog,
+        ),
+        (
+            Error::TransparencyLog(TransparencyLogError::CheckpointRootMismatch {
+                checkpoint_root: Sha256Hash::from_hex(&"00".repeat(32)).unwrap(),
+                proof_root: Sha256Hash::from_hex(&"00".repeat(32)).unwrap(),
+            }),
+            R::TransparencyLog,
+        ),
+        (
+            Error::TransparencyLog(TransparencyLogError::LogKeyNotValidAt {
+                log_id: LogKeyId::new(vec![0; 32]),
+                time: t,
+            }),
             R::TransparencyLog,
         ),
         (
@@ -123,15 +172,17 @@ fn table() -> Vec<(Error, SigstoreRefusal)> {
         (Error::UnsupportedBundle(s("x")), R::Bundle),
         (Error::InvalidTrustRoot(s("x")), R::TrustedRoot),
         (
-            Error::Types(sigstore_verify::types::Error::Validation(s("x"))),
+            Error::Types(sigstore_verify::types::Error::InvalidMediaType(s("x"))),
             R::Bundle,
         ),
         (
-            Error::Crypto(sigstore_verify::crypto::Error::Verification(s("x"))),
+            Error::Crypto(sigstore_verify::crypto::Error::Signing(s("x"))),
             R::Bundle,
         ),
         (
-            Error::TrustRoot(sigstore_verify::trust_root::Error::Certificate(s("x"))),
+            Error::TrustRoot(sigstore_verify::trust_root::Error::UnsupportedMediaType(s(
+                "x",
+            ))),
             R::TrustedRoot,
         ),
         (Error::TrustedCertificate(s("x").into()), R::TrustedRoot),

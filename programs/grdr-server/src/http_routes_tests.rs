@@ -13,8 +13,8 @@ use grdr_crypto::approver_test_keys::generate_rsa_test_x509_pem;
 use grdr_integrations::manifest::SecretRef;
 use grdr_model::OnFailure;
 use saml_rs::{
-    CertificatePem, Credentials, EntityId, IdpConfig, IdpValidationPolicy, PrivateKeyPem, Saml,
-    SsoEndpoint,
+    CertificatePem, Credentials, EntityId, IdentityProvider, IdpConfig, IdpValidationPolicy,
+    PrivateKeyPem, SsoEndpoint,
 };
 use serde_json::Value;
 use tower::ServiceExt as _;
@@ -51,20 +51,17 @@ impl TempHarness {
         crate::boot_config::create_private_scratch_dir(&dir);
 
         let (key_pem, cert_pem) = generate_rsa_test_x509_pem("idp.example.test").unwrap();
-        let idp = Saml::idp(
-            IdpConfig::builder(EntityId::try_new("https://idp.example.test/metadata").unwrap())
-                .sso_endpoint(
-                    SsoEndpoint::redirect("https://idp.example.test/sso/redirect").unwrap(),
-                )
-                .credentials(Credentials {
-                    signing_key: Some(PrivateKeyPem::new(&key_pem)),
-                    signing_certificate: Some(CertificatePem::new(&cert_pem)),
-                    ..Credentials::default()
-                })
-                .validation(IdpValidationPolicy::recommended())
-                .build()
-                .unwrap(),
+        let idp = IdpConfig::builder(
+            EntityId::try_new("https://idp.example.test/metadata").unwrap(),
+            SsoEndpoint::redirect("https://idp.example.test/sso/redirect").unwrap(),
         )
+        .credentials(Credentials::signing(
+            CertificatePem::new(&cert_pem),
+            PrivateKeyPem::new(&key_pem),
+        ))
+        .validation(IdpValidationPolicy::default())
+        .build()
+        .map(IdentityProvider::new)
         .unwrap();
         let idp_metadata = dir.join("idp-metadata.xml");
         std::fs::write(&idp_metadata, idp.metadata_xml()).unwrap();
