@@ -7,7 +7,7 @@ use std::io::{BufReader, ErrorKind};
 use std::path::{Component, Path};
 use std::time::Duration;
 
-use grdr_crypto::{KeyFileScope, SigningKeypair, encode_lower_hex, fill_random};
+use grdr_crypto::{KeyFileScope, SigningKeypair, encode_lower_hex, fill_random, random_bytes_16};
 use grdr_model::CodedError;
 use grdr_schema::limits::ServerBackupLimits;
 
@@ -26,7 +26,6 @@ use crate::state_layout::{EMBEDDED_LAYOUT, Migration, SIGNING_KEY_FILE};
 
 const SNAPSHOT_DIR: &str = ".snapshot";
 const BACKUP_ID_BYTES: usize = 16;
-const SALT_BYTES: usize = 16;
 
 pub struct CreateRequest<'a> {
     pub data_dir: &'a Path,
@@ -75,8 +74,7 @@ fn write_backup(
     let keypair = read_signing_key(req.data_dir)?;
     let mut plan = plan_sources(req.data_dir, limits.max_entries)?;
     let backup_id = random_hex(BACKUP_ID_BYTES)?;
-    let mut salt = [0u8; SALT_BYTES];
-    fill_random(&mut salt).map_err(|err| {
+    let salt = random_bytes_16().map_err(|err| {
         CodedError::new(
             CODE_BACKUP_PASSPHRASE,
             format!("No random salt could be drawn: {err}"),
