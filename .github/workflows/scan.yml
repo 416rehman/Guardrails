@@ -1,8 +1,9 @@
 name: scan
 
 # Proactive vulnerability work that needs no account (owner instructions 22 and 23): secrets with
-# gitleaks, workflows with zizmor, lockfiles with osv-scanner and source with Semgrep OSS rules.
-# Tool versions and image digests come from security/supply-chain/build-tools.toml. GitHub's secret scanning
+# gitleaks on every run, workflows with zizmor on main and on pull requests that touch .github/
+# (ADR-0060), lockfiles with osv-scanner and source with Semgrep OSS rules. Tool versions and
+# image digests come from security/supply-chain/build-tools.toml. GitHub's secret scanning
 # with push protection, a setting of the public repository, backs gitleaks up on every push (owner
 # instruction 28).
 
@@ -60,6 +61,7 @@ jobs:
           run_osv=true
           run_semgrep=true
           run_grype=true
+          run_zizmor=true
           if [ "$EVENT" = pull_request ]; then
             sha_re='^[0-9a-f]{40}([0-9a-f]{24})?$'
             if [[ "$PR_BASE" =~ $sha_re ]] && [[ "$PR_HEAD" =~ $sha_re ]] \
@@ -73,6 +75,10 @@ jobs:
                 run_osv=false
                 run_semgrep=false
                 run_grype=false
+                run_zizmor=false
+                if grep -qE '^\.github/' <<< "$changed"; then
+                  run_zizmor=true
+                fi
                 if grep -qiE '(^|/)(Cargo\.toml|Cargo\.lock|pnpm-lock\.yaml|package\.json|package-lock\.json|pnpm-workspace\.yaml|go\.mod|go\.sum|pyproject\.toml|uv\.lock|poetry\.lock|requirements[^/]*\.txt|osv-scanner\.toml)$|^\.github/workflows/scan\.yml$|^\.github/actions/tree-paths/' <<< "$changed"; then
                   run_osv=true
                 fi
@@ -93,6 +99,7 @@ jobs:
             echo "run_osv=$run_osv"
             echo "run_semgrep=$run_semgrep"
             echo "run_grype=$run_grype"
+            echo "run_zizmor=$run_zizmor"
           } >> "$GITHUB_OUTPUT"
       - id: gitleaks-pins
         uses: $/.github/actions/pins
@@ -115,11 +122,13 @@ jobs:
           if [ -n "$range" ]; then args+=("--log-opts=$range"); fi
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/repo" "$IMAGE" "${args[@]}" /repo
       - id: zizmor-pins
+        if: steps.scope.outputs.run_zizmor == 'true'
         uses: $/.github/actions/pins
         with:
           tool: zizmor
           keys: version
       - name: Workflows (zizmor)
+        if: steps.scope.outputs.run_zizmor == 'true'
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           version: ${{ steps.zizmor-pins.outputs.version }}

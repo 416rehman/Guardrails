@@ -1,0 +1,88 @@
+{
+  "about": "Which CI jobs a pull request runs, read by scripts/dev/ci-plan.mjs (ADR-0060). A pull request runs the full matrix when the risk lane of .claude/risk-tiers.toml is trust_core or high, when it carries a label in `full.labels`, or when it changes a path in `full.paths` (the files that decide the lane). Otherwise it runs the scoped lane: each group in `groups` turns on when a changed path matches one of its globs, and every other heavy job waits for the full matrix on main. `rust.unaffected` lists paths no Rust package reads; any other changed path outside crates/ and programs/ makes the scoped Rust job test the whole workspace. `light_areas` names the verify-areas.json areas the light-gates job runs. Globs follow .claude/hooks/security-audit-glob.mjs.",
+  "full": {
+    "labels": ["tier:high"],
+    "paths": [
+      ".github/ci-jobs.json",
+      "scripts/dev/ci-plan.mjs",
+      "scripts/dev/risk-lane.mjs",
+      "scripts/dev/verify-plan.mjs",
+      "scripts/dev/verify-areas.json",
+      "scripts/toml-parse.mjs",
+      ".claude/risk-tiers.toml"
+    ]
+  },
+  "groups": {
+    "platform": [
+      "platform/macos/**",
+      "platform/windows/**",
+      "crates/grdr-sensor-*/**",
+      "crates/grdr-*-os/**",
+      "crates/grdr-os-*/**",
+      "crates/grdr-windows-wire/**",
+      "crates/grdr-sandbox-engine/**",
+      "programs/grdr-daemon/**",
+      "programs/grdr-amsi/**",
+      "programs/grdr-wsl-*/**",
+      "programs/grdr-tray/**",
+      "programs/grdr-updater/**",
+      "deploy/packaging/**",
+      "Cargo.lock",
+      "rust-toolchain.toml"
+    ],
+    "fips": [
+      "crates/grdr-crypto/**",
+      "deploy/release/fips/**",
+      "programs/grdr/Cargo.toml",
+      "programs/grdr-daemon/Cargo.toml",
+      "programs/grdr-server/Cargo.toml",
+      "programs/grdr-updater/Cargo.toml",
+      "Cargo.lock"
+    ],
+    "images": [
+      "deploy/docker/**",
+      "deploy/compose/**",
+      "deploy/helm/**",
+      "deploy/release/dist.toml",
+      "deploy/release/fips/**",
+      "deploy/qa/helm-install.sh",
+      "**/Dockerfile*",
+      "**/Containerfile*",
+      ".dockerignore",
+      "contracts/server-boot.toml",
+      "crates/grdr-server-config/**",
+      "programs/grdr-server/Cargo.toml",
+      "programs/grdr-server/src/main.rs",
+      "programs/grdr-server/src/boot_config.rs",
+      "programs/grdr-server/src/cli_args.rs",
+      "programs/grdr-server/src/listeners.rs",
+      "programs/grdr-server/src/shutdown.rs",
+      "programs/grdr-server/src/startup*.rs",
+      "programs/grdr-server/src/tls_*.rs",
+      "web/package.json",
+      "web/pnpm-lock.yaml",
+      "Cargo.lock",
+      "rust-toolchain.toml"
+    ]
+  },
+  "rust": {
+    "unaffected": [
+      "**/*.md",
+      "docs/**",
+      "resources/docs/**",
+      ".claude/**",
+      ".agents/**",
+      ".codex/**",
+      ".gemini/**",
+      ".github/**",
+      "scripts/dev/**",
+      "desktop/**",
+      "fuzz/**",
+      "web/apps/**",
+      "web/e2e/**",
+      "platform/browser-ext/**",
+      "sdk/**"
+    ]
+  },
+  "light_areas": ["hooks", "dev-scripts", "agent-context"]
+}

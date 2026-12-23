@@ -4,7 +4,7 @@ _Status: draft for implementation, version 4 (the spine, the owner answers in `d
 
 ## Summary
 
-1. **Plain gates.** The gate is four commands anyone can run: `cargo fmt --all -- --check`, `cargo clippy --workspace --locked --all-targets -- -D warnings`, `cargo test --workspace --locked` and `cargo deny --config security/deny.toml check`. Agents run them before they push (skill `grdr-verify`); `.github/workflows/verify.yml` runs them on every pull request and on `main`, and CI decides. The scan workflows add CodeQL, gitleaks, zizmor, osv-scanner and Semgrep. Hardware, kernel-matrix and held-out work runs as named nightly and release jobs.
+1. **Plain gates.** The gate is four commands anyone can run: `cargo fmt --all -- --check`, `cargo clippy --workspace --locked --all-targets -- -D warnings`, `cargo test --workspace --locked` and `cargo deny --config security/deny.toml check`. Agents run them before they push (skill `grdr-verify`); `.github/workflows/verify.yml` runs them on every pull request and on `main`, and CI decides. A pull request outside the trust core and the high tier runs them for the crates it touches and their dependents; `main`, the nightly run and trust-core or high-tier pull requests run the whole workspace on every operating system, and the merge queue holds merges while `main` is red (ADR-0060). The scan workflows add CodeQL, gitleaks, zizmor, osv-scanner and Semgrep. Hardware, kernel-matrix and held-out work runs as named nightly and release jobs.
 2. **Review checks what no tool checks yet.** The structure rules S1 to S7 and the interface rules UX1 to UX8 are rubrics the evaluators apply (section 8). Further gates in this document are planned; each joins `verify.yml` as a plain command when the work item that builds it lands.
 3. **Commands decide pass or fail**; a status a model types is ignored, and evaluators re-run what a report claims.
 4. **Required tests per component** (section 6): differential oracles for every parser and the policy evaluator, deterministic simulation for anything with time or ordering, reference models by a different agent for the trust core.
@@ -33,13 +33,13 @@ Owned elsewhere: the tier rules (`.claude/risk-tiers.toml`), tier table, circuit
 
 | Gate | Command or workflow | Where |
 |---|---|---|
-| Format | `cargo fmt --all -- --check` | `verify.yml`, every pull request and `main` |
+| Format | `cargo fmt --all -- --check` | `verify.yml`, every pull request and `main`; clippy and tests below run per touched crate and its dependents on a scoped pull request (ADR-0060) |
 | Lints, warnings denied, with the workspace's no-panic deny lints (section 8) | `cargo clippy --workspace --locked --all-targets -- -D warnings` | Same |
 | Tests | `cargo test --workspace --locked` | Same |
 | Dependencies, licences, advisories (S01) | `cargo deny --config security/deny.toml check` | Same |
 | Secrets, workflows, lockfiles, source | gitleaks, zizmor, osv-scanner, Semgrep OSS (`scan.yml`) | Every pull request, `main`, nightly |
 | Docs rules of design/34 a script can check | `.claude/hooks/docs-check.mjs --ci` from the base branch (`docs.yml`); the same script is the session's PreToolUse hook | Every pull request |
-| Code scanning, repository health | CodeQL (`codeql.yml`), OpenSSF Scorecard (`scorecard.yml`) | Pull requests and weekly; Scorecard weekly |
+| Code scanning, repository health | CodeQL (`codeql.yml`), OpenSSF Scorecard (`scorecard.yml`) | `main`, nightly and full-lane pull requests (ADR-0060); Scorecard weekly |
 
 While no crate exists under `crates/` or `programs/`, the workspace has no members, Cargo refuses every command, and `verify.yml` skips the Rust jobs.
 

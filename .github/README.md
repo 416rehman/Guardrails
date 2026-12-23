@@ -18,17 +18,18 @@ Contributors, to see what runs on their pull request, and maintainers.
 | `PULL_REQUEST_TEMPLATE.md` | The pull request description template |
 | `CODEOWNERS` | Who reviews which paths |
 | `dependabot.yml`, `zizmor.yml` | Dependency update and workflow-lint settings |
+| `ci-jobs.json` | Which heavy CI jobs a scoped pull request runs, read by `scripts/dev/ci-plan.mjs` |
 
 ## Workflows
 
 | Workflow | What it does |
 | --- | --- |
-| `verify` | Format, lint and tests on each operating system the plan job selects; `cargo-deny`; the web console end-to-end tests |
+| `verify` | Format, lint and tests on each operating system the plan job selects; `cargo-deny`; the light gates of the changed areas; the web console end-to-end tests. `scripts/dev/ci-plan.mjs` picks the lane: pushes to `main`, the nightly run and trust-core or high-tier pull requests run the full matrix, other pull requests test only the touched crates and their dependents on Linux (ADR-0060) |
 | `docs` | The repository rules for pull requests (`.claude/hooks/docs-check.mjs --ci`), the hook tests, and the architecture, licence-header and deployment checks |
 | `docs-site` | Builds, link-checks and deploys the static documentation site under `resources/docs/` to GitHub Pages |
 | `branch-check` | Branch name and pull request hygiene |
 | `scan` | Secret scan (gitleaks), workflow lint (zizmor), dependency scan (osv-scanner) and source scan (Semgrep) |
-| `codeql` | CodeQL code scanning |
+| `codeql` | CodeQL code scanning on `main`, nightly and full-lane pull requests |
 | `scorecard` | Weekly OpenSSF Scorecard check against the floor in `security/scorecard.toml` |
 | `fuzz` | Fuzz targets with ClusterFuzzLite |
 | `dast` | A ZAP scan of a running server |

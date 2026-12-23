@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-// Zero-LLM parallel pull request updater, squash-merger, and wave-audit notifier.
+// Zero-LLM parallel pull request updater, squash-merger, and wave-audit notifier. It holds merges
+// while the full verify run on main is red (main-health.mjs).
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
@@ -8,6 +9,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { checkBatchAuditDue, resolveAuditStateDir } from "./batch-audit.mjs";
+import { holdReason, mayMerge, resolveMainHealth } from "./main-health.mjs";
 import { fetchLatestMain, pruneWorktree } from "./worktree.mjs";
 
 export const DEFAULT_GH_TIMEOUT_MS = 120_000;
@@ -163,7 +165,7 @@ export function shouldIncludeOpenPr(prSnapshot) {
   return !headRef.startsWith(DEPENDABOT_BRANCH_PREFIX);
 }
 
-export function classifyPrAction(prSnapshot) {
+export function classifyPrAction(prSnapshot, mainHealth = { state: "green" }) {
   if (!prSnapshot || prSnapshot.state !== "OPEN" || prSnapshot.isDraft) {
     return { action: "skip", reason: prSnapshot?.isDraft ? "draft" : "not-open" };
   }
@@ -200,7 +202,7 @@ export function classifyPrAction(prSnapshot) {
     return { action: "update-branch", reason: "behind" };
   }
   if (pending.length === 0 && passing > 0 && prSnapshot.mergeable === "MERGEABLE") {
-    return { action: "merge", reason: "green" };
+    return mayMerge(mainHealth, prSnapshot.body) ? { action: "merge", reason: "green" } : holdReason(mainHealth);
   }
   return { action: "wait", pending };
 }
@@ -278,12 +280,12 @@ function removeFixQueueEntry(stateDir, prNum) {
   } catch {}
 }
 
-async function processPrEntry(entry, { stateDir, repoRoot, ghRepo, env }) {
+async function processPrEntry(entry, { stateDir, repoRoot, ghRepo, env, mainHealth }) {
   const prNum = validatePositiveInt(entry?.pr, "entry.pr");
   const snap = entry.snapshot
     ? entry.snapshot
     : JSON.parse(await runGh(["pr", "view", String(prNum), "--json", PR_SNAPSHOT_FIELDS], ghRepo, { env }));
-  const decision = classifyPrAction(snap);
+  const decision = classifyPrAction(snap, mainHealth);
   if (decision.action === "skip") {
     if (snap.state !== "OPEN" || decision.reason === "release-pr") {
       removeFixQueueEntry(stateDir, prNum);
@@ -399,6 +401,7 @@ export async function runMergeQueueOnce({
     } catch {}
   }
 
+  const mainHealth = await resolveMainHealth({ ghRepo, stateDir, runGh, env });
   const queue = [...tasksByPr.values()];
   const results = [];
   let cursor = 0;
@@ -407,7 +410,7 @@ export async function runMergeQueueOnce({
       const item = queue[cursor];
       cursor += 1;
       try {
-        results.push(await processPrEntry(item, { stateDir, repoRoot, ghRepo, env }));
+        results.push(await processPrEntry(item, { stateDir, repoRoot, ghRepo, env, mainHealth }));
       } catch (err) {
         results.push({ pr: item.pr, action: "error", error: err?.message || String(err) });
       }

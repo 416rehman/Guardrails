@@ -1,12 +1,14 @@
 name: verify
 
 # The quality gate: rustfmt, clippy, the tests and cargo-deny, the same commands a session runs
-# before it pushes. The repository is public, so pull requests, pushes to main, the nightly run
-# and a manual run cover Linux, macOS and Windows on GitHub's free standard runners (owner
-# instruction 28), which compiles the cfg(windows) and cfg(macos) code before it merges; a
-# private copy falls back to Linux with no nightly run, because private runner minutes are
-# limited. Until a crate lands under crates/ or programs/ the workspace has no
-# members, Cargo refuses every command, and the Rust steps are skipped. The plan job runs
+# before it pushes. scripts/dev/ci-plan.mjs picks the lane (ADR-0060, D-64): pushes to main, the
+# nightly run, a manual run and pull requests that touch trust-core or high-tier paths take the
+# full lane, every job on Linux, macOS and Windows (owner instruction 28); other pull requests
+# take the scoped lane, which tests the touched crates and their dependents on Linux and adds
+# macOS and Windows only for the platform paths of .github/ci-jobs.json. A private copy falls
+# back to Linux with no nightly run, because private runner minutes are limited. Until a crate
+# lands under crates/ or programs/ the workspace has no members, Cargo refuses every command,
+# and the Rust steps are skipped. The plan job runs
 # .github/actions/tree-paths/check_tree.py on the commit, and every job that checks out calls
 # the .github/actions/tree-paths action for the pinned toolchain. The tools job installs the
 # release-asset build tools by digest on the same systems whether or not a crate exists.
@@ -35,6 +37,8 @@ jobs:
     permissions:
       contents: read
     outputs:
+      lane: ${{ steps.plan.outputs.lane }}
+      fips: ${{ steps.plan.outputs.fips }}
       systems: ${{ steps.plan.outputs.systems }}
       run: ${{ steps.plan.outputs.run }}
       rust: ${{ steps.plan.outputs.rust }}
@@ -87,6 +91,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           LINUX: '["ubuntu-26.04"]'
           ALL_SYSTEMS: '["ubuntu-26.04", "macos-26", "windows-2025"]'
         run: |
@@ -94,8 +99,13 @@ jobs:
           if [ -z "$visibility" ]; then
             visibility=$(gh api "repos/$REPOSITORY" --jq .visibility)
           fi
+          lane_plan=$(node scripts/dev/ci-plan.mjs lane --event "$EVENT" --base "$PR_BASE" --head "$PR_HEAD" --labels "$LABELS")
+          echo "$lane_plan"
+          lane=$(sed -n 's/^lane=//p' <<< "$lane_plan")
+          platform=$(sed -n 's/^platform=//p' <<< "$lane_plan")
+          fips=$(sed -n 's/^fips=//p' <<< "$lane_plan")
           systems="$LINUX"
-          if [ "$visibility" = public ]; then systems="$ALL_SYSTEMS"; fi
+          if [ "$visibility" = public ] && { [ "$lane" = full ] || [ "$platform" = true ]; }; then systems="$ALL_SYSTEMS"; fi
           run=true
           if [ "$EVENT" = schedule ] && [ "$visibility" != public ]; then run=false; fi
           rust=true
@@ -108,7 +118,7 @@ jobs:
           tools=true
           proto=true
           qa_e2e=true
-          if [ "$EVENT" = pull_request ]; then
+          if [ "$EVENT" = pull_request ] && [ "$lane" = scoped ]; then
             scope_out=""
             status=0
             scope_out=$(python3 -I -B .github/actions/ci-scope/ci_scope.py \
@@ -167,6 +177,8 @@ jobs:
             fi
           fi
           {
+            echo "lane=$lane"
+            echo "fips=$fips"
             echo "systems=$systems"
             echo "run=$run"
             echo "rust=$rust"
@@ -210,6 +222,28 @@ jobs:
         run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
       - run: python3 -I -B -m unittest discover -s .github/actions/tree-paths -p "test_*.py" -v
 
+  light-gates:
+    needs: plan
+    if: needs.plan.outputs.run == 'true' && github.event_name == 'pull_request'
+    name: Light gates of the changed areas
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Run the light_areas gates of .github/ci-jobs.json for the changed files
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/dev/ci-plan.mjs light --base "$PR_BASE" --head "$PR_HEAD" --run
+
   rust:
     needs: plan
     if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
@@ -232,6 +266,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ needs.plan.outputs.lane == 'scoped' && '0' || '1' }}
       - id: toolchain
         uses: $/.github/actions/tree-paths
       - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
@@ -248,30 +283,53 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - id: packages
+        name: Pick the packages to build
+        env:
+          LANE: ${{ needs.plan.outputs.lane }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$LANE" = scoped ]; then
+            node scripts/dev/ci-plan.mjs rust --base "$PR_BASE" --head "$PR_HEAD" | tee -a "$GITHUB_OUTPUT"
+          else
+            printf 'scope=workspace\nargs=--workspace\npackages=,,\n' | tee -a "$GITHUB_OUTPUT"
+          fi
       - run: cargo fmt --all -- --check
-      - env:
+      - if: steps.packages.outputs.scope != 'none'
+        env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
           CARGO_INCREMENTAL: "0"
-        run: cargo clippy --workspace --locked --all-targets -- -D warnings
-      - env:
+          PACKAGE_ARGS: ${{ steps.packages.outputs.args }}
+        run: |
+          read -ra packages <<< "$PACKAGE_ARGS"
+          cargo clippy "${packages[@]}" --locked --all-targets -- -D warnings
+      - if: steps.packages.outputs.scope != 'none'
+        env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
           CARGO_INCREMENTAL: "0"
-        run: cargo test --workspace --locked
+          PACKAGE_ARGS: ${{ steps.packages.outputs.args }}
+        run: |
+          read -ra packages <<< "$PACKAGE_ARGS"
+          cargo test "${packages[@]}" --locked
       - name: Verify grdr-kit-schema compiles for wasm32-unknown-unknown
+        if: steps.packages.outputs.scope == 'workspace' || contains(steps.packages.outputs.packages, ',grdr-kit-schema,')
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
           CARGO_INCREMENTAL: "0"
         run: cargo check --locked --target wasm32-unknown-unknown -p grdr-kit-schema
       - name: Verify contracts/upgrade-path.json matches lifecycle.toml
+        if: steps.packages.outputs.scope == 'workspace' || contains(steps.packages.outputs.packages, ',grdr-compat,')
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
           CARGO_INCREMENTAL: "0"
         run: cargo run -p grdr-compat --bin upgrade-path-gen --locked -- --check
-      - env:
+      - if: steps.packages.outputs.scope == 'workspace' || contains(steps.packages.outputs.packages, ',grdr-hook,')
+        env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
           CARGO_INCREMENTAL: "0"
@@ -279,7 +337,7 @@ jobs:
 
   rust-fips:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true' && (needs.plan.outputs.lane == 'full' || needs.plan.outputs.fips == 'true')
     name: FIPS crypto self-tests (${{ matrix.os }})
     strategy:
       fail-fast: false

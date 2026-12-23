@@ -453,3 +453,32 @@ test("isReleasePr, classifyPrAction, and shouldIncludeOpenPr exclude release-ple
   );
   assert.equal(shouldIncludeOpenPr({ number: 1139, isDraft: false, headRefName: "fix/1130-tuf", labels: [] }), true);
 });
+
+test("classifyPrAction refuses to merge a green PR while the latest main verify run is failing", () => {
+  const green = (body) => ({
+    state: "OPEN",
+    isDraft: false,
+    body,
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    statusCheckRollup: [{ name: "verify", status: "COMPLETED", conclusion: "SUCCESS" }],
+  });
+  const redMain = {
+    state: "red",
+    latest: { runId: 11, sha: "b".repeat(40), url: "https://github.example/o/r/actions/runs/11" },
+    firstFailing: { runId: 10, sha: "a".repeat(40), url: "https://github.example/o/r/actions/runs/10" },
+    incident: { runId: 10, pr: 1501, issue: 1600 },
+  };
+  assert.deepEqual(classifyPrAction(green("Closes #12"), redMain), {
+    action: "hold",
+    reason: "main-red",
+    run: "https://github.example/o/r/actions/runs/10",
+    causedBy: 1501,
+    fixIssue: 1600,
+  });
+  assert.deepEqual(classifyPrAction(green("Closes #1600"), redMain), { action: "merge", reason: "green" });
+  assert.equal(classifyPrAction(green("Closes #12"), { state: "unknown", reason: "GRDR-DEV-0016 x" }).reason, "main-unknown");
+  assert.deepEqual(classifyPrAction(green("Closes #12"), { state: "green" }), { action: "merge", reason: "green" });
+  const failing = { ...green("Closes #12"), statusCheckRollup: [{ name: "verify", status: "COMPLETED", conclusion: "FAILURE" }] };
+  assert.equal(classifyPrAction(failing, redMain).action, "queue-fix", "a red main still queues fixes for failing PRs");
+});
