@@ -25,13 +25,15 @@ use crate::unix_control::{request_reload, request_shutdown};
 const PENDING_WAIT_HINT_MS: u32 = 30_000;
 const RUNNING_CONTROLS: u32 =
     SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_PARAMCHANGE;
+const MAX_SERVICE_MAIN_ARGS: usize = 64;
+const MAX_SERVICE_MAIN_ARG_UNITS: usize = 4_096;
 
 static DISPATCH: OnceLock<Mutex<Option<Dispatch>>> = OnceLock::new();
 static STATUS: Mutex<Option<ActiveService>> = Mutex::new(None);
 
 struct Dispatch {
     name: Vec<u16>,
-    run: Box<dyn FnOnce() -> Result<(), ServiceError> + Send>,
+    run: Box<dyn FnOnce(Vec<String>) -> Result<(), ServiceError> + Send>,
     completion: Sender<Result<(), ServiceError>>,
 }
 
@@ -146,6 +148,17 @@ pub fn dispatch_service(
     service_name: &str,
     run: impl FnOnce() -> Result<(), ServiceError> + Send + 'static,
 ) -> Result<(), ServiceError> {
+    dispatch_service_with_args(service_name, move |_args| run())
+}
+
+#[allow(
+    unsafe_code,
+    reason = "Registers and runs the Win32 SCM service control dispatcher table"
+)]
+pub fn dispatch_service_with_args(
+    service_name: &str,
+    run: impl FnOnce(Vec<String>) -> Result<(), ServiceError> + Send + 'static,
+) -> Result<(), ServiceError> {
     let mut name = to_wide_nul(validate_service_name(service_name)?);
     let (completion, result) = mpsc::channel();
     DISPATCH
@@ -178,11 +191,49 @@ pub fn dispatch_service(
     })?
 }
 
-extern "system" fn service_main(_argc: u32, _argv: *mut *mut u16) {
+#[allow(
+    unsafe_code,
+    reason = "Reads bounded UTF-16 NUL-terminated SCM ServiceMain arguments"
+)]
+unsafe fn read_service_main_args(argc: u32, argv: *mut *mut u16) -> Vec<String> {
+    if argc == 0 || argv.is_null() {
+        return Vec::new();
+    }
+    let count = usize::try_from(argc)
+        .unwrap_or(MAX_SERVICE_MAIN_ARGS)
+        .min(MAX_SERVICE_MAIN_ARGS);
+    let mut out = Vec::with_capacity(count);
+    for idx in 0..count {
+        // SAFETY: `argv` holds `argc` pointers provided by SCM `ServiceMain`.
+        let ptr = unsafe { *argv.add(idx) };
+        if ptr.is_null() {
+            continue;
+        }
+        let mut units = Vec::new();
+        for offset in 0..MAX_SERVICE_MAIN_ARG_UNITS {
+            // SAFETY: each non-null SCM argument string is NUL-terminated UTF-16.
+            let unit = unsafe { *ptr.add(offset) };
+            if unit == 0 {
+                break;
+            }
+            units.push(unit);
+        }
+        out.push(String::from_utf16_lossy(&units));
+    }
+    out
+}
+
+#[allow(
+    unsafe_code,
+    reason = "Win32 SCM ServiceMain entry point reading NUL-terminated argv vector"
+)]
+extern "system" fn service_main(argc: u32, argv: *mut *mut u16) {
     let Some(dispatch) = DISPATCH.get().and_then(|slot| slot.lock().ok()?.take()) else {
         return;
     };
-    let result = run_service(&dispatch.name, dispatch.run);
+    // SAFETY: `argc`/`argv` are supplied synchronously by the Win32 SCM dispatcher for `service_main`.
+    let scm_args = unsafe { read_service_main_args(argc, argv) };
+    let result = run_service(&dispatch.name, move || (dispatch.run)(scm_args));
     let _ = dispatch.completion.send(result);
 }
 
@@ -206,10 +257,10 @@ fn register_handler(name: &[u16]) -> Result<(), ServiceError> {
     let mut active = STATUS
         .lock()
         .map_err(|_| ServiceError::NotifyFailed("SCM status lock poisoned".into()))?;
-    // SAFETY: the dispatcher supplies a validated, NUL-terminated UTF-16 name. The handler
-    // uses process-owned state and does not dereference the null context or event data.
-    let handle =
-        unsafe { RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(control_handler), null()) };
+    let handle = {
+        // SAFETY: `name` is validated NUL-terminated UTF-16; callback uses process-owned state.
+        unsafe { RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(control_handler), null()) }
+    };
     if handle.is_null() {
         return Err(ServiceError::NotifyFailed(format!(
             "RegisterServiceCtrlHandlerExW failed: {}",
@@ -410,5 +461,36 @@ mod tests {
             status.report(ScmState::Stopped, NO_ERROR, |_| Ok(())),
             Err(ServiceError::InvalidTransition { .. })
         ));
+    }
+
+    #[test]
+    fn reads_service_main_utf16_arguments_with_null_safety() {
+        let mut arg0: Vec<u16> = to_wide_nul("grdr-engine");
+        let mut arg1: Vec<u16> = to_wide_nul("--pipe");
+        let mut arg2: Vec<u16> = to_wide_nul(r"\\.\pipe\grdr-eng-1");
+        let mut ptrs = [
+            arg0.as_mut_ptr(),
+            arg1.as_mut_ptr(),
+            std::ptr::null_mut(),
+            arg2.as_mut_ptr(),
+        ];
+        #[allow(
+            unsafe_code,
+            reason = "Exercises read_service_main_args with stack UTF-16 buffers"
+        )]
+        // SAFETY: pointers in `ptrs` stay valid NUL-terminated buffers across the call.
+        let parsed = unsafe { read_service_main_args(4, ptrs.as_mut_ptr()) };
+        assert_eq!(
+            parsed,
+            vec!["grdr-engine", "--pipe", r"\\.\pipe\grdr-eng-1"]
+        );
+
+        #[allow(
+            unsafe_code,
+            reason = "Exercises null argv handling in read_service_main_args"
+        )]
+        // SAFETY: explicit null check avoids dereferencing.
+        let empty = unsafe { read_service_main_args(3, std::ptr::null_mut()) };
+        assert!(empty.is_empty());
     }
 }

@@ -27,6 +27,8 @@ use crate::fs_safe::{
     remove_regular_file_nofollow_status,
 };
 use crate::uninstall_auth::{AuthorisationError, verify_authorisation};
+#[cfg(test)]
+use crate::uninstall_host::MacOsDaemonState;
 #[cfg(any(windows, test))]
 use crate::uninstall_host::WindowsServiceState;
 use crate::uninstall_host::{Host, OsHost};
@@ -287,6 +289,30 @@ fn run_step(
             Err(err) if *tolerate => report.notes.push(format!("`{program}`: {err}")),
             Err(err) => return Err(step_failed(program, &err)),
         },
+        Step::StopLaunchDaemon {
+            label,
+            timeout_ms,
+            poll_ms,
+        } => {
+            #[cfg(any(target_os = "macos", test))]
+            if let Some(note) = crate::uninstall_host::stop_launch_daemon_and_wait(
+                label,
+                *timeout_ms,
+                *poll_ms,
+                host,
+            )
+            .map_err(|err| step_failed(label, &err))?
+            {
+                report.notes.push(note);
+            }
+            #[cfg(not(any(target_os = "macos", test)))]
+            return Err(step_failed(
+                label,
+                &format!(
+                    "macOS LaunchDaemon stop wait (timeout {timeout_ms} ms, poll {poll_ms} ms) is only supported on macOS"
+                ),
+            ));
+        }
         Step::WaitServiceStopped {
             service,
             timeout_ms,
@@ -302,6 +328,13 @@ fn run_step(
                 ),
             ));
         }
+        Step::RemoveNetworkFences => match host.remove_network_fences() {
+            Ok(0) => {}
+            Ok(count) => report
+                .removed
+                .push(format!("{count} persistent network filters")),
+            Err(err) => return Err(step_failed("network filters", &err)),
+        },
         Step::RemoveTree(dir) => {
             if remove_dir_tree_nofollow_status(dir)
                 .map_err(|err| step_failed(&dir.display().to_string(), &err.to_string()))?

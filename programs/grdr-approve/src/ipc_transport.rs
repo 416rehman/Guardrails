@@ -339,7 +339,7 @@ fn unix_path_expectation(profile: Profile) -> Result<PathExpectation, ApproveErr
         } else {
             vec![0, gid]
         },
-        allow_world_writable_socket_leaf: false,
+        allow_world_writable_socket_leaf: profile == Profile::Protected,
     })
 }
 
@@ -396,5 +396,14 @@ mod tests {
             default_data_dir(Profile::Protected, Some(Path::new("/tmp/ignored"))),
             expected
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn protected_local_endpoint_allows_world_writable_socket_leaf() {
+        let protected = unix_path_expectation(Profile::Protected).expect("protected expectation");
+        assert!(protected.allow_world_writable_socket_leaf);
+        let user = unix_path_expectation(Profile::User).expect("user expectation");
+        assert!(!user.allow_world_writable_socket_leaf);
     }
 }

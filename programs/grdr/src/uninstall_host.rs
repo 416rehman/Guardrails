@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 use std::time::{Duration, Instant};
 
 use grdr_crypto::KeyFileScope;
@@ -16,6 +16,12 @@ use grdr_identity::device_keystore::{
 
 const DEVICE_KEY_LABEL: &str = "daemon-device";
 const AUTHORISATION_ENV: &str = "GRDR_UNINSTALL_AUTHORISATION";
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const LAUNCHCTL_PATH: &str = "/bin/launchctl";
+#[cfg(target_os = "macos")]
+const LAUNCHCTL_NOT_FOUND_EXIT: i32 = 113;
+#[cfg(target_os = "macos")]
+const KILL_PATH: &str = "/bin/kill";
 #[cfg(windows)]
 const WIN32_SERVICE_STOPPED: u32 = 1;
 #[cfg(windows)]
@@ -35,6 +41,24 @@ pub(crate) enum WindowsServiceState {
     Other(u32),
 }
 
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MacOsDaemonState {
+    NotLoaded,
+    Loaded { pid: Option<u32> },
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl MacOsDaemonState {
+    fn describe(self) -> String {
+        match self {
+            Self::NotLoaded => "not-loaded".to_owned(),
+            Self::Loaded { pid: Some(pid) } => format!("loaded (pid {pid})"),
+            Self::Loaded { pid: None } => "loaded".to_owned(),
+        }
+    }
+}
+
 pub(crate) trait Host {
     /// Runs `program` to completion and returns its exit code.
     fn run(&self, program: &str, args: &[String]) -> Result<i32, String>;
@@ -50,13 +74,24 @@ pub(crate) trait Host {
     #[cfg(any(windows, test))]
     fn windows_service_state(&self, service: &str) -> Result<WindowsServiceState, String>;
 
+    /// Queries the current macOS launchd state of `system/<label>`, if loaded.
+    #[cfg(any(target_os = "macos", test))]
+    fn macos_daemon_state(&self, label: &str) -> Result<MacOsDaemonState, String>;
+
+    /// Reports whether `pid` is still alive after launchd removes its service entry.
+    #[cfg(any(target_os = "macos", test))]
+    fn process_alive(&self, pid: u32) -> Result<bool, String>;
+
     /// Reads an arbitrary monotonic duration for bounded polling.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     fn monotonic_time(&self) -> Duration;
 
     /// Sleeps between service-stop status polls.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     fn sleep(&self, duration: Duration);
+
+    /// Deletes the persistent network filters, sublayer and provider; returns the filters removed.
+    fn remove_network_fences(&self) -> Result<usize, String>;
 
     /// The installer's product code recorded under a registry value, when there is one.
     fn registry_value(&self, key: &str, value: &str) -> Option<String>;
@@ -68,7 +103,7 @@ pub(crate) trait Host {
 
 pub(crate) struct OsHost {
     authorisation: Option<PathBuf>,
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     started_at: Instant,
 }
 
@@ -91,7 +126,7 @@ impl OsHost {
     pub(crate) fn new(authorisation: Option<&Path>) -> Self {
         Self {
             authorisation: authorisation.and_then(|file| std::path::absolute(file).ok()),
-            #[cfg(any(windows, test))]
+            #[cfg(any(windows, target_os = "macos", test))]
             started_at: Instant::now(),
         }
     }
@@ -163,12 +198,88 @@ impl Host for OsHost {
         }
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(any(target_os = "macos", test))]
+    fn macos_daemon_state(&self, label: &str) -> Result<MacOsDaemonState, String> {
+        #[cfg(target_os = "macos")]
+        {
+            let domain = format!("system/{label}");
+            let output = Command::new(LAUNCHCTL_PATH)
+                .args(["print", &domain])
+                .env("LC_ALL", "C")
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|err| {
+                    format!("failed running `{LAUNCHCTL_PATH} print {domain}`: {err}")
+                })?;
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if output.status.code() == Some(0) {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                return Ok(MacOsDaemonState::Loaded {
+                    pid: parse_launchctl_pid(&stdout),
+                });
+            }
+            if output.status.code() == Some(LAUNCHCTL_NOT_FOUND_EXIT)
+                || stderr.contains("Could not find service")
+            {
+                return Ok(MacOsDaemonState::NotLoaded);
+            }
+            Err(format!(
+                "`{LAUNCHCTL_PATH} print {domain}` failed (exit {:?}): {}",
+                output.status.code(),
+                stderr.trim()
+            ))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err(format!(
+                "macOS launchd query for `{label}` is only supported on macOS"
+            ))
+        }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn process_alive(&self, pid: u32) -> Result<bool, String> {
+        #[cfg(target_os = "macos")]
+        {
+            if pid <= 1 {
+                return Err(format!("refusing to probe reserved pid {pid}"));
+            }
+            let output = Command::new(KILL_PATH)
+                .args(["-0", &pid.to_string()])
+                .env("LC_ALL", "C")
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|err| format!("failed probing pid {pid} with `{KILL_PATH}`: {err}"))?;
+            if output.status.success() {
+                return Ok(true);
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+            if stderr.contains("no such process") {
+                return Ok(false);
+            }
+            if stderr.contains("operation not permitted") {
+                return Ok(true);
+            }
+            Err(format!(
+                "`{KILL_PATH} -0 {pid}` failed (exit {:?}): {}",
+                output.status.code(),
+                stderr.trim()
+            ))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err(format!(
+                "macOS process check for pid {pid} is only supported on macOS"
+            ))
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos", test))]
     fn monotonic_time(&self) -> Duration {
         self.started_at.elapsed()
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     fn sleep(&self, duration: Duration) {
         std::thread::sleep(duration);
     }
@@ -183,6 +294,17 @@ impl Host for OsHost {
             .output()
             .ok()?;
         product_code(&String::from_utf8_lossy(&output.stdout))
+    }
+
+    fn remove_network_fences(&self) -> Result<usize, String> {
+        #[cfg(windows)]
+        {
+            grdr_sensor_windows::remove_persistent_wfp_objects().map_err(|err| err.to_string())
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(0)
+        }
     }
 
     fn device_key_id(&self, data_dir: &Path) -> Result<String, String> {
@@ -218,6 +340,64 @@ impl Host for OsHost {
         }
         delete_res
     }
+}
+
+/// Boots out `system/<label>` if loaded and waits for both launchd and its PID to exit.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn stop_launch_daemon_and_wait(
+    label: &str,
+    timeout_ms: u64,
+    poll_ms: u64,
+    host: &dyn Host,
+) -> Result<Option<String>, String> {
+    let mut observed_pid = match host.macos_daemon_state(label)? {
+        MacOsDaemonState::NotLoaded => return Ok(None),
+        MacOsDaemonState::Loaded { pid } => pid,
+    };
+    let domain = format!("system/{label}");
+    let bootout_note = match host.run(LAUNCHCTL_PATH, &["bootout".to_owned(), domain]) {
+        Ok(0) => None,
+        Ok(code) => Some(format!("`{LAUNCHCTL_PATH}` exited {code}; carried on")),
+        Err(err) => Some(format!("`{LAUNCHCTL_PATH}`: {err}")),
+    };
+    let timeout = Duration::from_millis(timeout_ms);
+    let poll = Duration::from_millis(poll_ms.max(1));
+    let start = host.monotonic_time();
+    loop {
+        let last_state = match host.macos_daemon_state(label)? {
+            MacOsDaemonState::Loaded { pid } => {
+                if pid.is_some() {
+                    observed_pid = pid;
+                }
+                MacOsDaemonState::Loaded { pid }.describe()
+            }
+            MacOsDaemonState::NotLoaded => match observed_pid {
+                Some(pid) if host.process_alive(pid)? => {
+                    format!("unloaded, pid {pid} still exiting")
+                }
+                _ => return Ok(bootout_note),
+            },
+        };
+        let remaining = timeout.checked_sub(host.monotonic_time().saturating_sub(start));
+        match remaining {
+            Some(rem) if !rem.is_zero() => host.sleep(poll.min(rem)),
+            _ => {
+                return Err(format!(
+                    "LaunchDaemon did not stop within {timeout_ms} ms (last state: {last_state})"
+                ));
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_launchctl_pid(output: &str) -> Option<u32> {
+    output
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("pid = "))
+        .and_then(|val| val.trim().parse::<u32>().ok())
+        .filter(|pid| *pid > 1)
 }
 
 fn has_external_hardware_keystore(probe: &HardwareProbeResult) -> bool {
@@ -296,5 +476,17 @@ mod tests {
                 detail: "no tpm".to_owned(),
             }
         ));
+    }
+
+    #[test]
+    fn parses_launchctl_pid_and_ignores_reserved_values() {
+        let running =
+            "system/com.guardrailshq.grdr.daemon = {\n\tstate = running\n\tpid = 54810\n}\n";
+        assert_eq!(parse_launchctl_pid(running), Some(54810));
+        let stopped = "system/com.guardrailshq.grdr.daemon = {\n\tstate = not running\n}\n";
+        assert_eq!(parse_launchctl_pid(stopped), None);
+        assert_eq!(parse_launchctl_pid("\tpid = 0\n"), None);
+        assert_eq!(parse_launchctl_pid("\tpid = 1\n"), None);
+        assert_eq!(parse_launchctl_pid("\tpid = nope\n"), None);
     }
 }

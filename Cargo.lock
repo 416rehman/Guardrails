@@ -3428,6 +3428,7 @@ dependencies = [
  "grdr-rel-sqlite",
  "grdr-sandbox-engine",
  "grdr-schema",
+ "grdr-sensor-windows",
  "grdr-server-config",
  "grdr-store-local",
  "grdr-strings",

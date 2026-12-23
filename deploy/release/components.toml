@@ -93,6 +93,37 @@ msix_bundle = { suffixes = [".msixbundle"], kind = "windows-msixbundle", os = "w
 app_installer = { suffixes = [".appinstaller"], kind = "app-installer", os = "windows", arch = "multi", binaries_target = false }
 windows_test_certificate = { suffixes = ["-test-certificate.cer"], kind = "windows-test-certificate", os = "windows", arch = "multi", binaries_target = false }
 
+[installers.deb]
+os = "linux"
+format = "deb"
+manifest = "deploy/packaging/deb/nfpm.yaml"
+
+[installers.deb-server]
+os = "linux"
+format = "deb"
+manifest = "deploy/packaging/deb/nfpm-server.yaml"
+
+[installers.rpm]
+os = "linux"
+format = "rpm"
+manifest = "deploy/packaging/rpm/nfpm.yaml"
+
+[installers.rpm-server]
+os = "linux"
+format = "rpm"
+manifest = "deploy/packaging/rpm/nfpm-server.yaml"
+
+[installers.msi]
+os = "windows"
+format = "msi"
+manifest = "deploy/packaging/wix/Package.wxs"
+
+[installers.pkg]
+os = "macos"
+format = "pkg"
+manifest = "deploy/packaging/macos-pkg/distribution.xml"
+app_components = ["grdr-desktop", "grdr-tray"]
+
 [[components]]
 package = "grdr"
 manifest_path = "programs/grdr/Cargo.toml"
@@ -102,6 +133,7 @@ kind = "bin"
 fips_capable = true
 os = ["linux", "macos", "windows"]
 archives = ["user"]
+installers = ["deb", "deb-server", "rpm", "rpm-server", "msi", "pkg"]
 
 [[components]]
 package = "grdr-daemon"
@@ -112,6 +144,7 @@ kind = "bin"
 fips_capable = true
 os = ["linux", "macos", "windows"]
 archives = ["user"]
+installers = ["deb", "rpm", "msi", "pkg"]
 
 [[components]]
 package = "grdr-engine"
@@ -122,6 +155,7 @@ kind = "bin"
 fips_capable = false
 os = ["linux", "macos", "windows"]
 archives = ["user"]
+installers = ["deb", "rpm", "msi", "pkg"]
 
 [[components]]
 package = "grdr-uplink"
@@ -132,6 +166,7 @@ kind = "bin"
 fips_capable = false
 os = ["linux", "macos", "windows"]
 archives = ["user"]
+installers = ["deb", "rpm", "msi", "pkg"]
 
 [[components]]
 package = "grdr-hook"
@@ -142,6 +177,7 @@ kind = "bin"
 fips_capable = false
 os = ["linux", "macos", "windows"]
 archives = ["user"]
+installers = ["deb", "rpm", "msi", "pkg"]
 
 [[components]]
 package = "grdr-updater"
@@ -152,6 +188,7 @@ kind = "bin"
 fips_capable = true
 os = ["linux", "macos", "windows"]
 archives = ["user"]
+installers = ["deb", "rpm", "msi", "pkg"]
 
 [[components]]
 package = "grdr-run"
@@ -162,6 +199,7 @@ kind = "bin"
 fips_capable = false
 os = ["linux", "macos", "windows"]
 archives = ["user"]
+installers = ["deb", "rpm", "msi", "pkg"]
 
 [[components]]
 package = "grdr-mcp"
@@ -172,6 +210,7 @@ kind = "bin"
 fips_capable = false
 os = ["linux", "macos", "windows"]
 archives = ["user"]
+installers = ["deb", "rpm", "msi", "pkg"]
 
 [[components]]
 package = "grdr-acp"
@@ -182,6 +221,7 @@ kind = "bin"
 fips_capable = false
 os = ["linux", "macos", "windows"]
 archives = ["user"]
+installers = ["deb", "rpm", "msi", "pkg"]
 
 [[components]]
 package = "grdr-approve"
@@ -192,6 +232,7 @@ kind = "bin"
 fips_capable = false
 os = ["linux", "macos", "windows"]
 archives = ["user"]
+installers = ["deb", "rpm", "msi", "pkg"]
 
 [[components]]
 package = "grdr-infer"
@@ -202,6 +243,7 @@ kind = "bin"
 fips_capable = false
 os = ["linux", "macos", "windows"]
 archives = ["user"]
+installers = ["deb", "rpm", "msi", "pkg"]
 
 [[components]]
 package = "grdr-proxy"
@@ -212,6 +254,7 @@ kind = "bin"
 fips_capable = false
 os = ["linux", "macos", "windows"]
 archives = ["user"]
+installers = ["deb", "rpm", "msi", "pkg"]
 
 [[components]]
 package = "grdr-tray"
@@ -220,8 +263,9 @@ workspace = true
 artifact_stem = "grdr-tray"
 kind = "bin"
 fips_capable = false
-os = ["windows"]
+os = ["linux", "macos", "windows"]
 archives = ["user"]
+installers = ["deb", "rpm", "msi", "pkg"]
 
 [[components]]
 package = "grdr-desktop"
@@ -232,6 +276,7 @@ kind = "bin"
 fips_capable = false
 os = ["linux", "macos", "windows"]
 archives = ["user"]
+installers = ["msi", "pkg"]
 
 [[components]]
 package = "grdr-wsl-plugin"
@@ -242,6 +287,7 @@ kind = "cdylib"
 fips_capable = false
 os = ["windows"]
 archives = ["user"]
+installers = ["msi"]
 
 [[components]]
 package = "grdr-wsl-guest"
@@ -262,6 +308,7 @@ kind = "cdylib"
 fips_capable = false
 os = ["windows"]
 archives = ["user"]
+installers = ["msi"]
 
 [[components]]
 package = "grdr-server"
@@ -272,3 +319,4 @@ kind = "bin"
 fips_capable = true
 os = ["linux", "macos", "windows"]
 archives = ["server"]
+installers = ["deb-server", "rpm-server"]

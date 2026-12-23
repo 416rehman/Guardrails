@@ -15,6 +15,8 @@
       DowngradeErrorMessage="A newer version of $(var.ProductName) is already installed."
       Schedule="afterInstallInitialize" />
 
+    <MediaTemplate EmbedCab="yes" />
+
     <Property Id="WINDOWS_EDITION" Secure="yes">
       <RegistrySearch Id="WindowsEditionSearch" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="EditionID" Type="raw" />
     </Property>
@@ -52,6 +54,7 @@
       <Component Id="InstallDirSecurity" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475608" Directory="INSTALLDIR">
         <CreateFolder>
           <PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1200a9;;;AC)(A;OICI;0x1200a9;;;S-1-15-2-2)" />
+          <?include $(var.GeneratedWxiDir)\core-installdir-aces.wxi ?>
         </CreateFolder>
       </Component>
 
@@ -165,7 +168,7 @@
       </Component>
 
       <Component Id="BrowserNativeMessaging" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475611">
-        <File Id="BrowserNativeHostFirefoxJson" Source="deploy\packaging\browser-native-hosts\windows\grdr.browser.firefox.json" KeyPath="yes" />
+        <File Id="BrowserNativeHostFirefoxJson" Source="$(var.BrowserNativeHostsDir)\windows\grdr.browser.firefox.json" KeyPath="yes" />
         <RegistryKey Root="HKLM" Key="SOFTWARE\Mozilla\NativeMessagingHosts\grdr.browser">
           <RegistryValue Type="string" Value="[BinDir]grdr.browser.firefox.json" />
         </RegistryKey>

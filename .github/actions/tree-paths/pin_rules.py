@@ -74,6 +74,7 @@ ACTIONS = {
     "actions/configure-pages": None,
     "actions/create-github-app-token": None,
     "actions/deploy-pages": None,
+    "actions/download-artifact": None,
     "actions/upload-artifact": None,
     "actions/upload-pages-artifact": None,
     "github/codeql-action/analyze": None,

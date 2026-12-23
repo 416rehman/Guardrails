@@ -42,7 +42,11 @@ def load_wix_service_vars(root: Path = ROOT) -> dict[str, str]:
     return wix_vars
 
 
-def extract_wix_binaries(path: Path, wix_vars: dict[str, str] | None = None) -> set[str]:
+def extract_wix_binaries(
+    path: Path,
+    wix_vars: dict[str, str] | None = None,
+    include_guest_stage: bool = True,
+) -> set[str]:
     resolved_vars = load_wix_service_vars(ROOT) if wix_vars is None else wix_vars
     tree = ET.parse(path)
     names: set[str] = set()
@@ -50,7 +54,9 @@ def extract_wix_binaries(path: Path, wix_vars: dict[str, str] | None = None) -> 
         if not elem.tag.endswith("File"):
             continue
         src = elem.attrib.get("Source", "")
-        if "$(var.BinDir)" not in src and "$(var.WslGuestStageDir)" not in src:
+        in_bin = "$(var.BinDir)" in src
+        in_guest = include_guest_stage and "$(var.WslGuestStageDir)" in src
+        if not in_bin and not in_guest:
             continue
         leaf = src.replace("\\", "/").rsplit("/", 1)[-1].strip()
         if leaf and resolved_vars:

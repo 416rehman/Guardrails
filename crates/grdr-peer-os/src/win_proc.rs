@@ -294,7 +294,7 @@ pub(crate) fn is_trusted_win_root_exe(exe_path: &str) -> bool {
 
 #[cfg(windows)]
 #[allow(unsafe_code, reason = "Win32 GetWindowsDirectoryW stack buffer lookup")]
-fn windows_system_directory() -> Option<String> {
+pub(crate) fn windows_system_directory() -> Option<String> {
     let mut buf = [0u16; 260];
     let buf_cap = u32::try_from(buf.len()).unwrap_or(260);
     // SAFETY: `buf` is a stack UTF-16 buffer of exact capacity `buf_cap`.
