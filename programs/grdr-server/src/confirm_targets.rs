@@ -18,7 +18,7 @@ use grdr_proto::api::inventory::{
     EnrolDeviceRequest, GetConnectConfigRequest, GetInventorySummaryRequest, ListAgentsRequest,
     ListArtifactsRequest, ListDeviceAdmissionsRequest, ListDevicesRequest, ListIntegrationsRequest,
     ListMcpServersRequest, ListSuppressedAddressesRequest, ReleaseDeviceRequest,
-    RenderMdmConfigRequest, RevokeDeploymentKeyRequest, RevokeDeviceRequest,
+    RenderMdmConfigRequest, RetireDeviceRequest, RevokeDeploymentKeyRequest, RevokeDeviceRequest,
     RotateDeviceKeyRequest,
 };
 use grdr_proto::api::operations::{
@@ -325,6 +325,36 @@ impl ConfirmRequestTarget for RevokeDeviceRequest {
 
     fn expected_typed_name(&self) -> Option<String> {
         Some(self.device_id.trim().to_owned()).filter(|s| !s.is_empty())
+    }
+}
+
+impl ConfirmRequestTarget for RetireDeviceRequest {
+    fn validate_target(
+        &self,
+        limits: &grdr_schema::limits::LimitsConfig,
+    ) -> Result<(), grdr_model::CodedError> {
+        crate::store::device_retirement::normalize_retire_device_ids(
+            &self.device_ids,
+            limits.server.enrolment.retire_batch_max,
+        )
+        .map(drop)
+    }
+
+    fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
+        let ids = crate::store::device_retirement::dedup_retire_device_ids(&self.device_ids);
+        match ids.as_slice() {
+            [only] => format!("Retire enrolled device {only}"),
+            ids => format!("Retire {} enrolled devices", ids.len()),
+        }
+    }
+
+    fn expected_typed_name(&self) -> Option<String> {
+        let ids = crate::store::device_retirement::dedup_retire_device_ids(&self.device_ids);
+        match ids.as_slice() {
+            [] => None,
+            [only] => Some(only.clone()),
+            ids => Some(format!("{} devices", ids.len())),
+        }
     }
 }
 

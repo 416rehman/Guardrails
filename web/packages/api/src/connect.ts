@@ -41,6 +41,7 @@ export const CONNECT_PATHS = {
   listDeviceAdmissions: "/grdr.api.inventory.v1alpha1.InventoryService/ListDeviceAdmissions",
   approveDeviceAdmission: "/grdr.api.inventory.v1alpha1.InventoryService/ApproveDeviceAdmission",
   releaseDevice: "/grdr.api.inventory.v1alpha1.InventoryService/ReleaseDevice",
+  retireDevice: "/grdr.api.inventory.v1alpha1.InventoryService/RetireDevice",
   checkIntegrationReadiness: "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
   listSessions: "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
   getSession: "/grdr.api.activity.v1alpha1.SessionService/GetSession",
@@ -176,6 +177,7 @@ export interface ConfirmPostOptions {
   stepUpProof?: StepUpProofHeaders;
   quorum?: boolean;
   previewNonce?: string;
+  idempotencyKey?: string;
   ifMatch?: string;
   onPreview?: (preview: ConfirmPreview) => Promise<boolean> | boolean | void;
 }
@@ -476,6 +478,10 @@ export async function connectConfirmedPost<T>(
   if (opts.stepUpProof) {
     headers["X-Grdr-Step-Up-Challenge"] = opts.stepUpProof.challenge;
     headers["X-Grdr-Step-Up-Proof"] = opts.stepUpProof.proof;
+  }
+  const idempotencyKey = opts.idempotencyKey?.trim();
+  if (idempotencyKey) {
+    headers["Idempotency-Key"] = idempotencyKey;
   }
   if (opts.ifMatch?.trim()) {
     headers["If-Match"] = opts.ifMatch.trim();

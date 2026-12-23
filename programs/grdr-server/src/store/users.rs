@@ -16,7 +16,6 @@ use grdr_model::{
     UserDetailResponse, UserProfile, Verdict, compute_user_risk, summarize_sessions,
 };
 
-use super::device_credentials::DeviceCredentials;
 use super::{AppState, StoreData};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -473,25 +472,4 @@ fn fallback_record(user_id: &str, display: Option<&str>) -> DirectoryUserRecord 
         idp_source: "local-observed".into(),
         pseudonym_id: format!("prn_{}", user_id.trim_start_matches("usr_")),
     }
-}
-
-pub(super) fn collect_enrolled_devices(
-    credentials: &DeviceCredentials,
-    data: &StoreData,
-    org_id: &str,
-) -> (Vec<Device>, IdentityMode) {
-    let identity_mode = data.effective_privacy_for(org_id).identity_mode;
-    let mut devices: Vec<Device> = data
-        .devices
-        .iter()
-        .filter(|device| {
-            credentials
-                .devices
-                .get(&device.id)
-                .is_some_and(|enrolled| enrolled.org_id == org_id)
-        })
-        .cloned()
-        .collect();
-    mask_devices(&mut devices, data, org_id);
-    (devices, identity_mode)
 }

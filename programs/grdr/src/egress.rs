@@ -88,7 +88,7 @@ pub enum UpdatesPolicyArg {
     Disabled,
 }
 
-#[derive(Debug, Clone, Args)]
+#[derive(Debug, Clone, Default, Args)]
 pub struct EgressCliArgs {
     #[arg(long, value_enum)]
     pub network_mode: Option<NetworkMode>,

@@ -235,6 +235,18 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
     ),
     rpc!(
         INVENTORY_SVC,
+        "RetireDevice",
+        "/grdr.api.inventory.v1alpha1.InventoryService/RetireDevice",
+        IdempotencyLevel::Unknown,
+        "device.manage",
+        AuditClass::CriticalMutation,
+        RateClass::Interactive,
+        ConfirmClass::Typed,
+        false,
+        Some(CollectionKind::Devices)
+    ),
+    rpc!(
+        INVENTORY_SVC,
         "AllowDeviceReenrolment",
         "/grdr.api.inventory.v1alpha1.InventoryService/AllowDeviceReenrolment",
         IdempotencyLevel::Unknown,

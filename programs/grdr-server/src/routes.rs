@@ -153,6 +153,10 @@ pub(crate) fn try_build_console_router_with_cell_guard(
             post(rpc::device_keys::revoke_device),
         )
         .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/RetireDevice",
+            post(rpc::device_keys::retire_device),
+        )
+        .route(
             "/grdr.api.inventory.v1alpha1.InventoryService/ListDeviceAdmissions",
             post(rpc::device_admission::list_device_admissions),
         )

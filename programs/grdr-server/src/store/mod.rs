@@ -37,6 +37,8 @@ mod deployment_key_tests;
 mod device_credential_lifecycle;
 pub(crate) mod device_credentials;
 mod device_inventory;
+pub(crate) use device_inventory::MeasuredDeviceAssurance;
+pub(crate) mod device_retirement;
 pub(crate) mod export_download;
 #[cfg(test)]
 mod export_download_tests;
