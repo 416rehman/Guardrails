@@ -20,6 +20,10 @@ pnpm --dir web run dev:operator
 
 Open `http://localhost:5174`. The dev server forwards API calls to `127.0.0.1:8788`. In production `grdr-server` serves the built app (`web/dist-operator`) on `--operator-bind`.
 
+## Live updates
+
+The top bar shows Live or Reconnecting. The Operator console follows the Operator plane's own update stream, reconnects on its own and refreshes the screens when configuration, preflight, breaker or drill state changes.
+
 ## Related
 
 - [`apps/console`](../console/): the customer-facing app.

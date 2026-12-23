@@ -329,7 +329,7 @@ impl Execution {
             ),
             Err(failure) => encode_connect_error(enc, &call.request_id, &failure.into_error()),
         };
-        if call.desc.no_store {
+        if call.desc.no_store || contract::is_live_ticket_rpc(call.desc.path) {
             response
                 .headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

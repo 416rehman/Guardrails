@@ -1415,8 +1415,18 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
     assert_eq!(st, StatusCode::OK);
     assert_ne!(ticket1.ticket, ticket2.ticket);
     assert_eq!(ticket1.ticket.len(), 64);
-    assert!(empty_state.consume_live_ticket(&ticket1.ticket).is_some());
-    assert!(empty_state.consume_live_ticket(&ticket1.ticket).is_none());
+    assert!(
+        empty_state
+            .live
+            .consume_ticket(&ticket1.ticket, AuthPlane::Console)
+            .is_some()
+    );
+    assert!(
+        empty_state
+            .live
+            .consume_ticket(&ticket1.ticket, AuthPlane::Console)
+            .is_none()
+    );
 
     // 3. Disk persistence preserves StoreData.surfaces across reopen
     let dir = std::env::temp_dir().join(format!(

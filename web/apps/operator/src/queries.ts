@@ -20,7 +20,29 @@ export const OPERATOR_SCOPE = "operator" as const;
 
 export const operatorQueryKeys = {
   all: [OPERATOR_SCOPE] as const,
+  session: () => [OPERATOR_SCOPE, "session"] as const,
+  deploymentPrefix: () => [OPERATOR_SCOPE, "deployment"] as const,
+  deployment: (sessionKey: string) => [OPERATOR_SCOPE, "deployment", sessionKey] as const,
 };
+
+interface ResolvedOperatorSession {
+  kind: "authenticated";
+  signIn: "browser" | "bearer";
+  session: BffSessionInfo | null;
+  passkeys: WebAuthnCredentialInfo[];
+  sessionKey: string;
+  unauthenticatedSentence: string;
+  checkAuthMethodsOn401: boolean;
+}
+
+type OperatorSessionOutcome =
+  | { kind: "unauthenticated"; authMethods: BffAuthMethods | null; statusSentence: string }
+  | ResolvedOperatorSession;
+
+type OperatorDeploymentOutcome =
+  | { kind: "ok"; data: OperatorDeploymentData | null }
+  | { kind: "unauthenticated"; authMethods: BffAuthMethods | null; statusSentence: string }
+  | { kind: "error"; message: string; staleDeployment?: OperatorDeploymentData | null };
 
 export interface OperatorDeploymentData {
   health: Awaited<ReturnType<typeof api.getDeploymentHealth>>;
@@ -110,61 +132,31 @@ async function loadProtectedData(session: BffSessionInfo | null): Promise<Operat
 export function useOperatorSnapshotQueries(): {
   phase: OperatorLoadPhase;
   invalidateAll: () => Promise<void>;
+  invalidateDeployment: () => Promise<void>;
 } {
   const queryClient = useQueryClient();
-  const lastReadyRef = useRef<OperatorSessionSnapshot | undefined>(undefined);
+  const lastReadyRef = useRef<{ sessionKey: string; data: OperatorDeploymentData | null } | undefined>(
+    undefined,
+  );
 
-  async function resolveSessionPhase(
-    signIn: "browser" | "bearer",
-    session: BffSessionInfo | null,
-    loadAuthMethods: (() => Promise<BffAuthMethods | null>) | null,
-    unauthenticatedSentence: string,
-  ): Promise<OperatorLoadPhase> {
-    try {
-      const [deployment, passkeys] = await Promise.all([
-        loadProtectedData(session),
-        signIn === "browser" ? listPasskeys().catch(() => [] as WebAuthnCredentialInfo[]) : Promise.resolve([]),
-      ]);
-      const data: OperatorSessionSnapshot = {
-        signIn,
-        session,
-        passkeys,
-        deployment,
-      };
-      lastReadyRef.current = data;
-      return { kind: "ready", data };
-    } catch (err) {
-      if (isUnauthenticatedError(err)) {
-        const authMethods = loadAuthMethods ? await loadAuthMethods() : null;
+  const sessionQuery = useQuery<OperatorSessionOutcome>({
+    queryKey: operatorQueryKeys.session(),
+    queryFn: async ({ signal }): Promise<OperatorSessionOutcome> => {
+      if (getApiToken()) {
         return {
-          kind: "unauthenticated",
-          authMethods,
-          statusSentence: authMethods ? buildStatusSentence(authMethods) : unauthenticatedSentence,
+          kind: "authenticated",
+          signIn: "bearer",
+          session: null,
+          passkeys: [],
+          sessionKey: "bearer:token",
+          unauthenticatedSentence: "Dedicated operator token was rejected. Sign in or provide a valid token.",
+          checkAuthMethodsOn401: true,
         };
-      }
-      return {
-        kind: "error",
-        message: err instanceof Error ? err.message : "Failed to load operator state",
-        staleData: lastReadyRef.current,
-      };
-    }
-  }
-
-  const query = useQuery<OperatorLoadPhase>({
-    queryKey: operatorQueryKeys.all,
-    queryFn: async ({ signal }): Promise<OperatorLoadPhase> => {
-      const bearer = getApiToken();
-      if (bearer) {
-        return resolveSessionPhase(
-          "bearer",
-          null,
-          () => fetchBffAuthMethods(signal),
-          "Dedicated operator token was rejected. Sign in or provide a valid token.",
-        );
       }
 
       const probe = await fetchBffSession(signal);
       if (probe.status === "unauthenticated") {
+        lastReadyRef.current = undefined;
         const authMethods = await fetchBffAuthMethods(signal);
         return {
           kind: "unauthenticated",
@@ -174,24 +166,107 @@ export function useOperatorSnapshotQueries(): {
       }
 
       if (probe.status === "authenticated") {
-        return resolveSessionPhase("browser", probe.session, () => fetchBffAuthMethods(signal), "");
+        const passkeys = await listPasskeys().catch(() => [] as WebAuthnCredentialInfo[]);
+        return {
+          kind: "authenticated",
+          signIn: "browser",
+          session: probe.session,
+          passkeys,
+          sessionKey: `browser:${probe.session.account.id}`,
+          unauthenticatedSentence: "",
+          checkAuthMethodsOn401: true,
+        };
       }
 
-      return resolveSessionPhase(
-        "bearer",
-        null,
-        null,
-        "Operator plane requires a dedicated operator token.",
-      );
+      return {
+        kind: "authenticated",
+        signIn: "bearer",
+        session: null,
+        passkeys: [],
+        sessionKey: "bearer:fallback",
+        unauthenticatedSentence: "Operator plane requires a dedicated operator token.",
+        checkAuthMethodsOn401: false,
+      };
     },
   });
 
-  const phase: OperatorLoadPhase = query.isPending
-    ? { kind: "loading" }
-    : (query.data ?? { kind: "loading" });
+  const authenticatedSession =
+    sessionQuery.data?.kind === "authenticated" ? sessionQuery.data : null;
+
+  const deploymentQuery = useQuery<OperatorDeploymentOutcome>({
+    queryKey: operatorQueryKeys.deployment(authenticatedSession?.sessionKey ?? ""),
+    enabled: authenticatedSession !== null,
+    queryFn: async (): Promise<OperatorDeploymentOutcome> => {
+      if (!authenticatedSession) {
+        return { kind: "ok", data: null };
+      }
+      try {
+        const data = await loadProtectedData(authenticatedSession.session);
+        lastReadyRef.current = { sessionKey: authenticatedSession.sessionKey, data };
+        return { kind: "ok", data };
+      } catch (err) {
+        if (isUnauthenticatedError(err)) {
+          lastReadyRef.current = undefined;
+          const authMethods = authenticatedSession.checkAuthMethodsOn401
+            ? await fetchBffAuthMethods()
+            : null;
+          return {
+            kind: "unauthenticated",
+            authMethods,
+            statusSentence: authMethods
+              ? buildStatusSentence(authMethods)
+              : authenticatedSession.unauthenticatedSentence,
+          };
+        }
+        const staleDeployment =
+          lastReadyRef.current?.sessionKey === authenticatedSession.sessionKey
+            ? lastReadyRef.current.data
+            : undefined;
+        return {
+          kind: "error",
+          message: err instanceof Error ? err.message : "Failed to load operator state",
+          staleDeployment,
+        };
+      }
+    },
+  });
+
+  let phase: OperatorLoadPhase;
+  if (sessionQuery.isPending || !sessionQuery.data) {
+    phase = { kind: "loading" };
+  } else if (sessionQuery.data.kind === "unauthenticated") {
+    phase = sessionQuery.data;
+  } else if (deploymentQuery.isPending || !deploymentQuery.data) {
+    phase = { kind: "loading" };
+  } else if (deploymentQuery.data.kind === "unauthenticated") {
+    phase = deploymentQuery.data;
+  } else if (deploymentQuery.data.kind === "error") {
+    const staleData =
+      deploymentQuery.data.staleDeployment !== undefined
+        ? {
+            signIn: sessionQuery.data.signIn,
+            session: sessionQuery.data.session,
+            passkeys: sessionQuery.data.passkeys,
+            deployment: deploymentQuery.data.staleDeployment,
+          }
+        : undefined;
+    phase = { kind: "error", message: deploymentQuery.data.message, staleData };
+  } else {
+    phase = {
+      kind: "ready",
+      data: {
+        signIn: sessionQuery.data.signIn,
+        session: sessionQuery.data.session,
+        passkeys: sessionQuery.data.passkeys,
+        deployment: deploymentQuery.data.data,
+      },
+    };
+  }
 
   return {
     phase,
     invalidateAll: () => queryClient.invalidateQueries({ queryKey: operatorQueryKeys.all }),
+    invalidateDeployment: () =>
+      queryClient.invalidateQueries({ queryKey: operatorQueryKeys.deploymentPrefix() }),
   };
 }

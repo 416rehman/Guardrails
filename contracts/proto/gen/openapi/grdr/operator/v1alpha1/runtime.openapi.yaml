@@ -576,6 +576,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.operator.v1alpha1.GetServerCertificateRotationResponse'
+  /grdr.operator.v1alpha1.OperatorService/IssueLiveTicket:
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: IssueLiveTicket
+      description: Issues a short-lived single-use ticket that opens the operator plane live stream.
+      operationId: grdr.operator.v1alpha1.OperatorService.IssueLiveTicket
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.IssueLiveTicketRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.IssueLiveTicketResponse'
   /grdr.operator.v1alpha1.OperatorService/ListDeploymentKeys:
     get:
       tags:
@@ -2335,6 +2374,25 @@ components:
       title: GetServerCertificateRotationResponse
       additionalProperties: false
       description: Server certificate rotation progress.
+    grdr.operator.v1alpha1.IssueLiveTicketRequest:
+      type: object
+      title: IssueLiveTicketRequest
+      additionalProperties: false
+      description: IssueLiveTicketRequest record.
+    grdr.operator.v1alpha1.IssueLiveTicketResponse:
+      type: object
+      properties:
+        ticket:
+          type: string
+          title: ticket
+          description: Single-use ticket that opens the operator plane live stream.
+        expiresInSeconds:
+          type: integer
+          title: expires_in_seconds
+          description: Ticket lifetime in seconds.
+      title: IssueLiveTicketResponse
+      additionalProperties: false
+      description: IssueLiveTicketResponse record.
     grdr.operator.v1alpha1.ListDeploymentKeysRequest:
       type: object
       title: ListDeploymentKeysRequest

@@ -3247,7 +3247,11 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "console.settings.source_organisation" => Some("Source: organisation"),
         "console.settings.source_other" => Some("Source: {$source}"),
         "console.stream.connected" => Some("Live stream connected"),
+        "console.stream.connecting" => Some("Connecting"),
+        "console.stream.live" => Some("Live"),
         "console.stream.reconnecting" => Some("Live updates paused, reconnecting"),
+        "console.stream.reconnecting_short" => Some("Reconnecting"),
+        "console.stream.updated" => Some("Updated {$time}"),
         "console.support.approve" => Some(
             ".input {$hours :number}\n.match $hours\none {{Approve for {$hours} hour}}\n* {{Approve for {$hours} hours}}",
         ),

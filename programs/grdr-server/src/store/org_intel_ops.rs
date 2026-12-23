@@ -9,6 +9,7 @@ use grdr_intel::{
     verify_org_intel_pack, verify_org_intel_pack_signature,
 };
 use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND};
+use grdr_model::live_topic::LiveTopic;
 use grdr_model::{CodedError, Finding, Mode};
 use grdr_ports::OrgId;
 use jiff::Timestamp;
@@ -223,7 +224,7 @@ impl AppState {
         self.emit_live(
             org_id.as_str(),
             crate::access::perm::POLICY_READ,
-            "policy.org_intel",
+            LiveTopic::PolicyOrgIntel,
             format!("Updated org-intel pack `{}` v{}", signed.id, signed.version),
             None,
         );
@@ -292,7 +293,7 @@ impl AppState {
         self.emit_live(
             org_id.as_str(),
             crate::access::perm::POLICY_READ,
-            "policy.org_intel",
+            LiveTopic::PolicyOrgIntel,
             format!("Deleted org-intel pack `{id}`"),
             None,
         );

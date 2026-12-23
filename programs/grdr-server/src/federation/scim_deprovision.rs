@@ -4,6 +4,7 @@
 use grdr_identity::standards_adapters::{
     SecurityEventKind, SetSubjectIdentifier, build_security_event_token,
 };
+use grdr_model::live_topic::LiveTopic;
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -114,10 +115,10 @@ impl UserLifecycle {
         }
     }
 
-    fn live_kind(self) -> &'static str {
+    fn live_kind(self) -> LiveTopic {
         match self {
-            Self::Activated | Self::Deactivated => "scim.sponsor.deprovisioned",
-            Self::Deleted => "scim.sponsor.deleted",
+            Self::Activated | Self::Deactivated => LiveTopic::ScimSponsorDeprovisioned,
+            Self::Deleted => LiveTopic::ScimSponsorDeleted,
         }
     }
 }

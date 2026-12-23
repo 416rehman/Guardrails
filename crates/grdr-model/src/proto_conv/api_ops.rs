@@ -108,6 +108,8 @@ pub fn live_event_to_proto(ev: &LiveEvent) -> api_pb::overview::LiveEvent {
         summary: ev.summary.clone(),
         verdict: ev.verdict.map(verdict_to_proto),
         timestamp: ev.timestamp.to_string(),
+        sequence: ev.sequence,
+        organisation_id: ev.organisation_id.clone(),
     }
 }
 

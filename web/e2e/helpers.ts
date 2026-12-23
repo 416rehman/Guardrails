@@ -8,6 +8,22 @@ import { test as baseTest, expect, type APIRequestContext, type Page, type Reque
 
 export { expect };
 
+function isLiveStreamPath(pathname: string): boolean {
+  return (
+    pathname === "/grdr.api.overview.v1alpha1.OverviewService/LiveEvents" ||
+    pathname === "/grdr.operator.v1alpha1.OperatorService/LiveEvents" ||
+    pathname === "/bff/live"
+  );
+}
+
+function isLiveStreamUrl(rawUrl: string): boolean {
+  try {
+    return isLiveStreamPath(new URL(rawUrl).pathname);
+  } catch {
+    return false;
+  }
+}
+
 export const test = baseTest.extend<{ consoleAuthRole: "admin" | "approver" }>({
   consoleAuthRole: ["admin", { option: true }],
   page: async ({ page, consoleAuthRole }, use) => {
@@ -25,12 +41,14 @@ export const test = baseTest.extend<{ consoleAuthRole: "admin" | "approver" }>({
       (url) => {
         if (consoleOrigin && consoleTok && url.origin === consoleOrigin) {
           return (
-            (url.pathname.startsWith("/grdr.api.") && !url.pathname.endsWith("/LiveEvents")) ||
+            (url.pathname.startsWith("/grdr.api.") && !isLiveStreamPath(url.pathname)) ||
             url.pathname.startsWith("/v1/")
           );
         }
         if (operatorOrigin && operatorTok && url.origin === operatorOrigin) {
-          return url.pathname.startsWith("/grdr.operator.");
+          return (
+            url.pathname.startsWith("/grdr.operator.") && !isLiveStreamPath(url.pathname)
+          );
         }
         return false;
       },
@@ -91,7 +109,7 @@ export function attachDiagnostics(page: Page): PageDiagnostics {
   page.on("requestfailed", (req) => {
     const failureText = req.failure()?.errorText ?? "failed";
     const isNavAbortedSse =
-      req.url().includes("OverviewService/LiveEvents") &&
+      isLiveStreamUrl(req.url()) &&
       failureText === "net::ERR_ABORTED";
     if (!isNavAbortedSse) {
       failedRequests.push(`${req.method()} ${req.url()} (${failureText})`);
@@ -123,7 +141,7 @@ export function trackRpcSettling(page: Page): () => Promise<void> {
   let activitySeq = 0;
   const isTracked = (req: Request) => {
     const url = req.url();
-    if (url.includes("OverviewService/LiveEvents") || url.includes("/bff/live")) {
+    if (isLiveStreamUrl(url)) {
       return false;
     }
     return (

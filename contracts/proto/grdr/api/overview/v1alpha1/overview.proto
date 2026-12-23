@@ -160,6 +160,10 @@ message LiveEvent {
   optional grdr.common.v1alpha1.Verdict verdict = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
   // RFC 3339 emission timestamp.
   string timestamp = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Position in the organisation's stream, repeated as the SSE id so a reconnecting client resumes after it.
+  uint64 sequence = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Organisation the event belongs to; empty for operator plane events.
+  string organisation_id = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

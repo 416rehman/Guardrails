@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use grdr_crypto::{SigningKeypair, open_token, seal_token, validate_public_key_b64};
 use grdr_intel::{OrgIntelVerifyError, OrgIntelWatermark, SignedOrgIntelPack};
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_STORE_IO};
+use grdr_model::live_topic::LiveTopic;
 use grdr_model::{AuditEntry, CodedError, KeyPurpose, TrustedKeyInfo};
 use grdr_ports::OrgId;
 use jiff::Timestamp;
@@ -392,7 +393,7 @@ impl AppState {
         self.emit_live(
             org_id.as_str(),
             crate::access::perm::POLICY_READ,
-            "policy.org_intel",
+            LiveTopic::PolicyOrgIntel,
             format!("Registered org-intel key `{}`", key.key_id),
             None,
         );
