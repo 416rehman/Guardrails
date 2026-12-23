@@ -9,7 +9,7 @@ name: helm-install
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled, edited]
     paths:
       - "deploy/helm/**"
       - "deploy/docker/**"
@@ -48,6 +48,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      issues: read
+      pull-requests: read
     outputs:
       images: ${{ steps.lane.outputs.images }}
     steps:
@@ -68,18 +70,15 @@ jobs:
           CHANNEL: ${{ steps.toolchain.outputs.channel }}
         run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
       - id: lane
-        name: Pick the lane
-        env:
-          EVENT: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-        run: node scripts/dev/ci-plan.mjs lane --event "$EVENT" --base "$PR_BASE" --head "$PR_HEAD" --labels "$LABELS" | tee -a "$GITHUB_OUTPUT"
+        name: Pick the lane with the base commit's planner
+        uses: $/.github/actions/ci-plan
+        with:
+          command: lane
 
   embedded:
     name: Server chart installs and starts (embedded)
     needs: plan
-    if: needs.plan.outputs.images == 'true'
+    if: needs.plan.outputs.images != 'false'
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:

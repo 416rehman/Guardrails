@@ -1,0 +1,75 @@
+name: CI plan
+description: >-
+  Runs scripts/dev/ci-plan.mjs. On a pull request it runs the base commit's copy of the planner,
+  .github/ci-jobs.json and the risk tiers, taken with git archive, against the pull request
+  checkout, so a pull request cannot pick its own lane (ADR-0060). Pushes, schedules and manual
+  runs plan with the commit they run on. A planner that exits non-zero fails the step.
+
+inputs:
+  command:
+    description: lane, rust or light (light runs the gates it plans).
+    required: true
+
+# The lane outputs name the groups of .github/ci-jobs.json the workflows read; keep the two in step.
+outputs:
+  lane:
+    description: full or scoped.
+    value: ${{ steps.plan.outputs.lane }}
+  platform:
+    description: true when the platform group is on.
+    value: ${{ steps.plan.outputs.platform }}
+  fips:
+    description: true when the fips group is on.
+    value: ${{ steps.plan.outputs.fips }}
+  images:
+    description: true when the images group is on.
+    value: ${{ steps.plan.outputs.images }}
+  scope:
+    description: The Rust scope, workspace, packages or none.
+    value: ${{ steps.plan.outputs.scope }}
+  args:
+    description: The cargo package arguments of the Rust scope.
+    value: ${{ steps.plan.outputs.args }}
+  packages:
+    description: The planned packages as a comma-fenced list.
+    value: ${{ steps.plan.outputs.packages }}
+
+runs:
+  using: composite
+  steps:
+    - id: plan
+      shell: bash
+      env:
+        COMMAND: ${{ inputs.command }}
+        EVENT: ${{ github.event_name }}
+        REPOSITORY: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_BASE: ${{ github.event.pull_request.base.sha }}
+        PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        planner="$GITHUB_WORKSPACE"
+        if [ "$EVENT" = pull_request ]; then
+          if ! [[ "$PR_BASE" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+            echo "::error::GRDR-DEV-0013 the pull request base is not a commit id"
+            exit 1
+          fi
+          planner="$RUNNER_TEMP/ci-plan-base"
+          mkdir -p "$planner"
+          git -C "$GITHUB_WORKSPACE" archive --format=tar "$PR_BASE" scripts .claude .github security | tar -x -C "$planner"
+        fi
+        if [ ! -f "$planner/scripts/dev/ci-plan.mjs" ]; then
+          # A base commit from before the planner plans the full lane.
+          case "$COMMAND" in
+            lane) printf 'lane=full\nreason=the base commit has no planner\n' | tee -a "$GITHUB_OUTPUT"; exit 0 ;;
+            rust) printf 'scope=workspace\nreason=the base commit has no planner\nargs=--workspace\npackages=,,\n' | tee -a "$GITHUB_OUTPUT"; exit 0 ;;
+          esac
+          planner="$GITHUB_WORKSPACE"
+        fi
+        args=("$COMMAND" --cwd "$GITHUB_WORKSPACE" --event "$EVENT" --base "$PR_BASE" --head "$PR_HEAD" --repo "$REPOSITORY" --pr "$PR_NUMBER")
+        if [ "$COMMAND" = light ]; then
+          node "$planner/scripts/dev/ci-plan.mjs" "${args[@]}" --run
+        else
+          node "$planner/scripts/dev/ci-plan.mjs" "${args[@]}" | tee -a "$GITHUB_OUTPUT"
+        fi

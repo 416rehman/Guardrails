@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Zero-LLM parallel pull request updater, squash-merger, and wave-audit notifier. It holds merges
-// while the full verify run on main is red (main-health.mjs).
+// while a main gate workflow is red or has no finished run (main-health.mjs).
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
@@ -16,7 +16,7 @@ export const DEFAULT_GH_TIMEOUT_MS = 120_000;
 const DEFAULT_GH_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
 const OPEN_PR_LIST_LIMIT = "200";
 const PR_SNAPSHOT_FIELDS =
-  "number,state,title,body,isDraft,isCrossRepository,baseRefName,mergeable,mergeStateStatus,headRefName,headRefOid,labels,statusCheckRollup";
+  "number,state,title,body,isDraft,isCrossRepository,baseRefName,mergeable,mergeStateStatus,headRefName,headRefOid,labels,statusCheckRollup,closingIssuesReferences";
 const GH_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const HEX_SHA_RE = /^[0-9a-f]{7,64}$/i;
 const GIT_FORBIDDEN_REF_CHARS_RE = /[\x00-\x20\x7f~^:?*\[\\]|@\{/;
@@ -202,7 +202,7 @@ export function classifyPrAction(prSnapshot, mainHealth = { state: "green" }) {
     return { action: "update-branch", reason: "behind" };
   }
   if (pending.length === 0 && passing > 0 && prSnapshot.mergeable === "MERGEABLE") {
-    return mayMerge(mainHealth, prSnapshot.body) ? { action: "merge", reason: "green" } : holdReason(mainHealth);
+    return mayMerge(mainHealth, prSnapshot.closingIssuesReferences) ? { action: "merge", reason: "green" } : holdReason(mainHealth);
   }
   return { action: "wait", pending };
 }

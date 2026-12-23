@@ -6,11 +6,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { buildMainRunsArgs, classifyMainHealth, fixIssueText, mayMerge, readIncident, resolveMainHealth } from "./main-health.mjs";
+import {
+  buildMainRunsArgs,
+  classifyMainHealth,
+  combineGates,
+  fixIssueText,
+  loadMainGates,
+  mayMerge,
+  readIncident,
+  resolveMainHealth,
+} from "./main-health.mjs";
 
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
 const SHA_C = "c".repeat(40);
+const GATES = { workflows: ["verify.yml", "images.yml"], runWindow: 20 };
 const run = (id, conclusion, sha, status = "completed") => ({
   databaseId: id,
   status,
@@ -25,21 +35,34 @@ function stateDir(t) {
   return dir;
 }
 
-function fakeGh(runs, { pr = 1501, issueUrl = "https://github.example/o/r/issues/1600" } = {}) {
+// `runsByWorkflow` maps a workflow file to its runs; a workflow left out has no runs on main.
+function fakeGh(runsByWorkflow, { pr = 1501, issueUrls = ["https://github.example/o/r/issues/1600"], issueState = "OPEN" } = {}) {
   const calls = [];
+  const urls = [...issueUrls];
   const runGh = async (args) => {
     calls.push(args);
-    if (args[0] === "run") return JSON.stringify(runs);
-    if (args[0] === "api") return `${pr}\n`;
-    if (args[0] === "issue") return `${issueUrl}\n`;
+    const [group, verb] = args;
+    if (group === "run" && verb === "list") return JSON.stringify(runsByWorkflow[args[args.indexOf("--workflow") + 1]] ?? []);
+    if (group === "run" && verb === "rerun") return "";
+    if (group === "api") return `${pr}\n`;
+    if (group === "issue" && verb === "view") return `${issueState}\n`;
+    if (group === "issue" && verb === "create") return `${urls.length > 1 ? urls.shift() : urls[0]}\n`;
     throw new Error(`unexpected gh ${args.join(" ")}`);
   };
   return { runGh, calls };
 }
 
-test("the main gate query reads push runs of verify.yml on main", () => {
-  const args = buildMainRunsArgs();
-  assert.deepEqual(args.slice(0, 8), ["run", "list", "--workflow", "verify.yml", "--branch", "main", "--event", "push"]);
+const created = (calls) => calls.filter(([group, verb]) => group === "issue" && verb === "create");
+const resolve = (dir, gh) => resolveMainHealth({ ghRepo: "o/r", stateDir: dir, runGh: gh.runGh, gates: GATES });
+
+test("the main gates come from ci-jobs.json and are read as push runs on main", () => {
+  const gates = loadMainGates();
+  assert.ok(["verify.yml", "images.yml", "helm-install.yml", "codeql.yml"].every((name) => gates.workflows.includes(name)));
+  assert.deepEqual(buildMainRunsArgs("images.yml", 20).slice(0, 10), [
+    "run", "list", "--workflow", "images.yml", "--branch", "main", "--event", "push", "--limit", "20",
+  ]);
+  assert.throws(() => loadMainGates('{"main_health": {"workflows": [], "run_window": 20}}'), /GRDR-DEV-0017/);
+  assert.throws(() => loadMainGates('{"main_health": {"workflows": ["verify.yml"], "run_window": 0}}'), /GRDR-DEV-0017/);
 });
 
 test("classifyMainHealth takes the newest passed or failed run and ignores cancelled and running ones", () => {
@@ -51,41 +74,83 @@ test("classifyMainHealth takes the newest passed or failed run and ignores cance
   assert.deepEqual(red.firstFailing, { runId: 2, sha: SHA_A, url: "https://github.example/o/r/actions/runs/2" });
 });
 
-test("mayMerge lets only the fix pull request through while main is red, and nothing while main is unknown", () => {
-  const red = { state: "red", incident: { issue: 1600 } };
-  assert.equal(mayMerge({ state: "green" }, "Closes #12"), true);
-  assert.equal(mayMerge(red, "Closes #12"), false);
-  assert.equal(mayMerge(red, "Fixes #1600"), true);
-  assert.equal(mayMerge({ state: "red", incident: { issue: null } }, "Closes #1600"), false);
-  assert.equal(mayMerge({ state: "unknown", reason: "x" }, "Closes #1600"), false);
+test("a window with no finished run, or an answer that is not a list, is unknown and never green", () => {
+  const waiting = classifyMainHealth([run(5, "", SHA_C, "queued"), run(4, "cancelled", SHA_B)]);
+  assert.equal(waiting.state, "unknown");
+  assert.match(waiting.reason, /waiting for .*runs\/5$/);
+  assert.equal(waiting.stalled, undefined);
+  const stalled = classifyMainHealth([run(4, "cancelled", SHA_B), run(3, "skipped", SHA_A)]);
+  assert.equal(stalled.state, "unknown");
+  assert.equal(stalled.stalled.runId, 4);
+  assert.equal(classifyMainHealth({ message: "rate limited" }).state, "unknown");
+  assert.equal(classifyMainHealth(null).state, "unknown");
 });
 
-test("a red main files one fix issue naming the failing run and the pull request that caused it", async (t) => {
-  const dir = stateDir(t);
-  const { runGh, calls } = fakeGh([run(9, "failure", SHA_B), run(8, "success", SHA_A)]);
-  const health = await resolveMainHealth({ ghRepo: "o/r", stateDir: dir, runGh });
+test("a red images run holds merges even while verify is green", async (t) => {
+  const gh = fakeGh({ "verify.yml": [run(20, "success", SHA_C)], "images.yml": [run(9, "failure", SHA_B), run(8, "success", SHA_A)] });
+  const health = await resolve(stateDir(t), gh);
   assert.equal(health.state, "red");
-  assert.deepEqual(health.incident, { runId: 9, sha: SHA_B, url: "https://github.example/o/r/actions/runs/9", pr: 1501, issue: 1600 });
-  const create = calls.find((args) => args[0] === "issue");
-  assert.equal(create[create.indexOf("--title") + 1], "ci: main is failing after #1501");
-  assert.match(create[create.indexOf("--body") + 1], /actions\/runs\/9 on b{40}, the merge of #1501/);
-  assert.ok(calls.some((args) => args[0] === "api" && args[1] === `repos/o/r/commits/${SHA_B}/pulls`));
+  assert.equal(health.workflow, "images.yml");
+  assert.equal(mayMerge(health, [{ number: 12 }]), false);
+  assert.equal(created(gh.calls)[0][3], "ci: images.yml on main is failing after #1501");
+  assert.equal(
+    combineGates([{ workflow: "verify.yml", health: { state: "unknown", reason: "x" } }, { workflow: "images.yml", health: { state: "red", firstFailing: {} } }]).workflow,
+    "images.yml",
+  );
+});
 
-  const again = await resolveMainHealth({ ghRepo: "o/r", stateDir: dir, runGh });
+test("no finished run holds merges, and a stalled gate is re-run so the hold cannot last for ever", async (t) => {
+  const gh = fakeGh({ "verify.yml": [run(4, "cancelled", SHA_B)], "images.yml": [run(3, "success", SHA_A)] });
+  const health = await resolve(stateDir(t), gh);
+  assert.equal(health.state, "unknown");
+  assert.match(health.reason, /^verify\.yml: no passed or failed run in the last 1$/);
+  assert.equal(mayMerge(health, [{ number: 12 }]), false);
+  assert.deepEqual(gh.calls.filter(([group, verb]) => group === "run" && verb === "rerun"), [["run", "rerun", "4"]]);
+  assert.equal(created(gh.calls).length, 0, "an unknown main files no issue");
+});
+
+test("only the open fix issue, linked by a closing reference, lets a pull request merge while main is red", async (t) => {
+  const dir = stateDir(t);
+  const gh = fakeGh({ "verify.yml": [run(9, "failure", SHA_B), run(8, "success", SHA_A)] });
+  const health = await resolve(dir, gh);
+  assert.deepEqual(health.incident, { runId: 9, sha: SHA_B, url: "https://github.example/o/r/actions/runs/9", workflow: "verify.yml", pr: 1501, issue: 1600 });
+  assert.equal(mayMerge(health, [{ number: 1600 }]), true);
+  assert.equal(mayMerge(health, [{ number: 12 }]), false);
+  assert.equal(mayMerge(health, []), false, "body text alone is not a closing reference");
+  assert.equal(mayMerge({ state: "red", incident: { issue: null } }, [{ number: 1600 }]), false);
+  assert.equal(mayMerge({ state: "green" }, []), true);
+
+  const again = await resolve(dir, gh);
   assert.equal(again.incident.issue, 1600);
-  assert.equal(calls.filter((args) => args[0] === "issue").length, 1, "the same red streak files no second issue");
+  assert.equal(created(gh.calls).length, 1, "the same red streak files no second issue while its issue is open");
+});
+
+test("a closed fix issue does not exempt, and a still-red main files a fresh one naming it", async (t) => {
+  const dir = stateDir(t);
+  const runs = { "verify.yml": [run(9, "failure", SHA_B), run(8, "success", SHA_A)] };
+  await resolve(dir, fakeGh(runs, { issueUrls: ["https://github.example/o/r/issues/1600"] }));
+  const closed = fakeGh(runs, { issueState: "CLOSED", issueUrls: ["https://github.example/o/r/issues/1700"] });
+  const health = await resolve(dir, closed);
+  assert.equal(health.incident.issue, 1700);
+  assert.equal(health.incident.pr, 1501);
+  assert.equal(mayMerge(health, [{ number: 1600 }]), false);
+  assert.equal(mayMerge(health, [{ number: 1700 }]), true);
+  const [create] = created(closed.calls);
+  assert.match(create[create.indexOf("--body") + 1], /#1600 was closed, but `main` is still failing/);
+  assert.equal(readIncident(dir).issue, 1700);
+  assert.equal(closed.calls.filter(([group]) => group === "api").length, 0, "the causing pull request is remembered");
 });
 
 test("a green main clears the incident, and a failed issue create is retried on the next pass", async (t) => {
   const dir = stateDir(t);
-  const failing = fakeGh([run(9, "failure", SHA_B)], { issueUrl: "not a url" });
-  assert.equal((await resolveMainHealth({ ghRepo: "o/r", stateDir: dir, runGh: failing.runGh })).incident.issue, null);
-  const retry = fakeGh([run(10, "failure", SHA_C), run(9, "failure", SHA_B)]);
-  assert.equal((await resolveMainHealth({ ghRepo: "o/r", stateDir: dir, runGh: retry.runGh })).incident.issue, 1600);
-  assert.equal(retry.calls.filter((args) => args[0] === "api").length, 0, "the causing pull request is remembered");
+  const failing = fakeGh({ "verify.yml": [run(9, "failure", SHA_B)] }, { issueUrls: ["not a url"] });
+  assert.equal((await resolve(dir, failing)).incident.issue, null);
+  const retry = fakeGh({ "verify.yml": [run(10, "failure", SHA_C), run(9, "failure", SHA_B)] });
+  assert.equal((await resolve(dir, retry)).incident.issue, 1600);
+  assert.equal(retry.calls.filter(([group]) => group === "api").length, 0, "the causing pull request is remembered");
 
-  const green = fakeGh([run(11, "success", SHA_C), run(10, "failure", SHA_C)]);
-  assert.deepEqual(await resolveMainHealth({ ghRepo: "o/r", stateDir: dir, runGh: green.runGh }), { state: "green" });
+  const green = fakeGh({ "verify.yml": [run(11, "success", SHA_C), run(10, "failure", SHA_C)] });
+  assert.deepEqual(await resolve(dir, green), { state: "green" });
   assert.equal(readIncident(dir), null);
 });
 
@@ -93,13 +158,13 @@ test("an unreadable run list holds merges with the error code instead of guessin
   const runGh = async () => {
     throw new Error("gh failed (exit 1)");
   };
-  const health = await resolveMainHealth({ ghRepo: "o/r", stateDir: stateDir(t), runGh });
+  const health = await resolveMainHealth({ ghRepo: "o/r", stateDir: stateDir(t), runGh, gates: GATES });
   assert.equal(health.state, "unknown");
-  assert.match(health.reason, /^GRDR-DEV-0016 /);
+  assert.match(health.reason, /^verify\.yml: GRDR-DEV-0016 /);
 });
 
-test("fixIssueText names the commit when no pull request is linked", () => {
-  const text = fixIssueText({ firstFailing: { sha: SHA_A, url: "u1" }, latest: { url: "u2" }, pr: null });
-  assert.equal(text.title, "ci: main is failing after commit aaaaaaaaaaaa");
-  assert.match(text.body, /^Pull requests are not merging because/);
+test("fixIssueText names the workflow, and the commit when no pull request is linked", () => {
+  const text = fixIssueText({ workflow: "verify.yml", firstFailing: { sha: SHA_A, url: "u1" }, latest: { url: "u2" }, pr: null });
+  assert.equal(text.title, "ci: verify.yml on main is failing after commit aaaaaaaaaaaa");
+  assert.match(text.body, /^Pull requests are not merging because the `verify\.yml` run on `main` is failing/);
 });

@@ -1,15 +1,19 @@
 {
-  "about": "Which CI jobs a pull request runs, read by scripts/dev/ci-plan.mjs (ADR-0060). A pull request runs the full matrix when the risk lane of .claude/risk-tiers.toml is trust_core or high, when it carries a label in `full.labels`, or when it changes a path in `full.paths` (the files that decide the lane). Otherwise it runs the scoped lane: each group in `groups` turns on when a changed path matches one of its globs, and every other heavy job waits for the full matrix on main. `rust.unaffected` lists paths no Rust package reads; any other changed path outside crates/ and programs/ makes the scoped Rust job test the whole workspace. `light_areas` names the verify-areas.json areas the light-gates job runs. Globs follow .claude/hooks/security-audit-glob.mjs.",
+  "about": "Which CI jobs a pull request runs and which main runs hold the merge queue, read by scripts/dev/ci-plan.mjs, scripts/dev/main-health.mjs and .github/actions/ci-scope/ci_scope.py (ADR-0060). Pull request runs read this file from the base commit through .github/actions/ci-plan, so a pull request cannot change its own lane. A pull request runs the full matrix when the risk lane of .claude/risk-tiers.toml is trust_core or high, when it or an issue it closes carries a label in `full.labels`, or when it changes a path in `full.paths` (the files that decide the lane or the merge hold). Otherwise it runs the scoped lane: each group in `groups` turns on when a changed path matches one of its globs, and every other heavy job waits for the full matrix on main. `rust.file_packages` maps each file outside crates/ and programs/ that a Rust package reads to the package directories that read it; it is applied before `rust.unaffected`, which lists paths no Rust package reads. Any other changed path outside crates/ and programs/ makes the scoped Rust job test the whole workspace. `light_areas` names the verify-areas.json areas the light-gates job runs. `main_health.workflows` are the push workflows on main whose newest finished run in the last `main_health.run_window` runs must pass before the merge queue merges. Globs follow .claude/hooks/security-audit-glob.mjs.",
   "full": {
     "labels": ["tier:high"],
     "paths": [
-      ".github/ci-jobs.json",
+      ".github/**",
+      ".claude/risk-tiers.toml",
+      ".claude/hooks/security-audit-glob.mjs",
       "scripts/dev/ci-plan.mjs",
       "scripts/dev/risk-lane.mjs",
       "scripts/dev/verify-plan.mjs",
       "scripts/dev/verify-areas.json",
+      "scripts/dev/main-health.mjs",
+      "scripts/dev/merge-queue.mjs",
       "scripts/toml-parse.mjs",
-      ".claude/risk-tiers.toml"
+      "security/trust-core.paths"
     ]
   },
   "groups": {
@@ -66,6 +70,23 @@
     ]
   },
   "rust": {
+    "file_packages": {
+      "lifecycle.toml": ["crates/grdr-compat"],
+      "contracts/support.toml": ["crates/grdr-compat"],
+      "contracts/upgrade-path.json": ["crates/grdr-compat"],
+      "deploy/release/dist.toml": ["crates/grdr-ports"],
+      "deploy/packaging/uninstall.toml": ["crates/grdr-schema", "programs/grdr"],
+      "deploy/packaging/wix/Package.wxs": ["crates/grdr-schema"],
+      "deploy/packaging/windows/grdr-services.json": ["crates/grdr-schema"],
+      "deploy/packaging/deb/scripts/postrm.sh": ["programs/grdr"],
+      "deploy/airgap/README.md": ["programs/grdr"],
+      "deploy/packaging/systemd/server.toml": ["crates/grdr-server-config"],
+      "deploy/docker/server.toml": ["crates/grdr-server-config"],
+      "deploy/helm/grdr-node-sensor/templates/daemonset.yaml": ["programs/grdr-daemon"],
+      "spec/hook-broker/secret-indicators.yaml": ["crates/grdr-broker"],
+      "sdk/conformance/rest-gitops-vectors.json": ["programs/grdr-server"],
+      "bpf/grdr-sensor-linux-bpf/src/hooks_inventory.rs": ["crates/grdr-sensor-linux"]
+    },
     "unaffected": [
       "**/*.md",
       "docs/**",
@@ -84,5 +105,9 @@
       "sdk/**"
     ]
   },
-  "light_areas": ["hooks", "dev-scripts", "agent-context"]
+  "light_areas": ["hooks", "dev-scripts", "agent-context"],
+  "main_health": {
+    "workflows": ["verify.yml", "images.yml", "helm-install.yml", "codeql.yml"],
+    "run_window": 20
+  }
 }
