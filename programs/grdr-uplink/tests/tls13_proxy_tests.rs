@@ -1222,7 +1222,11 @@ fn run_tls13_crypto_and_crl_tests() -> TestResult {
     // 4. mTLS TLS 1.3: succeeds with ClientIdentity, fails when ClientIdentity omitted.
     let mut client_roots = RootCertStore::empty();
     client_roots.add(CertificateDer::from(root_der.clone()))?;
-    let client_verifier = WebPkiClientVerifier::builder(Arc::new(client_roots)).build()?;
+    let client_verifier = WebPkiClientVerifier::builder_with_provider(
+        Arc::new(client_roots),
+        Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+    )
+    .build()?;
     let (mtls_port, mtls_srv) = spawn_tls_test_server(
         valid_server_der.clone(),
         server_key_der.clone(),

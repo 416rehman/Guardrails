@@ -1674,10 +1674,6 @@ components:
           type: string
           title: wave
           description: Target deployment wave name.
-        installProfile:
-          type: string
-          title: install_profile
-          description: Assigned install profile.
         maxUses:
           type: integer
           title: max_uses
@@ -1696,6 +1692,10 @@ components:
             type: string
           title: readers
           description: Who can read the activity of machines that join with this key.
+        installProfile:
+          title: install_profile
+          description: Install profile for machines that join with this key; the server default applies when unspecified.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.InstallProfile'
       title: CreateDeploymentKeyRequest
       additionalProperties: false
       description: Request for CreateDeploymentKey.
@@ -1743,10 +1743,6 @@ components:
           type: string
           title: token_preview
           description: Redacted token preview prefix.
-        installProfile:
-          type: string
-          title: install_profile
-          description: Assigned daemon install profile.
         wave:
           type: string
           title: wave
@@ -1785,6 +1781,10 @@ components:
             type: string
           title: readers
           description: Who can read the activity of machines that join with this key, shown to the person joining.
+        installProfile:
+          title: install_profile
+          description: Install profile given to machines that join with this key.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.InstallProfile'
       title: DeploymentKey
       additionalProperties: false
       description: Endpoint enrolment deployment key metadata (never carries plaintext secret after creation).
@@ -1899,6 +1899,12 @@ components:
           type: boolean
           title: leaving
           description: The machine is leaving; the server records it and its reply releases the machine.
+        inventoryDelta:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.InventoryDelta'
+            - type: "null"
+          title: inventory_delta
+          description: 'Set when the agents, MCP servers and artifacts hold only what changed since the inventory the server last held for this device. Unset: they are the whole inventory.'
       title: DeviceCheckinRequest
       additionalProperties: false
       description: Request for DeviceCheckin submitted by grdr-daemon endpoints.
@@ -2342,6 +2348,22 @@ components:
       title: IntegrationEntry
       additionalProperties: false
       description: Configured external directory, SaaS, or SIEM integration entry.
+    grdr.api.inventory.v1alpha1.InventoryDelta:
+      type: object
+      properties:
+        removedItemKeys:
+          type: array
+          items:
+            type: string
+          title: removed_item_keys
+          description: Keys of the items that no longer exist on the endpoint.
+        inventoryDigest:
+          type: string
+          title: inventory_digest
+          description: SHA-256 (hex) digest of the endpoint's whole inventory after this change; the server refuses the merge when its result hashes differently.
+      title: InventoryDelta
+      additionalProperties: false
+      description: What a check-in changed in a device's inventory, so an unchanged rescan sends no item bodies.
     grdr.api.inventory.v1alpha1.ListAgentsRequest:
       type: object
       properties:

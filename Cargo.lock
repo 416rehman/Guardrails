@@ -3556,7 +3556,9 @@ dependencies = [
 name = "grdr-broker"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "grdr-core",
+ "grdr-crypto",
  "grdr-discover",
  "grdr-llm-proto",
  "grdr-mcp-proto",
@@ -3710,6 +3712,7 @@ name = "grdr-daemon"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "grdr-broker",
  "grdr-crypto",
  "grdr-fastpath",
  "grdr-identity",
@@ -4287,6 +4290,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]
