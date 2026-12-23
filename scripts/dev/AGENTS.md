@@ -1,6 +1,6 @@
 # scripts/dev
 
-Developer and agent workflow scripts. They are dev-meta: a change made only of them ships on the fast lane. `README.md` describes each script.
+Developer and agent workflow scripts. They are dev-meta: a change made only of them ships on the fast lane, except the CI lane planner and merge-hold scripts `security/trust-core.paths` lists (`ci-plan.mjs`, `risk-lane.mjs`, `verify-plan.mjs`, `verify-areas.json`, `main-health.mjs`, `merge-queue.mjs`), which land through a reviewed pull request. `README.md` describes each script.
 
 ## Workflow
 - The startup worktree sweep (bottom-up, skipping worktrees owned by running agents) is a root `AGENTS.md` rule. `GRDR_WT_ROOT` is `E:\guardrails-wt\`: new worktrees, build pools, ship state and the kache cache live on `E:` (`GRDR_WT_ROOT`, `GRDR_BUILD_ROOT`, `GRDR_SHIP_STATE_DIR`, `KACHE_CACHE_DIR`), never on a slow HDD. Older worktrees on `F:`, under `.claude/worktrees` or in Gemini/Codex folders are finished where they are and pruned once merged, never moved.

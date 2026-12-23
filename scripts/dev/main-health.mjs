@@ -43,7 +43,8 @@ const runRef = (run) => ({ runId: Number(run.databaseId), sha: String(run.headSh
 
 // `runs` is newest first, as `gh run list` prints them. Cancelled and skipped runs decide
 // nothing, so the newest run that passed or failed sets the state. A window with runs but none
-// decided is unknown, and a stalled one (nothing still running) names the run to re-run.
+// decided is unknown, and a stalled one (nothing still running) names the run to re-run. A red
+// state names a newer run that is still running, which may be the fix.
 export function classifyMainHealth(runs) {
   if (!Array.isArray(runs)) return { state: "unknown", reason: "the run list is not a list" };
   if (runs.length === 0) return { state: "green" };
@@ -57,7 +58,13 @@ export function classifyMainHealth(runs) {
   if (!RED_CONCLUSIONS.has(conclusionOf(latest))) return { state: "green" };
   const firstGreen = decided.findIndex((run) => !RED_CONCLUSIONS.has(conclusionOf(run)));
   const streak = firstGreen === -1 ? decided : decided.slice(0, firstGreen);
-  return { state: "red", latest: runRef(latest), firstFailing: runRef(streak[streak.length - 1]) };
+  const running = runs.slice(0, runs.indexOf(latest)).find((run) => !isCompleted(run));
+  return {
+    state: "red",
+    latest: runRef(latest),
+    firstFailing: runRef(streak[streak.length - 1]),
+    ...(running ? { running: runRef(running) } : {}),
+  };
 }
 
 // `gates` is [{ workflow, health }] in ci-jobs.json order: the first red gate names the streak.
@@ -73,9 +80,12 @@ export function combineGates(gates) {
   };
 }
 
-export function closesIssue(closingIssues, issue) {
-  if (!issue || !Array.isArray(closingIssues)) return false;
-  return closingIssues.some((ref) => Number(ref?.number) === issue);
+// `closingIssues` is GitHub's closingIssuesReferences, which can name issues of other repositories.
+export function closingIssueNumbers(closingIssues, ghRepo) {
+  if (!Array.isArray(closingIssues) || typeof ghRepo !== "string") return [];
+  const repo = ghRepo.toLowerCase();
+  const inRepo = (ref) => `${ref?.repository?.owner?.login}/${ref?.repository?.name}`.toLowerCase() === repo;
+  return closingIssues.filter(inRepo).map((ref) => Number(ref.number)).filter((number) => Number.isSafeInteger(number) && number > 0);
 }
 
 // The merge queue merges a green pull request only while main is green, or when the pull request
@@ -83,7 +93,8 @@ export function closesIssue(closingIssues, issue) {
 // red streak, so the fix itself can land.
 export function mayMerge(mainHealth, closingIssues) {
   if (mainHealth?.state === "green") return true;
-  return closesIssue(closingIssues, mainHealth?.incident?.issue);
+  const { issue, repo } = mainHealth?.incident ?? {};
+  return Boolean(issue) && closingIssueNumbers(closingIssues, repo).includes(issue);
 }
 
 export function holdReason(mainHealth) {
@@ -160,6 +171,16 @@ async function isIssueClosed(ghRepo, issue, { runGh, env }) {
   }
 }
 
+async function closeFixIssue(ghRepo, incident, { runGh, env }) {
+  const comment = `\`${incident.workflow}\` and every other main gate pass on \`main\` again, so the merge queue merges again.`;
+  try {
+    await runGh(["issue", "close", String(incident.issue), "--comment", comment], ghRepo, { env });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function fileFixIssue(ghRepo, text, { runGh, env }) {
   try {
     const out = await runGh(["issue", "create", "--title", text.title, "--body", text.body], ghRepo, { env });
@@ -180,6 +201,14 @@ async function rerunStalled(ghRepo, stalled, { runGh, env }) {
   }
 }
 
+// The incident stays until its issue is closed, so a failed close is retried on the next pass.
+async function greenHealth(ghRepo, stateDir, health, gh) {
+  const known = readIncident(stateDir);
+  const open = known?.issue && !(await isIssueClosed(ghRepo, known.issue, gh));
+  if (!open || (await closeFixIssue(ghRepo, known, gh))) rmSync(join(stateDir, INCIDENT_FILE), { force: true });
+  return health;
+}
+
 async function unknownHealth(ghRepo, stateDir, health, gh) {
   const { stalled, ...rest } = health;
   await rerunStalled(ghRepo, stalled, gh);
@@ -191,18 +220,23 @@ async function unknownHealth(ghRepo, stateDir, health, gh) {
 async function redHealth(ghRepo, stateDir, health, gh) {
   const known = readIncident(stateDir);
   const sameStreak = known?.runId === health.firstFailing.runId;
-  if (sameStreak && known.issue && !(await isIssueClosed(ghRepo, known.issue, gh))) return { ...health, incident: known };
+  if (sameStreak && known.issue) {
+    if (!(await isIssueClosed(ghRepo, known.issue, gh))) return { ...health, incident: known };
+    // The merged fix closes its issue before its own main run finishes.
+    if (health.running) return { state: "unknown", reason: `#${known.issue} is closed and ${health.running.url} has not finished` };
+  }
   const pr = sameStreak ? known.pr : await causingPr(ghRepo, health.firstFailing.sha, gh);
   const previousIssue = sameStreak ? known.issue : null;
   const issue = await fileFixIssue(ghRepo, fixIssueText({ ...health, pr, previousIssue }), gh);
-  const incident = { ...health.firstFailing, workflow: health.workflow, pr, issue };
+  const incident = { ...health.firstFailing, workflow: health.workflow, pr, issue, repo: ghRepo };
   writeIncident(stateDir, incident);
   return { ...health, incident };
 }
 
 // Returns { state: "green" }, { state: "unknown", reason, incident? } or { state: "red", workflow,
-// latest, firstFailing, incident }. The incident file keeps one open fix issue per red streak
-// across passes; a stalled gate is re-run so an unknown main does not hold merges for ever.
+// latest, firstFailing, running?, incident }. The incident file keeps one open fix issue per red
+// streak across passes and closes it when main is green; a stalled gate is re-run so an unknown
+// main does not hold merges for ever.
 export async function resolveMainHealth({ ghRepo, stateDir, runGh, env = process.env, gates }) {
   let mainGates = gates;
   try {
@@ -215,10 +249,7 @@ export async function resolveMainHealth({ ghRepo, stateDir, runGh, env = process
     mainGates.workflows.map(async (workflow) => ({ workflow, health: await gateHealth(workflow, mainGates.runWindow, ghRepo, gh) })),
   );
   const health = combineGates(results);
-  if (health.state === "green") {
-    rmSync(join(stateDir, INCIDENT_FILE), { force: true });
-    return health;
-  }
+  if (health.state === "green") return greenHealth(ghRepo, stateDir, health, gh);
   if (health.state === "unknown") return unknownHealth(ghRepo, stateDir, health, gh);
   return redHealth(ghRepo, stateDir, health, gh);
 }

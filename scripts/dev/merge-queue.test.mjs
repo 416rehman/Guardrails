@@ -5,11 +5,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { loadCiJobs } from "./ci-plan.mjs";
 import {
   buildDeleteBranchArgs,
   buildMergePrArgs,
   classifyPrAction,
   DEFAULT_GH_TIMEOUT_MS,
+  fullLaneHold,
   isReleasePr,
   runGh,
   shouldIncludeOpenPr,
@@ -459,7 +461,7 @@ test("classifyPrAction refuses to merge a green PR while a main gate is failing"
     state: "OPEN",
     isDraft: false,
     body: "Closes #1600",
-    closingIssuesReferences: closing.map((number) => ({ number })),
+    closingIssuesReferences: closing.map((number) => ({ number, repository: { name: "r", owner: { login: "o" } } })),
     mergeable: "MERGEABLE",
     mergeStateStatus: "CLEAN",
     statusCheckRollup: [{ name: "verify", status: "COMPLETED", conclusion: "SUCCESS" }],
@@ -469,7 +471,7 @@ test("classifyPrAction refuses to merge a green PR while a main gate is failing"
     workflow: "images.yml",
     latest: { runId: 11, sha: "b".repeat(40), url: "https://github.example/o/r/actions/runs/11" },
     firstFailing: { runId: 10, sha: "a".repeat(40), url: "https://github.example/o/r/actions/runs/10" },
-    incident: { runId: 10, pr: 1501, issue: 1600 },
+    incident: { runId: 10, pr: 1501, issue: 1600, repo: "o/r" },
   };
   assert.deepEqual(classifyPrAction(green([12]), redMain), {
     action: "hold",
@@ -481,8 +483,39 @@ test("classifyPrAction refuses to merge a green PR while a main gate is failing"
   });
   assert.deepEqual(classifyPrAction(green([1600]), redMain), { action: "merge", reason: "green" });
   assert.equal(classifyPrAction(green([]), redMain).reason, "main-red", "a body that names the fix issue is not a closing reference");
+  const otherRepo = { ...green([]), closingIssuesReferences: [{ number: 1600, repository: { name: "r", owner: { login: "other" } } }] };
+  assert.equal(classifyPrAction(otherRepo, redMain).reason, "main-red", "another repository's issue 1600 is not the fix issue");
   assert.equal(classifyPrAction(green([12]), { state: "unknown", reason: "GRDR-DEV-0016 x" }).reason, "main-unknown");
   assert.deepEqual(classifyPrAction(green([12]), { state: "green" }), { action: "merge", reason: "green" });
   const failing = { ...green([12]), statusCheckRollup: [{ name: "verify", status: "COMPLETED", conclusion: "FAILURE" }] };
   assert.equal(classifyPrAction(failing, redMain).action, "queue-fix", "a red main still queues fixes for failing PRs");
+});
+
+test("a full-lane label on the pull request or a closing issue holds the merge until a full-lane run passed", () => {
+  const jobs = loadCiJobs();
+  const runUrl = (id) => `https://github.example/o/r/actions/runs/${id}/job/1`;
+  const fullLane = (id, conclusion, completedAt) => ({
+    workflowName: "verify",
+    name: jobs.fullCheck,
+    status: "COMPLETED",
+    conclusion,
+    completedAt,
+    detailsUrl: runUrl(id),
+  });
+  const pr = (labels, rollup) => ({ labels: labels.map((name) => ({ name })), statusCheckRollup: rollup });
+
+  assert.equal(jobs.fullCheck, "Full lane");
+  assert.deepEqual(fullLaneHold(pr([], [fullLane(70, "SKIPPED")]), ["tier:high"], jobs), {
+    action: "hold",
+    reason: "full-lane-required",
+    label: "tier:high",
+    rerun: "70",
+  });
+  assert.equal(fullLaneHold(pr([], [fullLane(71, "SUCCESS")]), ["tier:high"], jobs), null);
+  assert.equal(fullLaneHold(pr([], [fullLane(70, "SKIPPED")]), ["kind:bug"], jobs), null, "a scoped run is enough without a full-lane label");
+  assert.equal(fullLaneHold(pr(["tier:high"], [fullLane(70, "SKIPPED")]), [], jobs).rerun, "70");
+  assert.equal(fullLaneHold(pr(["tier:high"], []), [], jobs).rerun, null, "no full-lane check at all still holds");
+  const relabelled = pr([], [fullLane(71, "SUCCESS", "2026-01-01T00:00:00Z"), fullLane(72, "SKIPPED", "2026-01-02T00:00:00Z")]);
+  assert.equal(fullLaneHold(relabelled, ["tier:high"], jobs).rerun, "72", "the latest run decides, not an older full one");
+  assert.equal(fullLaneHold(pr([], [fullLane(70, "SKIPPED")]), ["tier:high"], { ...jobs, fullCheck: null }).rerun, null);
 });

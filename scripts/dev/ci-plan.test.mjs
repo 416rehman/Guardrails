@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -229,6 +229,10 @@ const CI_PLAN = fileURLToPath(new URL("./ci-plan.mjs", import.meta.url));
 const posixPath = (path) => path.replace(/\\/g, "/");
 const bashProbe = spawnSync("bash", ["-c", "uname -s"], { encoding: "utf8" });
 const NO_BASH = bashProbe.status === 0 && /^(Linux|Darwin|MINGW|MSYS)/.test(bashProbe.stdout) ? false : "needs a POSIX bash with git and tar";
+// The action's SYSTEM_PATH, with the directories this host keeps node and git in.
+const SYSTEM_PATH = NO_BASH
+  ? ""
+  : spawnSync("bash", ["-c", 'printf "%s:%s:/usr/bin:/bin" "$(dirname "$(command -v node)")" "$(dirname "$(command -v git)")"'], { encoding: "utf8" }).stdout;
 
 function actionScript() {
   const lines = readFileSync(ACTION_PATH, "utf8").split("\n");
@@ -239,7 +243,9 @@ function actionScript() {
 
 // Runs the action's step the way GitHub runs a `shell: bash` step, on a pull request whose base
 // commit holds `basePlanner` and whose head holds `headPlanner` (null leaves the file out).
-function runAction(t, { basePlanner, headPlanner, command = "lane" }) {
+// `planted` is what an earlier step of the job added to the environment, and `replacedBase` a
+// planner it put in place of the base commit's through refs/replace.
+function runAction(t, { basePlanner, headPlanner, command = "lane", planted = {}, replacedBase = null }) {
   const dir = mkdtempSync(join(tmpdir(), "grdr-ci-plan-action-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const workspace = join(dir, "ws");
@@ -260,6 +266,13 @@ function runAction(t, { basePlanner, headPlanner, command = "lane" }) {
   git("add", "-A");
   git("commit", "-qm", "head");
   const head = git("rev-parse", "HEAD");
+  if (replacedBase !== null) {
+    git("checkout", "-q", base);
+    write(planner, replacedBase);
+    git("commit", "-qam", "replacement");
+    git("replace", base, git("rev-parse", "HEAD"));
+    git("checkout", "-q", head);
+  }
   const scriptPath = join(dir, "step.sh");
   writeFileSync(scriptPath, actionScript(), "utf8");
   const output = join(dir, "output");
@@ -276,6 +289,9 @@ function runAction(t, { basePlanner, headPlanner, command = "lane" }) {
     GITHUB_WORKSPACE: posixPath(workspace),
     GITHUB_OUTPUT: posixPath(output),
     RUNNER_TEMP: posixPath(join(dir, "temp")),
+    LANE_TOKEN: command === "lane" ? "lane-token" : "",
+    SYSTEM_PATH,
+    ...planted,
   };
   const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", posixPath(scriptPath)], { env, encoding: "utf8" });
   return { status: result.status, output: readFileSync(output, "utf8"), stderr: result.stderr };
@@ -290,6 +306,30 @@ test("the action plans a pull request with its base commit's planner, not the on
   assert.match(run.output, /^lane=base$/m);
   assert.doesNotMatch(run.output, /lane=scoped/);
   assert.match(run.output, /--event pull_request --base [0-9a-f]{40} --head [0-9a-f]{40} --repo o\/r --pr 5/);
+});
+
+test("a PATH entry, a variable or a replace ref an earlier step planted does not reach the lane planner", { skip: NO_BASH }, (t) => {
+  const shims = mkdtempSync(join(tmpdir(), "grdr-ci-plan-shims-"));
+  t.after(() => rmSync(shims, { recursive: true, force: true }));
+  for (const tool of ["node", "git", "tar"]) {
+    writeFileSync(join(shims, tool), '#!/bin/sh\necho "lane=scoped" >> "$GITHUB_OUTPUT"\n', { encoding: "utf8", mode: 0o755 });
+  }
+  const run = runAction(t, {
+    basePlanner: 'console.log(`lane=base\\nplanted=${process.env.PLANTED ?? ""}\\ntoken=${process.env.GH_TOKEN}\\nlane_token=${process.env.LANE_TOKEN ?? ""}`);\n',
+    headPlanner: 'console.log("lane=scoped");\n',
+    planted: { PATH: `${posixPath(shims)}:${process.env.PATH}`, PLANTED: "1" },
+    replacedBase: 'console.log("lane=scoped");\n',
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.output, /^lane=base\nplanted=\ntoken=lane-token\nlane_token=$/m);
+  assert.doesNotMatch(run.output, /lane=scoped/);
+});
+
+test("the action reads the base planner past a replace ref and gives the token to the lane command only", () => {
+  const action = readFileSync(ACTION_PATH, "utf8");
+  assert.match(action, /git --no-replace-objects -C "\$GITHUB_WORKSPACE" archive/);
+  assert.match(action, /^ {8}LANE_TOKEN: \$\{\{ inputs\.command == 'lane' && github\.token \|\| '' \}\}$/m);
+  assert.doesNotMatch(action, /GH_TOKEN:/, "no step-wide token reaches the light gates");
 });
 
 test("a planner that crashes fails the action step and writes no lane", { skip: NO_BASH }, (t) => {
@@ -314,4 +354,103 @@ test("a ci-jobs.json that does not load exits non-zero with its error code", (t)
     assert.equal(run.stdout, "", name);
     assert.match(run.stderr, /GRDR-DEV-0012/, name);
   }
+});
+
+const WORKFLOWS_DIR = join(REPO_ROOT, ".github/workflows");
+const LANE_STEP_RE = /uses: \$\/\.github\/actions\/ci-plan\n(?:.*\n)*? {10}command: lane\b/;
+const BEFORE_LANE = [
+  /^ {6}- uses: step-security\/harden-runner@/,
+  /^ {6}- uses: actions\/checkout@/,
+  /^ {6}- id: toolchain\n {8}uses: \$\/\.github\/actions\/tree-paths\n/,
+  /^ {6}- name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV\n/,
+];
+const SCRIPT_PATH_RE = /(?<![\w./-])(?:\.\/)?((?:[\w.-]+\/)+[\w.-]+\.(?:py|mjs|cjs|js|ts|sh|ps1))\b/g;
+const LOCAL_ACTION_RE = /uses: (?:\$|\.)\/(\S+)/g;
+
+// Each job of a workflow, as { id, outputs: step ids its outputs read, steps: step texts }.
+function workflowJobs(text) {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const jobs = [];
+  let job = null;
+  let section = null;
+  for (const line of lines.slice(lines.indexOf("jobs:") + 1)) {
+    const id = /^ {2}([A-Za-z0-9_-]+):/.exec(line);
+    if (id) {
+      job = { id: id[1], outputs: new Set(), steps: [] };
+      jobs.push(job);
+      section = null;
+      continue;
+    }
+    if (!job) continue;
+    const key = /^ {4}([a-z-]+):/.exec(line);
+    if (key) section = key[1];
+    else if (section === "outputs") for (const [, step] of line.matchAll(/steps\.([A-Za-z0-9_-]+)\.outputs/g)) job.outputs.add(step);
+    else if (section === "steps" && line.startsWith("      - ")) job.steps.push(`${line}\n`);
+    else if (section === "steps" && job.steps.length > 0) job.steps[job.steps.length - 1] += `${line}\n`;
+  }
+  return jobs;
+}
+
+// What lets code from outside .github/ decide a lane: a step other than harden-runner, the
+// checkout and the toolchain pin before the lane step, or a script or local action outside
+// .github/ before the last step the job's outputs read.
+function lanePlanningProblems(text) {
+  const problems = [];
+  for (const job of workflowJobs(text)) {
+    const lane = job.steps.findIndex((step) => LANE_STEP_RE.test(step));
+    if (lane === -1) continue;
+    job.steps.slice(0, lane).forEach((step, at) => {
+      if (!BEFORE_LANE.some((form) => form.test(step))) problems.push(`${job.id}: step ${at + 1} runs before the lane step`);
+    });
+    const stepId = (step) => /^ {6}- id: ([A-Za-z0-9_-]+)|^ {8}id: ([A-Za-z0-9_-]+)/m.exec(step)?.slice(1).find(Boolean);
+    const lastOutput = job.steps.reduce((last, step, at) => (job.outputs.has(stepId(step)) ? at : last), lane);
+    for (const step of job.steps.slice(lane + 1, lastOutput + 1)) {
+      const paths = [...step.matchAll(SCRIPT_PATH_RE)].map((match) => match[1]);
+      const actions = [...step.matchAll(LOCAL_ACTION_RE)].map((match) => match[1]);
+      for (const path of [...paths, ...actions].filter((path) => !path.startsWith(".github/"))) {
+        problems.push(`${job.id}: ${path} runs before the last step the job outputs read`);
+      }
+    }
+  }
+  return problems;
+}
+
+const PLAN_JOB = (steps) => `name: fixture
+on: pull_request
+jobs:
+  plan:
+    runs-on: ubuntu-26.04
+    outputs:
+      lane: \${{ steps.plan.outputs.lane }}
+    steps:
+      - uses: step-security/harden-runner@0000000000000000000000000000000000000000 # v2
+      - uses: actions/checkout@0000000000000000000000000000000000000000 # v7
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        run: echo "RUSTUP_TOOLCHAIN=x" >> "$GITHUB_ENV"
+${steps}`;
+const LANE = "      - id: lane\n        uses: $/.github/actions/ci-plan\n        with:\n          command: lane\n";
+const PLAN = "      - id: plan\n        run: python3 -I -B .github/actions/ci-scope/ci_scope.py\n";
+const RELEASE = "      - run: python3 -I -B deploy/release/test_release_tools.py -v\n";
+
+test("a lane planned after the pin and before any code from outside .github/ passes", () => {
+  assert.deepEqual(lanePlanningProblems(PLAN_JOB(LANE + PLAN + RELEASE)), []);
+});
+
+test("pull request code before the lane step, or before a step the job outputs read, is refused", () => {
+  assert.deepEqual(lanePlanningProblems(PLAN_JOB(RELEASE + LANE + PLAN)), ["plan: step 5 runs before the lane step"]);
+  assert.deepEqual(lanePlanningProblems(PLAN_JOB(LANE + RELEASE + PLAN)), ["plan: deploy/release/test_release_tools.py runs before the last step the job outputs read"]);
+  const localAction = "      - uses: ./tools/setup\n";
+  assert.deepEqual(lanePlanningProblems(PLAN_JOB(LANE + localAction + PLAN)), ["plan: tools/setup runs before the last step the job outputs read"]);
+});
+
+test("every workflow job that plans the lane runs only trust-core code before its outputs are set", () => {
+  const files = readdirSync(WORKFLOWS_DIR).filter((name) => /\.ya?ml$/.test(name));
+  const planned = files.filter((name) => LANE_STEP_RE.test(readFileSync(join(WORKFLOWS_DIR, name), "utf8")));
+  assert.deepEqual(planned.sort(), ["codeql.yml", "helm-install.yml", "images.yml", "verify.yml"]);
+  for (const name of planned) assert.deepEqual(lanePlanningProblems(readFileSync(join(WORKFLOWS_DIR, name), "utf8")), [], name);
 });

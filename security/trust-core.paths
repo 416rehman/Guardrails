@@ -130,6 +130,16 @@ security/**
 .agents/hooks/**
 .agents/hooks.json
 
+# The CI lane planner and the merge hold (ADR-0060): they decide which checks a pull request runs
+# and when the merge queue merges, so they land through a reviewed pull request
+scripts/dev/ci-plan.mjs
+scripts/dev/risk-lane.mjs
+scripts/dev/verify-plan.mjs
+scripts/dev/verify-areas.json
+scripts/dev/main-health.mjs
+scripts/dev/merge-queue.mjs
+scripts/toml-parse.mjs
+
 # Supply-chain, cargo, gitattributes, submodules, and build script rules
 **/.cargo/**
 **/.gitattributes

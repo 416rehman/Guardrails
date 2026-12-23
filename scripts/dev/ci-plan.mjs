@@ -54,6 +54,7 @@ export function loadCiJobs(text = readFileSync(JOBS_PATH, "utf8")) {
   const raw = JSON.parse(text);
   return {
     fullLabels: new Set(raw.full?.labels ?? []),
+    fullCheck: typeof raw.full?.check === "string" ? raw.full.check : null,
     fullPaths: matchers(raw.full?.paths ?? [], "full.paths"),
     groups: Object.entries(raw.groups ?? {}).map(([name, globs]) => [name, matchers(globs, `groups.${name}`)]),
     filePackages: filePackages(raw.rust?.file_packages),

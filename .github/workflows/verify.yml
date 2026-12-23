@@ -72,20 +72,6 @@ jobs:
         env:
           CHANNEL: ${{ steps.toolchain.outputs.channel }}
         run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
-      # A refused path fails this job, and every job that needs it is skipped.
-      - name: Check the paths of the commit's tree
-        run: python3 -I -B .github/actions/tree-paths/check_tree.py --rev HEAD
-      - name: Check release config, root ceremony, advisories, and support.toml CI matrix drift
-        run: |
-          python3 -I -B deploy/release/release_tools.py check-config
-          python3 -I -B deploy/release/release_tools.py support-matrix --check-workflow .github/workflows/release.yml
-          python3 -I -B deploy/release/test_release_tools.py -v
-          python3 -I -B deploy/release/test_ceremony_tools.py -v
-          python3 -I -B deploy/release/ceremony_tools.py check-committed
-          python3 -I -B deploy/release/ceremony_tools.py check-workflows
-          python3 -I -B security/advisories/generate_advisories.py --check-dir security/advisories/records
-          python3 -I -B security/advisories/test_advisories.py -v
-          python3 -I -B -m unittest discover -s .github/actions/ci-scope -p "test_*.py" -v
       - id: lane
         name: Pick the lane with the base commit's planner
         uses: $/.github/actions/ci-plan
@@ -200,6 +186,21 @@ jobs:
             echo "qa_e2e=$qa_e2e"
             echo "check_release=$check_release"
           } >> "$GITHUB_OUTPUT"
+      # A refused path fails this job, and every job that needs it is skipped.
+      - name: Check the paths of the commit's tree
+        run: python3 -I -B .github/actions/tree-paths/check_tree.py --rev HEAD
+      # Pull request code from outside .github/ runs only after the steps the job outputs read.
+      - name: Check release config, root ceremony, advisories, and support.toml CI matrix drift
+        run: |
+          python3 -I -B deploy/release/release_tools.py check-config
+          python3 -I -B deploy/release/release_tools.py support-matrix --check-workflow .github/workflows/release.yml
+          python3 -I -B deploy/release/test_release_tools.py -v
+          python3 -I -B deploy/release/test_ceremony_tools.py -v
+          python3 -I -B deploy/release/ceremony_tools.py check-committed
+          python3 -I -B deploy/release/ceremony_tools.py check-workflows
+          python3 -I -B security/advisories/generate_advisories.py --check-dir security/advisories/records
+          python3 -I -B security/advisories/test_advisories.py -v
+          python3 -I -B -m unittest discover -s .github/actions/ci-scope -p "test_*.py" -v
 
   tree-paths:
     name: Tree, matcher and toolchain readers (seeded fixtures)
@@ -229,6 +230,21 @@ jobs:
         run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
       - run: python3 -I -B -m unittest discover -s .github/actions/tree-paths -p "test_*.py" -v
 
+  # full.check of .github/ci-jobs.json: the merge queue reads this check to tell a full-lane run
+  # from a scoped one when a closing issue gains a full-lane label after the run was planned.
+  full-lane:
+    needs: plan
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.lane == 'full'
+    name: Full lane
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - run: echo "The base commit's planner put this run on the full lane."
+
   light-gates:
     needs: plan
     if: needs.plan.outputs.run == 'true' && github.event_name == 'pull_request'
@@ -237,8 +253,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      issues: read
-      pull-requests: read
     steps:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:

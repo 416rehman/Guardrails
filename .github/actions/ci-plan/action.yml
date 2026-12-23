@@ -3,7 +3,9 @@ description: >-
   Runs scripts/dev/ci-plan.mjs. On a pull request it runs the base commit's copy of the planner,
   .github/ci-jobs.json and the risk tiers, taken with git archive, against the pull request
   checkout, so a pull request cannot pick its own lane (ADR-0060). Pushes, schedules and manual
-  runs plan with the commit they run on. A planner that exits non-zero fails the step.
+  runs plan with the commit they run on. A planner that exits non-zero fails the step. A job that
+  plans the lane runs nothing but the checkout and the toolchain pin before it, and nothing from
+  outside .github/ before its last output step (scripts/dev/ci-plan.test.mjs checks the workflows).
 
 inputs:
   command:
@@ -46,9 +48,14 @@ runs:
         PR_NUMBER: ${{ github.event.pull_request.number }}
         PR_BASE: ${{ github.event.pull_request.base.sha }}
         PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        GH_TOKEN: ${{ github.token }}
+        # The light command runs the pull request's own gate commands, so its step holds no token.
+        LANE_TOKEN: ${{ inputs.command == 'lane' && github.token || '' }}
+        SYSTEM_PATH: /usr/local/bin:/usr/bin:/bin
       run: |
         set -euo pipefail
+        # An earlier step of the job can change PATH or set variables such as LD_PRELOAD for later
+        # steps, so git, tar and the lane planner run in an empty environment with the system PATH.
+        clean=(/usr/bin/env -i "PATH=$SYSTEM_PATH" "HOME=$HOME")
         planner="$GITHUB_WORKSPACE"
         if [ "$EVENT" = pull_request ]; then
           if ! [[ "$PR_BASE" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
@@ -57,7 +64,8 @@ runs:
           fi
           planner="$RUNNER_TEMP/ci-plan-base"
           mkdir -p "$planner"
-          git -C "$GITHUB_WORKSPACE" archive --format=tar "$PR_BASE" scripts .claude .github security | tar -x -C "$planner"
+          "${clean[@]}" git --no-replace-objects -C "$GITHUB_WORKSPACE" archive --format=tar "$PR_BASE" scripts .claude .github security \
+            | "${clean[@]}" tar -x -C "$planner"
         fi
         if [ ! -f "$planner/scripts/dev/ci-plan.mjs" ]; then
           # A base commit from before the planner plans the full lane.
@@ -68,8 +76,8 @@ runs:
           planner="$GITHUB_WORKSPACE"
         fi
         args=("$COMMAND" --cwd "$GITHUB_WORKSPACE" --event "$EVENT" --base "$PR_BASE" --head "$PR_HEAD" --repo "$REPOSITORY" --pr "$PR_NUMBER")
-        if [ "$COMMAND" = light ]; then
-          node "$planner/scripts/dev/ci-plan.mjs" "${args[@]}" --run
-        else
-          node "$planner/scripts/dev/ci-plan.mjs" "${args[@]}" | tee -a "$GITHUB_OUTPUT"
-        fi
+        case "$COMMAND" in
+          lane) "${clean[@]}" "GH_TOKEN=$LANE_TOKEN" node "$planner/scripts/dev/ci-plan.mjs" "${args[@]}" | tee -a "$GITHUB_OUTPUT" ;;
+          rust) node "$planner/scripts/dev/ci-plan.mjs" "${args[@]}" | tee -a "$GITHUB_OUTPUT" ;;
+          *) node "$planner/scripts/dev/ci-plan.mjs" "${args[@]}" --run ;;
+        esac

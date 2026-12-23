@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Zero-LLM parallel pull request updater, squash-merger, and wave-audit notifier. It holds merges
-// while a main gate workflow is red or has no finished run (main-health.mjs).
+// while a main gate workflow is red or has no finished run (main-health.mjs), and holds a pull
+// request whose labels ask for the full lane until a run on that lane passed (ADR-0060).
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
@@ -9,7 +10,8 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { checkBatchAuditDue, resolveAuditStateDir } from "./batch-audit.mjs";
-import { holdReason, mayMerge, resolveMainHealth } from "./main-health.mjs";
+import { loadCiJobs } from "./ci-plan.mjs";
+import { closingIssueNumbers, holdReason, mayMerge, resolveMainHealth } from "./main-health.mjs";
 import { fetchLatestMain, pruneWorktree } from "./worktree.mjs";
 
 export const DEFAULT_GH_TIMEOUT_MS = 120_000;
@@ -207,6 +209,20 @@ export function classifyPrAction(prSnapshot, mainHealth = { state: "green" }) {
   return { action: "wait", pending };
 }
 
+// Labelling an issue does not re-plan the pull requests that close it, so the labels of the pull
+// request and of its closing issues are checked again here against the latest full.check run,
+// which runs only on the full lane. `rerun` is the verify run to start again, when one is known.
+export function fullLaneHold(prSnapshot, issueLabels, jobs) {
+  const prLabels = (Array.isArray(prSnapshot?.labels) ? prSnapshot.labels : []).map((label) => (typeof label === "string" ? label : label?.name));
+  const label = [...prLabels, ...issueLabels].find((name) => jobs.fullLabels.has(name));
+  if (!label) return null;
+  const rollup = Array.isArray(prSnapshot.statusCheckRollup) ? prSnapshot.statusCheckRollup : [];
+  const check = latestChecksByKey(rollup).find((entry) => entry.name === jobs.fullCheck);
+  if (String(check?.conclusion || "").toUpperCase() === "SUCCESS") return null;
+  const run = parseActionsRunUrl(check?.detailsUrl);
+  return { action: "hold", reason: "full-lane-required", label, rerun: run ? String(run.runId) : null };
+}
+
 export async function runGh(
   args,
   ghRepo,
@@ -280,6 +296,15 @@ function removeFixQueueEntry(stateDir, prNum) {
   } catch {}
 }
 
+async function closingIssueLabels(snap, ghRepo, env) {
+  const labels = [];
+  for (const issue of closingIssueNumbers(snap.closingIssuesReferences, ghRepo)) {
+    const out = await runGh(["issue", "view", String(issue), "--json", "labels", "--jq", ".labels[].name"], ghRepo, { env });
+    labels.push(...out.split("\n").map((line) => line.trim()).filter(Boolean));
+  }
+  return labels;
+}
+
 async function processPrEntry(entry, { stateDir, repoRoot, ghRepo, env, mainHealth }) {
   const prNum = validatePositiveInt(entry?.pr, "entry.pr");
   const snap = entry.snapshot
@@ -314,6 +339,15 @@ async function processPrEntry(entry, { stateDir, repoRoot, ghRepo, env, mainHeal
     return { pr: prNum, ...decision };
   }
   if (decision.action === "merge") {
+    const hold = fullLaneHold(snap, await closingIssueLabels(snap, ghRepo, env), loadCiJobs());
+    if (hold) {
+      if (hold.rerun) {
+        try {
+          await runGh(["run", "rerun", hold.rerun], ghRepo, { env });
+        } catch {}
+      }
+      return { pr: prNum, ...hold };
+    }
     const sha = snap.headRefOid;
     await runGh(buildMergePrArgs(prNum, sha), ghRepo, { env });
     const deleteArgs = buildDeleteBranchArgs(ghRepo, snap);
