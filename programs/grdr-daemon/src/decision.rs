@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use grdr_model::ApprovalGrade;
 use grdr_wire::messages::{
-    DecideRequestFrame, DecideVerdictFrame, EngineForwardFrame, EngineResultFrame,
+    DecideRequestFrame, DecideVerdictFrame, EngineForwardFrame, EngineResultFrame, WireActionClass,
     WireProvenanceSource, WireVerdict,
 };
 
@@ -196,6 +196,12 @@ impl DaemonState {
             } else {
                 false
             };
+            if !dry_run && let Ok(class) = WireActionClass::try_from(req.action_class) {
+                let now_ms = guard.inventory.tracker.mono_now_ms();
+                guard
+                    .inventory
+                    .observe(&req.agent, class, &req.target, now_ms);
+            }
             let resolved = crate::session_lineage::resolve_caller_session(
                 &mut guard, req, &principal, origin, now,
             );
@@ -912,7 +918,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use grdr_model::{ControlPoint, InstallProfile, ProvenanceSource};
-    use grdr_wire::messages::{WireActionClass, WireControlPoint};
+    use grdr_wire::messages::WireControlPoint;
 
     use super::*;
     use crate::decision_outcome::{EngineOutcome, effective_model_control_point};

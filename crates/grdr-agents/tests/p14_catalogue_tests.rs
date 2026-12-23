@@ -351,6 +351,7 @@ hook:
         processes: &procs,
         observations: &obs,
         declarations: &decl,
+        process_facts: &Default::default(),
     });
     let agent = four_pass
         .report
