@@ -4149,6 +4149,20 @@
       "repeated": false
     },
     {
+      "path": "grdr.api.inventory.v1alpha1.DeviceCheckinRequest.inventory_delta",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "DeviceCheckinRequest",
+      "field": "inventory_delta",
+      "number": 17,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false,
+      "type_name": "grdr.api.inventory.v1alpha1.InventoryDelta",
+      "repeated": false
+    },
+    {
       "path": "grdr.api.inventory.v1alpha1.DeviceCheckinRequest.last_refusal",
       "package": "grdr.api.inventory.v1alpha1",
       "message": "DeviceCheckinRequest",
@@ -5391,6 +5405,36 @@
       "type_name": null,
       "scalar_type": "uint32",
       "repeated": false
+    },
+    {
+      "path": "grdr.api.inventory.v1alpha1.InventoryDelta.inventory_digest",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "InventoryDelta",
+      "field": "inventory_digest",
+      "number": 2,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false,
+      "type_name": null,
+      "scalar_type": "string",
+      "repeated": false
+    },
+    {
+      "path": "grdr.api.inventory.v1alpha1.InventoryDelta.removed_item_keys",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "InventoryDelta",
+      "field": "removed_item_keys",
+      "number": 1,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false,
+      "type_name": null,
+      "scalar_type": "string",
+      "repeated": true
     },
     {
       "path": "grdr.api.inventory.v1alpha1.ListAgentsRequest.filter",

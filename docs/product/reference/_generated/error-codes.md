@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (821 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (825 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -150,6 +150,7 @@ Generated automatically from `contracts/codes/registry.toml` (821 registered cod
 | `GRDR-BRK-0005` | `grdr-broker` | `crates/grdr-broker/src/providers.rs` |
 | `GRDR-BRK-0006` | `grdr-broker` | `crates/grdr-broker/src/providers.rs` |
 | `GRDR-BRK-0007` | `grdr-broker` | `crates/grdr-broker/src/fanout.rs` |
+| `GRDR-BRK-0008` | `grdr-broker` | `crates/grdr-broker/src/providers_sig.rs` |
 | `GRDR-BROWSER-0001` | `grdr-model` | `crates/grdr-model/src/browser.rs` |
 | `GRDR-BUS-0001` | `grdr-ports` | `crates/grdr-ports/src/bus.rs` |
 | `GRDR-BUS-0002` | `grdr-ports` | `crates/grdr-ports/src/bus.rs` |
@@ -232,7 +233,9 @@ Generated automatically from `contracts/codes/registry.toml` (821 registered cod
 | `GRDR-DAEM-0021` | `grdr-daemon` | `programs/grdr-daemon/src/peer_transport.rs` |
 | `GRDR-DAEM-0022` | `grdr-daemon` | `programs/grdr-daemon/src/decision.rs` |
 | `GRDR-DAEM-0023` | `grdr-daemon` | `programs/grdr-daemon/src/browser_host.rs` |
+| `GRDR-DAEM-0024` | `grdr-daemon` | `programs/grdr-daemon/src/inventory_scan.rs` |
 | `GRDR-DAEM-0025` | `grdr-daemon` | `programs/grdr-daemon/src/cli_args.rs` |
+| `GRDR-DAEM-0026` | `grdr-daemon` | `programs/grdr-daemon/src/catalogue_packs.rs` |
 | `GRDR-DAEM-0028` | `grdr-daemon` | `programs/grdr-daemon/src/fleet_root.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-DAEMON-0002` | `grdr-daemon` | `programs/grdr-daemon/src/unix_endpoint.rs` |
@@ -315,6 +318,7 @@ Generated automatically from `contracts/codes/registry.toml` (821 registered cod
 | `GRDR-ENGINE-0007` | `grdr-engine` | `programs/grdr-engine/src/infer_client.rs` |
 | `GRDR-ENGINE-0008` | `grdr-engine` | `programs/grdr-engine/src/reply_fit.rs` |
 | `GRDR-ENGINE-0009` | `grdr-engine` | `programs/grdr-engine/src/types.rs` |
+| `GRDR-ENGINE-0010` | `grdr-engine` | `programs/grdr-engine/src/types.rs` |
 | `GRDR-ENROL-0001` | `grdr` | `programs/grdr/src/enrol.rs` |
 | `GRDR-ENROL-0002` | `grdr` | `programs/grdr/src/enrol_credential.rs` |
 | `GRDR-ENROL-0003` | `grdr-wire` | `crates/grdr-wire/src/device_request.rs` |
