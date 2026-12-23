@@ -1534,6 +1534,9 @@ async fn operator_audit_view_strips_policy_change_cedar_text() {
                 timestamp: Timestamp::now(),
                 kind: "policy.rule.updated".into(),
                 actor: "owner".into(),
+                actor_kind: grdr_model::AuditActorKind::Person,
+                acting_as: None,
+                repeat_count: None,
                 summary: "Updated baseline rule".into(),
                 target: rule.id.clone(),
                 policy_change: Some(Box::new(grdr_model::PolicyAuditChange {
