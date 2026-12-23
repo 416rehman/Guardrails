@@ -52,6 +52,10 @@ pub(crate) fn catalogue_specs() -> &'static [CatalogueAgentSpec] {
     PARSED_CATALOGUE.get_or_init(load_embedded_specs)
 }
 
+pub(crate) fn embedded_agent_yamls() -> &'static [(&'static str, &'static str)] {
+    EMBEDDED_AGENT_CATALOGUE_YAMLS
+}
+
 pub(crate) fn is_script_interpreter(stem_lower: &str) -> bool {
     let candidate = stem_lower.trim();
     if candidate.is_empty() {

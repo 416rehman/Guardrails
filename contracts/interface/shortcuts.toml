@@ -1,4 +1,7 @@
-# Guardrails ADR keyboard shortcuts registry (design/27 section 3).
+# Guardrails ADR keyboard shortcuts registry (design/27 sections 3.8 and 14.8). Each row binds
+# keys to an action id of actions.toml (or a generated nav.<route id> row) and `desc` is a
+# language token. One key may be bound once per scope. Single keys are ignored in editable
+# fields and while an IME composes.
 schema = "grdr.shortcuts.v1alpha1"
 
 [[shortcut]]
@@ -6,60 +9,238 @@ action = "command-palette.open"
 scope = "global"
 keys = "Ctrl+K"
 macos_keys = "Cmd+K"
-desc = "Open search and command palette"
+desc = "actions.palette.open.title"
 
 [[shortcut]]
 action = "sidebar.toggle"
 scope = "global"
 keys = "Ctrl+B"
 macos_keys = "Cmd+B"
-desc = "Collapse or expand navigation sidebar"
+desc = "actions.sidebar.toggle.title"
 
 [[shortcut]]
 action = "theme.toggle"
 scope = "global"
 keys = "Alt+T"
 macos_keys = "Option+T"
-desc = "Switch between Porcelain Light and Carbon Obsidian"
+desc = "actions.theme.toggle.title"
+
+[[shortcut]]
+action = "filter.focus"
+scope = "global"
+keys = "/"
+desc = "actions.filter.focus.title"
+
+[[shortcut]]
+action = "shortcuts.show"
+scope = "global"
+keys = "?"
+desc = "actions.shortcuts.show.title"
 
 [[shortcut]]
 action = "drawer.close"
 scope = "drawer"
 keys = "Escape"
-macos_keys = "Escape"
-desc = "Close active drawer without discarding input"
+desc = "actions.drawer.close.title"
 
 [[shortcut]]
 action = "approval.deny"
 scope = "approval"
 keys = "Escape"
-macos_keys = "Escape"
-desc = "Deny the focused approval request"
+desc = "actions.approval.deny.title"
 
 [[shortcut]]
 action = "approval.activate"
 scope = "approval"
 keys = "Enter"
 macos_keys = "Return"
-desc = "Activate the focused approval button"
+desc = "actions.approval.activate.title"
 
 [[shortcut]]
 action = "nav.home"
 scope = "console"
 keys = "G then H"
-macos_keys = "G then H"
-desc = "Jump to Home view"
+desc = "route.home"
 
 [[shortcut]]
-action = "nav.sessions"
+action = "nav.activity"
 scope = "console"
 keys = "G then S"
-macos_keys = "G then S"
-desc = "Jump to Sessions view"
+desc = "route.activity"
 
 [[shortcut]]
 action = "nav.respond"
 scope = "console"
 keys = "G then R"
-macos_keys = "G then R"
-desc = "Jump to Respond view"
+desc = "route.respond"
+
+[[shortcut]]
+action = "nav.protect"
+scope = "console"
+keys = "G then P"
+desc = "route.protect"
+
+[[shortcut]]
+action = "nav.inventory"
+scope = "console"
+keys = "G then I"
+desc = "route.inventory"
+
+[[shortcut]]
+action = "nav.coverage"
+scope = "console"
+keys = "G then C"
+desc = "route.coverage"
+
+[[shortcut]]
+action = "list.next"
+scope = "list"
+keys = "j"
+desc = "actions.list.next.title"
+
+[[shortcut]]
+action = "list.previous"
+scope = "list"
+keys = "k"
+desc = "actions.list.previous.title"
+
+[[shortcut]]
+action = "list.preview"
+scope = "list"
+keys = "Space"
+desc = "actions.list.preview.title"
+
+[[shortcut]]
+action = "list.open"
+scope = "list"
+keys = "Enter"
+macos_keys = "Return"
+desc = "actions.list.open.title"
+
+[[shortcut]]
+action = "selection.actions"
+scope = "list"
+keys = "."
+desc = "actions.selection.actions.title"
+
+[[shortcut]]
+action = "filter.focus"
+scope = "activity"
+keys = "/"
+desc = "actions.filter.focus.title"
+
+[[shortcut]]
+action = "activity.picker.toggle"
+scope = "activity"
+keys = "t"
+desc = "actions.activity.picker.toggle.title"
+
+[[shortcut]]
+action = "activity.live.toggle"
+scope = "activity"
+keys = "l"
+desc = "actions.activity.live.toggle.title"
+
+[[shortcut]]
+action = "list.next"
+scope = "activity"
+keys = "j"
+desc = "actions.list.next.title"
+
+[[shortcut]]
+action = "list.previous"
+scope = "activity"
+keys = "k"
+desc = "actions.list.previous.title"
+
+[[shortcut]]
+action = "list.open"
+scope = "activity"
+keys = "Enter"
+macos_keys = "Return"
+desc = "actions.list.open.title"
+
+[[shortcut]]
+action = "list.preview"
+scope = "activity"
+keys = "Space"
+desc = "actions.list.preview.title"
+
+[[shortcut]]
+action = "activity.session.open"
+scope = "activity"
+keys = "Shift+Enter"
+macos_keys = "Shift+Return"
+desc = "actions.activity.session.open.title"
+
+[[shortcut]]
+action = "activity.zoom.out"
+scope = "activity"
+keys = "Escape"
+desc = "actions.activity.zoom.out.title"
+
+[[shortcut]]
+action = "activity.flagged.previous"
+scope = "activity"
+keys = "["
+desc = "actions.activity.flagged.previous.title"
+
+[[shortcut]]
+action = "activity.flagged.next"
+scope = "activity"
+keys = "]"
+desc = "actions.activity.flagged.next.title"
+
+[[shortcut]]
+action = "activity.turn.previous"
+scope = "activity"
+keys = "{"
+desc = "actions.activity.turn.previous.title"
+
+[[shortcut]]
+action = "activity.turn.next"
+scope = "activity"
+keys = "}"
+desc = "actions.activity.turn.next.title"
+
+[[shortcut]]
+action = "activity.match.next"
+scope = "activity"
+keys = "n"
+desc = "actions.activity.match.next.title"
+
+[[shortcut]]
+action = "activity.match.previous"
+scope = "activity"
+keys = "Shift+N"
+desc = "actions.activity.match.previous.title"
+
+[[shortcut]]
+action = "activity.value.filter"
+scope = "activity"
+keys = "f"
+desc = "actions.activity.value.filter.title"
+
+[[shortcut]]
+action = "activity.value.exclude"
+scope = "activity"
+keys = "Shift+F"
+desc = "actions.activity.value.exclude.title"
+
+[[shortcut]]
+action = "activity.row.select"
+scope = "activity"
+keys = "x"
+desc = "actions.activity.row.select.title"
+
+[[shortcut]]
+action = "activity.inspector.toggle"
+scope = "activity"
+keys = "i"
+desc = "actions.activity.inspector.toggle.title"
+
+[[shortcut]]
+action = "selection.actions"
+scope = "activity"
+keys = "."
+desc = "actions.selection.actions.title"

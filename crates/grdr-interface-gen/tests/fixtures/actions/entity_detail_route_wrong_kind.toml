@@ -1,0 +1,10 @@
+# expect: must be the object route whose object_type is 'gadget'
+# target: entities
+[[entity]]
+kind = "gadget"
+resource_pattern = "gadgets/{gadget}"
+icon = "nav.devices"
+noun = "entities.device.noun"
+title_field = "name"
+subtitle = "entities.device.subtitle"
+detail_route = "inventory.devices.device"

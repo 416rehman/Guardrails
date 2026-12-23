@@ -407,9 +407,11 @@ fn store_result(state: &DaemonState, result: DiscoveryResult) -> ScanOutcome {
     let Ok(mut guard) = state.inner.lock() else {
         return ScanOutcome::Failed;
     };
-    let changed = inventory_differs(&guard.discovery, &result.report);
-    guard.inventory.record_scan(&result.report, result.drift);
-    guard.discovery = result.report;
+    let mut report = result.report;
+    guard.workspace_artifacts.merge_into(&mut report.artifacts);
+    let changed = inventory_differs(&guard.discovery, &report);
+    guard.inventory.record_scan(&report, result.drift);
+    guard.discovery = report;
     if changed {
         ScanOutcome::Changed
     } else {
@@ -590,6 +592,12 @@ mod tests {
                         device_id: request.device_name.clone(),
                         device_name: request.device_name.clone(),
                         user_id: None,
+                        parent_id: None,
+                        version: None,
+                        source_marketplace: None,
+                        enabled: None,
+                        link_target: None,
+                        scan_incomplete: false,
                         detected_at: now,
                     });
                 }
