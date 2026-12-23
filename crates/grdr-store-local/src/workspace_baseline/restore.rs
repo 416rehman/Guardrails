@@ -11,7 +11,7 @@ use grdr_crypto::{Sha256Hasher, encode_lower_hex, fill_random};
 use super::error::BaselineError;
 use super::freeze::now_ms;
 use super::fs_safety::verify_root_dir;
-use super::paths::{absolute_of, resolve_target};
+use super::paths::{absolute_of, resolve_restore_target};
 use super::records::{
     Header, Lifecycle, Manifest, Prior, RestoreAction, RestoreReceipt, RestoredPath,
 };
@@ -122,8 +122,11 @@ impl WorkspaceBaselineStore {
                 }
                 Ok(PathOutcome::NotRestorable(entry)) => receipt.not_restorable.push(entry),
                 Err(err) => {
-                    if !receipt.restored.is_empty() {
-                        self.persist_partial_restore(&dir, frozen_at_ms, &changes, &receipt);
+                    if !receipt.restored.is_empty()
+                        && let Err(persist_err) =
+                            self.persist_partial_restore(&dir, frozen_at_ms, &changes, &receipt)
+                    {
+                        return Err(attach_persist_error(err, &persist_err));
                     }
                     return Err(err);
                 }
@@ -138,8 +141,11 @@ impl WorkspaceBaselineStore {
         ) {
             Ok(digest) => digest,
             Err(err) => {
-                if !receipt.restored.is_empty() {
-                    self.persist_partial_restore(&dir, frozen_at_ms, &changes, &receipt);
+                if !receipt.restored.is_empty()
+                    && let Err(persist_err) =
+                        self.persist_partial_restore(&dir, frozen_at_ms, &changes, &receipt)
+                {
+                    return Err(attach_persist_error(err, &persist_err));
                 }
                 return Err(err);
             }
@@ -176,14 +182,14 @@ impl WorkspaceBaselineStore {
         frozen_at_ms: i64,
         changes: &BTreeMap<String, Option<String>>,
         receipt: &RestoreReceipt,
-    ) {
-        let _ = self.write_json(
+    ) -> Result<(), BaselineError> {
+        let receipt_res = self.write_json(
             &dir.join(RESTORES_DIR)
                 .join(format!("{}.json", receipt.receipt_id)),
             receipt,
             self.limits.manifest_max_bytes,
         );
-        let _ = self.write_json(
+        let lifecycle_res = self.write_json(
             &dir.join(LIFECYCLE_FILE),
             &Lifecycle::PartiallyRestored {
                 frozen_at_ms,
@@ -191,6 +197,7 @@ impl WorkspaceBaselineStore {
             },
             self.limits.manifest_max_bytes,
         );
+        receipt_res.and(lifecycle_res)
     }
 
     fn selection(
@@ -203,11 +210,31 @@ impl WorkspaceBaselineStore {
         }
         let mut selected = Vec::new();
         for target in targets {
-            if let Some(rel) = resolve_target(root, &self.excluded_keys, target)? {
+            if let Some(rel) = resolve_restore_target(root, &self.excluded_keys, target)? {
                 selected.push(rel);
             }
         }
         Ok(Some(selected))
+    }
+}
+
+fn attach_persist_error(err: BaselineError, persist_err: &BaselineError) -> BaselineError {
+    let suffix = match persist_err {
+        BaselineError::Record(_) => "partial restore state record write failed".to_owned(),
+        other => format!("partial restore state write failed: {other}"),
+    };
+    match err {
+        BaselineError::Io(detail) => BaselineError::Io(format!("{detail}; {suffix}")),
+        BaselineError::Record(detail) => BaselineError::Record(format!("{detail}; {suffix}")),
+        BaselineError::Root(detail) => BaselineError::Root(format!("{detail}; {suffix}")),
+        BaselineError::BadPath(detail) => BaselineError::BadPath(format!("{detail}; {suffix}")),
+        BaselineError::NotRegular(detail) => {
+            BaselineError::NotRegular(format!("{detail}; {suffix}"))
+        }
+        BaselineError::UnsafePath(detail) => {
+            BaselineError::UnsafePath(format!("{detail}; {suffix}"))
+        }
+        other => BaselineError::Io(format!("{other}; {suffix}")),
     }
 }
 
