@@ -24,6 +24,8 @@ use crate::doctor::model::{
     ServiceProbeResult, SubsystemRunState, tamper_grade_for_profile, tamper_grade_label,
 };
 
+use crate::sensor_coverage::SensorGap;
+
 pub fn probe_service(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
     let requirement = match ctx.requested_profile {
         InstallProfile::Protected => AssuranceRequirement::Required,
@@ -170,31 +172,57 @@ pub fn probe_daemon(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
                 || *engine == SubsystemRunState::Stopped
                 || !sensor_gaps.is_empty();
             if has_degraded {
-                let mut problems = Vec::new();
-                if *engine == SubsystemRunState::Stopped {
-                    problems.push("engine stopped".to_owned());
-                }
-                if !degraded_reason.trim().is_empty() {
-                    problems.push(format!("degraded: {}", degraded_reason.trim()));
-                }
                 let locale = detect_locale();
-                let mut fix = vec![
-                    "Run `grdr status` and inspect daemon logs to resolve the degraded subsystem."
-                        .to_owned(),
-                ];
-                for gap in sensor_gaps {
-                    problems.push(gap.summary(locale));
-                    fix.push(gap.fix(locale));
+                if *engine == SubsystemRunState::Running
+                    && is_baseline_tier1_sensor_only(degraded_reason, sensor_gaps)
+                {
+                    let detail = if !sensor_gaps.is_empty() {
+                        sensor_gaps
+                            .iter()
+                            .map(|gap| gap.summary(locale))
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    } else {
+                        degraded_reason.trim().to_owned()
+                    };
+                    (
+                        DoctorSectionState::Advisory,
+                        CODE_DOC_DAEMON_DEGRADED,
+                        format!(
+                            "Daemon (pid {pid}) is reachable over peer-verified {profile_label} IPC (engine: {:?}, uplink: {:?}, updater: {:?}; tier-1 sensor coverage: {detail}).",
+                            engine, uplink, updater
+                        ),
+                        Some(
+                            "Attach optional kernel or system-extension telemetry for full coverage, or run `grdr status` to inspect sensors."
+                                .to_owned(),
+                        ),
+                    )
+                } else {
+                    let mut problems = Vec::new();
+                    if *engine == SubsystemRunState::Stopped {
+                        problems.push("engine stopped".to_owned());
+                    }
+                    if !degraded_reason.trim().is_empty() {
+                        problems.push(format!("degraded: {}", degraded_reason.trim()));
+                    }
+                    let mut fix = vec![
+                        "Run `grdr status` and inspect daemon logs to resolve the degraded subsystem."
+                            .to_owned(),
+                    ];
+                    for gap in sensor_gaps {
+                        problems.push(gap.summary(locale));
+                        fix.push(gap.fix(locale));
+                    }
+                    (
+                        DoctorSectionState::Fail,
+                        CODE_DOC_DAEMON_DEGRADED,
+                        format!(
+                            "Daemon (pid {pid}) is reachable over {profile_label} IPC but degraded: {}.",
+                            problems.join("; ")
+                        ),
+                        Some(fix.join(" ")),
+                    )
                 }
-                (
-                    DoctorSectionState::Fail,
-                    CODE_DOC_DAEMON_DEGRADED,
-                    format!(
-                        "Daemon (pid {pid}) is reachable over {profile_label} IPC but degraded: {}.",
-                        problems.join("; ")
-                    ),
-                    Some(fix.join(" ")),
-                )
             } else {
                 (
                     DoctorSectionState::Pass,
@@ -457,4 +485,16 @@ fn service_start_fix(manager: ServiceManagerKind, service_name: &str) -> String 
             format!("Start the LaunchAgent: `launchctl start {service_name}`.")
         }
     }
+}
+
+/// The health code prefix of a reason that came from a sensor report.
+const SENSOR_REASON_PREFIX: &str = "sensor-";
+
+/// Whether the daemon's degradation is nothing but baseline sensor gaps. The daemon marks each
+/// gap `baseline` in its status; a reason that did not come from a sensor is always a fault.
+fn is_baseline_tier1_sensor_only(degraded_reason: &str, sensor_gaps: &[SensorGap]) -> bool {
+    let reason = degraded_reason.trim();
+    let from_sensors =
+        reason.is_empty() || (reason.starts_with(SENSOR_REASON_PREFIX) && !sensor_gaps.is_empty());
+    from_sensors && sensor_gaps.iter().all(|gap| gap.baseline)
 }

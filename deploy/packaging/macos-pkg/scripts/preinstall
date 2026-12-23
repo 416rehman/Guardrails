@@ -3,8 +3,16 @@
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
 set -eu
 
-PLIST="/Library/LaunchDaemons/com.guardrailshq.grdr.daemon.plist"
-if [ -f "${PLIST}" ]; then
-  /bin/launchctl bootout system/com.guardrailshq.grdr.daemon >/dev/null 2>&1 || true
+DOMAIN="system/com.guardrailshq.grdr.daemon"
+if /bin/launchctl print "${DOMAIN}" >/dev/null 2>&1; then
+  /bin/launchctl bootout "${DOMAIN}" >/dev/null 2>&1 || true
+  attempt=0
+  while [ "${attempt}" -lt 60 ] && /bin/launchctl print "${DOMAIN}" >/dev/null 2>&1; do
+    sleep 0.5
+    attempt=$((attempt + 1))
+  done
+  if /bin/launchctl print "${DOMAIN}" >/dev/null 2>&1; then
+    echo "GRDR-PKG-0003: ${DOMAIN} still loaded after bootout wait" >&2
+  fi
 fi
 exit 0

@@ -349,6 +349,7 @@ mod tests {
         let missing = engine_worker_spec(
             std::env::temp_dir().join("grdr-no-such-dir-669"),
             Vec::new(),
+            0,
         )
         .unwrap();
         assert!(matches!(
@@ -372,7 +373,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn limits_a_spawned_worker_cannot_apply_lower_the_assurance() {
-        let mut spec = engine_worker_spec(std::env::temp_dir(), Vec::new()).unwrap();
+        let mut spec = engine_worker_spec(std::env::temp_dir(), Vec::new(), 0).unwrap();
         spec.memory_limit_bytes = 1 << 30;
         let contained = prepare_contained_spawn("/bin/sh", &[], &spec, &[]).unwrap();
         let report = &contained.launch.sandbox_report;
@@ -423,7 +424,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_windows_worker_runs_only_once_it_is_in_its_job() {
-        let spec = engine_worker_spec(std::env::temp_dir(), Vec::new()).unwrap();
+        let spec = engine_worker_spec(std::env::temp_dir(), Vec::new(), 0).unwrap();
         let shell = std::env::var("ComSpec").unwrap();
         let env: Vec<(String, String)> = std::env::vars()
             .filter(|(k, _)| !k.is_empty() && !k.contains('='))
@@ -539,7 +540,7 @@ mod tests {
             ProcessSystemCallDisablePolicy,
         };
 
-        let spec = engine_worker_spec(std::env::temp_dir(), Vec::new()).unwrap();
+        let spec = engine_worker_spec(std::env::temp_dir(), Vec::new(), 0).unwrap();
         let shell = std::env::var("ComSpec").unwrap();
         let env: Vec<(String, String)> = std::env::vars()
             .filter(|(k, _)| !k.is_empty() && !k.contains('='))
@@ -632,7 +633,7 @@ mod tests {
     /// Runs `sh -c script` as a contained engine worker in `data_dir` and returns its exit code.
     #[cfg(target_os = "linux")]
     fn run_engine_worker(data_dir: &std::path::Path, script: &str) -> i32 {
-        let spec = engine_worker_spec(data_dir.to_path_buf(), vec!["/usr/bin".into()]).unwrap();
+        let spec = engine_worker_spec(data_dir.to_path_buf(), vec!["/usr/bin".into()], 0).unwrap();
         let env = vec![("PATH".to_string(), "/usr/bin:/bin".to_string())];
         let mut contained =
             prepare_contained_spawn("/bin/sh", &["-c".into(), script.into()], &spec, &env).unwrap();

@@ -285,7 +285,7 @@ pub fn send_daemon_ipc(
                 } else {
                     vec![0, current_gid]
                 },
-                allow_world_writable_socket_leaf: false,
+                allow_world_writable_socket_leaf: profile == Profile::Protected,
             };
             let facts = grdr_peer_os::unix_peer::inspect_unix_path_live(path)
                 .map_err(|e| format!("inspect Unix endpoint before connect: {e}"))?;
@@ -422,23 +422,32 @@ pub fn detect_install_profile() -> InstallProfile {
             .into_iter()
             .any(|p| p.is_some())
             || trusted_protected_dir_exists(&dirs.data_dir)
+            || trusted_protected_dir_exists(&dirs.state_dir)
         {
             return InstallProfile::Protected;
         }
     }
     #[cfg(target_os = "macos")]
     {
-        if trusted_protected_dir_exists(Path::new("/Library/Application Support/grdr"))
-            || trusted_protected_dir_exists(Path::new("/var/lib/guardrails"))
-        {
+        let brand_hit = crate::brand::brand_paths().is_ok_and(|paths| {
+            paths
+                .macos_protected_dirs
+                .iter()
+                .any(|dir| trusted_protected_dir_exists(dir))
+        });
+        if brand_hit || trusted_protected_dir_exists(Path::new("/var/lib/guardrails")) {
             return InstallProfile::Protected;
         }
     }
     #[cfg(target_os = "linux")]
     {
-        if trusted_protected_dir_exists(Path::new("/run/guardrails"))
-            || trusted_protected_dir_exists(Path::new("/var/lib/guardrails"))
-        {
+        let brand_hit = crate::brand::brand_paths().is_ok_and(|paths| {
+            paths
+                .linux_protected_dirs
+                .iter()
+                .any(|dir| trusted_protected_dir_exists(dir))
+        });
+        if brand_hit || trusted_protected_dir_exists(Path::new("/var/lib/guardrails")) {
             return InstallProfile::Protected;
         }
     }

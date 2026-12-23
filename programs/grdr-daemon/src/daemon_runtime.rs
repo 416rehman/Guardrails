@@ -25,9 +25,9 @@ use crate::child_loop::{kill_slot, resolve_engine_bin, retire_slot, supervise_ch
 use crate::cli_startup::{has_protected_override, resolve_dirs, resolve_profile};
 use crate::engine_snapshot::initialize_engine_child;
 use crate::enrolment_record::UplinkOverrides;
+use crate::ipc_server::{ListenerThread, join_listeners, start_listeners};
 #[cfg(unix)]
-use crate::ipc_server::join_listeners_for_handover;
-use crate::ipc_server::{join_listeners, start_listeners};
+use crate::ipc_server::{PreservedUnixListeners, join_listeners_for_handover};
 use crate::runtime_loops::{
     ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, WorkerOverrides,
     discover_trusted_worker_for_state_dir, resolve_effective_update_authority, resolve_worker_bins,
@@ -40,6 +40,52 @@ use crate::uplink_launch::UplinkLauncher;
 use crate::{Args, DaemonError};
 
 const SUPERVISION_TICK_INTERVAL: Duration = Duration::from_secs(1);
+
+struct ListenerGroup {
+    stop: Arc<AtomicBool>,
+    listeners: Option<Vec<ListenerThread>>,
+}
+
+impl ListenerGroup {
+    const fn new(stop: Arc<AtomicBool>, listeners: Vec<ListenerThread>) -> Self {
+        Self {
+            stop,
+            listeners: Some(listeners),
+        }
+    }
+
+    fn any_finished(&self) -> bool {
+        self.listeners
+            .as_ref()
+            .is_some_and(|handles| handles.iter().any(std::thread::JoinHandle::is_finished))
+    }
+
+    fn finish(mut self) -> Result<(), DaemonError> {
+        self.stop.store(true, Ordering::SeqCst);
+        match self.listeners.take() {
+            Some(handles) => join_listeners(handles),
+            None => Ok(()),
+        }
+    }
+
+    #[cfg(unix)]
+    fn finish_for_handover(mut self) -> Result<PreservedUnixListeners, DaemonError> {
+        self.stop.store(true, Ordering::SeqCst);
+        match self.listeners.take() {
+            Some(handles) => join_listeners_for_handover(handles),
+            None => Ok(Vec::new()),
+        }
+    }
+}
+
+impl Drop for ListenerGroup {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(handles) = self.listeners.take() {
+            let _ = join_listeners(handles);
+        }
+    }
+}
 
 pub(crate) fn launch_daemon(args: Args) -> Result<(), DaemonError> {
     let brand = brand_identity().map_err(DaemonError::InitFailed)?;
@@ -248,20 +294,23 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
 
     let stop = Arc::new(AtomicBool::new(false));
     let preserve_for_handover = Arc::new(AtomicBool::new(false));
-    let listeners = start_listeners(
-        profile,
-        &[
-            (EndpointServiceKind::Decide, args.decide_endpoint.as_deref()),
-            (EndpointServiceKind::Local, args.local_endpoint.as_deref()),
-            (
-                EndpointServiceKind::SensorIngest,
-                args.sensor_ingest_endpoint.as_deref(),
-            ),
-        ],
-        &state,
-        &stop,
-        &preserve_for_handover,
-    )?;
+    let listeners = ListenerGroup::new(
+        Arc::clone(&stop),
+        start_listeners(
+            profile,
+            &[
+                (EndpointServiceKind::Decide, args.decide_endpoint.as_deref()),
+                (EndpointServiceKind::Local, args.local_endpoint.as_deref()),
+                (
+                    EndpointServiceKind::SensorIngest,
+                    args.sensor_ingest_endpoint.as_deref(),
+                ),
+            ],
+            &state,
+            &stop,
+            &preserve_for_handover,
+        )?,
+    );
 
     let sensor = SensorThread::start(device_id.clone(), hostname, state.clone());
     proxy_slot.start_or_supervise(&state, now_wall().as_second());
@@ -279,8 +328,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     let mut next_tick = advance_tick(Instant::now());
     while loop_err.is_none() && !shutdown_requested() && !stop.load(Ordering::SeqCst) {
         let failure = listeners
-            .iter()
-            .any(std::thread::JoinHandle::is_finished)
+            .any_finished()
             .then(|| "IPC listener thread exited unexpectedly".to_owned())
             .or_else(|| sensor.failure());
         if let Some(err) = failure {
@@ -389,18 +437,18 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         drop(data_dir_lock);
         #[cfg(unix)]
         {
-            let preserved = join_listeners_for_handover(listeners)?;
+            let preserved = listeners.finish_for_handover()?;
             update_handover::execute_handover_swap(&plan, &handover_params, preserved)?;
         }
         #[cfg(windows)]
         {
-            join_listeners(listeners)?;
+            listeners.finish()?;
             update_handover::execute_handover_swap(&plan, &handover_params)?;
         }
         return stopping;
     }
     drop(data_dir_lock);
-    let listener_result = join_listeners(listeners);
+    let listener_result = listeners.finish();
     if let Some(err) = loop_err {
         return Err(err);
     }
@@ -420,4 +468,32 @@ fn notify_systemd_msg(msg: &str) -> Result<(), DaemonError> {
             .map_err(|e| DaemonError::RuntimeFailed(format!("systemd notify: {e}")))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listener_group_drop_signals_stop_and_joins_early_listeners() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let exited = Arc::new(AtomicBool::new(false));
+        let worker_exited = Arc::clone(&exited);
+        let handle: ListenerThread = std::thread::spawn(move || {
+            while !worker_stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            worker_exited.store(true, Ordering::SeqCst);
+            #[cfg(unix)]
+            let result = Ok(None);
+            #[cfg(windows)]
+            let result = Ok(());
+            result
+        });
+        let group = ListenerGroup::new(Arc::clone(&stop), vec![handle]);
+        drop(group);
+        assert!(stop.load(Ordering::SeqCst));
+        assert!(exited.load(Ordering::SeqCst));
+    }
 }

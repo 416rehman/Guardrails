@@ -289,11 +289,60 @@ pub fn prepare_listeners_for_exec(
     Ok((kept_fds, names.join(":")))
 }
 
+/// Queries the local pathname of an `AF_UNIX` listening socket via `getsockname`, handling
+/// BSD/macOS `SUN_LEN` addresses without a trailing NUL byte and zero-padded buffers.
+#[allow(
+    unsafe_code,
+    reason = "Queries AF_UNIX local pathname via getsockname into stack sockaddr_un buffer"
+)]
+pub fn unix_listener_local_pathname(
+    listener: &std::os::unix::net::UnixListener,
+) -> Result<Option<std::path::PathBuf>, PeerError> {
+    use std::ffi::OsStr;
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let raw_fd = listener.as_raw_fd();
+    // SAFETY: zeroed stack `libc::sockaddr_un` filled by `getsockname`.
+    let mut un_addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    let mut un_len =
+        libc::socklen_t::try_from(std::mem::size_of::<libc::sockaddr_un>()).unwrap_or(0);
+    // SAFETY: `un_addr` points to writable stack storage of size `un_len`.
+    if unsafe {
+        libc::getsockname(
+            raw_fd,
+            (&raw mut un_addr).cast::<libc::sockaddr>(),
+            &mut un_len,
+        )
+    } != 0
+    {
+        return Err(PeerError::Unverifiable(format!(
+            "getsockname failed for fd {raw_fd}: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    if i32::from(un_addr.sun_family) != libc::AF_UNIX {
+        return Err(PeerError::PathUnsafe(format!(
+            "socket fd {raw_fd} family is not AF_UNIX"
+        )));
+    }
+    let sun_path_offset = std::mem::offset_of!(libc::sockaddr_un, sun_path);
+    let sun_path_bytes = un_addr.sun_path.map(|c| {
+        let [byte] = c.to_ne_bytes();
+        byte
+    });
+    let addr_len = usize::try_from(un_len).unwrap_or(0);
+    Ok(
+        crate::unix_path::decode_sockaddr_un_raw_bytes(&sun_path_bytes, addr_len, sun_path_offset)
+            .map(|slice| std::path::PathBuf::from(OsStr::from_bytes(slice))),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn adopts_listening_unix_socket_and_rejects_invalid_descriptors() {
-        use super::adopt_unix_listener_fd;
+        use super::{adopt_unix_listener_fd, unix_listener_local_pathname};
         use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
         use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 
@@ -328,8 +377,20 @@ mod tests {
         let sock_path = dir.join("adopt.sock");
         let _ = std::fs::remove_file(&sock_path);
         let listener = UnixListener::bind(&sock_path).expect("bind listener");
+        assert_eq!(
+            unix_listener_local_pathname(&listener)
+                .expect("read local pathname")
+                .as_deref(),
+            Some(sock_path.as_path())
+        );
         let raw_fd = listener.into_raw_fd();
         let adopted = adopt_unix_listener_fd(raw_fd).expect("adopt valid listening socket");
+        assert_eq!(
+            unix_listener_local_pathname(&adopted)
+                .expect("read adopted pathname")
+                .as_deref(),
+            Some(sock_path.as_path())
+        );
         drop(adopted);
         let _ = std::fs::remove_dir_all(&dir);
     }

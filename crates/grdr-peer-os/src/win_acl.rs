@@ -23,12 +23,13 @@ use crate::PeerError;
 use crate::win_acl_sddl::{
     build_restricted_handle_sddl, parse_owner_sddl_token, private_file_principal,
     validate_dacl_sddl, validate_owner_sid, validate_private_file_dacl,
+    validate_program_data_root_dacl_sddl,
 };
 use crate::win_peer::current_process_sid;
 use crate::win_token::{LocalAllocGuard, psid_to_string};
 
 const MAX_SDDL_CODE_UNITS: usize = 65_536;
-const SDDL_REVISION_1: u32 = 1;
+pub(crate) const SDDL_REVISION_1: u32 = 1;
 
 pub(crate) struct HandleSecuritySddl {
     pub(crate) owner_sid: String,
@@ -39,6 +40,7 @@ pub(crate) struct HandleSecuritySddl {
 enum PathTrust {
     UserWrites,
     AdminWrites,
+    SharedProgramDataRoot,
     PrivateFile,
     ProtectedPrivateFile,
 }
@@ -53,6 +55,12 @@ pub fn verify_windows_path_security(
         PathTrust::UserWrites
     };
     verify_windows_access(handle, trust)
+}
+
+pub(crate) fn verify_windows_program_data_ancestor_security(
+    handle: BorrowedHandle<'_>,
+) -> Result<(), PeerError> {
+    verify_windows_access(handle, PathTrust::SharedProgramDataRoot)
 }
 
 pub(crate) fn verify_windows_private_file(handle: BorrowedHandle<'_>) -> Result<(), PeerError> {
@@ -262,7 +270,7 @@ pub(crate) fn apply_handle_protected_sddl_dacl(
     unsafe_code,
     reason = "Win32 ConvertSecurityDescriptorToStringSecurityDescriptorW reads validated SD and NUL-scans bounded UTF-16 output"
 )]
-fn dacl_to_sddl(sec_desc: PSECURITY_DESCRIPTOR, info: u32) -> Result<String, PeerError> {
+pub(crate) fn dacl_to_sddl(sec_desc: PSECURITY_DESCRIPTOR, info: u32) -> Result<String, PeerError> {
     let mut sddl_ptr: *mut u16 = null_mut();
     let mut sddl_len: u32 = 0;
     let ok = {
@@ -312,7 +320,7 @@ fn verify_windows_access(handle: BorrowedHandle<'_>, trust: PathTrust) -> Result
     let owner_token = parse_owner_sddl_token(&sec.owner_sddl);
     let protected = matches!(
         trust,
-        PathTrust::AdminWrites | PathTrust::ProtectedPrivateFile
+        PathTrust::AdminWrites | PathTrust::SharedProgramDataRoot | PathTrust::ProtectedPrivateFile
     );
     let caller_sid = if protected {
         None
@@ -337,6 +345,9 @@ fn verify_windows_access(handle: BorrowedHandle<'_>, trust: PathTrust) -> Result
         caller_sid.as_deref(),
         protected,
     )?;
+    if matches!(trust, PathTrust::SharedProgramDataRoot) {
+        return validate_program_data_root_dacl_sddl(&sec.dacl_sddl, &sec.owner_sid, owner_token);
+    }
     validate_dacl_sddl(
         &sec.dacl_sddl,
         &sec.owner_sid,

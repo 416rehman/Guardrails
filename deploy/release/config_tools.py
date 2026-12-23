@@ -20,8 +20,8 @@ from component_tools import (
     ROOT,
     confine_repo_path as _confine_repo_path,
     sha256_file,
-    validate_components_config,
 )
+from installer_tools import validate_components_config
 from sbom_tools import load_fips_policy
 from trust_tools import (
     _extract_dist_oidc,

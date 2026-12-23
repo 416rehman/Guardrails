@@ -332,6 +332,17 @@ pub(crate) fn device_prefix_of(nt_path: &str, system_dir: &str) -> Option<String
     (suffix.eq_ignore_ascii_case(&tail) && !device.is_empty()).then(|| device.to_owned())
 }
 
+/// Kernel device path of `%SystemDrive%\ProgramData` rooted from `\SystemRoot`'s volume so
+/// drive remappings and environment variable overrides cannot spoof the shared OS ancestor.
+pub(crate) fn expected_program_data_nt_path() -> Result<String, PeerError> {
+    let win_dir = crate::win_proc::windows_system_directory().ok_or_else(|| {
+        PeerError::Unverifiable("Windows system directory unavailable".to_string())
+    })?;
+    let sys32_dir = format!("{}\\System32", win_dir.trim_end_matches(['\\', '/']));
+    let device_prefix = system_directory_device_prefix(&sys32_dir)?;
+    Ok(format!("{device_prefix}\\ProgramData"))
+}
+
 pub(crate) fn ensure_no_reparse_points(leaf: &str) -> Result<(), PeerError> {
     let file = global_system32_file(leaf)
         .ok_or_else(|| PeerError::Unverifiable(format!("{leaf} is not a System32 file name")))?;

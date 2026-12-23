@@ -25,10 +25,11 @@ use std::time::Duration;
 
 use clap::Parser;
 use grdr_ipc_os::inherited_stdio_pipe;
-use grdr_ipc_os::proto_io::ProtoIpcStream;
+use grdr_ipc_os::proto_io::{ProtoIpcStream, ProtoTransportIo};
 use grdr_model::{InstallProfile, Mode};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::current_process_rss_bytes;
+use grdr_os_service::unix_control::shutdown_requested;
 use grdr_wire::frame::{
     IPC_FRAME_HEADER_LEN, IpcFrameError, WireFrame, WirePayload, embedded_max_frame_bytes,
 };
@@ -60,6 +61,7 @@ fn main() -> ExitCode {
         eprintln!("grdr-engine: cannot set the process name: {err}");
     }
     let args = Args::parse();
+
     let max_sessions = match resolve_max_sessions(args.max_sessions) {
         Ok(cap) => cap,
         Err(err) => {
@@ -67,28 +69,13 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let defaults = match grdr_wire::defaults::load_effective_defaults() {
-        Ok(d) => d,
+    let (profile, detect_mode) = match resolve_profile_and_mode(&args) {
+        Ok(pair) => pair,
         Err(err) => {
             eprintln!("{err}");
             return ExitCode::FAILURE;
         }
     };
-    let profile = match parse_install_profile(args.profile.as_deref(), &defaults) {
-        Ok(p) => p,
-        Err(err) => {
-            eprintln!("{err}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let detect_mode =
-        match resolve_default_detect_mode(profile, args.detect_mode.as_deref(), &defaults) {
-            Ok(m) => m,
-            Err(err) => {
-                eprintln!("{err}");
-                return ExitCode::FAILURE;
-            }
-        };
 
     if args.self_test {
         return match run_self_test(
@@ -119,6 +106,14 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+pub(crate) fn resolve_profile_and_mode(args: &Args) -> Result<(InstallProfile, Mode), EngineError> {
+    let defaults = grdr_wire::defaults::load_effective_defaults()
+        .map_err(|err| EngineError::ProtocolError(err.to_string()))?;
+    let profile = parse_install_profile(args.profile.as_deref(), &defaults)?;
+    let detect_mode = resolve_default_detect_mode(profile, args.detect_mode.as_deref(), &defaults)?;
+    Ok((profile, detect_mode))
 }
 
 fn run_self_test(
@@ -185,11 +180,29 @@ fn run_inherited_loop(
     detect_mode: Mode,
     infer_bin: Option<PathBuf>,
 ) -> Result<(), EngineError> {
-    let max_frame_bytes =
-        embedded_max_frame_bytes().map_err(|err| EngineError::IpcFrame(err.to_string()))?;
     let pipe = inherited_stdio_pipe().map_err(|err| EngineError::IpcFrame(err.to_string()))?;
     let hb_dur = Duration::from_millis(DAEMON_HEARTBEAT_TIMEOUT_MS);
     let stream = ProtoIpcStream::with_timeouts(pipe, hb_dur, hb_dur);
+    run_engine_stream_loop(
+        stream,
+        device_id,
+        max_sessions,
+        profile,
+        detect_mode,
+        infer_bin,
+    )
+}
+
+pub(crate) fn run_engine_stream_loop<L: ProtoTransportIo>(
+    stream: ProtoIpcStream<L>,
+    device_id: &str,
+    max_sessions: usize,
+    profile: InstallProfile,
+    detect_mode: Mode,
+    infer_bin: Option<PathBuf>,
+) -> Result<(), EngineError> {
+    let max_frame_bytes =
+        embedded_max_frame_bytes().map_err(|err| EngineError::IpcFrame(err.to_string()))?;
 
     let policy = ServerIdentityPolicy {
         profile: Profile::Inherited,
@@ -234,6 +247,9 @@ fn run_inherited_loop(
     engine.last_daemon_hb_mono_ms = mono_ms_checked(&clock)?;
 
     loop {
+        if shutdown_requested() {
+            return Ok(());
+        }
         let now_mono = mono_ms_checked(&clock)?;
         let since_hb = now_mono.saturating_sub(engine.last_daemon_hb_mono_ms);
         if since_hb > DAEMON_HEARTBEAT_TIMEOUT_MS {

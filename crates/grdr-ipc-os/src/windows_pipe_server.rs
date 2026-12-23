@@ -76,6 +76,12 @@ mod win_srv {
         stopped: bool,
     }
 
+    #[derive(Debug)]
+    pub struct WindowsSingleInstancePipe {
+        address: LocalEndpointAddress,
+        instance: OwnedHandle,
+    }
+
     enum WaitConnectError {
         // Keep the handle intact so a client racing past CancelIoEx is accepted on the next call.
         KeepInstance(IpcError),
@@ -161,7 +167,7 @@ mod win_srv {
             }
             let mut wide_name: Vec<u16> = pipe_name.encode_utf16().collect();
             wide_name.push(0);
-            let first = create_pipe_instance(&wide_name, sddl, true)?;
+            let first = create_pipe_instance(&wide_name, sddl, true, PIPE_UNLIMITED_INSTANCES)?;
             Ok(Self {
                 address: LocalEndpointAddress::WindowsPipe {
                     pipe_name: pipe_name.to_string(),
@@ -220,7 +226,12 @@ mod win_srv {
 
             // Pre-create standby server handle BEFORE releasing connected `instance` so the pipe
             // always keeps >= 1 open kernel server handle (zero pipe-squatting gap).
-            let next = match create_pipe_instance(&self.wide_name, &self.sddl, false) {
+            let next = match create_pipe_instance(
+                &self.wide_name,
+                &self.sddl,
+                false,
+                PIPE_UNLIMITED_INSTANCES,
+            ) {
                 Ok(h) => h,
                 Err(err) => {
                     disconnect_handle(&instance);
@@ -234,6 +245,52 @@ mod win_srv {
                 .map(TimestampSource::now_utc)
                 .unwrap_or_else(|| filetime_to_timestamp(connected_at_100ns));
             let file = File::from(instance);
+            let link = WindowsNamedPipeLink::from_overlapped_file(file, connected_ts);
+            Ok(WindowsServerPipeStream {
+                link,
+                connected_at_100ns,
+            })
+        }
+    }
+
+    impl WindowsSingleInstancePipe {
+        pub fn bind(pipe_name: &str, sddl: &str) -> Result<Self, IpcError> {
+            validate_windows_pipe_name(pipe_name)
+                .map_err(|e| IpcError::InvalidAddress(e.to_string()))?;
+            if sddl.trim().is_empty() || sddl.contains('\0') {
+                return Err(IpcError::InvalidAddress(
+                    "named pipe server SDDL cannot be empty or contain NUL".to_string(),
+                ));
+            }
+            let mut wide_name: Vec<u16> = pipe_name.encode_utf16().collect();
+            wide_name.push(0);
+            let instance = create_pipe_instance(&wide_name, sddl, true, 1)?;
+            Ok(Self {
+                address: LocalEndpointAddress::WindowsPipe {
+                    pipe_name: pipe_name.to_string(),
+                },
+                instance,
+            })
+        }
+
+        #[must_use]
+        pub fn pipe_name(&self) -> &str {
+            match &self.address {
+                LocalEndpointAddress::WindowsPipe { pipe_name } => pipe_name,
+                LocalEndpointAddress::UnixSocket { .. } => "",
+            }
+        }
+
+        pub fn accept(self, timeout: Duration) -> Result<WindowsServerPipeStream, IpcError> {
+            let connected_at_100ns = match wait_connect(&self.instance, timeout) {
+                Ok(ts) => ts,
+                Err(WaitConnectError::KeepInstance(err) | WaitConnectError::ResetInstance(err)) => {
+                    disconnect_handle(&self.instance);
+                    return Err(err);
+                }
+            };
+            let connected_ts = filetime_to_timestamp(connected_at_100ns);
+            let file = File::from(self.instance);
             let link = WindowsNamedPipeLink::from_overlapped_file(file, connected_ts);
             Ok(WindowsServerPipeStream {
                 link,
@@ -279,6 +336,7 @@ mod win_srv {
         wide_name: &[u16],
         sddl: &str,
         first: bool,
+        max_instances: u32,
     ) -> Result<OwnedHandle, IpcError> {
         let mut wide_sddl: Vec<u16> = sddl.encode_utf16().collect();
         wide_sddl.push(0);
@@ -318,7 +376,7 @@ mod win_srv {
                 wide_name.as_ptr(),
                 open_mode,
                 pipe_mode,
-                PIPE_UNLIMITED_INSTANCES,
+                max_instances,
                 PIPE_BUF_BYTES,
                 PIPE_BUF_BYTES,
                 0,
@@ -436,10 +494,66 @@ mod win_srv {
         let secs = i64::try_from(since_unix_100ns / 10_000_000).unwrap_or(0);
         Timestamp::from_second(secs).unwrap_or(Timestamp::UNIX_EPOCH)
     }
+
+    #[cfg(test)]
+    mod tests {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        use super::*;
+        use crate::transport::{Connector, FixedTimestampSource, IpcDeadline};
+        use crate::windows_pipe::WindowsNamedPipeConnector;
+
+        static SINGLE_PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+        #[test]
+        fn single_instance_pipe_enforces_one_instance_and_connects_cleanly() {
+            let seq = SINGLE_PIPE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let pipe_name = format!(
+                r"\\.\pipe\grdr-single-pipe-test-{}-{seq}",
+                std::process::id()
+            );
+            let sddl = "D:P(A;;GA;;;OW)";
+            let server = WindowsSingleInstancePipe::bind(&pipe_name, sddl)
+                .expect("bind single-instance pipe");
+            assert!(
+                WindowsSingleInstancePipe::bind(&pipe_name, sddl).is_err(),
+                "second bind on active single-instance pipe must fail closed"
+            );
+
+            let client_addr = LocalEndpointAddress::WindowsPipe {
+                pipe_name: pipe_name.clone(),
+            };
+            let accept_thread = std::thread::spawn(move || server.accept(Duration::from_secs(5)));
+            let ts = FixedTimestampSource::new(Timestamp::UNIX_EPOCH);
+            let mut client = WindowsNamedPipeConnector::default()
+                .connect(
+                    &client_addr,
+                    IpcDeadline::from_millis_capped(2_000, 2_000),
+                    &ts,
+                )
+                .expect("connect client to single-instance pipe");
+            assert!(
+                WindowsNamedPipeConnector::default()
+                    .connect(&client_addr, IpcDeadline::from_millis_capped(200, 500), &ts)
+                    .is_err(),
+                "nMaxInstances=1 must refuse a second concurrent client connection"
+            );
+            let mut srv_stream = accept_thread
+                .join()
+                .expect("accept thread join")
+                .expect("accept single client");
+            client.write_all(b"ping").expect("client write");
+            client.flush().expect("client flush");
+            let mut buf = [0u8; 4];
+            srv_stream.read_exact(&mut buf).expect("server read");
+            assert_eq!(&buf, b"ping");
+        }
+    }
 }
 
 #[cfg(windows)]
-pub use win_srv::{WindowsNamedPipeAcceptor, WindowsServerPipeStream};
+pub use win_srv::{WindowsNamedPipeAcceptor, WindowsServerPipeStream, WindowsSingleInstancePipe};
 
 #[cfg(all(test, windows))]
 mod tests {

@@ -35,6 +35,8 @@
       <string>@socket:local@</string>
       <key>SockPathMode</key>
       <integer>432</integer>
+      <key>SockPathGroup</key>
+      <integer>80</integer>
     </dict>
   </dict>
   <key>StandardOutPath</key>

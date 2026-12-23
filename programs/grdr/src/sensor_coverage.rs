@@ -30,6 +30,8 @@ enum Coverage {
 #[derive(Deserialize)]
 struct Reason {
     code: String,
+    #[serde(default)]
+    baseline: bool,
 }
 
 /// A sensor below full coverage: the condition the daemon raised and the reason code behind it.
@@ -38,6 +40,8 @@ pub(crate) struct SensorGap {
     pub(crate) source: String,
     pub(crate) condition: HealthCode,
     pub(crate) reason: String,
+    #[serde(skip)]
+    pub(crate) baseline: bool,
 }
 
 impl SensorReport {
@@ -51,6 +55,7 @@ impl SensorReport {
             source: self.source,
             condition,
             reason: reason.code,
+            baseline: reason.baseline,
         })
     }
 }
@@ -169,15 +174,44 @@ mod tests {
             source: "linux-ebpf".to_owned(),
             condition: SENSOR_UNAVAILABLE,
             reason: "from_a_newer_daemon".to_owned(),
+            baseline: false,
         };
         assert_eq!(gap.meaning(Locale::EnUs), "Sensor unavailable");
         let hostile = SensorGap {
             source: "x\u{202e}y".to_owned(),
             condition: SENSOR_REDUCED,
             reason: "\u{1b}[31mred".to_owned(),
+            baseline: false,
         };
         assert_eq!(hostile.meaning(Locale::EnUs), "Reduced sensor coverage");
         assert!(!hostile.render(Locale::EnUs).contains('\u{1b}'));
         assert!(!hostile.render(Locale::EnUs).contains('\u{202e}'));
+    }
+
+    #[test]
+    fn a_gap_is_baseline_only_when_the_daemon_marks_it_so() {
+        let sensor = |source: &str, state: &str, code: &str, baseline: bool| {
+            json!({
+                "source": source,
+                "coverage": { "state": state, "reason": { "code": code, "detail": "", "baseline": baseline } },
+            })
+        };
+        let marked = json!({ "sensors": [
+            sensor("linux-ebpf", "unavailable", "ring_buffer_not_attached", true),
+        ] });
+        let gaps = gaps_from_details(&marked);
+        assert_eq!(gaps.len(), 1);
+        assert!(gaps[0].baseline);
+
+        let mixed = json!({ "sensors": [
+            sensor("linux-ebpf", "unavailable", "ring_buffer_not_attached", true),
+            sensor("linux-ebpf", "reduced", "a_future_code", false),
+        ] });
+        assert!(!gaps_from_details(&mixed).iter().all(|gap| gap.baseline));
+
+        let old_daemon = json!({ "sensors": [
+            { "source": "s", "coverage": { "state": "reduced", "reason": { "code": "procfs_poll_only" } } },
+        ] });
+        assert!(!gaps_from_details(&old_daemon)[0].baseline);
     }
 }
