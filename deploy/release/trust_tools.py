@@ -43,6 +43,8 @@ TUF_ROLE_ORDER = (
     "mirror",
 )
 ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
+# Node start-up on a loaded CI runner can pass 10 s; one process checks every signature.
+NODE_VERIFY_TIMEOUT_SECONDS = 120
 
 
 def format_utc_now() -> str:
@@ -102,46 +104,72 @@ def _canonical_root_signed_message(signed: dict[str, Any]) -> bytes:
     return b"grdr.sig.v1\x00tuf.metadata.v1\x00" + raw
 
 
-def _verify_ed25519_signature(pub_bytes: bytes, message: bytes, sig_bytes: bytes) -> bool:
+def _verify_ed25519_signatures(items: list[tuple[bytes, bytes, bytes]]) -> list[bool]:
+    """Verify (public key, message, signature) triples; one result per triple."""
+    if not items:
+        return []
     try:
         from cryptography.exceptions import InvalidSignature
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     except ImportError:
-        node_bin = shutil.which("node")
-        if not node_bin:
-            raise RuntimeError("Ed25519 signature verification requires Python cryptography or Node.js")
-        spki_der = ED25519_SPKI_PREFIX + pub_bytes
-        payload = json.dumps({
-            "spki_b64": base64.b64encode(spki_der).decode("ascii"),
+        return _verify_ed25519_with_node(items)
+    results: list[bool] = []
+    for pub_bytes, message, sig_bytes in items:
+        try:
+            Ed25519PublicKey.from_public_bytes(pub_bytes).verify(sig_bytes, message)
+            results.append(True)
+        except (InvalidSignature, ValueError):
+            results.append(False)
+    return results
+
+
+def _verify_ed25519_with_node(items: list[tuple[bytes, bytes, bytes]]) -> list[bool]:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        raise RuntimeError("Ed25519 signature verification requires Python cryptography or Node.js")
+    payload = json.dumps([
+        {
+            "spki_b64": base64.b64encode(ED25519_SPKI_PREFIX + pub_bytes).decode("ascii"),
             "msg_b64": base64.b64encode(message).decode("ascii"),
             "sig_b64": base64.b64encode(sig_bytes).decode("ascii"),
-        })
-        js = (
-            "const c=require('crypto'),fs=require('fs');"
-            "const d=JSON.parse(fs.readFileSync(0,'utf8'));"
-            "const k=c.createPublicKey({key:Buffer.from(d.spki_b64,'base64'),format:'der',type:'spki'});"
-            "process.exit(c.verify(null,Buffer.from(d.msg_b64,'base64'),k,Buffer.from(d.sig_b64,'base64'))?0:2);"
-        )
+        }
+        for pub_bytes, message, sig_bytes in items
+    ])
+    js = (
+        "const c=require('crypto'),fs=require('fs');"
+        "const d=JSON.parse(fs.readFileSync(0,'utf8'));"
+        "process.stdout.write(JSON.stringify(d.map(e=>{"
+        "const k=c.createPublicKey({key:Buffer.from(e.spki_b64,'base64'),format:'der',type:'spki'});"
+        "return c.verify(null,Buffer.from(e.msg_b64,'base64'),k,Buffer.from(e.sig_b64,'base64'));})));"
+    )
+    try:
         proc = subprocess.run(
             [node_bin, "-e", js],
             input=payload,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_VERIFY_TIMEOUT_SECONDS,
             check=False,
         )
-        if proc.returncode == 0:
-            return True
-        if proc.returncode == 2:
-            return False
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Node.js Ed25519 verification did not finish within {NODE_VERIFY_TIMEOUT_SECONDS} s"
+        ) from exc
+    if proc.returncode != 0:
         raise RuntimeError(
             f"Node.js Ed25519 verification failed (exit {proc.returncode}): {(proc.stderr or '').strip()}"
         )
     try:
-        Ed25519PublicKey.from_public_bytes(pub_bytes).verify(sig_bytes, message)
-        return True
-    except (InvalidSignature, ValueError):
-        return False
+        results = json.loads(proc.stdout)
+    except ValueError as exc:
+        raise RuntimeError("Node.js Ed25519 verification returned unreadable output") from exc
+    if not isinstance(results, list) or len(results) != len(items) or not all(isinstance(r, bool) for r in results):
+        raise RuntimeError("Node.js Ed25519 verification returned the wrong number of results")
+    return results
+
+
+def _verify_ed25519_signature(pub_bytes: bytes, message: bytes, sig_bytes: bytes) -> bool:
+    return _verify_ed25519_signatures([(pub_bytes, message, sig_bytes)])[0]
 
 
 def validate_tuf_root_doc(
@@ -219,20 +247,21 @@ def validate_tuf_root_doc(
 
     root_role = roles["root"]
     signed_msg = _canonical_root_signed_message(signed)
-    valid_kids: set[str] = set()
-    valid_pubkeys: set[bytes] = set()
+    candidates: list[tuple[str, bytes, bytes]] = []
     for sig in tuf_doc["signatures"]:
         kid = sig.get("keyid")
-        if kid in root_kids and kid not in valid_kids and sig.get("sig"):
+        if kid in root_kids and sig.get("sig"):
             sig_bytes = base64.b64decode(str(sig["sig"]), validate=True)
             if len(sig_bytes) != 64:
                 raise ValueError(f"TUF signature for '{kid}' must decode to 64 bytes")
-            pub_bytes = decoded_keys[kid]
-            if pub_bytes in valid_pubkeys:
-                continue
-            if _verify_ed25519_signature(pub_bytes, signed_msg, sig_bytes):
-                valid_kids.add(kid)
-                valid_pubkeys.add(pub_bytes)
+            candidates.append((kid, decoded_keys[kid], sig_bytes))
+    verdicts = _verify_ed25519_signatures([(pub, signed_msg, sig_bytes) for _, pub, sig_bytes in candidates])
+    valid_kids: set[str] = set()
+    valid_pubkeys: set[bytes] = set()
+    for (kid, pub_bytes, _), ok in zip(candidates, verdicts):
+        if ok and kid not in valid_kids and pub_bytes not in valid_pubkeys:
+            valid_kids.add(kid)
+            valid_pubkeys.add(pub_bytes)
     if len(valid_pubkeys) < int(root_role["threshold"]):
         raise ValueError("TUF root signatures count below root role threshold")
 
