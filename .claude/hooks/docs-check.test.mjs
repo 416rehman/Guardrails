@@ -346,9 +346,14 @@ test("the CI planner and merge-hold scripts of security/trust-core.paths leave t
     "scripts/dev/verify-areas.json",
     "scripts/dev/main-health.mjs",
     "scripts/dev/merge-queue.mjs",
+    "scripts/dev/merge-train.mjs",
+    "scripts/dev/resolve-generated.mjs",
+    ".claude/risk-tiers.toml",
+    ".claude/hooks/security-audit-glob.mjs",
   ]) {
     assert.equal(isDevMetaPath(path, rules), false, path);
   }
+  assert.equal(isDevMetaPath(".claude/hooks/pre-tool-use.mjs", rules), true, "a hook the planner does not read stays on the lane");
   for (const path of ["scripts/dev/ship.mjs", "scripts/dev/AGENTS.md", "scripts/dev/ci-plan.test.mjs", ".claude/skills/grdr-verify/SKILL.md"]) {
     assert.equal(isDevMetaPath(path, rules), true, path);
   }

@@ -138,7 +138,11 @@ scripts/dev/verify-plan.mjs
 scripts/dev/verify-areas.json
 scripts/dev/main-health.mjs
 scripts/dev/merge-queue.mjs
+scripts/dev/merge-train.mjs
+scripts/dev/merge-train-plan.mjs
+scripts/dev/resolve-generated.mjs
 scripts/toml-parse.mjs
+.claude/risk-tiers.toml
 
 # Supply-chain, cargo, gitattributes, submodules, and build script rules
 **/.cargo/**

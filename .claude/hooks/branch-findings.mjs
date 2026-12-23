@@ -118,6 +118,14 @@ function isDevMetaEntry(entry) {
   return name !== "" && !/[\\/*]/.test(name);
 }
 
+// The most specific entry that matches a path decides its lane: an exact file, then a file name
+// in any folder, then the longest folder prefix. So ".claude/" cannot admit a trust-core file
+// that a narrower excluded entry names.
+function entrySpecificity(entry) {
+  if (entry.startsWith(ANY_FOLDER_PREFIX)) return 1_000_000;
+  return entry.endsWith("/") ? entry.length : 2_000_000;
+}
+
 function matchesDevMetaEntry(path, entry) {
   if (entry.startsWith(ANY_FOLDER_PREFIX)) return path.split("/").pop() === entry.slice(ANY_FOLDER_PREFIX.length);
   return entry.endsWith("/") ? path.startsWith(entry) : path === entry;
@@ -127,11 +135,12 @@ export function isDevMetaPath(relPath, rules) {
   const normalized = normalizeRelPath(relPath);
   if (!normalized || normalized.startsWith("/") || /^[A-Za-z]:/.test(normalized)) return false;
   if (normalized.split("/").includes("..")) return false;
-  const excluded = rules?.trustCoreExclusions ?? new Set();
-  const underTrustCore = () => (rules?.isTrustCore ? rules.isTrustCore(normalized) : true);
-  return (rules?.devMetaPaths ?? []).some(
-    (entry) => matchesDevMetaEntry(normalized, entry) && !(excluded.has(entry) && underTrustCore()),
-  );
+  const decider = (rules?.devMetaPaths ?? [])
+    .filter((entry) => matchesDevMetaEntry(normalized, entry))
+    .sort((x, y) => entrySpecificity(y) - entrySpecificity(x))[0];
+  if (decider === undefined) return false;
+  if (!(rules?.trustCoreExclusions ?? new Set()).has(decider)) return true;
+  return rules?.isTrustCore ? !rules.isTrustCore(normalized) : false;
 }
 
 export function isDevMetaOnlyFiles(files, rules) {
