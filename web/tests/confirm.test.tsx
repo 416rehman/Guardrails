@@ -461,7 +461,6 @@ describe("Server-checked confirmations web client and UI", () => {
           retention_presets: [],
           release_channels: [],
           residency_zones: [],
-          deployment_key_profiles: [],
         },
       },
     };
