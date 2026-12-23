@@ -27,6 +27,7 @@ pub mod __buffa {
         reg.register_json_any(super::__ENROL_DEVICE_REQUEST_JSON_ANY);
         reg.register_json_any(super::__ENROL_DEVICE_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__DEVICE_CHECKIN_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__INVENTORY_DELTA_JSON_ANY);
         reg.register_json_any(super::__SERVER_TLS_REPORT_JSON_ANY);
         reg.register_json_any(super::__DEVICE_ENROLMENT_JSON_ANY);
         reg.register_json_any(super::__ROTATE_DEVICE_KEY_REQUEST_JSON_ANY);

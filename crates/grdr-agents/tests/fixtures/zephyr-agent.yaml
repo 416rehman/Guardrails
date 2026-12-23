@@ -1,0 +1,49 @@
+schema: grdr.catalogue/v1alpha1
+id: zephyr-agent
+aliases: [zephyr]
+name: Zephyr Agent
+vendor: Zephyr Labs
+kind: coding-agent
+catalogue_tier: C
+support_tier: tier2
+icon:
+  lucide: wind
+  tone: accent
+surfaces: [cli]
+declared_action_classes: [exec, file.read, mcp.call, llm.request]
+containment_default: monitored
+adapter: mcp-broker
+routes:
+  binaries: [zephyr]
+  windows_exes: [zephyr.exe]
+  wsl_harnesses: [zephyr]
+  cmdline_markers: [zephyr-cli]
+  npm: []
+  pypi: []
+  vscode_extensions: []
+  state_dirs: [.zephyr]
+  config_paths: [.zephyr/config.json]
+  admin_config_paths: {}
+  mcp_config_paths: [.zephyr/config.json]
+  mcp_config_key: mcpServers
+  env_markers: []
+  net: [api.zephyr.test]
+  artifacts:
+    skills: [.zephyr/skills]
+    plugins: []
+    rules: []
+    commands: []
+    subagents: []
+    transcripts: []
+  autonomy_flags: []
+hook:
+  supported: false
+  config_rel: ""
+  config_format: none
+  root_key: ""
+  entry_style: none
+  events: []
+  all_events: []
+  timeout_ms: 250
+  fail_mode: open
+  mdm_ids: {}

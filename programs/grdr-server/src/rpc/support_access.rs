@@ -381,10 +381,14 @@ pub async fn list_organisation_audit_events(
             };
             let (org, prepared) = state.prepare_support_read(call, &req.grant_id)?;
             state.prune_support_retention().await;
-            let entries = {
+            let mut entries = {
                 let data = state.inner.read().await;
                 state.audit_snapshot_for(&data, &org)?
             };
+            // Policy change snapshots carry Cedar rule text, which never crosses to the Operator Plane.
+            for entry in &mut entries {
+                entry.policy_change = None;
+            }
             let scoped = AuthContext {
                 tenant_id: org.clone(),
                 ..auth.clone()

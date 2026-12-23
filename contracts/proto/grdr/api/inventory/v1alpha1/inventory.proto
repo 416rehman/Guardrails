@@ -235,6 +235,17 @@ message DeviceCheckinRequest {
   optional ServerTlsReport server_tls = 15 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // The machine is leaving; the server records it and its reply releases the machine.
   bool leaving = 16 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Set when the agents, MCP servers and artifacts hold only what changed since the inventory the server last held for this device. Unset: they are the whole inventory.
+  optional InventoryDelta inventory_delta = 17 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+}
+
+// What a check-in changed in a device's inventory, so an unchanged rescan sends no item bodies.
+message InventoryDelta {
+  // Keys of the items that no longer exist on the endpoint.
+  repeated string removed_item_keys = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // SHA-256 (hex) digest of the endpoint's whole inventory after this change; the server refuses the merge when its result hashes differently.
+  string inventory_digest = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
 }
 
 // The server certificate keys an endpoint accepts, reported in every check-in.
