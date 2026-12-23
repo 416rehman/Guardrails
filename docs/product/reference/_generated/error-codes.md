@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (849 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (854 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -177,6 +177,11 @@ Generated automatically from `contracts/codes/registry.toml` (849 registered cod
 | `GRDR-CLI-0004` | `grdr` | `programs/grdr/src/hook.rs` |
 | `GRDR-CLI-0005` | `grdr` | `programs/grdr/src/server_preflight.rs` |
 | `GRDR-CLI-0006` | `grdr` | `programs/grdr/src/check.rs` |
+| `GRDR-CLI-0007` | `grdr` | `programs/grdr/src/hook_binary.rs` |
+| `GRDR-CLI-0008` | `grdr` | `programs/grdr/src/hook.rs` |
+| `GRDR-CLI-0009` | `grdr` | `programs/grdr/src/init_render.rs` |
+| `GRDR-CLI-0010` | `grdr` | `programs/grdr/src/agent_select.rs` |
+| `GRDR-CLI-0011` | `grdr` | `programs/grdr/src/agent_select.rs` |
 | `GRDR-CLOCK-0001` | `grdr-os-clock` | `crates/grdr-os-clock/src/lib.rs` |
 | `GRDR-CLOCK-0002` | `grdr-os-clock` | `crates/grdr-os-clock/src/lib.rs` |
 | `GRDR-CLOCK-0003` | `grdr-os-clock` | `crates/grdr-os-clock/src/lib.rs` |

@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ConformanceError, ScenarioCategory, ScenarioOutcome, ScenarioResult};
 
+const COEXIST_AGENT: &str = "claude-code";
+
 const UNSUPPORTED_CEDAR_TOKENS: &[&str] = &[
     "unless",
     "context.",
@@ -373,18 +375,18 @@ fn verify_hook_install_preservation_d49() -> Result<(), ConformanceError> {
     })?;
 
     let fs = grdr_peer_os::OsLocalFs;
-    let installed = install_hook_in_state_dir(
-        HookTargetKind::ClaudeCode,
-        &temp,
-        &state_dir,
-        "grdr-hook",
-        false,
-        &fs,
-    )
-    .map_err(|e| ConformanceError::ScenarioFailed {
-        scenario_id: "D49-HOOK-COEXIST".into(),
-        detail: e,
+    let target = HookTargetKind::from_name(COEXIST_AGENT).map_err(|detail| {
+        ConformanceError::ScenarioFailed {
+            scenario_id: "D49-HOOK-COEXIST".into(),
+            detail,
+        }
     })?;
+    let installed =
+        install_hook_in_state_dir(target.clone(), &temp, &state_dir, "grdr-hook", false, &fs)
+            .map_err(|e| ConformanceError::ScenarioFailed {
+                scenario_id: "D49-HOOK-COEXIST".into(),
+                detail: e,
+            })?;
     if installed.outcome != InstallOutcome::Applied
         || !installed.preview_json.contains("/opt/other/hook")
     {
@@ -394,10 +396,11 @@ fn verify_hook_install_preservation_d49() -> Result<(), ConformanceError> {
             detail: "hook install did not preserve foreign entry".into(),
         });
     }
-    let _ = uninstall_hook_in_state_dir(HookTargetKind::ClaudeCode, &temp, &state_dir, None, &fs)
-        .map_err(|e| ConformanceError::ScenarioFailed {
-        scenario_id: "D49-HOOK-COEXIST".into(),
-        detail: e,
+    let _ = uninstall_hook_in_state_dir(target, &temp, &state_dir, None, &fs).map_err(|e| {
+        ConformanceError::ScenarioFailed {
+            scenario_id: "D49-HOOK-COEXIST".into(),
+            detail: e,
+        }
     })?;
     let restored = std::fs::read_to_string(&settings_path).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&temp);

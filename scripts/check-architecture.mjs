@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Enforces 5-layer workspace architecture, ARCH-006 sole crypto crate, error code registry,
 // unsafe register consistency, trust-core privileged boundary, P11 plans-lint, the D-72
-// Rust-only rule for native sources, ARCH-009 brand literals and ARCH-026 operator-no-content.
+// Rust-only rule for native sources, ARCH-009 brand literals, ARCH-026 operator-no-content and
+// ARCH-033 agent id literals.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -10,6 +11,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { posix, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { AGENT_ALLOW_FILE, AGENT_CATALOGUE_DIR, agentIdsFromEntries, validateAgentLiterals } from "./agent-literals.mjs";
 import { BRAND_ALLOW_FILE, BRAND_LITERALS_FILE, isScannedSource, loadBrandScan, validateBrandLiterals } from "./brand-literals.mjs";
 import { validateTier0NoPort } from "./arch-tier0.mjs";
 import { loadOperatorNoContentInputs, validateOperatorNoContent } from "./check-operator-no-content.mjs";
@@ -352,11 +354,24 @@ function runNegativeSelfTests(archCfg, registryCfg, brandScan) {
   const brokenBrand = validateBrandLiterals([{ file: "programs/rogue/src/main.rs", content: planted }], brandScan);
   assert.ok(brokenBrand.some((e) => e.includes("ARCH-009")), "self-test must reject a planted brand literal");
 
+  const plantedAgent = [{ file: "programs/rogue/src/main.rs", content: 'const A: &str = "acme-agent";\n' }];
+  const brokenAgent = validateAgentLiterals(plantedAgent, ["acme-agent"], { schema: "grdr.agent-literals-allow.v1" });
+  assert.ok(brokenAgent.some((e) => e.includes("ARCH-033")), "self-test must reject a planted agent id literal");
+
   const brokenTier0 = validateTier0NoPort(
     { forbidden: ["grdr_lake"], handler: [{ file: "programs/rogue/src/decide.rs", name: "decide" }] },
     [{ file: "programs/rogue/src/decide.rs", content: "fn decide() {\n    grdr_lake::open();\n}\n" }],
   );
   assert.ok(brokenTier0.some((e) => e.includes("ARCH-014")), "self-test must reject a tier 0 handler that names a port");
+}
+
+function loadAgentIds() {
+  const entries = execFileSync("git", ["ls-files", AGENT_CATALOGUE_DIR], { cwd: ROOT, encoding: "utf8" })
+    .trim()
+    .split(/\r?\n/)
+    .filter((f) => f.endsWith(".yaml"))
+    .map((file) => ({ file, content: readFileSync(resolve(ROOT, file), "utf8") }));
+  return agentIdsFromEntries(entries);
 }
 
 function loadExtensionSources() {
@@ -420,6 +435,8 @@ function main() {
   const wsSet = new Set(meta.workspace_members);
   const wsPackages = meta.packages.filter((p) => wsSet.has(p.id));
   const sources = loadRepoSources();
+  const agentIds = loadAgentIds();
+  const agentAllow = parseSimpleToml(readFileSync(resolve(ROOT, AGENT_ALLOW_FILE), "utf8"));
   const trackedFiles = execFileSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
     .split(/\r?\n/)
     .filter(Boolean);
@@ -432,6 +449,7 @@ function main() {
     ...validateErrorCodes([...sources, ...loadExtensionSources()], registryCfg),
     ...validateSurfacesAndUnsafe(wsPackages, surfacesCfg, unsafeCfg, sources),
     ...validateNativeSources(trackedFiles),
+    ...validateAgentLiterals(sources, agentIds, agentAllow),
     ...validateTier0NoPort(archCfg.tier0_no_port, sources, archCfg.server_target),
     ...validateBrandLiterals(
       trackedFiles

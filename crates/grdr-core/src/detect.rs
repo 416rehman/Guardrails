@@ -31,6 +31,7 @@ mod suppression_norm;
 pub mod tunables;
 mod tunables_parse;
 pub mod types;
+pub mod version_gates;
 
 use std::collections::BTreeMap;
 

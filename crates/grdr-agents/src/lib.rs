@@ -23,6 +23,7 @@ mod catalogue_artifacts;
 mod catalogue_attribution;
 mod catalogue_hook;
 mod catalogue_keys;
+mod catalogue_model_cred;
 mod catalogue_overlay;
 mod catalogue_parse;
 mod catalogue_parse_hook;
@@ -95,8 +96,8 @@ pub use catalogue::{
     AgentManifest, AgentRoutes, AgentSupportTier, ArtifactRoute, ArtifactRouteMode,
     BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages, HookEntryStyle, HookFormat,
     HookInstallLayout, HookSpec, HostPlatform, MacosSandbox, ManagedArtifactRoutes, MdmIds,
-    NativeSandbox, ObserveResponse, PluginLayoutSpec, SandboxDelegation, SharedHostSurfaceSpec,
-    TimeoutUnit,
+    ModelCredentialHandoff, NativeSandbox, ObserveResponse, PluginLayoutSpec, SandboxDelegation,
+    SharedHostSurfaceSpec, TimeoutUnit, VendorLoginHandoff,
 };
 pub use catalogue_parse_hook::FORBIDDEN_OBSERVE_TOKENS;
 pub use discover::{

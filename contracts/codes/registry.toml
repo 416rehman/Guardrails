@@ -160,6 +160,8 @@ GRDR-CLI-0006 = { owner = "grdr", file = "programs/grdr/src/check.rs" }
 GRDR-CLI-0007 = { owner = "grdr", file = "programs/grdr/src/hook_binary.rs" }
 GRDR-CLI-0008 = { owner = "grdr", file = "programs/grdr/src/hook.rs" }
 GRDR-CLI-0009 = { owner = "grdr", file = "programs/grdr/src/init_render.rs" }
+GRDR-CLI-0010 = { owner = "grdr", file = "programs/grdr/src/agent_select.rs" }
+GRDR-CLI-0011 = { owner = "grdr", file = "programs/grdr/src/agent_select.rs" }
 GRDR-CLOCK-0001 = { owner = "grdr-os-clock", file = "crates/grdr-os-clock/src/lib.rs" }
 GRDR-CLOCK-0002 = { owner = "grdr-os-clock", file = "crates/grdr-os-clock/src/lib.rs" }
 GRDR-CLOCK-0003 = { owner = "grdr-os-clock", file = "crates/grdr-os-clock/src/lib.rs" }

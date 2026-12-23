@@ -372,10 +372,7 @@ pub fn probe_hooks(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
             "No local AI coding agents detected in standard paths.".to_owned(),
             None,
         )
-    } else if unprotected > 0 {
-        let first_agent = unprotected_ids
-            .first()
-            .map_or("claude-code", String::as_str);
+    } else if let Some(first_agent) = unprotected_ids.first() {
         (
             DoctorSectionState::Fail,
             CODE_DOC_HOOKS_UNPROTECTED,

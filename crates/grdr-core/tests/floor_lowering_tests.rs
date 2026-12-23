@@ -9,8 +9,8 @@ use grdr_core::compile::{
 };
 use grdr_core::policy::{
     CompileDownSkipReason, CompileOptions, CompiledRuleMeta, PolicyError,
-    canonical_essentials_pack, compile_down_claude_code, compile_down_codex,
-    compile_packs_with_options, render_claude_settings_json, verify_compile_down_subset,
+    canonical_essentials_pack, compile_down_json_settings, compile_down_toml_config,
+    compile_packs_with_options, render_json_settings, verify_compile_down_subset,
 };
 use grdr_model::{
     ActionAttempt, ActionClass, ControlPoint, KillSwitchState, PolicyPack, PolicyRule, Verdict,
@@ -149,10 +149,11 @@ fn the_binary_floor_carries_the_same_rows() {
 #[test]
 fn compile_down_emits_native_claude_rules_from_the_real_final_rules() {
     let pack = essentials().expect("canonical essentials pack");
-    let settings = compile_down_claude_code(
+    let settings = compile_down_json_settings(
         std::slice::from_ref(&pack),
         &metas(&pack).expect("compile essentials"),
-    );
+    )
+    .expect("compile-down json");
     assert!(
         settings.compiled_rule_ids.iter().any(|id| id == WRITE_RULE),
         "{:?}",
@@ -166,7 +167,11 @@ fn compile_down_emits_native_claude_rules_from_the_real_final_rules() {
         "{:?}",
         settings.deny_rules
     );
-    assert!(render_claude_settings_json(&settings).contains("Edit(*.claude/settings.json*)"));
+    assert!(
+        render_json_settings(&settings)
+            .expect("render json")
+            .contains("Edit(*.claude/settings.json*)")
+    );
     let probe = ActionAttempt {
         id: "probe-1".into(),
         session_id: "sess".into(),
@@ -189,10 +194,11 @@ fn compile_down_emits_native_claude_rules_from_the_real_final_rules() {
 #[test]
 fn compile_down_codex_leaves_rules_with_actions_it_cannot_enforce_to_the_engine() {
     let pack = essentials().expect("canonical essentials pack");
-    let requirements = compile_down_codex(
+    let requirements = compile_down_toml_config(
         std::slice::from_ref(&pack),
         &metas(&pack).expect("compile essentials"),
-    );
+    )
+    .expect("compile-down toml");
     let bypass = requirements
         .skipped
         .iter()
@@ -210,10 +216,11 @@ fn compile_down_codex_leaves_rules_with_actions_it_cannot_enforce_to_the_engine(
 #[test]
 fn compile_down_still_skips_the_rules_a_native_agent_cannot_express() {
     let pack = essentials().expect("canonical essentials pack");
-    let settings = compile_down_claude_code(
+    let settings = compile_down_json_settings(
         std::slice::from_ref(&pack),
         &metas(&pack).expect("compile essentials"),
-    );
+    )
+    .expect("compile-down json");
     for id in ["essentials.honeytoken.file", "essentials.cred-store.read"] {
         assert!(
             settings.skipped.iter().any(|skip| skip.rule_id == id),

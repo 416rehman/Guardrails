@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+mod agent_select;
 mod airgap;
 mod airgap_bundle;
 mod airgap_limits;
@@ -201,8 +202,9 @@ pub(crate) enum Command {
         #[arg(long)]
         target: String,
 
-        #[arg(long, default_value = "claude-code")]
-        agent: String,
+        /// The agent to act on. Defaults to the only agent found on this host.
+        #[arg(long)]
+        agent: Option<String>,
 
         #[arg(long, default_value_t = false)]
         json: bool,
@@ -228,8 +230,9 @@ pub(crate) enum Command {
         #[arg(long, default_value = "default")]
         server_name: String,
 
-        #[arg(long, default_value = "claude-code")]
-        agent: String,
+        /// The agent to act on. Defaults to the only agent found on this host.
+        #[arg(long)]
+        agent: Option<String>,
 
         #[arg(long, default_value = "sess-mcp-proxy")]
         session_id: String,
@@ -251,8 +254,9 @@ pub(crate) enum Command {
         #[arg(long)]
         workdir: Option<PathBuf>,
 
-        #[arg(long, default_value = "claude-code")]
-        agent: String,
+        /// The agent to act on. Defaults to the only agent found on this host.
+        #[arg(long)]
+        agent: Option<String>,
 
         #[arg(long, default_value = "sess-sandbox-run")]
         session_id: String,

@@ -13,6 +13,10 @@ use super::*;
 use crate::uninstall_auth::tests::{DEVICE, now, trust, valid_document};
 use crate::uninstall_plan::parse_manifest;
 
+fn target(name: &str) -> HookTargetKind {
+    HookTargetKind::from_name(name).unwrap()
+}
+
 struct FakeHost {
     log: RefCell<Vec<String>>,
     device_key: &'static str,
@@ -194,7 +198,7 @@ fn install_claude_hook(machine: &Machine) -> (PathBuf, Vec<u8>) {
     let before = std::fs::read(&settings).unwrap();
     let (home, state) = machine.env.current.clone().unwrap();
     install_hook_in_state_dir(
-        HookTargetKind::ClaudeCode,
+        target("claude-code"),
         &home,
         &state,
         "/usr/bin/grdr-hook",
@@ -251,7 +255,7 @@ fn an_agent_file_that_did_not_exist_is_removed_again() {
     let settings = m.home.join(".claude").join("settings.json");
     let (home, state) = m.env.current.clone().unwrap();
     install_hook_in_state_dir(
-        HookTargetKind::ClaudeCode,
+        target("claude-code"),
         &home,
         &state,
         "/usr/bin/grdr-hook",
@@ -576,7 +580,7 @@ fn unix_restore_and_removal_cover_home_roots_journal_and_nested_tree() {
     let outside_journal = outside.join("victim.journal");
     std::fs::write(&outside_journal, b"{\"agent\":\"claude-code\"}").unwrap();
     let (_, state) = m_journal.env.current.clone().unwrap();
-    let journal = HookTargetKind::ClaudeCode.journal_path(&state);
+    let journal = target("claude-code").journal_path(&state);
     std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
     symlink(&outside_journal, &journal).unwrap();
     let err_journal = execute(&args(false, None), &m_journal.env, &FakeHost::new()).unwrap_err();
@@ -610,7 +614,7 @@ fn unix_restore_and_removal_cover_home_roots_journal_and_nested_tree() {
     let alice_state = state_dir_for_home(&alice);
     std::fs::create_dir_all(&alice_state).unwrap();
     install_hook_in_state_dir(
-        HookTargetKind::ClaudeCode,
+        target("claude-code"),
         &alice,
         &alice_state,
         "/usr/bin/grdr-hook",

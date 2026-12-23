@@ -13,7 +13,7 @@ mod match_norm;
 pub mod scanner;
 mod scanner_json;
 
-pub use agent_names::{agent_matches, canonical_agent_id};
+pub use agent_names::{agent_display_name, agent_matches, canonical_agent_id};
 pub use binary::{
     BINARY_HEADER_LEN, BINARY_RULE_LEN, BINARY_SLICE_DESC_LEN, BinaryFloorHit, BinaryFloorTable,
     BinaryRuleInput, FastpathError, LABEL_CREDENTIAL_ACCESSED, LABEL_REPEATED_DENIALS,

@@ -82,7 +82,7 @@ export function TesterPage({ onOpenEntity }: { onOpenEntity?: (target: EntityTar
   const { locale } = useGrdrLocale();
   const { drafts, error: draftsError } = useDraftPolicyChanges();
   const [policy, setPolicy] = useState(LIVE_POLICY);
-  const [agentName, setAgentName] = useState("claude-code");
+  const [agentName, setAgentName] = useState("");
   const [sessionId, setSessionId] = useState("");
   const [deviceId, setDeviceId] = useState("");
   const [actionClass, setActionClass] = useState<ActionClass>("file.write");
@@ -193,7 +193,12 @@ export function TesterPage({ onOpenEntity }: { onOpenEntity?: (target: EntityTar
                 width="100%"
               />
             )}
-            <TextInput label="Agent" value={agentName} onChange={(v) => setAgentName(v)} isRequired />
+            <TextInput
+              label="Agent"
+              value={agentName}
+              onChange={(v) => setAgentName(v)}
+              placeholder="An agent id, or empty for an unattributed action"
+            />
             <GrdrSelect
               label="Action class"
               value={actionClass}

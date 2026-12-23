@@ -4,6 +4,8 @@
 pub mod action_registry;
 #[cfg(feature = "app")]
 mod approval_args;
+#[cfg(all(feature = "demo", not(debug_assertions)))]
+compile_error!("grdr-ui-model feature `demo` must not be enabled in release builds");
 #[cfg(feature = "demo")]
 mod demo;
 mod lens;

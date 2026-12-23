@@ -1,123 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! YAML profile parsing and JSON/TOML/YAML serialization for CM-13 compile-down targets.
+//! JSON/TOML/YAML serialization and Cedar clause checks for CM-13 compile-down targets.
 
 use grdr_model::{ActionClass, PolicyRule};
 
-use super::PolicyError;
 use super::compile_down::CompileDownSkipReason;
 use super::compile_down_targets::{CompileTargetProfile, TargetRenderFormat, TargetRuleSpec};
 use super::compiler::CompiledRuleMeta;
 use super::floor_lowering::has_lowerable_term;
 use super::lint_scan::{cedar_body_slice, scope_header_slice, strip_comments_and_strings};
 use super::render::escape_cedar_string;
-use grdr_discover::yaml::{YamlValue, parse_yaml};
-
-const COMPILE_TARGETS_FORMAT: &str = "grdr.compile-targets.v1";
-
-/// Parses CM-13 native compile-down target profiles from YAML pack data.
-pub fn parse_compile_targets_yaml(
-    yaml_src: &str,
-) -> Result<Vec<CompileTargetProfile>, PolicyError> {
-    let doc = parse_yaml(yaml_src).map_err(|e| PolicyError::ValidationFailed {
-        rule_id: "compile-targets".into(),
-        detail: format!("invalid compile-targets YAML: {e}"),
-    })?;
-    if doc.get("format").and_then(YamlValue::as_str) != Some(COMPILE_TARGETS_FORMAT) {
-        return Err(PolicyError::ValidationFailed {
-            rule_id: "compile-targets".into(),
-            detail: "compile-targets YAML missing expected `format` header".into(),
-        });
-    }
-    let Some(items) = doc.get("targets").and_then(YamlValue::as_seq) else {
-        return Err(PolicyError::ValidationFailed {
-            rule_id: "compile-targets".into(),
-            detail: "compile-targets YAML missing `targets` sequence".into(),
-        });
-    };
-    let mut profiles = Vec::with_capacity(items.len());
-    for entry in items {
-        let Some(map) = entry.as_map() else {
-            return Err(PolicyError::ValidationFailed {
-                rule_id: "compile-targets".into(),
-                detail: "target profile entry must be mapping".into(),
-            });
-        };
-        let id = map
-            .get("id")
-            .and_then(YamlValue::as_str)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| PolicyError::ValidationFailed {
-                rule_id: "compile-targets".into(),
-                detail: "target profile missing `id`".into(),
-            })?
-            .to_owned();
-        let format = match opt_str(map, "format", &id)?.as_deref().unwrap_or("yaml") {
-            "json" => TargetRenderFormat::Json,
-            "toml" => TargetRenderFormat::Toml,
-            "yaml" => TargetRenderFormat::Yaml,
-            other => {
-                return Err(PolicyError::ValidationFailed {
-                    rule_id: id,
-                    detail: format!("unsupported compile target format `{other}`"),
-                });
-            }
-        };
-        profiles.push(CompileTargetProfile {
-            id: id.clone(),
-            format,
-            schema: opt_str(map, "schema", &id)?.unwrap_or_default(),
-            verdict_token: opt_str(map, "verdict_token", &id)?.unwrap_or_else(|| "deny".into()),
-            supports_allow_overrides: opt_bool(map, "supports_allow_overrides", &id)?
-                .unwrap_or(false),
-            supports_exec_rules: opt_bool(map, "supports_exec_rules", &id)?.unwrap_or(true),
-            read_tool: opt_str(map, "read_tool", &id)?,
-            write_tool: opt_str(map, "write_tool", &id)?,
-            exec_tool: opt_str(map, "exec_tool", &id)?,
-            net_tool: opt_str(map, "net_tool", &id)?,
-            exec_pattern_suffix: opt_str(map, "exec_pattern_suffix", &id)?,
-            approval_policy: opt_str(map, "approval_policy", &id)?,
-            sandbox_mode: opt_str(map, "sandbox_mode", &id)?,
-        });
-    }
-    Ok(profiles)
-}
-
-fn opt_str(
-    map: &std::collections::BTreeMap<String, YamlValue>,
-    key: &str,
-    rule_id: &str,
-) -> Result<Option<String>, PolicyError> {
-    match map.get(key) {
-        None => Ok(None),
-        Some(v) => {
-            v.as_str()
-                .map(|s| Some(s.to_owned()))
-                .ok_or_else(|| PolicyError::ValidationFailed {
-                    rule_id: rule_id.to_owned(),
-                    detail: format!("target profile field `{key}` must be a string"),
-                })
-        }
-    }
-}
-
-fn opt_bool(
-    map: &std::collections::BTreeMap<String, YamlValue>,
-    key: &str,
-    rule_id: &str,
-) -> Result<Option<bool>, PolicyError> {
-    match map.get(key) {
-        None => Ok(None),
-        Some(v) => v
-            .as_bool()
-            .map(Some)
-            .ok_or_else(|| PolicyError::ValidationFailed {
-                rule_id: rule_id.to_owned(),
-                detail: format!("target profile field `{key}` must be a boolean"),
-            }),
-    }
-}
 
 pub(crate) fn render_generic_target(
     profile: &CompileTargetProfile,
@@ -453,7 +346,7 @@ fn extract_braced_expr(src: &str) -> Option<(String, &str)> {
     None
 }
 
-pub(super) fn codex_patterns_for_rule(
+pub(super) fn command_and_mcp_patterns_for_rule(
     profile: &CompileTargetProfile,
     rule: &PolicyRule,
     meta: Option<&CompiledRuleMeta>,

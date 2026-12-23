@@ -18,6 +18,7 @@ use crate::catalogue_artifacts::{parse_managed_artifacts, parse_plugin_layout};
 use crate::catalogue_attribution::parse_attribution_spec;
 use crate::catalogue_hook::{all_registered_events, parse_hook_script, parse_install_layout};
 use crate::catalogue_keys::check_entry_keys;
+use crate::catalogue_model_cred::parse_model_credential;
 use crate::catalogue_parse_hook::parse_hook_format;
 use crate::catalogue_routes::{SectionDefault, parse_route_list};
 use crate::fs_safe;
@@ -287,6 +288,7 @@ pub(crate) fn parse_agent_map(
         support_tier: parse_support_tier(m, &id)?,
         icon: parse_icon(m)?,
         macos_sandbox: parse_macos_sandbox(m, &id)?,
+        model_credential: parse_model_credential(m, &id)?,
         id,
         aliases: str_list(m, "aliases"),
         name: req_str(m, "name", "GRDR-AGENTS-0004")?,

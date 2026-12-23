@@ -68,26 +68,26 @@ pub(crate) const AGENT_CONTROL_FLOOR_NEEDLES: &[&str] = &[
     "opencode.json",
 ];
 
-/// Each catalogue agent's id with its aliases and display name.
+/// Each catalogue agent's id, display name and aliases.
 #[rustfmt::skip]
-pub(crate) const AGENT_NAMES: &[(&str, &[&str])] = &[
-    ("aider", &["aider-chat", "Aider"]),
-    ("amazon-q", &["q", "amazon-q-cli", "aws-q", "Amazon Q Developer"]),
-    ("antigravity", &["agy", "Antigravity"]),
-    ("auggie", &["augment", "augment-cli", "Auggie"]),
-    ("claude-code", &["claude", "Claude Code"]),
-    ("cline", &["claude-dev", "Cline"]),
-    ("codex", &["codex-cli", "openai-codex", "Codex CLI"]),
-    ("continue", &["continue-dev", "cn", "Continue"]),
-    ("cursor", &["cursor-agent", "Cursor"]),
-    ("factory-droid", &["droid", "factory", "Factory Droid"]),
-    ("gemini-cli", &["gemini", "google-gemini", "Gemini CLI"]),
-    ("github-copilot", &["copilot", "copilot-cli", "gh-copilot", "GitHub Copilot"]),
-    ("junie", &["jetbrains-junie", "JetBrains Junie"]),
-    ("kiro", &["kiro-cli", "kiro-ide", "Kiro"]),
-    ("opencode", &["open-code", "OpenCode"]),
-    ("pi", &["pi-agent", "pi-coding-agent", "Pi Coding Agent"]),
-    ("roo-code", &["roo", "roo-cline", "Roo Code"]),
-    ("windsurf", &["codeium-windsurf", "cascade", "Windsurf"]),
-    ("zed-ai", &["zed", "Zed AI"]),
+pub(crate) const AGENT_NAMES: &[(&str, &str, &[&str])] = &[
+    ("aider", "Aider", &["aider-chat"]),
+    ("amazon-q", "Amazon Q Developer", &["q", "amazon-q-cli", "aws-q"]),
+    ("antigravity", "Antigravity", &["agy"]),
+    ("auggie", "Auggie", &["augment", "augment-cli"]),
+    ("claude-code", "Claude Code", &["claude"]),
+    ("cline", "Cline", &["claude-dev"]),
+    ("codex", "Codex CLI", &["codex-cli", "openai-codex"]),
+    ("continue", "Continue", &["continue-dev", "cn"]),
+    ("cursor", "Cursor", &["cursor-agent"]),
+    ("factory-droid", "Factory Droid", &["droid", "factory"]),
+    ("gemini-cli", "Gemini CLI", &["gemini", "google-gemini"]),
+    ("github-copilot", "GitHub Copilot", &["copilot", "copilot-cli", "gh-copilot"]),
+    ("junie", "JetBrains Junie", &["jetbrains-junie"]),
+    ("kiro", "Kiro", &["kiro-cli", "kiro-ide"]),
+    ("opencode", "OpenCode", &["open-code"]),
+    ("pi", "Pi Coding Agent", &["pi-agent", "pi-coding-agent"]),
+    ("roo-code", "Roo Code", &["roo", "roo-cline"]),
+    ("windsurf", "Windsurf", &["codeium-windsurf", "cascade"]),
+    ("zed-ai", "Zed AI", &["zed"]),
 ];

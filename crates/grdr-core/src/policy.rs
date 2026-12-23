@@ -4,6 +4,8 @@
 
 mod caps;
 mod compile_down;
+mod compile_down_patterns;
+mod compile_down_profile;
 mod compile_down_render;
 mod compile_down_targets;
 mod compile_down_verify;
@@ -49,13 +51,13 @@ pub use caps::{
     control_point_caps_without_hold, default_control_point_caps, prompt_budget_limits,
 };
 pub use compile_down::{
-    ClaudeCodeManagedSettings, CodexRequirements, CompileDownSkip, CompileDownSkipReason,
-    compile_down_claude_code, compile_down_codex, render_claude_settings_json,
-    render_codex_requirements_toml, verify_compile_down_subset,
+    CompileDownSkip, CompileDownSkipReason, JsonSettings, TomlConfig, compile_down_json_settings,
+    compile_down_toml_config, render_json_settings, render_toml_config, verify_compile_down_subset,
 };
-pub use compile_down_render::parse_compile_targets_yaml;
+pub use compile_down_profile::parse_compile_targets_yaml;
 pub use compile_down_targets::{
-    CompileTargetProfile, CompiledTargetBundle, TargetRenderFormat, TargetRuleSpec,
+    CompileTargetProfile, CompiledTargetBundle, DenyTools, ExecRuleLayout, McpDenyLayout,
+    SettingValue, TargetRenderFormat, TargetRenderer, TargetRuleSpec, TomlLayout,
     compile_down_for_target, compile_down_with_profile, default_compile_targets,
     load_compile_targets_from_dir,
 };
@@ -518,6 +520,8 @@ fn build_receipt(
     }
 }
 
+#[cfg(test)]
+mod compile_down_fixture_tests;
 #[cfg(test)]
 mod engine_session_cap_tests;
 #[cfg(test)]

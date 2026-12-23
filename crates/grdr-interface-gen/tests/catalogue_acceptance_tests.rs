@@ -159,7 +159,7 @@ fn one_new_entry_and_one_run_protect_the_new_agent_everywhere() -> TestResult {
         )?;
     }
     ensure(
-        fastpath_table.contains("(\"acme-coder\", &[\"acme\", \"Acme Coder\"])"),
+        fastpath_table.contains("(\"acme-coder\", \"Acme Coder\", &[\"acme\"])"),
         "the fast path names the new agent",
     )?;
     ensure(

@@ -66,7 +66,7 @@ describe("policy tester", () => {
     await screen.findByText("Reading a private key needs approval.");
     const dryRun = calls.find((call) => call.url.includes(CONNECT_PATHS.evaluateDryRun));
     expect(dryRun?.body).toEqual({
-      agentName: "claude-code",
+      agentName: "",
       actionClass: "file.write",
       target: ".claude/settings.json",
     });

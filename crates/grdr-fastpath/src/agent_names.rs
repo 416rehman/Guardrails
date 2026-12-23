@@ -16,10 +16,22 @@ pub fn canonical_agent_id(name: &str) -> Option<&'static str> {
     }
     AGENT_NAMES
         .iter()
-        .find(|(id, names)| {
-            id.eq_ignore_ascii_case(needle) || names.iter().any(|n| n.eq_ignore_ascii_case(needle))
+        .find(|(id, name, aliases)| {
+            id.eq_ignore_ascii_case(needle)
+                || name.eq_ignore_ascii_case(needle)
+                || aliases.iter().any(|a| a.eq_ignore_ascii_case(needle))
         })
-        .map(|(id, _)| *id)
+        .map(|(id, _, _)| *id)
+}
+
+/// The display name of the catalogue agent whose id is `id`, compared without case.
+#[must_use]
+pub fn agent_display_name(id: &str) -> Option<&'static str> {
+    let needle = id.trim();
+    AGENT_NAMES
+        .iter()
+        .find(|(agent_id, _, _)| agent_id.eq_ignore_ascii_case(needle))
+        .map(|(_, name, _)| *name)
 }
 
 /// Whether a rule's agent name covers the agent that acted: the same name, or two names of one
@@ -43,6 +55,9 @@ mod tests {
         assert!(agent_matches("copilot-cli", "github-copilot"));
         assert!(agent_matches("claude-code", "claude"));
         assert!(!agent_matches("gemini", "claude-code"));
+        assert_eq!(agent_display_name("Claude-Code"), Some("Claude Code"));
+        assert_eq!(agent_display_name("claude"), None);
+        assert_eq!(agent_display_name("custom-bot"), None);
         assert!(agent_matches("custom-bot", "CUSTOM-BOT"));
         assert!(!agent_matches("custom-bot", "other-bot"));
     }

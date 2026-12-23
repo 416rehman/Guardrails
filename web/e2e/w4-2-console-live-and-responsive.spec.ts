@@ -179,6 +179,7 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
     await captureVerifiedScreenshot(page, testInfo.project.name, "w4-protect-cedar");
 
     await page.goto("/protect/test");
+    await page.getByLabel("Agent").fill("claude-code");
     await page.getByRole("button", { name: "Safe git status" }).click();
     await expect(page.getByRole("heading", { name: "Result" })).toBeVisible();
     await expect(page.getByText("Dry run: nothing was recorded.")).toBeVisible();

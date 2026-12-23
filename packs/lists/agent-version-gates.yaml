@@ -1,0 +1,5 @@
+format: grdr.agent-version-gates.v1
+pack_id: grdr.lists.agent-version-gates
+gates:
+  - id: project-bypass-permissions
+    effective_before: 2.1.257

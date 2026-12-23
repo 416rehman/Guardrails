@@ -163,15 +163,20 @@ mod suite {
         )
         .expect("seed old settings");
 
-        let status =
-            hook_status(HookTargetKind::ClaudeCode, &home, "grdr-hook", &TestFs).expect("status");
+        let status = hook_status(
+            HookTargetKind::from_name("claude-code").expect("claude-code target"),
+            &home,
+            "grdr-hook",
+            &TestFs,
+        )
+        .expect("status");
         assert!(status.installed);
         assert_eq!(status.state, HookInstallState::Outdated);
         assert!(status.stale_matcher);
         assert!(!status.outdated_events.is_empty());
 
         let repaired = install_hook_in_state_dir(
-            HookTargetKind::ClaudeCode,
+            HookTargetKind::from_name("claude-code").expect("claude-code target"),
             &home,
             &state_dir,
             "grdr-hook",
@@ -181,8 +186,13 @@ mod suite {
         .expect("repair");
         assert_eq!(repaired.outcome, InstallOutcome::Applied);
 
-        let after_status = hook_status(HookTargetKind::ClaudeCode, &home, "grdr-hook", &TestFs)
-            .expect("after status");
+        let after_status = hook_status(
+            HookTargetKind::from_name("claude-code").expect("claude-code target"),
+            &home,
+            "grdr-hook",
+            &TestFs,
+        )
+        .expect("after status");
         assert_eq!(after_status.state, HookInstallState::Effective);
         assert!(!after_status.stale_matcher);
         assert!(after_status.outdated_events.is_empty());
@@ -196,7 +206,7 @@ mod suite {
         }
 
         let _ = uninstall_hook_in_state_dir(
-            HookTargetKind::ClaudeCode,
+            HookTargetKind::from_name("claude-code").expect("claude-code target"),
             &home,
             &state_dir,
             None,
@@ -320,8 +330,13 @@ mod suite {
         )
         .expect("seed retired event");
 
-        let status =
-            hook_status(HookTargetKind::ClaudeCode, &home, "grdr-hook", &TestFs).expect("status");
+        let status = hook_status(
+            HookTargetKind::from_name("claude-code").expect("claude-code target"),
+            &home,
+            "grdr-hook",
+            &TestFs,
+        )
+        .expect("status");
         assert!(status.installed);
         assert_eq!(status.state, HookInstallState::Outdated);
         assert!(!status.outdated_events.is_empty());

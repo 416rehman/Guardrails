@@ -136,6 +136,7 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
     await expect(page.getByRole("heading", { name: "Policy tester" })).toBeVisible();
     await assertNoHorizontalOverflow(page, "Tester initial");
 
+    await page.getByLabel("Agent").fill("claude-code");
     await page.getByLabel("Target path or command").fill(`/tmp/${targetToken}/token.json`);
     await page.getByRole("button", { name: "Test action" }).click();
     const resultCard = page.locator("div").filter({

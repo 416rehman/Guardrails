@@ -3,7 +3,14 @@ pack_id: grdr.lists.compile-targets
 targets:
   - id: claude-code
     format: json
-    deny_rule_template: "{{tool}}({{pattern}})"
+    renderer: json-settings
+    default: true
+    settings:
+      allowManagedHooksOnly: true
+      allowManagedMcpServersOnly: true
+      allowManagedPermissionRulesOnly: true
+      disableBypassPermissionsMode: disable
+    deny_path: permissions.deny
     read_tool: Read
     write_tool: Edit
     exec_tool: Bash
@@ -13,9 +20,19 @@ targets:
     supports_exec_rules: true
   - id: codex
     format: toml
-    sandbox_mode: workspace-write
-    approval_policy: on-request
-    exec_decision: forbidden
+    renderer: toml-config
+    default: true
+    settings:
+      approval_policy: on-request
+      sandbox_mode: workspace-write
+    exec_rules:
+      table: rules
+      decision_key: action
+      decision: forbid
+      pattern_key: pattern
+    mcp_deny:
+      table: mcp_servers
+      key: allowed
     supports_allow_overrides: false
     supports_exec_rules: true
   - id: openshell

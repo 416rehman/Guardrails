@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use jiff::Timestamp;
 use serde_json::{Map, Value};
 
-use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
+use grdr_model::{ActionAttempt, ActionClass, ControlPoint, UNATTRIBUTED_AGENT};
 
 use crate::catalogue::{AgentCatalogue, AgentManifest, HookFormat};
 use crate::hook_codec_fields::{
@@ -22,8 +22,6 @@ use crate::hook_search::extract_search_attributes_with_table;
 pub use crate::hook_search::{extract_search_attributes, is_search_tool};
 
 pub(crate) const MAX_HOOK_STDIN_BYTES: usize = 1_048_576;
-/// The agent name of a payload no catalogue agent can be told apart by.
-const UNATTRIBUTED_AGENT: &str = "unknown-agent";
 static EMBEDDED_CODEC_CATALOGUE: OnceLock<Option<AgentCatalogue>> = OnceLock::new();
 
 pub fn parse_hook_stdin_with_dialect(

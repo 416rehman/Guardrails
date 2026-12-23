@@ -30,6 +30,12 @@ pub enum ModelCredentialMode {
 pub struct ModelCredentialSpec {
     pub agent_family: String,
     pub mode: ModelCredentialMode,
+    /// Environment variables the agent's catalogue entry sets for `VendorLogin`.
+    #[serde(default)]
+    pub vendor_login_env: BTreeMap<String, String>,
+    /// Command-line flags the agent's catalogue entry adds for `VendorLogin`.
+    #[serde(default)]
+    pub vendor_login_flags: Vec<String>,
     pub gateway_base_url: Option<String>,
     pub key_helper_command: Option<String>,
     pub federated_audience: Option<String>,
@@ -103,15 +109,23 @@ pub fn compile_model_credential_env(
                     "vendor-login mode rejects static key `{conflicting}` in agent environment"
                 )));
             }
+            for (name, value) in &spec.vendor_login_env {
+                validate_vendor_login_env_entry(name, value)?;
+            }
+            set_env.extend(spec.vendor_login_env.clone());
             set_env.insert(
                 "GRDR_MODEL_CRED_MODE".to_string(),
                 "vendor-login".to_string(),
             );
-            if spec.agent_family.eq_ignore_ascii_case("claude") {
-                set_env.insert("CLAUDE_CODE_USE_OAUTH".to_string(), "1".to_string());
-            } else if spec.agent_family.eq_ignore_ascii_case("codex") {
-                cli_flags.push("--login".to_string());
+            for flag in &spec.vendor_login_flags {
+                if flag.is_empty() || flag.chars().any(char::is_control) {
+                    return Err(IdentityError::CredentialHelper(
+                        "vendor-login flag cannot be empty or contain control characters"
+                            .to_string(),
+                    ));
+                }
             }
+            cli_flags.extend(spec.vendor_login_flags.iter().cloned());
         }
         ModelCredentialMode::Gateway => {
             if let Some(conflicting) = find_present_static_key(observed_env) {
@@ -246,4 +260,72 @@ fn find_present_static_key(env: &BTreeMap<String, String>) -> Option<&'static st
         .iter()
         .copied()
         .find(|key| env.get(*key).is_some_and(|v| !v.trim().is_empty()))
+}
+
+fn validate_vendor_login_env_entry(name: &str, value: &str) -> Result<(), IdentityError> {
+    let valid_name = !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+    if !valid_name {
+        return Err(IdentityError::CredentialHelper(format!(
+            "vendor-login env name `{name}` is invalid"
+        )));
+    }
+    if name == "GRDR_MODEL_CRED_MODE" || STATIC_MODEL_ENV_KEYS.contains(&name) {
+        return Err(IdentityError::CredentialHelper(format!(
+            "vendor-login env cannot override reserved variable `{name}`"
+        )));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(IdentityError::CredentialHelper(format!(
+            "vendor-login env `{name}` contains control characters"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vendor_login_refuses_reserved_invalid_and_control_env_entries() {
+        for (k, v) in [
+            ("GRDR_MODEL_CRED_MODE", "gateway"),
+            ("OPENAI_API_KEY", "sk-123"),
+            ("bad-name", "1"),
+            ("GOOD_NAME", "ok\nline"),
+        ] {
+            let spec = ModelCredentialSpec {
+                agent_family: "acme".into(),
+                mode: ModelCredentialMode::VendorLogin,
+                vendor_login_env: BTreeMap::from([(k.into(), v.into())]),
+                vendor_login_flags: Vec::new(),
+                gateway_base_url: None,
+                key_helper_command: None,
+                federated_audience: None,
+            };
+            assert!(
+                compile_model_credential_env(&spec, None, &BTreeMap::new()).is_err(),
+                "{k} must be refused"
+            );
+        }
+        for bad_flag in ["", "--ok\n--evil"] {
+            let spec = ModelCredentialSpec {
+                agent_family: "acme".into(),
+                mode: ModelCredentialMode::VendorLogin,
+                vendor_login_env: BTreeMap::new(),
+                vendor_login_flags: vec![bad_flag.into()],
+                gateway_base_url: None,
+                key_helper_command: None,
+                federated_audience: None,
+            };
+            assert!(
+                compile_model_credential_env(&spec, None, &BTreeMap::new()).is_err(),
+                "flag `{bad_flag}` must be refused"
+            );
+        }
+    }
 }
