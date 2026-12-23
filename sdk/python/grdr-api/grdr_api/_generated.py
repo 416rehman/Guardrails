@@ -97,6 +97,7 @@ OPERATIONS: dict[str, Operation] = {
     "list_webhook_endpoints": Operation("list_webhook_endpoints", "GET", "/webhook-endpoints", "List webhook endpoints", False, False, "endpoints"),
     "put_kill_switch": Operation("put_kill_switch", "PUT", "/kill-switch", "Update kill switch state", True, False, None),
     "reconcile_gitops_binding": Operation("reconcile_gitops_binding", "POST", "/gitops-binding:reconcile", "Reconcile GitOps bundle commit hash", True, False, None),
+    "render_managed_hook": Operation("render_managed_hook", "GET", "/agents/{id}/managed-hook", "Render agent managed settings for device management", False, False, None),
     "replay_rule": Operation("replay_rule", "POST", "/rules/{id}:replay", "Replay rule against historical telemetry", False, False, None),
     "request_binding_change": Operation("request_binding_change", "POST", "/gitops-binding:change", "Request replacing or removing the GitOps lock; two operators must prove it", True, False, None),
     "request_edit_anyway": Operation("request_edit_anyway", "POST", "/gitops-binding:edit-anyway", "Request a policy edit that bypasses the GitOps lock; two operators must prove it", True, False, None),
@@ -332,6 +333,10 @@ class GeneratedOperations:
     def reconcile_gitops_binding(self, body: JsonObject | None = None, *, idempotency_key: str | None = None) -> JsonObject:
         """Reconcile GitOps bundle commit hash"""
         return self._invoke(OPERATIONS["reconcile_gitops_binding"], (), body=body, idempotency_key=idempotency_key)
+
+    def render_managed_hook(self, agent_id: str) -> JsonObject:
+        """Render agent managed settings for device management"""
+        return self._invoke(OPERATIONS["render_managed_hook"], (agent_id,))
 
     def replay_rule(self, rule_id: str, body: JsonObject | None = None) -> JsonObject:
         """Replay rule against historical telemetry"""

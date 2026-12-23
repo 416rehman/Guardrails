@@ -7,7 +7,7 @@
 
 use std::sync::atomic::Ordering;
 
-use grdr_model::KillSwitchState;
+use grdr_model::{Finding, FindingClass, FindingLifecycle, FindingSeverity, KillSwitchState};
 use grdr_wire::messages::{DaemonHealthSummary, WireEnforcementMode};
 
 use crate::state::{DaemonState, UplinkState, now_wall};
@@ -17,6 +17,17 @@ use crate::supervisor::bundle_delivery::ENGINE_POLICY_BEHIND;
 
 /// The build version the daemon reports in its health summary and to the server.
 pub(crate) const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub(crate) struct ManagedHookFinding<'a> {
+    pub(crate) dedup_key: Option<&'a str>,
+    pub(crate) agent_name: &'a str,
+    pub(crate) class: FindingClass,
+    pub(crate) finding_class_other: Option<String>,
+    pub(crate) severity: FindingSeverity,
+    pub(crate) title: &'static str,
+    pub(crate) summary: String,
+    pub(crate) target: String,
+}
 
 /// Where the daemon cannot judge local callers as configured: refused session claims, Microsoft
 /// signatures trusted without a revocation check, or no answer about Administrator accounts.
@@ -97,6 +108,8 @@ impl DaemonState {
             reason
         } else if !guard.org_intel_degraded_reason.is_empty() {
             guard.org_intel_degraded_reason.clone()
+        } else if !guard.managed_hooks_degraded_reason.is_empty() {
+            guard.managed_hooks_degraded_reason.clone()
         } else {
             engine_partial
                 .or_else(|| guard.sandbox_partial_reason.clone())
@@ -119,6 +132,65 @@ impl DaemonState {
             daemon_version: Some(DAEMON_VERSION.to_owned()),
             stale_bundle: engine_alive.then_some(engine_behind),
             active_pack_ids: policy.pack_ids,
+        }
+    }
+
+    pub(crate) fn set_managed_hooks_degraded(&self, reason: String) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.managed_hooks_degraded_reason = reason;
+        }
+    }
+
+    pub(crate) fn retain_managed_hook_issues(
+        &self,
+        active_keys: &std::collections::BTreeSet<String>,
+    ) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard
+                .recorded_managed_hook_issues
+                .retain(|key| active_keys.contains(key));
+        }
+    }
+
+    pub(crate) fn record_managed_hook_finding(&self, spec: ManagedHookFinding<'_>) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return;
+        };
+        if let Some(key) = spec.dedup_key
+            && guard.recorded_managed_hook_issues.contains(key)
+        {
+            return;
+        }
+        let finding = Finding {
+            id: format!("find-mhooks-{}", uuid::Uuid::now_v7().simple()),
+            session_id: String::new(),
+            device_id: guard.device_id.clone(),
+            device_name: guard.hostname.clone(),
+            agent_name: spec.agent_name.to_owned(),
+            class: spec.class,
+            finding_class_other: spec.finding_class_other,
+            severity: spec.severity,
+            lifecycle: FindingLifecycle::Open,
+            rule_id: None,
+            title: spec.title.to_owned(),
+            summary: spec.summary,
+            target: spec.target,
+            detected_at: now_wall(),
+        };
+        match crate::engine_snapshot::append_daemon_finding(
+            &guard.state_dir,
+            guard.dir_trust,
+            &finding,
+        ) {
+            Ok(()) => {
+                if let Some(key) = spec.dedup_key {
+                    guard.recorded_managed_hook_issues.insert(key.to_owned());
+                }
+            }
+            Err(err) => {
+                guard.persistence_errors = guard.persistence_errors.saturating_add(1);
+                tracing::warn!(error = %err, title = spec.title, "managed hook finding not recorded");
+            }
         }
     }
 

@@ -17,7 +17,7 @@ use windows_sys::Win32::Security::{
     TokenGroups, TokenImpersonationLevel, TokenIntegrityLevel, TokenIsAppContainer, TokenSessionId,
     TokenUser,
 };
-use windows_sys::Win32::System::Threading::OpenProcessToken;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::PeerError;
 
@@ -315,6 +315,40 @@ pub(crate) fn read_token_is_elevated_admin(tok: HANDLE) -> Result<bool, PeerErro
         return Ok(false);
     }
 
+    Ok(read_token_enabled_group_sids(tok)?
+        .iter()
+        .any(|sid| sid == WIN_BUILTIN_ADMINS_SID))
+}
+
+pub(crate) fn read_token_service_sid(tok: HANDLE) -> Result<Option<String>, PeerError> {
+    Ok(read_token_enabled_group_sids(tok)?
+        .into_iter()
+        .find(|sid| sid.starts_with("S-1-5-80-")))
+}
+
+#[allow(
+    unsafe_code,
+    reason = "Queries current process token service SID via GetCurrentProcess"
+)]
+pub fn current_process_service_sid() -> Result<Option<String>, PeerError> {
+    let mut tok_raw: HANDLE = null_mut();
+    // SAFETY: `GetCurrentProcess` pseudo-handle with `OpenProcessToken(TOKEN_QUERY)`.
+    let tok_ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok_raw) };
+    if tok_ok == 0 || tok_raw.is_null() {
+        return Err(PeerError::Unverifiable(format!(
+            "OpenProcessToken(current) failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let _tok_guard = ScopedWinHandle(tok_raw);
+    read_token_service_sid(tok_raw)
+}
+
+#[allow(
+    unsafe_code,
+    reason = "Reads bounded TokenGroups entries from verified process token"
+)]
+fn read_token_enabled_group_sids(tok: HANDLE) -> Result<Vec<String>, PeerError> {
     let (buf, written) = query_token_info(tok, TokenGroups)?;
     let header_len = std::mem::size_of::<u32>();
     if written < header_len {
@@ -342,6 +376,7 @@ pub(crate) fn read_token_is_elevated_admin(tok: HANDLE) -> Result<bool, PeerErro
         ));
     }
 
+    let mut out = Vec::new();
     let base_bytes = buf.as_ptr().cast::<u8>();
     for idx in 0..group_count {
         let Some(offset) = idx
@@ -362,11 +397,8 @@ pub(crate) fn read_token_is_elevated_admin(tok: HANDLE) -> Result<bool, PeerErro
         let enabled = (entry.Attributes & WIN_SE_GROUP_ENABLED) != 0;
         let deny_only = (entry.Attributes & WIN_SE_GROUP_USE_FOR_DENY_ONLY) != 0;
         if enabled && !deny_only && !entry.Sid.is_null() {
-            let sid = psid_to_string(entry.Sid)?;
-            if sid == WIN_BUILTIN_ADMINS_SID {
-                return Ok(true);
-            }
+            out.push(psid_to_string(entry.Sid)?);
         }
     }
-    Ok(false)
+    Ok(out)
 }

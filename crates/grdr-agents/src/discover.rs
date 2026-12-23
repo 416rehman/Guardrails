@@ -35,6 +35,7 @@ use crate::discover_routes::{
 use crate::inspection_pack::InspectionPack;
 use crate::parse::{display_path, redact_display_path, redact_executable_path};
 use crate::resolved_set::ResolvedSet;
+use crate::user_hook_paths::UserHookEnvOverrides;
 use crate::windows_process_parse::WindowsProcessEntry;
 
 const SHADOW_AGENT_KIND: &str = "shadow-agent";
@@ -100,15 +101,57 @@ pub fn discover_local_agents(
     let appdata = env::var_os("APPDATA").map(PathBuf::from);
     let cwd = env::current_dir().ok();
     let hostname = detect_hostname();
-    discover_from_roots_with_workspace(
-        &hostname,
-        home.as_deref(),
-        appdata.as_deref(),
-        cwd.as_deref(),
-        profile,
-        hook_command,
-        fs,
+    let catalogue = match EMBEDDED_DISCOVERY_CATALOGUE.get_or_init(AgentCatalogue::embedded) {
+        Ok(catalogue) => catalogue,
+        Err(err) => {
+            return failed_discovery_report(
+                &hostname,
+                profile,
+                format!("Embedded agent catalogue unavailable: {err}"),
+            );
+        }
+    };
+    let blocks = match EMBEDDED_DISCOVERY_BLOCKS.get_or_init(BuildingBlockCatalogue::embedded) {
+        Ok(blocks) => blocks,
+        Err(err) => {
+            return failed_discovery_report(
+                &hostname,
+                profile,
+                format!("Embedded building-block catalogue unavailable: {err}"),
+            );
+        }
+    };
+    let inspection = match InspectionPack::embedded() {
+        Ok(pack) => pack,
+        Err(err) => {
+            return failed_discovery_report(
+                &hostname,
+                profile,
+                format!("Embedded artifact-inspection pack unavailable: {err}"),
+            );
+        }
+    };
+    let overrides = UserHookEnvOverrides::from_process_env(catalogue);
+    discover_four_pass_with_overrides(
+        &FourPassDiscoveryInput {
+            device_name: &hostname,
+            home: home.as_deref(),
+            appdata: appdata.as_deref(),
+            workspace: cwd.as_deref(),
+            profile,
+            hook_command,
+            fs,
+            catalogue,
+            blocks,
+            inspection,
+            processes: &[],
+            observations: &[],
+            declarations: &[],
+            process_facts: &BTreeMap::new(),
+        },
+        &overrides,
     )
+    .report
 }
 
 #[must_use]
@@ -200,6 +243,14 @@ pub fn discover_from_roots_with_workspace(
 
 #[must_use]
 pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscoveryReport {
+    discover_four_pass_with_overrides(input, &UserHookEnvOverrides::none())
+}
+
+#[must_use]
+pub fn discover_four_pass_with_overrides(
+    input: &FourPassDiscoveryInput<'_>,
+    overrides: &UserHookEnvOverrides,
+) -> FourPassDiscoveryReport {
     let FourPassDiscoveryInput {
         device_name,
         home,
@@ -243,6 +294,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
             home,
             appdata,
             workspace,
+            overrides,
             hook_command,
             fs,
             &mut matched_routes,

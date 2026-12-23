@@ -44,6 +44,18 @@ pub enum TerraformRole {
     Delete,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryParamSpec {
+    pub name: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_values: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_length: Option<u32>,
+}
+
 /// Declares that an operation backs a Terraform resource lifecycle step or a data source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -141,6 +153,10 @@ pub struct EndpointSpec {
     pub rpc_method: Option<String>,
     #[serde(default)]
     pub confirm: Option<RestConfirmRule>,
+    #[serde(default)]
+    pub query_params: Vec<QueryParamSpec>,
+    #[serde(default)]
+    pub response_media_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

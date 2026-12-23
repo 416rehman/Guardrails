@@ -235,6 +235,31 @@
       }
     },
     {
+      "operation_id": "render_managed_hook",
+      "method": "get",
+      "path": "/agents/{id}/managed-hook",
+      "summary": "Render agent managed settings for device management",
+      "permission": "policy.read",
+      "response_media_type": "text/plain",
+      "query_params": [
+        {
+          "name": "os",
+          "required": true,
+          "allowed_values": ["linux", "macos", "windows"]
+        },
+        {
+          "name": "format",
+          "required": true,
+          "allowed_values": ["json", "toml", "plist", "reg", "intune", "jamf"]
+        },
+        {
+          "name": "executable",
+          "required": true,
+          "max_length": 512
+        }
+      ]
+    },
+    {
       "operation_id": "list_browser_policies",
       "method": "get",
       "path": "/browser-policies",

@@ -7,7 +7,10 @@
 
 use std::process::ExitCode;
 
-use crate::{ExceptionsCommand, HookCommand, PolicyCommand, check, cli_commands, hook};
+use crate::{
+    ExceptionsCommand, HookCommand, HookScope, PolicyCommand, check, cli_commands, hook,
+    hook_machine,
+};
 
 pub(crate) fn hook(action: HookCommand) -> ExitCode {
     match action {
@@ -15,14 +18,46 @@ pub(crate) fn hook(action: HookCommand) -> ExitCode {
         HookCommand::Install {
             agent,
             command,
+            scope,
             apply,
-        } => install_hook(&agent, &command, apply),
+            json,
+        } => install_hook_scoped(
+            &agent,
+            &command,
+            scope,
+            apply,
+            json,
+            "hook install --scope machine",
+        ),
         HookCommand::Uninstall { agent } => uninstall_hook_as("hook uninstall", &agent),
+    }
+}
+
+pub(crate) fn install_hook_scoped(
+    agent: &str,
+    command: &str,
+    scope: HookScope,
+    apply: bool,
+    json: bool,
+    machine_label: &str,
+) -> ExitCode {
+    match scope {
+        HookScope::User => install_hook(agent, command, apply),
+        HookScope::Machine => {
+            if apply && let Some(code) = check::refuse_mutating_command_from_agent(machine_label) {
+                return code;
+            }
+            hook_machine::run_machine_install(agent, command, apply, json)
+        }
     }
 }
 
 /// A preview is read-only; applying changes the agent's configuration.
 pub(crate) fn install_hook(agent: &str, command: &str, apply: bool) -> ExitCode {
+    if check::active_default_profile() == grdr_wire::peer_auth::Profile::Protected {
+        eprintln!("GRDR-CLI-0005: Protected installations use hook install --scope machine.");
+        return ExitCode::from(4);
+    }
     if apply && let Some(code) = check::refuse_mutating_command_from_agent("install-hook --apply") {
         return code;
     }

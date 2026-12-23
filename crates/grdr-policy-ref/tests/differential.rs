@@ -767,10 +767,7 @@ fn differential_parity_bare_control_names_dir_stems_and_web_exec() {
         ("/etc/grdr", true),
         ("/rootfs/etc/claude-code/managed-settings.json", true),
         ("/mnt/var/lib/grdr/leases.db", true),
-        (
-            "/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml",
-            true,
-        ),
+        ("/Volumes/Backup/etc/codex/requirements.toml", true),
         ("/rootfs/etc/grdr", true),
         ("/rootfs/etc/grdr-backup/cfg.toml", false),
         ("https://etc/grdr", false),

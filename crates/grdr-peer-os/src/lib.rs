@@ -6,6 +6,7 @@ pub mod binary_sig;
 #[cfg(any(windows, target_os = "macos"))]
 mod binary_sig_os;
 pub mod decision;
+mod fs_managed;
 pub mod fs_open;
 mod fs_open_trust;
 #[cfg(windows)]
@@ -54,6 +55,10 @@ pub mod unix_proc;
 pub mod win_account_domain;
 #[cfg(windows)]
 mod win_acl;
+#[cfg(windows)]
+mod win_acl_managed;
+#[cfg(any(windows, test))]
+mod win_acl_managed_sddl;
 #[cfg(any(windows, test))]
 mod win_acl_sddl;
 #[cfg(windows)]
@@ -252,6 +257,21 @@ pub fn trusted_windows_powershell() -> Result<std::path::PathBuf, PeerError> {
 #[cfg(windows)]
 pub fn windows_system_directory() -> Result<String, PeerError> {
     win_tcb_sys::system32_directory()
+}
+
+/// Reads a string value strictly beneath `HKLM\Software\Policies\`.
+#[cfg(windows)]
+pub fn read_windows_machine_policy_value(
+    subkey: &str,
+    value_name: &str,
+) -> Result<Option<String>, PeerError> {
+    win_tcb_sys::read_windows_machine_policy_value(subkey, value_name)
+}
+
+/// Returns the active Windows service SID (`S-1-5-80-...`) on the current process token, if any.
+#[cfg(windows)]
+pub fn current_process_service_sid() -> Result<Option<String>, PeerError> {
+    win_token::current_process_service_sid()
 }
 
 #[cfg(windows)]

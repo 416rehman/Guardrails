@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+[Unit]
+Description=Apply machine-wide agent settings for Protected installations
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+# Absolute binary invoked via /usr/bin/env (no PATH search) so offline systemd-analyze verify passes.
+ExecStart=/usr/bin/env /usr/bin/grdr hook install --scope machine --agent all --apply
+StateDirectory=grdr
+StateDirectoryMode=0750
+ConfigurationDirectory=claude-code codex cursor github-copilot gemini-cli windsurf
+ConfigurationDirectoryMode=0755
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/grdr /etc/claude-code /etc/codex /etc/cursor /etc/github-copilot /etc/gemini-cli /etc/windsurf
+UMask=0022
+RestrictAddressFamilies=AF_UNIX
+PrivateDevices=true
+PrivateNetwork=true
+PrivateTmp=true
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true

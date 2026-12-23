@@ -28,9 +28,9 @@ routes:
   state_dirs: [.claude]
   config_paths: [.claude.json, .claude/settings.json, .claude/settings.local.json]
   admin_config_paths:
-    macos: "/Library/Application Support/ClaudeCode/managed-settings.json"
-    linux: "/etc/claude-code/managed-settings.json"
-    windows: '%ProgramData%\ClaudeCode\managed-settings.json'
+    macos: "/Library/Application Support/ClaudeCode/managed-settings.d/50-grdr.json"
+    linux: "/etc/claude-code/managed-settings.d/50-grdr.json"
+    windows: '%ProgramFiles%\ClaudeCode\managed-settings.d\50-grdr.json'
   mcp_config_paths: [.claude.json, .claude/settings.json, $WORKSPACE/.mcp.json]
   mcp_config_key: mcpServers
   env_markers: [ANTHROPIC_API_KEY, CLAUDE_CODE_USE_BEDROCK, CLAUDE_CODE_USE_VERTEX]
@@ -49,6 +49,8 @@ routes:
 hook:
   supported: true
   config_rel: .claude/settings.json
+  config_dir_env: CLAUDE_CONFIG_DIR
+  managed_format: policy-json
   config_format: json
   root_key: hooks
   entry_style: matcher-hooks
@@ -68,8 +70,8 @@ hook:
   timeout_unit_secs: true
   fail_mode: closed
   mdm_ids:
-    plist_domain: com.anthropic.claude-code
-    registry_subkey: 'Software\Policies\Anthropic\ClaudeCode'
+    plist_domain: com.anthropic.claudecode
+    registry_subkey: 'Software\Policies\ClaudeCode'
 attribution:
   default_scope: per-action
   min_attribution_grade: 1

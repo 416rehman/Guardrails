@@ -134,6 +134,7 @@ pub struct DaemonData {
     pub degraded_reason: String,
     pub sandbox_partial_reason: Option<String>,
     pub org_intel_degraded_reason: String,
+    pub managed_hooks_degraded_reason: String,
     pub org_intel_packs: Vec<grdr_intel::SignedOrgIntelPack>,
     pub org_intel_watermarks: std::collections::BTreeMap<String, grdr_intel::OrgIntelWatermark>,
     pub org_intel_finding_keys: BTreeSet<String>,
@@ -180,6 +181,7 @@ pub struct DaemonData {
     pub persistence_errors: u64,
     pub sensors: Vec<SensorReport>,
     pub recorded_sensor_gaps: Vec<SensorReport>,
+    pub recorded_managed_hook_issues: std::collections::BTreeSet<String>,
     pub endpoint_gaps: Vec<SensorReport>,
     /// The join `grdr join` asked for, while it runs and after it settles.
     pub(crate) join: Option<crate::enrol_join::JoinAttempt>,

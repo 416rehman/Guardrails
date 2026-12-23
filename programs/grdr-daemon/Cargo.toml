@@ -14,9 +14,6 @@ renders = "none"
 default = []
 fips = ["grdr-crypto/fips"]
 
-[target.'cfg(windows)'.dependencies]
-grdr-sensor-windows = { workspace = true }
-
 [dependencies]
 clap = { workspace = true }
 grdr-broker = { workspace = true, default-features = false }
@@ -51,6 +48,9 @@ zeroize = { workspace = true }
 
 [lints]
 workspace = true
+
+[target.'cfg(windows)'.dependencies]
+grdr-sensor-windows = { workspace = true }
 
 [dev-dependencies]
 grdr-crypto = { workspace = true, features = ["test-keys"] }

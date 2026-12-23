@@ -24,10 +24,7 @@ routes:
   vscode_extensions: []
   state_dirs: [.gemini/antigravity, .antigravity]
   config_paths: [.gemini/antigravity/mcp_config.json, .agents/hooks.json, $WORKSPACE/.agents/hooks.json]
-  admin_config_paths:
-    macos: "/Library/Application Support/Antigravity/hooks.json"
-    linux: "/etc/antigravity/hooks.json"
-    windows: '%ProgramData%\Antigravity\hooks.json'
+  admin_config_paths: {}
   mcp_config_paths: [.gemini/antigravity/mcp_config.json]
   mcp_config_key: mcpServers
   env_markers: [GEMINI_API_KEY]

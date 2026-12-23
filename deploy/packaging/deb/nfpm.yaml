@@ -82,6 +82,10 @@ contents:
     dst: "/usr/lib/systemd/system/grdr-daemon.service"
     file_info:
       mode: 0644
+  - src: "deploy/packaging/systemd/grdr-managed-hooks.service"
+    dst: "/usr/lib/systemd/system/grdr-managed-hooks.service"
+    file_info:
+      mode: 0644
   - src: "deploy/packaging/systemd/grdr-decide.socket"
     dst: "/usr/lib/systemd/system/grdr-decide.socket"
     file_info:

@@ -26,10 +26,11 @@ const GENERATED_HEADER: &str = "# Generated from packs/catalogue/agents/*.yaml b
 /// SIEM exports match the parent image by suffix after a path separator, so a one- or two-letter
 /// program name (`q`, `pi`) would still name unrelated programs.
 const L0_MIN_IMAGE_LEN: usize = 3;
-const PATH_PREFIXES: [&str; 6] = [
+const PATH_PREFIXES: [&str; 7] = [
     "$WORKSPACE/",
     "$APPDATA/",
     "%ProgramData%/",
+    "%ProgramFiles%/",
     "%APPDATA%/",
     "%USERPROFILE%/",
     "~/",
@@ -83,7 +84,7 @@ impl AgentControlPaths {
 
 /// Every path an agent reads its instructions, settings, commands, subagents, plugins, MCP servers
 /// or hooks from, normalised to the relative form the protected-path matcher compares: home,
-/// workspace and `%ProgramData%` prefixes removed, folders ending in `/`.
+/// workspace, `%ProgramData%` and `%ProgramFiles%` prefixes removed, folders ending in `/`.
 pub fn agent_control_paths(catalogue: &AgentCatalogue) -> Result<AgentControlPaths, CodedError> {
     let mut paths = BTreeSet::new();
     let mut names = BTreeSet::new();
@@ -93,8 +94,15 @@ pub fn agent_control_paths(catalogue: &AgentCatalogue) -> Result<AgentControlPat
             .state_dirs
             .iter()
             .map(|dir| format!("{}/", normalise(dir).trim_end_matches('/')));
+        let admin = &agent.routes.admin_config_paths;
+        let admin_siblings = admin
+            .macos
+            .iter()
+            .chain(admin.linux.iter())
+            .chain(admin.windows.iter())
+            .filter_map(|path| drop_in_sibling(&normalise(path)));
         let files = declared_control_files(agent).map(|path| normalise(path));
-        for entry in dirs.chain(files) {
+        for entry in dirs.chain(files).chain(admin_siblings) {
             check_entry(&agent.id, &entry)?;
             if entry.contains('/') {
                 paths.insert(entry);
@@ -230,6 +238,16 @@ fn check_entry(agent_id: &str, entry: &str) -> Result<(), CodedError> {
     }
 }
 
+fn drop_in_sibling(entry: &str) -> Option<String> {
+    let (dir, file) = entry.rsplit_once('/')?;
+    let (_, ext) = file.rsplit_once('.')?;
+    let stem = dir.strip_suffix(".d")?;
+    if stem.is_empty() || ext.is_empty() {
+        return None;
+    }
+    Some(format!("{stem}.{ext}"))
+}
+
 fn normalise(raw: &str) -> String {
     let mut path = raw.trim().replace('\\', "/");
     while let Some(rest) = PATH_PREFIXES.iter().find_map(|prefix| {
@@ -276,6 +294,15 @@ mod tests {
             "Acme/managed.json"
         );
         assert_eq!(normalise("~/.cursor/mcp.json"), ".cursor/mcp.json");
+        assert_eq!(
+            normalise(r"%ProgramFiles%\ClaudeCode\managed-settings.d\50-grdr.json"),
+            "ClaudeCode/managed-settings.d/50-grdr.json"
+        );
+        assert_eq!(
+            drop_in_sibling("/etc/claude-code/managed-settings.d/50-grdr.json").as_deref(),
+            Some("/etc/claude-code/managed-settings.json")
+        );
+        assert_eq!(drop_in_sibling("/etc/codex/requirements.toml"), None);
     }
 
     #[test]

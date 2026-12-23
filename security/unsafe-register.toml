@@ -2887,8 +2887,26 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_token.rs"
 symbol = "read_token_is_elevated_admin"
-lines = "290-372"
+lines = "290-321"
 invariant = "Passes sized stack TOKEN_ELEVATION buffer and bounds TOKEN_GROUPS GroupCount <= 4096 plus checked byte offset before unaligned SID_AND_ATTRIBUTES reads."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_token.rs"
+symbol = "current_process_service_sid"
+lines = "329-345"
+invariant = "Opens current process pseudo-handle token with TOKEN_QUERY wrapped in ScopedWinHandle and reads enabled service SID."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_token.rs"
+symbol = "read_token_enabled_group_sids"
+lines = "347-404"
+invariant = "Checks header size and bounds TOKEN_GROUPS GroupCount <= MAX_TOKEN_GROUP_COUNT with checked offset arithmetic before unaligned SID_AND_ATTRIBUTES reads."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 
@@ -2896,7 +2914,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_sys.rs"
 symbol = "<top-level>"
-lines = "69-81"
+lines = "77-89"
 invariant = "Extern system ABI declarations match the Win32 ntdll NtQuerySystemInformation signature."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2905,7 +2923,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_sys.rs"
 symbol = "ScopedScHandle::drop"
-lines = "84-92"
+lines = "92-100"
 invariant = "Closes non-null SC_HANDLE obtained from OpenSCManagerW exactly once on drop."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2913,8 +2931,17 @@ verification = ["cargo test -p grdr-peer-os"]
 [[entry]]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_sys.rs"
+symbol = "ScopedRegKey::drop"
+lines = "104-112"
+invariant = "Closes non-null HKEY handle obtained from RegOpenKeyExW exactly once on drop."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_tcb_sys.rs"
 symbol = "system32_directory"
-lines = "95-109"
+lines = "115-129"
 invariant = "Passes exact capacity of stack UTF-16 buffer to GetSystemDirectoryW and checks length bounds."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2923,7 +2950,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_sys.rs"
 symbol = "query_kernel_process_image_path"
-lines = "125-180"
+lines = "145-200"
 invariant = "Bounds UNICODE_STRING buffer allocation to MAX_NT_PATH_BYTES and clamps returned code units before UTF-16 decode."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2932,7 +2959,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_sys.rs"
 symbol = "kernel_process"
-lines = "186-269"
+lines = "206-289"
 invariant = "Validates buffer size and entry bounds against ret_len before unaligned read of SystemProcessInfoPrefix."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2941,8 +2968,44 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_sys.rs"
 symbol = "scm_pid_hosts_active_service"
-lines = "271-352"
+lines = "291-372"
 invariant = "Probes required EnumServicesStatusExW byte count, allocates bounded buffer, and bounds pointer offset arithmetic before unaligned read."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_tcb_sys.rs"
+symbol = "read_windows_machine_policy_value"
+lines = "374-484"
+invariant = "Validates policy subkey and value name, opens HKLM read-only via ScopedRegKey, probes size bounded by MAX_POLICY_REG_VALUE_BYTES, and reads UTF-16 buffer matching allocated length."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_acl_managed.rs"
+symbol = "create_managed_directory"
+lines = "51-85"
+invariant = "Creates a directory with a NUL-terminated UTF-16 path and live SECURITY_ATTRIBUTES pointing to a validated LocalAllocGuard security descriptor."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_acl_managed.rs"
+symbol = "parse_sddl_descriptor"
+lines = "152-176"
+invariant = "Converts a validated NUL-terminated UTF-16 SDDL string into a self-relative security descriptor wrapped in LocalAllocGuard."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_acl_managed.rs"
+symbol = "apply_sddl_to_file_handle"
+lines = "178-236"
+invariant = "Reads DACL and optional owner pointers from a live LocalAllocGuard security descriptor and applies them via SetSecurityInfo to a validated caller-owned file handle."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 
@@ -3949,7 +4012,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_sys.rs"
 symbol = "user_locale_name"
-lines = "111-123"
+lines = "131-143"
 invariant = "Writes only into a stack UTF-16 buffer of exact capacity passed as the length; the returned length is range-checked before slicing."
 owner = "core"
 verification = ["cargo test -p grdr-peer-os"]

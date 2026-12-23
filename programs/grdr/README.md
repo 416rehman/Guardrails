@@ -62,6 +62,18 @@ To carry an organisation's policy across the gap, add it to the same bundle. `gr
 
 The commands above exist and have tests. `scan`, `doctor`, `check`, `hook` and `audit verify` work on a single machine with no server.
 
+On a Protected machine, an administrator can preview settings for every supported agent with
+
+```sh
+grdr hook install --scope machine --agent all
+```
+
+Add `--apply` to write the settings. Pass one agent name to limit the operation to that agent.
+Machine settings use the hook installed alongside the CLI. Existing files owned by another administrator are preserved.
+
+On a User installation, `grdr hook status --json` includes the assurance level and tamper grade.
+Claude Code and Codex use their configured directories when `CLAUDE_CONFIG_DIR` or `CODEX_HOME` is set.
+
 ## Limits
 
 - `grdr status` also prints an `Inventory:` line with how many agents, MCP servers and skills the service found, when it last scanned and when it last delivered a check-in to the server, and a line with the code and reason when a scan or a check-in failed.

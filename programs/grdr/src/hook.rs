@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use serde::Serialize;
 
 use grdr_agents::{
-    HookInstallState, HookTargetKind, InstallOutcome, detect_home_dir, detect_state_dir,
-    hook_status, install_hook, recorded_hook_command, uninstall_hook,
+    HookInstallState, HookStatusReport, HookTargetKind, InstallOutcome, detect_home_dir,
+    detect_state_dir, hook_status, install_hook, recorded_hook_command, uninstall_hook,
 };
+use grdr_model::{AssuranceLevel, TamperGrade};
 
 const CLI_API_VERSION: &str = "grdr.cli.v1alpha1";
-const CLI_DEFAULT_HOOK_COMMAND: &str = "grdr-hook";
+pub(crate) const CLI_DEFAULT_HOOK_COMMAND: &str = "grdr-hook";
 const HOOK_STATUS_TYPE: &str = "hook.status";
 
 #[derive(Debug, Serialize)]
@@ -24,12 +26,40 @@ struct HookStatusEnvelope {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct HookStatusPayload {
     agent: String,
     state: HookInstallState,
     installed: bool,
+    assurance_level: AssuranceLevel,
+    tamper: TamperGrade,
     stale_matcher: bool,
     outdated_events: Vec<String>,
+}
+
+impl From<&HookStatusReport> for HookStatusPayload {
+    fn from(report: &HookStatusReport) -> Self {
+        Self {
+            agent: report.agent.clone(),
+            state: report.state,
+            installed: report.installed,
+            assurance_level: report.assurance_level,
+            tamper: report.tamper,
+            stale_matcher: report.stale_matcher,
+            outdated_events: report.outdated_events.clone(),
+        }
+    }
+}
+
+pub(crate) fn installed_executable() -> Result<PathBuf, String> {
+    let filename = if cfg!(windows) {
+        "grdr-hook.exe"
+    } else {
+        "grdr-hook"
+    };
+    std::env::current_exe()
+        .map(|path| path.with_file_name(filename))
+        .map_err(|_| "GRDR-CLI-0001: cannot locate the installed hook executable".to_owned())
 }
 
 pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
@@ -64,13 +94,7 @@ pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
         let payload = HookStatusEnvelope {
             api_version: CLI_API_VERSION,
             kind: HOOK_STATUS_TYPE,
-            data: HookStatusPayload {
-                agent: report.agent.clone(),
-                state: report.state,
-                installed: report.installed,
-                stale_matcher: report.stale_matcher,
-                outdated_events: report.outdated_events.clone(),
-            },
+            data: HookStatusPayload::from(&report),
         };
         match serde_json::to_string(&payload) {
             Ok(out) => println!("{out}"),
@@ -87,7 +111,7 @@ pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
             HookInstallState::NoHookFormat => "no hook format",
         };
         println!(
-            "Hook status for `{}`: {} (installed={}, config={})",
+            "Hook status for `{}`: {} (installed={}, config={}, tamper grade: user)",
             report.agent,
             state_label,
             report.installed,
@@ -248,13 +272,7 @@ mod tests {
         let before_env = HookStatusEnvelope {
             api_version: CLI_API_VERSION,
             kind: HOOK_STATUS_TYPE,
-            data: HookStatusPayload {
-                agent: before.agent,
-                state: before.state,
-                installed: before.installed,
-                stale_matcher: before.stale_matcher,
-                outdated_events: before.outdated_events,
-            },
+            data: HookStatusPayload::from(&before),
         };
         let before_json: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&before_env).unwrap()).unwrap();
@@ -278,13 +296,7 @@ mod tests {
         let after_env = HookStatusEnvelope {
             api_version: CLI_API_VERSION,
             kind: HOOK_STATUS_TYPE,
-            data: HookStatusPayload {
-                agent: after.agent,
-                state: after.state,
-                installed: after.installed,
-                stale_matcher: after.stale_matcher,
-                outdated_events: after.outdated_events,
-            },
+            data: HookStatusPayload::from(&after),
         };
         let after_json: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&after_env).unwrap()).unwrap();
@@ -315,13 +327,7 @@ mod tests {
         let env = HookStatusEnvelope {
             api_version: CLI_API_VERSION,
             kind: HOOK_STATUS_TYPE,
-            data: HookStatusPayload {
-                agent: report.agent,
-                state: report.state,
-                installed: report.installed,
-                stale_matcher: report.stale_matcher,
-                outdated_events: report.outdated_events,
-            },
+            data: HookStatusPayload::from(&report),
         };
         let json: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&env).unwrap()).unwrap();

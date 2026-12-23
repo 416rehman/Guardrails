@@ -20,6 +20,9 @@ The `grdr` command (`grdr scan`, `grdr doctor`, `grdr hook ...`) and the contrib
 - **Triage** of findings, and importers for external agent catalogues.
 - Windows process and telemetry discovery, and rendering of device-management (MDM) snippets.
 
+The machine installer and the server's device-management download use the same managed settings renderer.
+The machine installer keeps a journal of the settings it writes so it can restore changed files.
+
 ## Use it
 
 ```sh

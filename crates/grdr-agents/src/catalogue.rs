@@ -127,6 +127,16 @@ pub enum HookInstallLayout {
     PluginModule,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ManagedHookFormat {
+    Json,
+    JsonPowershell,
+    PolicyJson,
+    RequirementsToml,
+    PolicyDropIn,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MdmIds {
     pub plist_domain: Option<String>,
@@ -158,6 +168,10 @@ pub struct HookSpec {
     pub supported: bool,
     pub format: Option<HookFormat>,
     pub config_rel: String,
+    #[serde(default)]
+    pub config_dir_env: Option<String>,
+    #[serde(default)]
+    pub managed_format: Option<ManagedHookFormat>,
     pub config_format: String,
     pub root_key: String,
     pub version_field: Option<u32>,
@@ -250,6 +264,8 @@ impl Default for HookSpec {
             supported: false,
             format: None,
             config_rel: String::new(),
+            config_dir_env: None,
+            managed_format: None,
             config_format: String::new(),
             root_key: String::new(),
             version_field: None,

@@ -8,6 +8,12 @@ use std::fs::{self, File, OpenOptions};
 use std::path::{Component, Path};
 
 use crate::PeerError;
+#[cfg(windows)]
+pub use crate::fs_managed::{
+    WindowsManagedDirAccess, apply_windows_managed_file_dacl, create_windows_managed_directory,
+    verify_windows_managed_file_readable, verify_windows_program_data_dir,
+};
+pub use crate::fs_managed::{open_nofollow_file_for_managed_stage, verify_executable_path};
 pub use crate::fs_open_trust::{
     is_admin_protected_dir, open_private_key_file, verify_open_boot_file_trust,
     verify_open_dir_trust, verify_open_file_trust, verify_open_private_file,
@@ -17,7 +23,7 @@ pub use crate::fs_open_trust::{
 #[cfg(windows)]
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 #[cfg(windows)]
-const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+pub(crate) const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
@@ -128,6 +134,10 @@ pub fn open_nofollow_file(
         matches!(access, OpenNofollowAccess::ReadOnly),
         unix_mode,
     );
+    open_regular_file(path, &opts)
+}
+
+pub(crate) fn open_regular_file(path: &Path, opts: &OpenOptions) -> Result<File, PeerError> {
     let file = opts
         .open(path)
         .map_err(|e| io_open_error("open", path, e))?;
@@ -442,7 +452,12 @@ fn create_dir_all_with_mode(dir: &Path) -> Result<(), PeerError> {
 }
 
 #[cfg(unix)]
-fn apply_platform_open_flags(opts: &mut OpenOptions, is_dir: bool, nonblock: bool, unix_mode: u32) {
+pub(crate) fn apply_platform_open_flags(
+    opts: &mut OpenOptions,
+    is_dir: bool,
+    nonblock: bool,
+    unix_mode: u32,
+) {
     use std::os::unix::fs::OpenOptionsExt as _;
     let mut flags = libc::O_NOFOLLOW | libc::O_CLOEXEC;
     if is_dir {
@@ -457,7 +472,7 @@ fn apply_platform_open_flags(opts: &mut OpenOptions, is_dir: bool, nonblock: boo
 }
 
 #[cfg(windows)]
-fn apply_platform_open_flags(
+pub(crate) fn apply_platform_open_flags(
     opts: &mut OpenOptions,
     is_dir: bool,
     _nonblock: bool,
@@ -474,7 +489,7 @@ fn apply_platform_open_flags(
 }
 
 #[cfg(not(any(unix, windows)))]
-fn apply_platform_open_flags(
+pub(crate) fn apply_platform_open_flags(
     _opts: &mut OpenOptions,
     _is_dir: bool,
     _nonblock: bool,

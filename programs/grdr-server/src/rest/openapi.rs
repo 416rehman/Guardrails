@@ -50,6 +50,24 @@ fn operation_parameters(endpoint: &EndpointSpec, page: PageBounds) -> Vec<Value>
             json!({ "name": "order_by", "in": "query", "schema": { "type": "string" } }),
         ]);
     }
+    for query in &endpoint.query_params {
+        let mut schema = Map::new();
+        schema.insert("type".into(), json!("string"));
+        if !query.allowed_values.is_empty() {
+            schema.insert("enum".into(), json!(query.allowed_values));
+        }
+        if let Some(max_len) = query.max_length {
+            schema.insert("maxLength".into(), json!(max_len));
+        }
+        let mut param = Map::new();
+        param.insert("name".into(), json!(query.name));
+        param.insert("in".into(), json!("query"));
+        if query.required {
+            param.insert("required".into(), json!(true));
+        }
+        param.insert("schema".into(), Value::Object(schema));
+        params.push(Value::Object(param));
+    }
     if endpoint.idempotent {
         params.push(json!({ "name": "Idempotency-Key", "in": "header", "required": true, "schema": { "type": "string", "format": "uuid" } }));
     }
@@ -103,10 +121,21 @@ fn operation_object(endpoint: &EndpointSpec, page: PageBounds) -> Value {
     if let Some(permission) = &endpoint.permission {
         op.insert("x-grdr-permission".into(), json!(permission));
     }
+    let media_type = endpoint
+        .response_media_type
+        .as_deref()
+        .unwrap_or("application/json");
+    let success_schema = if media_type == "text/plain" {
+        json!({ "type": "string" })
+    } else {
+        json!({ "type": "object" })
+    };
+    let mut content = Map::new();
+    content.insert(media_type.to_owned(), json!({ "schema": success_schema }));
     op.insert(
         "responses".into(),
         json!({
-            "200": { "description": "Success", "content": { "application/json": { "schema": { "type": "object" } } } },
+            "200": { "description": "Success", "content": Value::Object(content) },
             "400": { "$ref": "#/components/responses/ErrorResponse" },
             "401": { "$ref": "#/components/responses/ErrorResponse" },
             "403": { "$ref": "#/components/responses/ErrorResponse" },

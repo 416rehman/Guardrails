@@ -90,6 +90,7 @@ export const OPERATIONS = {
   listWebhookEndpoints: { id: "list_webhook_endpoints", method: "GET", path: "/webhook-endpoints", summary: "List webhook endpoints", idempotent: false, paginated: false, itemsField: "endpoints" },
   putKillSwitch: { id: "put_kill_switch", method: "PUT", path: "/kill-switch", summary: "Update kill switch state", idempotent: true, paginated: false, itemsField: null },
   reconcileGitopsBinding: { id: "reconcile_gitops_binding", method: "POST", path: "/gitops-binding:reconcile", summary: "Reconcile GitOps bundle commit hash", idempotent: true, paginated: false, itemsField: null },
+  renderManagedHook: { id: "render_managed_hook", method: "GET", path: "/agents/{id}/managed-hook", summary: "Render agent managed settings for device management", idempotent: false, paginated: false, itemsField: null },
   replayRule: { id: "replay_rule", method: "POST", path: "/rules/{id}:replay", summary: "Replay rule against historical telemetry", idempotent: false, paginated: false, itemsField: null },
   requestBindingChange: { id: "request_binding_change", method: "POST", path: "/gitops-binding:change", summary: "Request replacing or removing the GitOps lock; two operators must prove it", idempotent: true, paginated: false, itemsField: null },
   requestEditAnyway: { id: "request_edit_anyway", method: "POST", path: "/gitops-binding:edit-anyway", summary: "Request a policy edit that bypasses the GitOps lock; two operators must prove it", idempotent: true, paginated: false, itemsField: null },
@@ -366,6 +367,11 @@ export abstract class GeneratedOperations {
   /** Reconcile GitOps bundle commit hash */
   reconcileGitopsBinding(body?: JsonObject, options?: CallOptions): Promise<JsonObject> {
     return this.invoke(OPERATIONS.reconcileGitopsBinding, { pathParams: [], body, idempotencyKey: options?.idempotencyKey });
+  }
+
+  /** Render agent managed settings for device management */
+  renderManagedHook(agentId: string): Promise<JsonObject> {
+    return this.invoke(OPERATIONS.renderManagedHook, { pathParams: [agentId] });
   }
 
   /** Replay rule against historical telemetry */

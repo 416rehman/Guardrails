@@ -505,7 +505,7 @@ pub(crate) fn build_entry_for_manifest(
     }
 }
 
-fn written_timeout(manifest: &AgentManifest) -> u32 {
+pub(crate) fn written_timeout(manifest: &AgentManifest) -> u32 {
     match manifest.hook.timeout_unit {
         TimeoutUnit::Seconds => manifest.hook.timeout_ms.div_ceil(1000).max(1),
         TimeoutUnit::Milliseconds => manifest.hook.timeout_ms,

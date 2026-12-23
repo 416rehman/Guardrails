@@ -322,7 +322,7 @@ mod tests {
         );
         assert!(
             def_cat
-                .classify("/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml")
+                .classify("/Volumes/Backup/etc/codex/requirements.toml")
                 .contains(&ProtectedPathClass::AgentControl)
         );
         assert!(

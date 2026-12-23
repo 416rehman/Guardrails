@@ -34,6 +34,11 @@ mod enrol_state;
 mod enrol_tls;
 mod fs_safe;
 mod hook;
+mod hook_machine;
+mod hook_machine_env;
+mod hook_machine_mdm;
+#[cfg(any(target_os = "macos", test))]
+mod hook_machine_plist;
 mod import;
 mod intel;
 mod lineage;
@@ -69,6 +74,12 @@ use clap::{Parser, Subcommand, ValueEnum};
 use crate::caller::{Caller, Contract, Effect, Gate, detect_caller, gate};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum HookScope {
+    User,
+    Machine,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
 pub(crate) enum ProfileArg {
     User,
     Protected,
@@ -99,8 +110,14 @@ pub(crate) enum HookCommand {
         #[arg(long, default_value = "grdr-hook")]
         command: String,
 
+        #[arg(long, value_enum, default_value = "user")]
+        scope: HookScope,
+
         #[arg(long, default_value_t = false)]
         apply: bool,
+
+        #[arg(long, default_value_t = false)]
+        json: bool,
     },
     /// Restore original agent configuration from backup journal and remove Guardrails hooks.
     Uninstall {
@@ -221,8 +238,14 @@ pub(crate) enum Command {
         #[arg(long, default_value = "grdr-hook")]
         command: String,
 
+        #[arg(long, value_enum, default_value = "user")]
+        scope: HookScope,
+
         #[arg(long, default_value_t = false)]
         apply: bool,
+
+        #[arg(long, default_value_t = false)]
+        json: bool,
     },
     /// Restore original agent configuration from backup journal and remove Guardrails hooks.
     UninstallHook {

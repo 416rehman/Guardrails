@@ -158,12 +158,22 @@ impl SchedulerCadence {
         }
     }
 
-    pub(crate) fn tick(&mut self, seq: u64, state: &DaemonState, state_dir: &std::path::Path) {
+    pub(crate) fn tick(
+        &mut self,
+        seq: u64,
+        state: &DaemonState,
+        state_dir: &std::path::Path,
+    ) -> bool {
         if self.handover_flag.load(Ordering::Acquire) {
             self.handover_requested = true;
         }
+        let mut discovery_ran = false;
         if !self.discovery_worker.is_running() {
             if let Some(outcome) = self.discovery_worker.finish() {
+                discovery_ran = matches!(
+                    outcome,
+                    ScanOutcome::Changed | ScanOutcome::Unchanged | ScanOutcome::Failed
+                );
                 self.scan_schedule.record_outcome(seq, outcome, state);
                 if outcome == ScanOutcome::Changed {
                     self.next_checkin_tick = seq;
@@ -218,6 +228,7 @@ impl SchedulerCadence {
         if self.handover_flag.load(Ordering::Acquire) {
             self.handover_requested = true;
         }
+        discovery_ran
     }
 
     pub(crate) fn finish_hook_spool_ingest(&mut self) {
