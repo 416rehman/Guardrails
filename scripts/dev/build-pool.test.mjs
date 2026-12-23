@@ -14,6 +14,8 @@ import {
   classifyCommandKind,
   isTurnInQueue,
   normalizeSubprocessStatus,
+  cargoManifestPaths,
+  pathPackageNames,
   recordSlotWorktree,
   releaseSlot,
   resolveBuildRoot,
@@ -21,6 +23,7 @@ import {
   resolveRustSlotCount,
   resolveSlotOrder,
   slotNeedsClean,
+  slotSwitchesWorktree,
   withNoKacheCargoArgs,
 } from "./build-pool.mjs";
 import { buildRustVerifyBatches } from "./verify-plan.mjs";
@@ -186,4 +189,43 @@ test("resolveSlotOrder prefers matching worktree slot and a slot is wiped only p
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a slot that last built another worktree cleans that worktree's path crates first", () => {
+  const root = mkdtempSync(join(tmpdir(), "grdr-switch-"));
+  try {
+    const wtA = join(root, "wt-a");
+    const wtB = join(root, "wt-b");
+    const slot = join(root, "pool-0");
+    mkdirSync(slot, { recursive: true });
+    assert.equal(slotSwitchesWorktree(slot, wtA), true);
+    recordSlotWorktree(slot, wtA);
+    assert.equal(slotSwitchesWorktree(slot, wtA), false);
+    assert.equal(slotSwitchesWorktree(slot, wtB), true);
+    recordSlotWorktree(slot, wtB);
+    assert.equal(slotSwitchesWorktree(slot, wtA), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  assert.deepEqual(
+    cargoManifestPaths([
+      ["cargo", "clippy", "-p", "grdr-core"],
+      ["cargo", "fmt", "--manifest-path", "desktop/grdr-desktop/Cargo.toml"],
+      ["cargo.exe", "test", "--manifest-path", "desktop/grdr-desktop/Cargo.toml"],
+      ["node", "scripts/x.mjs", "--manifest-path", "ignored/Cargo.toml"],
+    ]),
+    ["", "desktop/grdr-desktop/Cargo.toml"],
+  );
+  assert.deepEqual(
+    pathPackageNames({
+      packages: [
+        { name: "grdr-core", source: null },
+        { name: "serde", source: "registry+https://github.com/rust-lang/crates.io-index" },
+        { name: "grdr-model", source: null },
+        { name: "grdr-core", source: null },
+      ],
+    }),
+    ["grdr-core", "grdr-model"],
+  );
 });
