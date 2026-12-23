@@ -12,7 +12,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use grdr_discover::discover::{
-    BehaviorVerdict, BehavioralAssessment, BehavioralObservation, Pass1MatchState, ProgramIdentity,
+    BehavioralAssessment, BehavioralObservation, Pass1MatchState, ProgramIdentity,
     classify_agentic_loop, evaluate_pass1_routes,
 };
 use grdr_model::{
@@ -25,6 +25,7 @@ use crate::abom::{
     AgentBom, AgentDeclaration, InventoryDiffRecord, ObservedAgentState, PresenceState,
     build_agent_bom, reconcile_inventory_diff,
 };
+use crate::agent_suspected::{SuspectedProgram, suspected_programs};
 use crate::artifacts::scan_artifacts_for_roots_with_catalogue;
 use crate::blocks_scan::{DetectedBuildingBlock, scan_workspace_building_blocks};
 use crate::catalogue::{AgentCatalogue, BuildingBlockCatalogue};
@@ -59,6 +60,8 @@ pub struct FourPassDiscoveryReport {
     pub pass1: Vec<Pass1CandidateSummary>,
     pub building_blocks: Vec<DetectedBuildingBlock>,
     pub behavioral: Vec<BehavioralAssessment>,
+    /// The advisory fact and triage candidate of every uncatalogued program judged an agent.
+    pub suspected: Vec<SuspectedProgram>,
     pub inventory_diff: Vec<InventoryDiffRecord>,
     pub abom: AgentBom,
 }
@@ -359,13 +362,8 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
         .map(|obs| classify_agentic_loop(obs, &blocks.classifier))
         .collect();
 
-    agents.extend(shadow_agents(
-        &behavioral,
-        &catalogued_processes,
-        catalogue,
-        processes,
-        now,
-    ));
+    let suspected = suspected_programs(&behavioral, &catalogued_processes, catalogue, processes);
+    agents.extend(shadow_agents(&suspected, now));
 
     let inventory_diff = reconcile_inventory_diff(declarations, &observed_states);
     let abom = build_agent_bom(device_name, &inventory_diff, &observed_states);
@@ -402,75 +400,31 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
         pass1,
         building_blocks: block_scan.detected,
         behavioral,
+        suspected,
         inventory_diff,
         abom,
     }
 }
 
-/// Whether the catalogue already names this program, by agent name or by command.
-fn catalogue_knows(catalogue: &AgentCatalogue, process_name: &str) -> bool {
-    let bare = |name: &str| {
-        name.trim()
-            .to_ascii_lowercase()
-            .trim_end_matches(".exe")
-            .to_owned()
-    };
-    let wanted = bare(process_name);
-    catalogue.resolve(&wanted).is_some()
-        || catalogue.agents().iter().any(|manifest| {
-            manifest
-                .routes
-                .binaries
-                .iter()
-                .chain(&manifest.routes.windows_exes)
-                .any(|command| bare(command) == wanted)
-        })
-}
-
-fn shadow_agents(
-    assessments: &[BehavioralAssessment],
-    catalogued_processes: &BTreeSet<String>,
-    catalogue: &AgentCatalogue,
-    processes: &[WindowsProcessEntry],
-    now: Timestamp,
-) -> Vec<DiscoveredAgent> {
-    let mut seen = BTreeSet::new();
-    assessments
+fn shadow_agents(suspected: &[SuspectedProgram], now: Timestamp) -> Vec<DiscoveredAgent> {
+    suspected
         .iter()
-        .filter(|assessment| {
-            matches!(
-                assessment.verdict,
-                BehaviorVerdict::AgentSuspected | BehaviorVerdict::AgentClassified
-            )
-        })
-        .filter_map(|assessment| {
-            let key = assessment.process_name.to_ascii_lowercase();
-            let known = catalogued_processes.contains(&key) || catalogue_knows(catalogue, &key);
-            (!known && seen.insert(key.clone())).then(|| {
-                let exe_path = processes
-                    .iter()
-                    .find(|proc_entry| proc_entry.image_name.eq_ignore_ascii_case(&key))
-                    .and_then(|proc_entry| proc_entry.executable_path.as_deref())
-                    .map(redact_executable_path)
-                    .unwrap_or_default();
-                DiscoveredAgent {
-                    id: format!("shadow-{}", slug(&key)),
-                    name: assessment.process_name.clone(),
-                    kind: SHADOW_AGENT_KIND.to_owned(),
-                    config_path: exe_path,
-                    hook_installed: false,
-                    mcp_count: 0,
-                    assurance: AssuranceRecord {
-                        visibility: Visibility::Observed,
-                        control: ControlStrength::None,
-                        on_failure: OnFailure::Open,
-                        tamper: TamperGrade::User,
-                    },
-                    assurance_level: AssuranceLevel::Al0Inventoried,
-                    sponsor: None,
-                    detected_at: now,
-                }
-            })
+        .map(|program| DiscoveredAgent {
+            id: format!("shadow-{}", slug(&program.fact.process_name)),
+            name: program.fact.process_name.clone(),
+            kind: SHADOW_AGENT_KIND.to_owned(),
+            config_path: program.executable_path.clone(),
+            hook_installed: false,
+            mcp_count: 0,
+            assurance: AssuranceRecord {
+                visibility: Visibility::Observed,
+                control: ControlStrength::None,
+                on_failure: OnFailure::Open,
+                tamper: TamperGrade::User,
+            },
+            assurance_level: AssuranceLevel::Al0Inventoried,
+            sponsor: None,
+            detected_at: now,
         })
         .collect()
 }

@@ -178,7 +178,7 @@ describe("@grdr/i18n unified interface contracts & runtime MF2", () => {
           id: "custom-runtime-harness",
           displayName: "Custom Runtime Harness",
           vendor: "Acme",
-          kind: "coding-agent",
+          kind: "cli",
           aliases: ["crh"],
           simpleIcon: "",
           lucide: "cpu",
@@ -197,8 +197,8 @@ describe("@grdr/i18n unified interface contracts & runtime MF2", () => {
   });
 
   it("avoids short-alias substring collisions and honors presentation registry tones", () => {
-    expect(resolveHarnessCatalogEntry("qwen-coder")).toBeNull();
-    expect(presentAgentName("qwen-coder")).toBe("qwen-coder");
+    expect(resolveHarnessCatalogEntry("quokka-coder")).toBeNull();
+    expect(presentAgentName("quokka-coder")).toBe("quokka-coder");
     expect(resolveHarnessCatalogEntry("amazon-q/0.9")?.id).toBe("amazon-q");
     expect(resolveOsCatalogEntry("windsurf")).toBeNull();
     expect(resolveOsCatalogEntry("win-eng-surface03")?.id).toBe("windows");

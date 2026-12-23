@@ -3,7 +3,7 @@ id: amazon-q
 aliases: [q, amazon-q-cli, aws-q]
 name: Amazon Q Developer
 vendor: Amazon
-kind: coding-agent
+kind: cli
 catalogue_tier: B
 support_tier: tier2
 icon:
@@ -13,6 +13,7 @@ surfaces: [cli, ide-extension]
 declared_action_classes: [exec, file.read, file.write, net.request, mcp.call, llm.request]
 containment_default: guided
 adapter: hook-shim
+enforcement_routes: [mcp-broker, proxy, sandbox-wrap, sensor]
 routes:
   binaries: [q, qchat]
   windows_exes: [q.exe]

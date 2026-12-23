@@ -3,7 +3,7 @@ id: cursor
 aliases: [cursor-agent]
 name: Cursor
 vendor: Anysphere
-kind: coding-agent
+kind: desktop
 catalogue_tier: A
 support_tier: tier1
 icon:
@@ -17,6 +17,7 @@ surfaces: [ide, cli]
 declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request, child.spawn]
 containment_default: guided
 adapter: hook-shim
+enforcement_routes: [hook, mcp-broker, proxy, sandbox-wrap, sensor]
 routes:
   binaries: [cursor, cursor-agent]
   windows_exes: [Cursor.exe, cursor.exe, cursor-agent.exe]

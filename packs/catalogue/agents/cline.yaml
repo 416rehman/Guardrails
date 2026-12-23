@@ -3,7 +3,7 @@ id: cline
 aliases: [claude-dev]
 name: Cline
 vendor: Cline
-kind: coding-agent
+kind: ide-extension
 catalogue_tier: B
 support_tier: tier2
 icon:
@@ -13,6 +13,7 @@ surfaces: [ide-extension, cli]
 declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request]
 containment_default: guided
 adapter: hook-shim
+enforcement_routes: [hook, mcp-broker, proxy, sandbox-wrap, sensor]
 routes:
   binaries: [cline]
   windows_exes: [cline.exe]

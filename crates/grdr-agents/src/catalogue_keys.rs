@@ -13,7 +13,7 @@ use crate::catalogue_parse::cat_err;
 
 pub const CATALOGUE_SCHEMA: &str = "grdr.catalogue/v1alpha1";
 
-const TOP_KEYS: [&str; 17] = [
+const TOP_KEYS: [&str; 18] = [
     "schema",
     "id",
     "aliases",
@@ -28,13 +28,14 @@ const TOP_KEYS: [&str; 17] = [
     "declared_action_classes",
     "containment_default",
     "adapter",
+    "enforcement_routes",
     "routes",
     "hook",
     "attribution",
 ];
 const ICON_KEYS: [&str; 3] = ["simple_icon", "lucide", "tone"];
 const MACOS_SANDBOX_KEYS: [&str; 2] = ["native_sandbox", "delegation_mode"];
-const ROUTES_KEYS: [&str; 16] = [
+const ROUTES_KEYS: [&str; 21] = [
     "binaries",
     "windows_exes",
     "wsl_harnesses",
@@ -42,11 +43,16 @@ const ROUTES_KEYS: [&str; 16] = [
     "npm",
     "pypi",
     "vscode_extensions",
+    "jetbrains_plugins",
+    "bundle_ids",
+    "extension_ids",
+    "native_messaging_hosts",
     "state_dirs",
     "config_paths",
     "admin_config_paths",
     "mcp_config_paths",
     "mcp_config_key",
+    "model_config_paths",
     "env_markers",
     "net",
     "artifacts",

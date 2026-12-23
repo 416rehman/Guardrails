@@ -3,7 +3,7 @@ id: auggie
 aliases: [augment, augment-cli]
 name: Auggie
 vendor: Augment Code
-kind: coding-agent
+kind: cli
 catalogue_tier: B
 support_tier: tier2
 icon:
@@ -13,6 +13,7 @@ surfaces: [cli]
 declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request]
 containment_default: guided
 adapter: hook-shim
+enforcement_routes: [hook, mcp-broker, proxy, sandbox-wrap, sensor]
 routes:
   binaries: [auggie]
   windows_exes: [auggie.exe]

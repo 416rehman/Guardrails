@@ -526,7 +526,7 @@ mod tests {
     use super::*;
 
     const CLASSIFICATION: &str = "schema: grdr.hook-classification/v1alpha1\nclassification:\n  mcp_prefixes: [\"mcp__\"]\n  session_start_events: [\"SessionStart\"]\n  session_end_events: [\"SessionEnd\"]\n";
-    const ACME: &str = "schema: grdr.catalogue/v1alpha1\nid: acme-bot\naliases: [acme, bot99]\nname: Acme Bot\nroutes:
+    const ACME: &str = "schema: grdr.catalogue/v1alpha1\nid: acme-bot\nkind: cli\nenforcement_routes: [hook, sensor]\naliases: [acme, bot99]\nname: Acme Bot\nroutes:
   binaries: [acme]\nhook:\n  supported: true\n  config_rel: .acme/hooks.json\n  payload_session_keys: [run_id]\n  response_format: decision-reason\n  observe_response:\n    stdout: \"\"\n    exit_code: 0\n  modify_field: rewrittenInput\n  default_event: AcmePreTool\n";
 
     fn table_for(docs: &[&str]) -> Result<HookDialectTable, CodedError> {

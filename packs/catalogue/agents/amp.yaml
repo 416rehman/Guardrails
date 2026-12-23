@@ -1,0 +1,66 @@
+schema: grdr.catalogue/v1alpha1
+id: amp
+aliases: [ampcode]
+name: Amp
+vendor: Sourcegraph
+kind: cli
+catalogue_tier: B
+support_tier: tier2
+icon:
+  lucide: terminal
+  tone: accent
+surfaces: [cli]
+declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request]
+containment_default: monitored
+adapter: mcp-broker
+enforcement_routes: [mcp-broker, proxy, sandbox-wrap, sensor]
+routes:
+  binaries: [amp]
+  windows_exes: [amp.exe]
+  wsl_harnesses: [amp]
+  cmdline_markers: ['@sourcegraph/amp']
+  npm: ['@sourcegraph/amp']
+  pypi: []
+  vscode_extensions: []
+  state_dirs: [.config/amp, .local/share/amp]
+  config_paths: [.config/amp/settings.json, $WORKSPACE/.amp/settings.json]
+  admin_config_paths:
+    macos: "/Library/Application Support/ampcode/managed-settings.json"
+    linux: "/etc/ampcode/managed-settings.json"
+    windows: '%ProgramData%\ampcode\managed-settings.json'
+  mcp_config_paths: [.config/amp/settings.json]
+  mcp_config_key: amp.mcpServers
+  model_config_paths: [.config/amp/settings.json]
+  env_markers: [AMP_API_KEY]
+  net: [ampcode.com]
+  artifacts:
+    skills: []
+    plugins: []
+    rules:
+      - {path: $WORKSPACE/AGENTS.md, mode: file}
+    commands: []
+    subagents: []
+    transcripts: []
+  autonomy_flags: []
+hook:
+  supported: false
+  config_rel: ""
+  config_format: none
+  root_key: ""
+  entry_style: none
+  events: []
+  all_events: []
+  timeout_ms: 250
+  fail_mode: open
+  mdm_ids: {}
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child

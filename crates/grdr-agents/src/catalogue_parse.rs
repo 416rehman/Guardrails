@@ -17,6 +17,7 @@ use crate::catalogue::{
 use crate::catalogue_attribution::parse_attribution_spec;
 use crate::catalogue_hook::{all_registered_events, parse_hook_script, parse_install_layout};
 use crate::catalogue_keys::check_entry_keys;
+use crate::catalogue_kind::{parse_enforcement_routes, parse_kind};
 use crate::catalogue_parse_hook::parse_hook_format;
 use crate::catalogue_routes::{SectionDefault, parse_route_list};
 use crate::fs_safe;
@@ -279,6 +280,8 @@ pub(crate) fn parse_agent_map(
         ));
     }
 
+    let enforcement_routes = parse_enforcement_routes(m, &id, supported)?;
+    let kind = parse_kind(m, &id)?;
     let surfaces = str_list(m, "surfaces");
     let attribution = parse_attribution_spec(m, &id, &surfaces)?;
 
@@ -290,7 +293,8 @@ pub(crate) fn parse_agent_map(
         aliases: str_list(m, "aliases"),
         name: req_str(m, "name", "GRDR-AGENTS-0004")?,
         vendor: opt_str(m, "vendor"),
-        kind: opt_str(m, "kind"),
+        kind,
+        enforcement_routes,
         catalogue_tier: opt_str(m, "catalogue_tier"),
         surfaces,
         declared_action_classes: str_list(m, "declared_action_classes"),
@@ -336,7 +340,9 @@ fn parse_routes_map(
     let state_dirs = str_list(routes_map, "state_dirs");
     let config_paths = str_list(routes_map, "config_paths");
     let mcp_config_paths = str_list(routes_map, "mcp_config_paths");
+    let model_config_paths = str_list(routes_map, "model_config_paths");
     validate_rel_list(&state_dirs, false, false)?;
+    validate_rel_list(&model_config_paths, true, true)?;
     validate_rel_list(&config_paths, true, false)?;
     validate_rel_list(&mcp_config_paths, true, true)?;
 
@@ -378,11 +384,16 @@ fn parse_routes_map(
         npm: str_list(routes_map, "npm"),
         pypi: str_list(routes_map, "pypi"),
         vscode_extensions: str_list(routes_map, "vscode_extensions"),
+        jetbrains_plugins: str_list(routes_map, "jetbrains_plugins"),
+        bundle_ids: str_list(routes_map, "bundle_ids"),
+        extension_ids: str_list(routes_map, "extension_ids"),
+        native_messaging_hosts: str_list(routes_map, "native_messaging_hosts"),
         state_dirs,
         config_paths,
         admin_config_paths,
         mcp_config_paths,
         mcp_config_key: opt_str(routes_map, "mcp_config_key"),
+        model_config_paths,
         env_markers: str_list(routes_map, "env_markers"),
         net: str_list(routes_map, "net"),
         artifacts,

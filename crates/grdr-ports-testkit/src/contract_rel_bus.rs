@@ -36,7 +36,7 @@ pub fn assert_relational_store_contract(store: &impl RelationalStorePort) -> Res
         agents: vec![DiscoveredAgent {
             id: "agt-claude".into(),
             name: "claude-code".into(),
-            kind: "coding-agent".into(),
+            kind: "claude-code".into(),
             config_path: ".claude/settings.json".into(),
             hook_installed: true,
             mcp_count: 1,

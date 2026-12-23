@@ -19,6 +19,7 @@ pub use crate::blocks_catalogue::{
     BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages,
 };
 pub use crate::catalogue_attribution::{AgentAttributionSpec, HostPlatform, SharedHostSurfaceSpec};
+pub use crate::catalogue_kind::{AgentKind, EnforcementRoute};
 pub(crate) use crate::catalogue_parse::{
     cat_err, opt_str, parse_agent_map, read_bounded_regular_yaml, req_str, str_list,
     validate_slug_id,
@@ -85,11 +86,20 @@ pub struct AgentRoutes {
     pub npm: Vec<String>,
     pub pypi: Vec<String>,
     pub vscode_extensions: Vec<String>,
+    pub jetbrains_plugins: Vec<String>,
+    /// macOS bundle identifiers of a desktop app.
+    pub bundle_ids: Vec<String>,
+    /// Browser extension identifiers.
+    pub extension_ids: Vec<String>,
+    /// Names of the native messaging hosts an extension registers with the browser.
+    pub native_messaging_hosts: Vec<String>,
     pub state_dirs: Vec<String>,
     pub config_paths: Vec<String>,
     pub admin_config_paths: AdminConfigPaths,
     pub mcp_config_paths: Vec<String>,
     pub mcp_config_key: String,
+    /// Files that name the model base URL the agent talks to.
+    pub model_config_paths: Vec<String>,
     pub env_markers: Vec<String>,
     pub net: Vec<String>,
     pub artifacts: AgentArtifactRoutes,
@@ -225,7 +235,7 @@ pub struct AgentManifest {
     pub aliases: Vec<String>,
     pub name: String,
     pub vendor: String,
-    pub kind: String,
+    pub kind: AgentKind,
     pub catalogue_tier: String,
     pub support_tier: AgentSupportTier,
     pub icon: AgentIcon,
@@ -234,6 +244,8 @@ pub struct AgentManifest {
     pub declared_action_classes: Vec<String>,
     pub containment_default: String,
     pub adapter: String,
+    /// The control points proved for this agent, never a route it only could have.
+    pub enforcement_routes: Vec<EnforcementRoute>,
     pub routes: AgentRoutes,
     pub hook: HookSpec,
     pub attribution: AgentAttributionSpec,

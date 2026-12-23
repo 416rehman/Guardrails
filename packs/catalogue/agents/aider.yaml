@@ -3,7 +3,7 @@ id: aider
 aliases: [aider-chat]
 name: Aider
 vendor: Aider
-kind: coding-agent
+kind: cli
 catalogue_tier: B
 support_tier: tier2
 icon:
@@ -13,6 +13,7 @@ surfaces: [cli]
 declared_action_classes: [exec, file.read, file.write, net.request, llm.request]
 containment_default: monitored
 adapter: provider-proxy
+enforcement_routes: [mcp-broker, proxy, sandbox-wrap, sensor]
 routes:
   binaries: [aider]
   windows_exes: [aider.exe]

@@ -3,7 +3,7 @@ id: roo-code
 aliases: [roo, roo-cline]
 name: Roo Code
 vendor: Roo
-kind: coding-agent
+kind: ide-extension
 catalogue_tier: B
 support_tier: tier2
 icon:
@@ -13,6 +13,7 @@ surfaces: [ide-extension]
 declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request]
 containment_default: guided
 adapter: hook-shim
+enforcement_routes: [mcp-broker, proxy, sandbox-wrap, sensor]
 routes:
   binaries: []
   windows_exes: []

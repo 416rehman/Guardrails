@@ -1,0 +1,66 @@
+schema: grdr.catalogue/v1alpha1
+id: goose
+aliases: [goose-cli]
+name: goose
+vendor: Block
+kind: cli
+catalogue_tier: B
+support_tier: tier2
+icon:
+  simple_icon: goose
+  lucide: terminal
+  tone: primary
+surfaces: [cli]
+declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request]
+containment_default: monitored
+adapter: mcp-broker
+enforcement_routes: [mcp-broker, proxy, sandbox-wrap, sensor]
+routes:
+  binaries: [goose]
+  windows_exes: [goose.exe]
+  wsl_harnesses: [goose]
+  cmdline_markers: [block/goose, aaif-goose, goose-cli]
+  npm: []
+  pypi: []
+  vscode_extensions: []
+  bundle_ids: [com.block.goose]
+  state_dirs: [.config/goose, .local/share/goose]
+  config_paths: [.config/goose/config.yaml]
+  admin_config_paths: {}
+  mcp_config_paths: [.config/goose/config.yaml]
+  mcp_config_key: extensions
+  model_config_paths: [.config/goose/config.yaml]
+  env_markers: [GOOSE_PROVIDER, GOOSE_MODEL]
+  net: []
+  artifacts:
+    skills: []
+    plugins: []
+    rules:
+      - {path: .config/goose/.goosehints, mode: file}
+      - {path: $WORKSPACE/.goosehints, mode: file}
+    commands: []
+    subagents: []
+    transcripts: []
+  autonomy_flags: []
+hook:
+  supported: false
+  config_rel: ""
+  config_format: none
+  root_key: ""
+  entry_style: none
+  events: []
+  all_events: []
+  timeout_ms: 250
+  fail_mode: open
+  mdm_ids: {}
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child

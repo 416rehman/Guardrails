@@ -12,6 +12,11 @@
       "support_tier": "tier2"
     },
     {
+      "id": "amp",
+      "name": "Amp",
+      "support_tier": "tier2"
+    },
+    {
       "id": "antigravity",
       "name": "Antigravity",
       "support_tier": "tier2"
@@ -22,9 +27,29 @@
       "support_tier": "tier2"
     },
     {
+      "id": "chatgpt-atlas",
+      "name": "ChatGPT Atlas",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "chatgpt-desktop",
+      "name": "ChatGPT Desktop",
+      "support_tier": "tier2"
+    },
+    {
       "id": "claude-code",
       "name": "Claude Code",
       "support_tier": "tier1"
+    },
+    {
+      "id": "claude-desktop",
+      "name": "Claude Desktop",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "claude-in-chrome",
+      "name": "Claude in Chrome",
+      "support_tier": "tier2"
     },
     {
       "id": "cline",
@@ -37,14 +62,29 @@
       "support_tier": "tier1"
     },
     {
+      "id": "comet",
+      "name": "Comet",
+      "support_tier": "tier2"
+    },
+    {
       "id": "continue",
       "name": "Continue",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "crush",
+      "name": "Crush",
       "support_tier": "tier2"
     },
     {
       "id": "cursor",
       "name": "Cursor",
       "support_tier": "tier1"
+    },
+    {
+      "id": "devin-local",
+      "name": "Devin Local",
+      "support_tier": "tier2"
     },
     {
       "id": "factory-droid",
@@ -62,8 +102,28 @@
       "support_tier": "tier1"
     },
     {
+      "id": "goose",
+      "name": "goose",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "hermes",
+      "name": "Hermes",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "jetbrains-ai-assistant",
+      "name": "JetBrains AI Assistant",
+      "support_tier": "tier2"
+    },
+    {
       "id": "junie",
       "name": "JetBrains Junie",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "kilo-code",
+      "name": "Kilo Code",
       "support_tier": "tier2"
     },
     {
@@ -72,8 +132,28 @@
       "support_tier": "tier2"
     },
     {
+      "id": "lm-studio",
+      "name": "LM Studio",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "ollama",
+      "name": "Ollama",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "openclaw",
+      "name": "OpenClaw",
+      "support_tier": "tier2"
+    },
+    {
       "id": "opencode",
       "name": "OpenCode",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "openhands",
+      "name": "OpenHands",
       "support_tier": "tier2"
     },
     {
@@ -82,8 +162,43 @@
       "support_tier": "tier2"
     },
     {
+      "id": "qwen-code",
+      "name": "Qwen Code",
+      "support_tier": "tier2"
+    },
+    {
       "id": "roo-code",
       "name": "Roo Code",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "stagehand",
+      "name": "Stagehand",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "swe-agent",
+      "name": "SWE-agent",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "tabnine",
+      "name": "Tabnine",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "trae",
+      "name": "Trae",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "vscode-copilot-agent",
+      "name": "VS Code Copilot Agent",
+      "support_tier": "tier2"
+    },
+    {
+      "id": "warp",
+      "name": "Warp",
       "support_tier": "tier2"
     },
     {

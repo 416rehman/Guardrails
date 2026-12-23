@@ -126,6 +126,8 @@ fn fixture_scorecard_exercises_catalogue_drift_checks() {
     let drifted_copilot = AgentCatalogue::from_agent_yamls([
         r#"schema: grdr.catalogue/v1alpha1
 id: claude-code
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: Claude Code
 surfaces: [cli, ide-extension]
 routes:
@@ -148,6 +150,8 @@ attribution:
 "#,
         r#"schema: grdr.catalogue/v1alpha1
 id: github-copilot
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: GitHub Copilot
 surfaces: [ide-extension]
 routes:
@@ -182,6 +186,8 @@ attribution:
     let drifted_win = AgentCatalogue::from_agent_yamls([
         r#"schema: grdr.catalogue/v1alpha1
 id: claude-code
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: Claude Code
 surfaces: [cli, ide-extension]
 routes:
@@ -204,6 +210,8 @@ attribution:
 "#,
         r#"schema: grdr.catalogue/v1alpha1
 id: github-copilot
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: GitHub Copilot
 surfaces: [ide-extension]
 routes:
@@ -238,6 +246,8 @@ attribution:
     let unmeasured = AgentCatalogue::from_agent_yamls([
         r#"schema: grdr.catalogue/v1alpha1
 id: claude-code
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: Claude Code
 surfaces: [cli, ide-extension]
 routes:
@@ -260,6 +270,8 @@ attribution:
 "#,
         r#"schema: grdr.catalogue/v1alpha1
 id: github-copilot
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: GitHub Copilot
 surfaces: [ide-extension]
 routes:
@@ -282,6 +294,8 @@ attribution:
 "#,
         r#"schema: grdr.catalogue/v1alpha1
 id: cursor
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: Cursor
 surfaces: [ide-host]
 routes:

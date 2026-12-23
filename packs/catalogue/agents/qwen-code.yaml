@@ -1,0 +1,64 @@
+schema: grdr.catalogue/v1alpha1
+id: qwen-code
+aliases: [qwen]
+name: Qwen Code
+vendor: Alibaba Cloud
+kind: cli
+catalogue_tier: B
+support_tier: tier2
+icon:
+  lucide: terminal
+  tone: primary
+surfaces: [cli]
+declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request]
+containment_default: monitored
+adapter: mcp-broker
+enforcement_routes: [mcp-broker, proxy, sandbox-wrap, sensor]
+routes:
+  binaries: [qwen]
+  windows_exes: [qwen.exe]
+  wsl_harnesses: [qwen]
+  cmdline_markers: ['@qwen-code/qwen-code', qwen-code]
+  npm: ['@qwen-code/qwen-code']
+  pypi: []
+  vscode_extensions: []
+  state_dirs: [.qwen]
+  config_paths: [.qwen/settings.json]
+  admin_config_paths: {}
+  mcp_config_paths: [.qwen/settings.json]
+  mcp_config_key: mcpServers
+  model_config_paths: [.qwen/settings.json]
+  env_markers: [DASHSCOPE_API_KEY]
+  net: [dashscope.aliyuncs.com]
+  artifacts:
+    skills: []
+    plugins: []
+    rules:
+      - {path: .qwen/QWEN.md, mode: file}
+      - {path: $WORKSPACE/QWEN.md, mode: file}
+    commands: []
+    subagents: []
+    transcripts: []
+  autonomy_flags: []
+hook:
+  supported: false
+  config_rel: ""
+  config_format: none
+  root_key: ""
+  entry_style: none
+  events: []
+  all_events: []
+  timeout_ms: 250
+  fail_mode: open
+  mdm_ids: {}
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child

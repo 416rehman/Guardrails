@@ -1,0 +1,63 @@
+schema: grdr.catalogue/v1alpha1
+id: claude-desktop
+aliases: [claude-desktop-app]
+name: Claude Desktop
+vendor: Anthropic
+kind: desktop
+catalogue_tier: B
+support_tier: tier2
+icon:
+  simple_icon: claude
+  lucide: message-square
+  tone: ask
+surfaces: [desktop]
+declared_action_classes: [exec, file.read, file.write, net.request, mcp.call, llm.request]
+containment_default: monitored
+adapter: mcp-broker
+enforcement_routes: [mcp-broker, proxy, sensor]
+routes:
+  binaries: []
+  windows_exes: []
+  wsl_harnesses: []
+  cmdline_markers: [anthropicclaude, claude.app/contents]
+  npm: []
+  pypi: []
+  vscode_extensions: []
+  bundle_ids: [com.anthropic.claudefordesktop]
+  state_dirs: ['Library/Application Support/Claude', AppData/Roaming/Claude, .config/Claude, AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude]
+  config_paths: ['Library/Application Support/Claude/claude_desktop_config.json', AppData/Roaming/Claude/claude_desktop_config.json, .config/Claude/claude_desktop_config.json, AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude/claude_desktop_config.json]
+  admin_config_paths: {}
+  mcp_config_paths: ['Library/Application Support/Claude/claude_desktop_config.json', AppData/Roaming/Claude/claude_desktop_config.json, .config/Claude/claude_desktop_config.json, AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude/claude_desktop_config.json]
+  mcp_config_key: mcpServers
+  env_markers: []
+  net: [api.anthropic.com, claude.ai]
+  artifacts:
+    skills: []
+    plugins: []
+    rules: []
+    commands: []
+    subagents: []
+    transcripts: []
+  autonomy_flags: []
+hook:
+  supported: false
+  config_rel: ""
+  config_format: none
+  root_key: ""
+  entry_style: none
+  events: []
+  all_events: []
+  timeout_ms: 250
+  fail_mode: open
+  mdm_ids: {}
+attribution:
+  default_scope: instance-level
+  min_attribution_grade: 2
+  exec_tags: []
+  hosts:
+    - surface: desktop
+      shared_host: claude-desktop
+      exclusivity: shared-host
+      min_attribution_grade: 2
+      attribution_scope: instance-level
+      binding_mode: strict-k5-and-direct-child

@@ -98,6 +98,41 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
+fn catalogue_entries_load_from_the_directory_and_share_no_identifier() {
+    let catalogue = AgentCatalogue::load_from_dir(&repo_root().join("packs/catalogue"), &TestFs)
+        .expect("every entry loads and passes the schema");
+    let mut owners: BTreeMap<(&str, String), &str> = BTreeMap::new();
+    for manifest in catalogue.agents() {
+        let routes = &manifest.routes;
+        let lists = [
+            ("npm", &routes.npm),
+            ("pypi", &routes.pypi),
+            ("vscode-extension", &routes.vscode_extensions),
+            ("jetbrains-plugin", &routes.jetbrains_plugins),
+            ("bundle-id", &routes.bundle_ids),
+            ("extension-id", &routes.extension_ids),
+            ("native-messaging-host", &routes.native_messaging_hosts),
+        ];
+        for (family, list) in lists {
+            for identifier in list {
+                let key = (family, identifier.to_ascii_lowercase());
+                if let Some(first) = owners.insert(key, manifest.id.as_str()) {
+                    assert_eq!(
+                        first, manifest.id,
+                        "{family} `{identifier}` is claimed by `{first}` and `{}`",
+                        manifest.id
+                    );
+                }
+            }
+        }
+    }
+    let ids: std::collections::BTreeSet<_> =
+        catalogue.agents().iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids.len(), catalogue.agents().len());
+    assert!(catalogue.agents().len() >= 42);
+}
+
+#[test]
 fn embedded_catalogue_and_blocks_match_directory_manifests_with_17_plus_agents() {
     let embedded_cat = AgentCatalogue::embedded().expect("embedded catalogue loads");
     assert!(
@@ -178,10 +213,11 @@ fn p14_new_agent_manifest_enables_discovery_artifacts_hooks_canary_and_mdm_witho
         agents_dir.join("novabot.yaml"),
         r#"schema: grdr.catalogue/v1alpha1
 id: novabot
+enforcement_routes: [hook, sensor]
 aliases: [nova]
 name: NovaBot
 vendor: NovaWorks
-kind: coding-agent
+kind: cli
 catalogue_tier: B
 surfaces: [cli]
 declared_action_classes: [exec, file.read, file.write]
@@ -420,6 +456,8 @@ fn hook_install_refuses_agents_with_no_hook_format_and_status_reports_it() {
     let state_dir = root.join(".local/state/grdr");
     let catalogue = AgentCatalogue::from_agent_yamls([r#"schema: grdr.catalogue/v1alpha1
 id: formatless-agent
+kind: cli
+enforcement_routes: [hook, sensor]
 name: FormatlessAgent
 routes:
   state_dirs: [.formatless]
@@ -616,6 +654,8 @@ fn abom_drift_triage_and_digest_reconciles_declared_vs_observed() {
 fn manifest_rejects_path_traversal_unsafe_routes_and_mdm_injection() {
     let bad_rel = r#"schema: grdr.catalogue/v1alpha1
 id: bad-agent
+kind: cli
+enforcement_routes: [hook, sensor]
 name: BadAgent
 routes:
   state_dirs: [.bad]
@@ -711,6 +751,8 @@ fn journal_sha_mismatch_preserves_user_edits_and_custom_root_key_installs() {
     // Custom root_key preserves surrounding fields cleanly.
     let custom_yaml = r#"schema: grdr.catalogue/v1alpha1
 id: custom-hook-agent
+kind: cli
+enforcement_routes: [hook, sensor]
 name: Custom Hook Agent
 routes:
   state_dirs: [.customhook]
@@ -762,6 +804,8 @@ fn hook_codec_caps_oversized_stdin_and_discover_scrubs_urls_and_appdata() {
 
     let custom_cat = AgentCatalogue::from_agent_yamls([r#"schema: grdr.catalogue/v1alpha1
 id: event-bot
+kind: cli
+enforcement_routes: [hook, sensor]
 name: EventBot
 routes:
   state_dirs: [.eventbot]
@@ -873,6 +917,8 @@ fn hardening_rejects_duplicate_ids_false_hook_matches_mdm_drift_and_custom_comma
     let dup_agents = AgentCatalogue::from_agent_yamls([
         "schema: grdr.catalogue/v1alpha1
 id: dup-one
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: DupOne
 routes:
   state_dirs: [.dup1]
@@ -881,6 +927,8 @@ hook:
 ",
         "schema: grdr.catalogue/v1alpha1
 id: dup-two
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 aliases: [dup-one]
 name: DupTwo
 routes:
@@ -1019,6 +1067,8 @@ url = "https://user:secret_pass@mcp.example.com/sse?token=secret#frag"
     // Dynamic payload_session_keys matching without hardcoded harness checks.
     let key_cat = AgentCatalogue::from_agent_yamls([r#"schema: grdr.catalogue/v1alpha1
 id: key-driven-agent
+kind: cli
+enforcement_routes: [hook, sensor]
 name: KeyDrivenAgent
 routes:
   state_dirs: [.keydriven]
@@ -1047,6 +1097,8 @@ hook:
     // MDM snippet respects timeout_unit_secs/entry_name and rejects bad plist_domain.
     let mdm_cat = AgentCatalogue::from_agent_yamls([r#"schema: grdr.catalogue/v1alpha1
 id: mdm-flags-agent
+kind: cli
+enforcement_routes: [hook, sensor]
 name: MdmFlagsAgent
 routes:
   state_dirs: [.mdmflags]
@@ -1072,6 +1124,8 @@ hook:
         let yaml = format!(
             "schema: grdr.catalogue/v1alpha1
 id: shell-event
+kind: cli
+enforcement_routes: [hook, sensor]
 name: ShellEvent
 hook:
   supported: true
@@ -1475,7 +1529,7 @@ fn pass4_fleet_triage_org_fingerprint_endpoints_creds_importers_and_abom() {
         &tenant_salt,
         &["github.com".into()],
         OrgEntryAttributes {
-            agent_kind: "coding-agent".into(),
+            agent_kind: "cli".into(),
             sponsor_team: "platform-sec".into(),
             building_blocks: vec!["langgraph".into()],
             inference_hosts: vec!["llm-gw.internal".into()],
@@ -1742,7 +1796,7 @@ fn section5_adversarial_canary_p8_secret_triage_abom_and_importer_checks() {
         &strong_salt,
         &[],
         OrgEntryAttributes {
-            agent_kind: "coding-agent".into(),
+            agent_kind: "cli".into(),
             sponsor_team: "sec-team".into(),
             building_blocks: vec!["private-sdk".into()],
             inference_hosts: vec!["internal-gw.corp".into()],
@@ -1937,7 +1991,7 @@ slug = "overwritten-if-buggy"
         &strong_salt,
         &[],
         OrgEntryAttributes {
-            agent_kind: "coding-agent".into(),
+            agent_kind: "cli".into(),
             sponsor_team: "platform".into(),
             building_blocks: vec![],
             inference_hosts: vec![],
@@ -2017,6 +2071,8 @@ fn catalogue_rejects_display_name_collisions_reserved_auto_and_stem_mismatch() {
     let dup_display = AgentCatalogue::from_agent_yamls([
         "schema: grdr.catalogue/v1alpha1
 id: alpha-bot
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 aliases: [alpha]
 name: Shared Display
 routes:
@@ -2026,6 +2082,8 @@ hook:
 ",
         "schema: grdr.catalogue/v1alpha1
 id: beta-bot
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 aliases: [beta]
 name: shared display
 routes:
@@ -2038,6 +2096,8 @@ hook:
 
     let reserved_auto = AgentCatalogue::from_agent_yamls(["schema: grdr.catalogue/v1alpha1
 id: auto-named
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 aliases: [an]
 name: Auto
 routes:
@@ -2053,6 +2113,8 @@ hook:
         tmp.join("agents/wrong-stem.yaml"),
         "schema: grdr.catalogue/v1alpha1
 id: expected-id
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: Expected
 routes:
   state_dirs: [.exp]
