@@ -8,6 +8,10 @@ use crate::limits_keys::{KEYS_KEYS, KEYS_SECTION};
 use crate::limits_live_stream::{LIVE_STREAM_KEYS, LIVE_STREAM_SECTION};
 use crate::limits_local_identity::{LOCAL_IDENTITY_KEYS, LOCAL_IDENTITY_SECTION};
 use crate::limits_rpc::{RPC_KEYS, RPC_SECTION};
+use crate::limits_scale::{
+    ROUTER_KEYS, ROUTER_SECTION, SCALE_FULL_SECTION, SCALE_KEYS, SCALE_SMOKE_SECTION, TIER_KEYS,
+    TIER0_SECTION, TIER1_SECTION, TIER2_SECTION,
+};
 
 pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
     (
@@ -180,6 +184,12 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
     ),
     (RPC_SECTION, RPC_KEYS),
     (LIVE_STREAM_SECTION, LIVE_STREAM_KEYS),
+    (TIER0_SECTION, TIER_KEYS),
+    (TIER1_SECTION, TIER_KEYS),
+    (TIER2_SECTION, TIER_KEYS),
+    (ROUTER_SECTION, ROUTER_KEYS),
+    (SCALE_SMOKE_SECTION, SCALE_KEYS),
+    (SCALE_FULL_SECTION, SCALE_KEYS),
     (
         "server.mcp",
         &[

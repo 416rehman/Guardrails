@@ -176,6 +176,47 @@ The defaults for device authorisation, signing-key cache lifetime, workload issu
 - Operator changes return the new ETag, so a client can chain `If-Match` without reading the state again. `If-Match` is optional: every Operator change is written under compare-and-swap against the stored version, so two concurrent changes never overwrite each other, and a client that sends `If-Match` is also refused when the state moved since it read it.
 - GitOps: the Console's policy bundle export carries the enforced policy packs and their hash, but leaves `repoUrl`, `commit` and `sourceRef` empty, because the repository belongs to the Operator's binding. The pipeline that signs the bundle for reconcile sets `repoUrl` to the bound repository and `commit` to the commit it built from, then signs it with a key listed on the binding. A bundle without them is refused with `BUNDLE_SOURCE_MISSING`.
 
+## Running one target, tiers and cells
+
+`grdr-server` is one program that runs as the whole server or as one part of it. The parts, their tier and the requests each one owns are declared in [`contracts/architecture.toml`](../../contracts/architecture.toml) (`server_target`).
+
+| Target | Tier | Owns |
+| --- | --- | --- |
+| `decide` | 0 | `VerdictService/Evaluate` and `EvaluateBrowser` |
+| `approve` | 0 | Approvals and the kill switch |
+| `ingest` | 1 | `VerdictService/IngestBatch`, and the pollers |
+| `control` | 1 | Device enrolment and check-in, policy, connect and the other response methods |
+| `store`, `notify` | 1 | The storage schema monitor; outbox delivery |
+| `operator` | 1 | The Operator listener and its workers |
+| `query` | 2 | Activity and surface reads |
+| `api` | 2 | Everything else on the Console listener, and the Console workers |
+| `router` | 1 | Organisation route lookups (below) |
+
+`--target=all` (the default, or `GRDR_TARGET`) runs every target in one process. Each tier then runs its requests and background tasks on its own Tokio runtime, so a slow console search cannot take a worker thread from a decision. Worker counts, the number of requests in flight, the request bytes held at once and the wait before a busy tier answers 503 with `Retry-After` are the `[server.tier0]`, `[server.tier1]` and `[server.tier2]` bounds in [`contracts/limits.toml`](../../contracts/limits.toml).
+
+`--target=<name>` runs only that target: it binds only the listener the target serves and starts only its tasks. A request for a method another target owns is answered `404` with `GRDR-TARGET-0001`, so put a load balancer in front that routes by path. A deployment that runs targets in separate processes shares one PostgreSQL, bus and object store, as the `distributed` profile describes.
+
+Until the Tier 0 handlers answer from memory and write through the tier outbox (#1225), `decide` and `approve` still read the shared store. `node scripts/check-architecture.mjs` (ARCH-014) lists them and fails when one is cleaned but still listed.
+
+### Several cells and the router
+
+A site with more than one cell runs a `router` that says which cell hosts an organisation. It never carries traffic.
+
+```sh
+# Declare the cells and organisations once, then import them (replaces the directory).
+grdr-server --target=router --router-directory ./eu.db --router-directory-import ./directory.toml
+# Serve routes, signed with the key in ./router.key (created on first start).
+grdr-server --target=router --router-bind 127.0.0.1:9443 --router-directory ./eu.db --router-key-file ./router.key
+```
+
+A `directory.toml` lists `[[cell]]` entries (`id`, `origin`, `region`) and `[[organisation]]` entries with their `providers` and one or more `[[organisation.shard]]` (`cell`, `buckets`, `state`). Give `--router-directory` once per region's directory file; a provider lookup reads every file at once and merges the answers on `organisation_id`, and names any file that did not answer in time instead of leaving its organisations out silently.
+
+Clients call `RouterService/LookupOrganisationRoute` (POST, or GET for a cache) and get a signed route with `Cache-Control: public, max-age=300, stale-if-error=604800`. The router logs the public key at start. Set the cell up behind it with `--cell-id`, `--cell-router-url` and `--cell-router-key`: a request carrying `grdr-organisation: <id>` for an organisation another cell hosts is answered `421` (`GRDR-ROUTER-0004`) with the authoritative route, which the client caches for its `ttl_s`. A cell that cannot reach the router lets the request through, and its own tenancy checks decide access.
+
+### Measuring capacity
+
+`cargo run --locked -p grdr-bench -- all --profile smoke --check` runs the lake (S-02), bus (S-03) and one-cell (S-24) benchmarks and prints a JSON report. See [`grdr-bench`](../../crates/grdr-bench/).
+
 ## Calling the API
 
 Every API method declares its rate class, idempotency, etag and audit class, and the server applies them the same way to every call:
@@ -244,6 +285,7 @@ Support access is always tied to a person signed in to the Operator app: no API 
 
 - [`web/`](../../web/): the Console and Operator apps it serves.
 - [`grdr-uplink`](../grdr-uplink/): how endpoints reach it.
+- [`grdr-bench`](../../crates/grdr-bench/): the capacity benchmarks that run against it.
 
 ## Delivery queue
 
