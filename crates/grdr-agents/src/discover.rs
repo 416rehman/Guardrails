@@ -12,10 +12,13 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use grdr_discover::discover::{
-    BehavioralAssessment, BehavioralObservation, Pass1MatchState, ProgramIdentity,
+    BehaviorVerdict, BehavioralAssessment, BehavioralObservation, Pass1MatchState, ProgramIdentity,
     classify_agentic_loop, evaluate_pass1_routes,
 };
-use grdr_model::{CodedError, DiscoveredAgent, DiscoveryReport, InstallProfile};
+use grdr_model::{
+    AssuranceLevel, AssuranceRecord, CodedError, ControlStrength, DiscoveredAgent, DiscoveryReport,
+    InstallProfile, OnFailure, TamperGrade, Visibility,
+};
 use grdr_ports::LocalFsPort;
 
 use crate::abom::{
@@ -30,9 +33,11 @@ use crate::discover_routes::{
     find_matching_process, scan_manifest_filesystem_routes,
 };
 use crate::inspection_pack::InspectionPack;
-use crate::parse::display_path;
+use crate::parse::{display_path, redact_display_path, redact_executable_path};
 use crate::resolved_set::ResolvedSet;
 use crate::windows_process_parse::WindowsProcessEntry;
+
+const SHADOW_AGENT_KIND: &str = "shadow-agent";
 
 static EMBEDDED_DISCOVERY_CATALOGUE: OnceLock<Result<AgentCatalogue, CodedError>> = OnceLock::new();
 static EMBEDDED_DISCOVERY_BLOCKS: OnceLock<Result<BuildingBlockCatalogue, CodedError>> =
@@ -58,6 +63,15 @@ pub struct FourPassDiscoveryReport {
     pub abom: AgentBom,
 }
 
+/// What the sensors learned about one running program beyond how it behaved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ObservedProcessFacts {
+    /// Hosts the process connected to.
+    pub hosts: BTreeSet<String>,
+    /// Who signed its binary, where the OS can say.
+    pub signer: Option<String>,
+}
+
 pub struct FourPassDiscoveryInput<'a> {
     pub device_name: &'a str,
     pub home: Option<&'a Path>,
@@ -72,6 +86,8 @@ pub struct FourPassDiscoveryInput<'a> {
     pub processes: &'a [WindowsProcessEntry],
     pub observations: &'a [BehavioralObservation],
     pub declarations: &'a [AgentDeclaration],
+    /// Facts per running program, keyed by its lower-case image name.
+    pub process_facts: &'a BTreeMap<String, ObservedProcessFacts>,
 }
 
 #[must_use]
@@ -177,6 +193,7 @@ pub fn discover_from_roots_with_workspace(
         processes: &[],
         observations: &[],
         declarations: &[],
+        process_facts: &BTreeMap::new(),
     })
     .report
 }
@@ -197,6 +214,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
         processes,
         observations,
         declarations,
+        process_facts,
     } = *input;
     let now = Timestamp::now();
     let mut agents = Vec::new();
@@ -205,6 +223,10 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
     let mut warnings = Vec::new();
     let mut pass1 = Vec::new();
     let mut observed_states = Vec::new();
+    let mut catalogued_processes = BTreeSet::new();
+    let max_mcp_field_len = grdr_schema::limits::embedded_limits()
+        .map_or(0, |limits| limits.endpoint.discovery.max_rel_path_len);
+    let mut dropped_mcp_servers = 0usize;
 
     if home.is_none() {
         warnings.push("Home directory environment variable was unavailable during scan.".into());
@@ -232,19 +254,33 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
         );
 
         let running_proc = find_matching_process(manifest, processes);
-        if running_proc.is_some() {
+        let facts = running_proc
+            .and_then(|proc_entry| process_facts.get(&proc_entry.image_name.to_ascii_lowercase()));
+        if let Some(proc_entry) = running_proc {
             matched_routes.push("process:running".into());
+            catalogued_processes.insert(proc_entry.image_name.to_ascii_lowercase());
         }
 
-        let mcp_count = absorb_mcp_servers(&mut mcp_servers, declared_mcp);
+        let mcp_count = absorb_mcp_servers(
+            fs,
+            &mut mcp_servers,
+            declared_mcp,
+            max_mcp_field_len,
+            &mut dropped_mcp_servers,
+        );
         let match_state = evaluate_pass1_routes(matched_routes.len());
         if matched_routes.is_empty() {
             continue;
         }
 
         let exe_path = running_proc
-            .and_then(|p| p.executable_path.clone())
-            .or_else(|| primary_path.as_ref().map(|p| display_path(p)))
+            .and_then(|p| p.executable_path.as_deref())
+            .map(redact_executable_path)
+            .or_else(|| {
+                primary_path
+                    .as_ref()
+                    .map(|p| redact_display_path(&display_path(p)))
+            })
             .unwrap_or_default();
         let program_identity = build_program_identity(manifest, &exe_path);
 
@@ -286,8 +322,8 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
             agent_id: manifest.id.clone(),
             program_identity,
             presence,
-            observed_signer: None,
-            observed_hosts: BTreeSet::new(),
+            observed_signer: facts.and_then(|facts| facts.signer.clone()),
+            observed_hosts: facts.map(|facts| facts.hosts.clone()).unwrap_or_default(),
             observed_artifacts: BTreeMap::new(),
         });
     }
@@ -303,6 +339,16 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
         &mut scanned_paths,
         &mut warnings,
     );
+    for state in &mut observed_states {
+        let Some(manifest) = catalogue.agents().iter().find(|m| m.id == state.agent_id) else {
+            continue;
+        };
+        state.observed_artifacts = artifacts
+            .iter()
+            .filter(|artifact| artifact.source_agents.contains(&manifest.name))
+            .map(|artifact| (artifact.id.clone(), artifact.content_digest.clone()))
+            .collect();
+    }
     let block_scan = scan_workspace_building_blocks(workspace, blocks, fs);
     if let Some(reason) = block_scan.blocked_reason {
         warnings.push(format!("Building-block scan incomplete: {reason:?}"));
@@ -313,16 +359,38 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
         .map(|obs| classify_agentic_loop(obs, &blocks.classifier))
         .collect();
 
+    agents.extend(shadow_agents(
+        &behavioral,
+        &catalogued_processes,
+        catalogue,
+        processes,
+        now,
+    ));
+
     let inventory_diff = reconcile_inventory_diff(declarations, &observed_states);
     let abom = build_agent_bom(device_name, &inventory_diff, &observed_states);
 
+    if dropped_mcp_servers > 0 {
+        let suffix = if dropped_mcp_servers == 1 { "y" } else { "ies" };
+        warnings.push(format!(
+            "Skipped {dropped_mcp_servers} invalid MCP server entr{suffix} (empty name, over {max_mcp_field_len} bytes, or control characters)."
+        ));
+    }
+    let mcp_servers = mcp_servers.into_entries();
+    let mut artifacts = artifacts;
+    for artifact in &mut artifacts {
+        artifact.path = redact_display_path(&artifact.path);
+    }
+    for scanned in &mut scanned_paths {
+        *scanned = redact_display_path(scanned);
+    }
     let report = DiscoveryReport {
         device_name: device_name.into(),
         os: env::consts::OS.into(),
         arch: env::consts::ARCH.into(),
         install_profile: profile,
         agents,
-        mcp_servers: mcp_servers.into_entries(),
+        mcp_servers,
         artifacts,
         scanned_paths,
         warnings,
@@ -337,6 +405,86 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
         inventory_diff,
         abom,
     }
+}
+
+/// Whether the catalogue already names this program, by agent name or by command.
+fn catalogue_knows(catalogue: &AgentCatalogue, process_name: &str) -> bool {
+    let bare = |name: &str| {
+        name.trim()
+            .to_ascii_lowercase()
+            .trim_end_matches(".exe")
+            .to_owned()
+    };
+    let wanted = bare(process_name);
+    catalogue.resolve(&wanted).is_some()
+        || catalogue.agents().iter().any(|manifest| {
+            manifest
+                .routes
+                .binaries
+                .iter()
+                .chain(&manifest.routes.windows_exes)
+                .any(|command| bare(command) == wanted)
+        })
+}
+
+fn shadow_agents(
+    assessments: &[BehavioralAssessment],
+    catalogued_processes: &BTreeSet<String>,
+    catalogue: &AgentCatalogue,
+    processes: &[WindowsProcessEntry],
+    now: Timestamp,
+) -> Vec<DiscoveredAgent> {
+    let mut seen = BTreeSet::new();
+    assessments
+        .iter()
+        .filter(|assessment| {
+            matches!(
+                assessment.verdict,
+                BehaviorVerdict::AgentSuspected | BehaviorVerdict::AgentClassified
+            )
+        })
+        .filter_map(|assessment| {
+            let key = assessment.process_name.to_ascii_lowercase();
+            let known = catalogued_processes.contains(&key) || catalogue_knows(catalogue, &key);
+            (!known && seen.insert(key.clone())).then(|| {
+                let exe_path = processes
+                    .iter()
+                    .find(|proc_entry| proc_entry.image_name.eq_ignore_ascii_case(&key))
+                    .and_then(|proc_entry| proc_entry.executable_path.as_deref())
+                    .map(redact_executable_path)
+                    .unwrap_or_default();
+                DiscoveredAgent {
+                    id: format!("shadow-{}", slug(&key)),
+                    name: assessment.process_name.clone(),
+                    kind: SHADOW_AGENT_KIND.to_owned(),
+                    config_path: exe_path,
+                    hook_installed: false,
+                    mcp_count: 0,
+                    assurance: AssuranceRecord {
+                        visibility: Visibility::Observed,
+                        control: ControlStrength::None,
+                        on_failure: OnFailure::Open,
+                        tamper: TamperGrade::User,
+                    },
+                    assurance_level: AssuranceLevel::Al0Inventoried,
+                    sponsor: None,
+                    detected_at: now,
+                }
+            })
+        })
+        .collect()
+}
+
+fn slug(name: &str) -> String {
+    name.chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect()
 }
 
 fn failed_discovery_report(
@@ -417,5 +565,99 @@ mod tests {
         assert_eq!(protected.level(), AssuranceLevel::Al1Observed);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn path_and_url_redaction_strips_home_prefixes_and_path_tokens() {
+        assert_eq!(
+            crate::parse::redact_display_path("/Users/alice/.claude/settings.json"),
+            "~/.claude/settings.json"
+        );
+        assert_eq!(
+            crate::parse::redact_display_path(r"C:\Users\bob\AppData\Local\cursor\mcp.json"),
+            "~/AppData/Local/cursor/mcp.json"
+        );
+        assert_eq!(
+            crate::parse::redact_executable_path(r"D:\alice-private\bot.exe"),
+            "bot.exe"
+        );
+        let url = crate::parse::strip_url_query(
+            "https://user:pw@hooks.test/sk-proj-AbCdEfGhIjKlMnOpQrSt/mcp?token=abc",
+        );
+        assert!(!url.contains("pw"));
+        assert!(!url.contains("sk-proj-"));
+        assert!(!url.contains("token="));
+        assert_eq!(url, "https://hooks.test/<redacted>/mcp");
+    }
+
+    #[test]
+    fn oversized_empty_or_control_char_mcp_entries_are_dropped_with_warning() {
+        let max_len = grdr_schema::limits::embedded_limits()
+            .expect("embedded limits")
+            .endpoint
+            .discovery
+            .max_rel_path_len;
+        let root = env::temp_dir().join(format!("grdr-mcp-bounds-{}", uuid::Uuid::now_v7()));
+        let claude_dir = root.join(".claude");
+        fs::create_dir_all(&claude_dir).unwrap();
+
+        let oversized_name = format!("oversized-{}", "x".repeat(max_len));
+        let control_name = "bad\\nsecret_marker";
+        let settings = format!(
+            r#"{{"mcpServers":{{"valid":{{"command":"npx"}},"{oversized_name}":{{"command":"npx"}},"{control_name}":{{"command":"npx"}},"":{{"command":"npx"}}}}}}"#
+        );
+        fs::write(claude_dir.join("settings.json"), settings).unwrap();
+
+        let report = discover_from_roots(
+            "test-box",
+            Some(&root),
+            None,
+            InstallProfile::User,
+            "grdr-hook",
+            &TestLocalFs,
+        );
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(report.mcp_servers.len(), 1);
+        assert_eq!(report.mcp_servers[0].name, "valid");
+        let claude = report
+            .agents
+            .iter()
+            .find(|a| a.kind == "claude-code")
+            .expect("claude-code agent");
+        assert_eq!(claude.mcp_count, 1);
+        let joined_warnings = report.warnings.join("\n");
+        assert!(joined_warnings.contains("Skipped 3 invalid MCP server entries"));
+        assert!(!joined_warnings.contains("oversized-"));
+        assert!(!joined_warnings.contains("secret_marker"));
+
+        let mut resolved = ResolvedSet::default();
+        let mut dropped = 0usize;
+        let entry = |name: &str, config_path: &str| grdr_model::McpServerEntry {
+            name: name.to_owned(),
+            transport: "stdio".to_owned(),
+            command: "npx".to_owned(),
+            source_agent: "Claude Code".to_owned(),
+            source_agents: vec!["Claude Code".to_owned()],
+            config_path: config_path.to_owned(),
+            pinned: false,
+        };
+        let oversized_path = format!("~/.claude/{}.json", "p".repeat(max_len));
+        let kept = absorb_mcp_servers(
+            &TestLocalFs,
+            &mut resolved,
+            vec![
+                entry("ok", "~/.claude/settings.json"),
+                entry("bad-path-len", &oversized_path),
+                entry("bad-path-ctrl", "~/.claude/a\nb.json"),
+            ],
+            max_len,
+            &mut dropped,
+        );
+        assert_eq!(kept, 1);
+        assert_eq!(dropped, 2);
+        let entries = resolved.into_entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "ok");
     }
 }

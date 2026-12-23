@@ -45,6 +45,7 @@ mod ingest_hardening_tests;
 mod integrity;
 #[cfg(test)]
 mod integrity_tests;
+mod inventory_merge;
 pub(crate) mod kv;
 mod lake_blobs;
 pub(crate) mod live;
