@@ -19,6 +19,24 @@ pub enum BootFileKind {
     TrustBundle,
 }
 
+/// Which credential realms `resolve_references_for` should load from disk or overrides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenRealms {
+    pub api: bool,
+    pub operator: bool,
+    pub enrolment: bool,
+}
+
+impl TokenRealms {
+    pub const fn all() -> Self {
+        Self {
+            api: true,
+            operator: true,
+            enrolment: true,
+        }
+    }
+}
+
 pub struct BootTokens {
     pub api: Option<Zeroizing<String>>,
     pub operator: Option<Zeroizing<String>>,
@@ -76,6 +94,30 @@ impl BootConfig {
         enrolment: Option<Zeroizing<String>>,
         trust: BootFileTrust<'_>,
     ) -> Result<BootReferences, CodedError> {
+        self.resolve_references_for(
+            database_dsn,
+            operator_database_dsn,
+            api,
+            operator,
+            enrolment,
+            TokenRealms::all(),
+            trust,
+        )
+    }
+
+    /// Reads the credentials and trust anchors needed for the selected target realms, leaving
+    /// token files of unused realms unopened.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_references_for(
+        &self,
+        database_dsn: Option<Zeroizing<String>>,
+        operator_database_dsn: Option<Zeroizing<String>>,
+        api: Option<Zeroizing<String>>,
+        operator: Option<Zeroizing<String>>,
+        enrolment: Option<Zeroizing<String>>,
+        realms: TokenRealms,
+        trust: BootFileTrust<'_>,
+    ) -> Result<BootReferences, CodedError> {
         let (database_dsn, ca_pem) = self.resolve_database_and_ca(database_dsn, trust)?;
         Ok(BootReferences {
             database_dsn,
@@ -85,7 +127,7 @@ impl BootConfig {
                 .as_deref()
                 .map(|path| read_secret_file(path, trust))
                 .transpose()?,
-            tokens: self.resolve_tokens(api, operator, enrolment, trust)?,
+            tokens: self.resolve_tokens_for(api, operator, enrolment, realms, trust)?,
             ca_pem,
         })
     }
@@ -98,19 +140,43 @@ impl BootConfig {
         enrolment: Option<Zeroizing<String>>,
         trust: BootFileTrust<'_>,
     ) -> Result<BootTokens, CodedError> {
-        let api = resolve_secret("Console token", api, self.api.token_file.as_deref(), trust)?;
-        let operator = resolve_secret(
-            "Operator token",
-            operator,
-            self.operator.token_file.as_deref(),
-            trust,
-        )?;
-        let enrolment = resolve_secret(
-            "enrolment token",
-            enrolment,
-            self.enroll_token_file.as_deref(),
-            trust,
-        )?;
+        self.resolve_tokens_for(api, operator, enrolment, TokenRealms::all(), trust)
+    }
+
+    /// Resolves only the credential realms selected in `realms`, never opening files for others.
+    pub fn resolve_tokens_for(
+        &self,
+        api: Option<Zeroizing<String>>,
+        operator: Option<Zeroizing<String>>,
+        enrolment: Option<Zeroizing<String>>,
+        realms: TokenRealms,
+        trust: BootFileTrust<'_>,
+    ) -> Result<BootTokens, CodedError> {
+        let api = if realms.api {
+            resolve_secret("Console token", api, self.api.token_file.as_deref(), trust)?
+        } else {
+            None
+        };
+        let operator = if realms.operator {
+            resolve_secret(
+                "Operator token",
+                operator,
+                self.operator.token_file.as_deref(),
+                trust,
+            )?
+        } else {
+            None
+        };
+        let enrolment = if realms.enrolment {
+            resolve_secret(
+                "enrolment token",
+                enrolment,
+                self.enroll_token_file.as_deref(),
+                trust,
+            )?
+        } else {
+            None
+        };
         if ![&api, &operator, &enrolment]
             .into_iter()
             .flatten()
@@ -320,7 +386,10 @@ pub(super) fn parse_table(text: &str, shown: &str) -> Result<toml::Table, CodedE
     })
 }
 
-pub(super) fn schema_error(err: toml::de::Error) -> CodedError {
+pub(super) fn schema_error(
+    err: toml::de::Error,
+    overlay_paths: &std::collections::BTreeSet<String>,
+) -> CodedError {
     let unknown = err
         .message()
         .strip_prefix("unknown field `")
@@ -331,9 +400,32 @@ pub(super) fn schema_error(err: toml::de::Error) -> CodedError {
                 .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
         });
     match unknown {
-        Some(key) => invalid(format!("unknown boot configuration key `{key}`")),
+        Some(bare) => {
+            let resolved = resolve_unknown_key(bare, overlay_paths);
+            if crate::is_runtime_setting(&resolved) {
+                crate::runtime_setting_in_boot(&resolved)
+            } else {
+                invalid(format!("unknown boot configuration key `{resolved}`"))
+            }
+        }
         None => invalid("boot configuration contains a value or key of the wrong type".into()),
     }
+}
+
+fn resolve_unknown_key(bare: &str, overlay_paths: &std::collections::BTreeSet<String>) -> String {
+    if overlay_paths.contains(bare) && crate::is_runtime_setting(bare) {
+        return bare.to_owned();
+    }
+    overlay_paths
+        .iter()
+        .find(|path| {
+            path.rsplit('.').next() == Some(bare)
+                && !crate::BOOT_KEYS.iter().any(|entry| {
+                    entry.key == path.as_str() || entry.key.starts_with(&format!("{path}."))
+                })
+        })
+        .cloned()
+        .unwrap_or_else(|| bare.to_owned())
 }
 
 pub(super) fn merge_tables(base: &mut toml::Table, overlay: toml::Table) {

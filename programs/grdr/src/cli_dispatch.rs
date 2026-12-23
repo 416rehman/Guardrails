@@ -11,7 +11,7 @@ use crate::agent_select::{AgentScope, resolve_agent};
 use crate::{
     AuditCommand, Command, HookCommand, PolicyCommand, ProfileArg, airgap, audit, check,
     cli_commands, cli_inspect, cli_ops, comply, dispatch_hooks, doctor, egress, enrol,
-    enrol_install, import, intel, mcp_proxy, release_tuf, runner, server_cmd, status,
+    enrol_install, import, intel, mcp_proxy, release_tuf, restore, runner, server_cmd, status,
     support_bundle, uninstall, version,
 };
 
@@ -91,6 +91,7 @@ pub(crate) fn contract_key(command: &Command) -> (&'static str, Option<&'static 
         Command::Console { .. } => ("console", Some("open")),
         Command::Intel { action } => ("intel", Some(action.verb())),
         Command::Exceptions { .. } => ("exceptions", Some("request")),
+        Command::Restore(_) => ("restore", None),
     }
 }
 
@@ -209,6 +210,7 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
         Command::Privacy { action } => cli_commands::handle_privacy(action),
         Command::Console { action } => cli_ops::handle_console(action),
         Command::Intel { action } => intel::handle_intel_command(action),
+        Command::Restore(args) => restore::handle_restore(args),
     }
 }
 

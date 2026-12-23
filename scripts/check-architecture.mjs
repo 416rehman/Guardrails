@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Enforces 5-layer workspace architecture, ARCH-006 sole crypto crate, error code registry,
 // unsafe register consistency, trust-core privileged boundary, P11 plans-lint, the D-72
-// Rust-only rule for native sources, ARCH-009 brand literals and ARCH-033 agent id literals.
+// Rust-only rule for native sources, ARCH-009 brand literals, ARCH-026 operator-no-content and
+// ARCH-033 agent id literals.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -12,6 +13,8 @@ import { pathToFileURL } from "node:url";
 
 import { AGENT_ALLOW_FILE, AGENT_CATALOGUE_DIR, agentIdsFromEntries, validateAgentLiterals } from "./agent-literals.mjs";
 import { BRAND_ALLOW_FILE, BRAND_LITERALS_FILE, isScannedSource, loadBrandScan, validateBrandLiterals } from "./brand-literals.mjs";
+import { validateTier0NoPort } from "./arch-tier0.mjs";
+import { loadOperatorNoContentInputs, validateOperatorNoContent } from "./check-operator-no-content.mjs";
 import { stripTestItems } from "./rust-scan.mjs";
 import { parseSimpleToml } from "./toml-parse.mjs";
 import { planUnsafeRegister, rewriteUnsafeRanges } from "./unsafe-register.mjs";
@@ -354,6 +357,12 @@ function runNegativeSelfTests(archCfg, registryCfg, brandScan) {
   const plantedAgent = [{ file: "programs/rogue/src/main.rs", content: 'const A: &str = "acme-agent";\n' }];
   const brokenAgent = validateAgentLiterals(plantedAgent, ["acme-agent"], { schema: "grdr.agent-literals-allow.v1" });
   assert.ok(brokenAgent.some((e) => e.includes("ARCH-033")), "self-test must reject a planted agent id literal");
+
+  const brokenTier0 = validateTier0NoPort(
+    { forbidden: ["grdr_lake"], handler: [{ file: "programs/rogue/src/decide.rs", name: "decide" }] },
+    [{ file: "programs/rogue/src/decide.rs", content: "fn decide() {\n    grdr_lake::open();\n}\n" }],
+  );
+  assert.ok(brokenTier0.some((e) => e.includes("ARCH-014")), "self-test must reject a tier 0 handler that names a port");
 }
 
 function loadAgentIds() {
@@ -432,13 +441,16 @@ function main() {
     .split(/\r?\n/)
     .filter(Boolean);
 
+  const operatorInputs = loadOperatorNoContentInputs(ROOT, trackedFiles);
   const errors = [
     ...validateArchitectureGraph(wsPackages, archCfg, trustCoreText),
+    ...validateOperatorNoContent(operatorInputs.protoFiles, operatorInputs.sourceFiles, archCfg.operator_no_content),
     ...validatePlansConfig(plansCfg),
     ...validateErrorCodes([...sources, ...loadExtensionSources()], registryCfg),
     ...validateSurfacesAndUnsafe(wsPackages, surfacesCfg, unsafeCfg, sources),
     ...validateNativeSources(trackedFiles),
     ...validateAgentLiterals(sources, agentIds, agentAllow),
+    ...validateTier0NoPort(archCfg.tier0_no_port, sources, archCfg.server_target),
     ...validateBrandLiterals(
       trackedFiles
         .filter((file) => isScannedSource(file, brandScan))
