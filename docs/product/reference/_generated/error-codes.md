@@ -51,6 +51,8 @@ Generated automatically from `contracts/codes/registry.toml` (826 registered cod
 | `GRDR-AGENTS-0009` | `grdr-agents` | `crates/grdr-agents/src/derived_lists.rs` |
 | `GRDR-AGENTS-0010` | `grdr-agents` | `crates/grdr-agents/src/inspection_pack.rs` |
 | `GRDR-AGENTS-0011` | `grdr-agents` | `crates/grdr-agents/src/inspection_load.rs` |
+| `GRDR-AGENTS-0012` | `grdr-agents` | `crates/grdr-agents/src/contract.rs` |
+| `GRDR-AGENTS-0013` | `grdr-agents` | `crates/grdr-agents/src/contract.rs` |
 | `GRDR-AI-0001` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
 | `GRDR-AI-0002` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
 | `GRDR-AI-0003` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |

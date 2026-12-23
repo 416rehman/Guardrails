@@ -1,0 +1,189 @@
+name: Agent Release Canary
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  canary:
+    name: Verify contracts and check catalogued npm releases
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+            results-receiver.actions.githubusercontent.com:443
+            *.blob.core.windows.net:443
+            registry.npmjs.org:443
+            crates.io:443
+            static.crates.io:443
+            index.crates.io:443
+            static.rust-lang.org:443
+            sh.rustup.rs:443
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Run agent contract verifier tests
+        run: cargo test --locked -p grdr-agents --test agent_contract_tests
+      - name: Check catalogued npm agent releases against signed contracts
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+          import sys
+          import urllib.error
+          import urllib.request
+
+          MAX_CONTRACT_BYTES = 1_048_576
+          MAX_REGISTRY_BYTES = 65_536
+          NPM_NAME_RE = re.compile(r"\A@?[a-z0-9._-]+(?:/[a-z0-9._-]+)?\Z")
+          VERSION_MM_RE = re.compile(r"\Av?([0-9]+)\.([0-9]+)(?:\.([0-9]+))?\Z")
+          VERSION_DISPLAY_RE = re.compile(r"\A[0-9A-Za-z._+-]{1,64}\Z")
+
+          def escape_workflow_cmd(text):
+              return (
+                  str(text)
+                  .replace("%", "%25")
+                  .replace("\r", "%0D")
+                  .replace("\n", "%0A")
+              )
+
+          def escape_md_cell(text):
+              return (
+                  str(text)
+                  .replace("\\", "\\\\")
+                  .replace("|", "\\|")
+                  .replace("`", "\\`")
+                  .replace("\r", " ")
+                  .replace("\n", " ")
+              )
+
+          def emit_warning(message):
+              print(f"::warning::{escape_workflow_cmd(message)}")
+
+          def parse_mm(raw):
+              if not isinstance(raw, str):
+                  return None
+              match = VERSION_MM_RE.fullmatch(raw)
+              if match is None:
+                  return None
+              return (int(match.group(1)), int(match.group(2)))
+
+          def sanitize_version_display(raw):
+              if isinstance(raw, str) and VERSION_DISPLAY_RE.fullmatch(raw):
+                  return raw
+              return "invalid-version"
+
+          # The preceding cargo test step runs repo_catalogue_contracts_verify_against_trust_roots
+          # to cryptographically verify every packs/catalogue/contracts/*.json against trust-roots.toml.
+          contracts_dir = pathlib.Path("packs/catalogue/contracts")
+          contracts = {}
+          if contracts_dir.is_dir():
+              for path in sorted(contracts_dir.iterdir()):
+                  if path.suffix != ".json":
+                      emit_warning(f"Unexpected non-json entry in {contracts_dir}: {path.name}")
+                      sys.exit(1)
+                  raw_bytes = path.read_bytes()
+                  if len(raw_bytes) > MAX_CONTRACT_BYTES:
+                      emit_warning(f"Contract file exceeds size limit: {path.name}")
+                      sys.exit(1)
+                  try:
+                      data = json.loads(raw_bytes.decode("utf-8"))
+                  except (UnicodeDecodeError, ValueError) as exc:
+                      emit_warning(f"Unparseable contract file {path.name}: {exc}")
+                      sys.exit(1)
+                  if not isinstance(data, dict) or not isinstance(data.get("agent_id"), str):
+                      emit_warning(f"Malformed contract structure in {path.name}")
+                      sys.exit(1)
+                  agent_key = data["agent_id"]
+                  if agent_key != path.stem or agent_key in contracts:
+                      emit_warning(f"Contract filename/agent_id mismatch or duplicate: {path.name}")
+                      sys.exit(1)
+                  contracts[agent_key] = data
+
+          rows = []
+          for manifest in sorted(pathlib.Path("packs/catalogue/agents").glob("*.yaml")):
+              text = manifest.read_text(encoding="utf-8")
+              id_match = re.search(r"^id:\s*([a-z0-9-]+)\s*$", text, re.MULTILINE)
+              npm_match = re.search(r"^\s*npm:\s*\[([^\]]+)\]\s*$", text, re.MULTILINE)
+              if not id_match or not npm_match:
+                  continue
+              agent_id = id_match.group(1)
+              packages = [p.strip().strip("'\"") for p in npm_match.group(1).split(",") if p.strip()]
+              for pkg in packages:
+                  if not NPM_NAME_RE.fullmatch(pkg):
+                      emit_warning(f"{agent_id} has invalid npm package name: {pkg}")
+                      rows.append((agent_id, pkg, "invalid", "-", "skipped invalid npm package name"))
+                      continue
+                  url = f"https://registry.npmjs.org/{pkg}/latest"
+                  try:
+                      with urllib.request.urlopen(url, timeout=15) as resp:
+                          body = resp.read(MAX_REGISTRY_BYTES + 1)
+                      if len(body) > MAX_REGISTRY_BYTES:
+                          raise ValueError("registry response exceeded 65536 bytes")
+                      payload = json.loads(body.decode("utf-8"))
+                      if not isinstance(payload, dict):
+                          raise ValueError("registry response is not a JSON object")
+                      raw_latest = payload.get("version")
+                      if not isinstance(raw_latest, str):
+                          raise ValueError("registry response missing string version")
+                      latest = sanitize_version_display(raw_latest)
+                  except (urllib.error.URLError, TimeoutError, UnicodeDecodeError, ValueError, OSError) as exc:
+                      emit_warning(f"{agent_id} ({pkg}) registry fetch/parse failed: {exc}")
+                      rows.append((agent_id, pkg, "unreachable", "-", f"fetch failed: {exc}"))
+                      continue
+                  contract = contracts.get(agent_id)
+                  if contract is None:
+                      status = "no-signed-contract (monitored/open)"
+                      emit_warning(f"{agent_id} ({pkg}@{latest}) has no signed contract.json; stays monitored/open")
+                      rows.append((agent_id, pkg, latest, "none", status))
+                      continue
+                  min_raw = contract.get("min_version", "")
+                  max_raw = contract.get("max_version", "")
+                  min_mm = parse_mm(min_raw)
+                  max_mm = parse_mm(max_raw)
+                  cur_mm = parse_mm(raw_latest)
+                  checks = contract.get("checks")
+                  deny_proven = (
+                      contract.get("fail_mode") == "closed"
+                      and isinstance(checks, dict)
+                      and checks.get("C2") == "passed"
+                  )
+                  range_label = f"{sanitize_version_display(min_raw)}..={sanitize_version_display(max_raw)}"
+                  if min_mm is None or max_mm is None or cur_mm is None or not (min_mm <= cur_mm <= max_mm):
+                      status = "unsupported-version (outside signed range)"
+                      emit_warning(f"{agent_id} ({pkg}@{latest}) is outside signed range {range_label}")
+                  elif not deny_proven:
+                      status = "deny-not-proven (monitored/open)"
+                      emit_warning(f"{agent_id} ({pkg}@{latest}) lacks proven deny (fail_mode=closed and C2=passed)")
+                  else:
+                      status = "covered"
+                  rows.append((agent_id, pkg, latest, range_label, status))
+
+          summary_env = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_env:
+              lines = [
+                  "### Agent Release Canary",
+                  "",
+                  "| Agent | Package | Latest npm | Signed contract | Status |",
+                  "|---|---|---|---|---|",
+              ]
+              for row in rows:
+                  lines.append(
+                      f"| {escape_md_cell(row[0])} | `{escape_md_cell(row[1])}` | `{escape_md_cell(row[2])}` | {escape_md_cell(row[3])} | {escape_md_cell(row[4])} |"
+                  )
+              pathlib.Path(summary_env).write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
