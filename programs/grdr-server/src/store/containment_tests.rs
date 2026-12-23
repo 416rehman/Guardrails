@@ -66,6 +66,7 @@ impl Fleet {
                     last_refusal: None,
                     server_tls: None,
                     leaving: false,
+                    inventory_delta: None,
                     containment_acks: acks,
                 },
                 Timestamp::now(),
