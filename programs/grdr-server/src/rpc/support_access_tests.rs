@@ -1507,3 +1507,75 @@ async fn break_glass_only_operator_can_list_grants_and_is_denied_support_and_rea
     assert_eq!(st_revoke, StatusCode::OK, "{revoked}");
     assert_eq!(revoked["grant"]["state"], "revoked");
 }
+
+#[tokio::test]
+async fn operator_audit_view_strips_policy_change_cedar_text() {
+    let planes = planes().await;
+    let grant = approved(&planes).await;
+    let secret_cedar = "permit(principal, action, resource); // secret-rule-body";
+    {
+        let mut data = planes.state.inner.write().await;
+        let mut rule = data
+            .packs_for(DEFAULT_TENANT)
+            .iter()
+            .flat_map(|pack| pack.rules.iter())
+            .next()
+            .cloned()
+            .expect("baseline policy rule");
+        rule.cedar = Some(secret_cedar.to_owned());
+        data.audit.insert(
+            0,
+            grdr_model::AuditEntry {
+                id: "aud_policy_secret".into(),
+                org_id: Some(DEFAULT_TENANT.to_owned()),
+                timestamp: Timestamp::now(),
+                kind: "policy.rule.updated".into(),
+                actor: "owner".into(),
+                summary: "Updated baseline rule".into(),
+                target: rule.id.clone(),
+                policy_change: Some(Box::new(grdr_model::PolicyAuditChange {
+                    change_id: "chg_secret".into(),
+                    source: grdr_model::PolicyAuditSource::Console,
+                    source_ref: None,
+                    approver: None,
+                    pack_id: "essentials".into(),
+                    revision_digest: None,
+                    before: None,
+                    after: Some(rule),
+                })),
+            },
+        );
+    }
+
+    let (status, operator_body) = operator_rpc(
+        &planes,
+        "alice",
+        "ListOrganisationAuditEvents",
+        json!({"grantId": grant, "pageSize": 100}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{operator_body}");
+    let entries = operator_body["entries"].as_array().expect("entries");
+    let op_entry = entries
+        .iter()
+        .find(|entry| entry["id"] == "aud_policy_secret")
+        .expect("audit entry metadata remains visible");
+    assert!(
+        op_entry.get("policyChange").is_none() || op_entry["policyChange"].is_null(),
+        "policyChange must be stripped on the Operator Plane: {op_entry}"
+    );
+    assert!(
+        !operator_body.to_string().contains(secret_cedar),
+        "Cedar rule text leaked to Operator Plane: {operator_body}"
+    );
+
+    let console_entries = organisation_log(&planes).await;
+    let console_entry = console_entries
+        .iter()
+        .find(|entry| entry["id"] == "aud_policy_secret")
+        .expect("console sees audit entry");
+    assert_eq!(
+        console_entry["policyChange"]["after"]["cedar"],
+        secret_cedar
+    );
+}
