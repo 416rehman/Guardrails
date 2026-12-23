@@ -49,6 +49,8 @@ mod outbox_tests;
 #[cfg(test)]
 #[path = "outbox_trust_tests.rs"]
 mod outbox_trust_tests;
+#[path = "outbox_relay.rs"]
+pub mod relay;
 #[cfg(test)]
 #[path = "outbox_reliability_tests.rs"]
 mod reliability_tests;
@@ -130,6 +132,7 @@ pub struct OutboxWorker {
     keystore_usable: AtomicBool,
     secret_cache: Mutex<secret_api::SecretCache>,
     declared_egress: Vec<(OrgId, OrgEgressSettings)>,
+    pub(crate) accepted_spans: crate::otlp_relay::AcceptedSpans,
 }
 
 impl OutboxWorker {
@@ -259,6 +262,7 @@ impl OutboxWorker {
             keystore_usable: AtomicBool::new(true),
             secret_cache: Mutex::new(secret_api::SecretCache::default()),
             declared_egress: Vec::new(),
+            accepted_spans: crate::otlp_relay::AcceptedSpans::default(),
         })
     }
 

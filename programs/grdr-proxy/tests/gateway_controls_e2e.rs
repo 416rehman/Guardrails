@@ -14,8 +14,8 @@ use tower::ServiceExt;
 use grdr_identity::{AgentLifecycle, ContainmentStatus};
 use grdr_model::{ActionAttempt, ActionClass, ObligationSupport, SessionLabel, Verdict};
 
+use grdr_gateway::GatewayOnFailure;
 use grdr_proxy::egress::EgressGuardConfig;
-use grdr_proxy::gateway_manifest::GatewayOnFailure;
 use grdr_proxy::local_control::{ProxyControlUpdate, apply_local_control_update};
 use grdr_proxy::router::{ProxyGatewayState, build_proxy_router};
 use grdr_proxy::sr39::{EgressState, InstanceTokenRegistry, SessionRegistration};

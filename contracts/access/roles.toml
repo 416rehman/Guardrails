@@ -139,7 +139,7 @@ id = "gateway"
 realm = "console"
 name = "Gateway"
 summary = "A service account for an AI gateway or proxy that asks for Verdicts and access decisions."
-permissions = ["verdict.evaluate", "access.evaluate", "access.evaluate.any"]
+permissions = ["verdict.evaluate", "access.evaluate", "access.evaluate.any", "telemetry.ingest"]
 
 [[role]]
 id = "platform-operator"

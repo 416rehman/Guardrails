@@ -168,6 +168,32 @@ The defaults for device authorisation, signing-key cache lifetime, workload issu
 - Operator changes return the new ETag, so a client can chain `If-Match` without reading the state again. `If-Match` is optional: every Operator change is written under compare-and-swap against the stored version, so two concurrent changes never overwrite each other, and a client that sends `If-Match` is also refused when the state moved since it read it.
 - GitOps: the Console's policy bundle export carries the enforced policy packs and their hash, but leaves `repoUrl`, `commit` and `sourceRef` empty, because the repository belongs to the Operator's binding. The pipeline that signs the bundle for reconcile sets `repoUrl` to the bound repository and `commit` to the commit it built from, then signs it with a key listed on the binding. A bundle without them is refused with `BUNDLE_SOURCE_MISSING`.
 
+## AI gateways and telemetry
+
+A team can point its AI gateways and its telemetry at the server once, instead of setting up every machine.
+
+**Decisions for gateways.** Give each gateway a service account with the built-in `gateway` role and send it the token. The gateway asks the server whether an action may go ahead:
+
+| Gateway | Where it calls |
+|---|---|
+| LiteLLM (Generic Guardrail) | `POST /beta/litellm_basic_guardrail_api` |
+| agentgateway (ExtMCP and LLM guardrail) | `POST /adapters/agentgateway` |
+| Agent Router (ext_authz, ext_proc) | `POST /adapters/agent-router` |
+| Kong AI Proxy | `POST /adapters/kong` |
+| Any gateway that speaks AuthZEN | `POST /access/v1/evaluation` |
+| Your own code | `VerdictService/Evaluate` with control point `gateway` |
+
+Each call is answered in the gateway's own reply shape with the Receipt id, and the Receipt appears in the Console like any other. A gateway's session is its own: two gateways that name the same session get separate sessions, and a call without a session name uses the `Grdr-Session` header or the trace id of a `traceparent`. Failing closed is the only mode: a request that is malformed, carries a template or master-key token, asks for `on_failure: open`, or that the server cannot evaluate is refused or denied, and an organisation kill switch stops the calls. Decoy, clipboard and snapshot checks run in the endpoint proxy, where the traffic is, not here.
+
+**Telemetry for collectors.** Declare each collector as an `otlp_relay` destination ([how](../../docs/extending/adding-an-integration-destination.md#relay-otlp-telemetry-to-your-collectors)), then set the exporter in your agents and gateways to the server's address:
+
+```sh
+export OTEL_EXPORTER_OTLP_ENDPOINT=https://guardrails.example.com:8443
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <gateway service-account token>"
+```
+
+The server accepts OTLP/HTTP (`/v1/traces`, `/v1/logs`, `/v1/metrics`, protobuf or JSON, optionally compressed) and queues each accepted batch for every collector that takes the signal. A collector outage or a server restart delays batches instead of losing them. The server checks that each batch is well formed and passes it on as sent: it does not read or redact the contents, so keep prompts and secrets out of what your agents and gateways export. OTLP over gRPC is not offered. **Connect** in the Console shows whether fan-out is active, the collectors, and the trace spans accepted in the last 24 hours; it reads Disabled and zero while export is off or no collector is declared.
+
 ## Calling the API
 
 Every API method declares its rate class, idempotency, etag and audit class, and the server applies them the same way to every call:

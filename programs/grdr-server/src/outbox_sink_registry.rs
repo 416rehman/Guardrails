@@ -14,12 +14,13 @@ use super::sink_manifest::{SinkManifest, SinkManifestFile};
 const SINK_MANIFESTS_FILE_ENV: &str = "GRDR_OUTBOX_SINK_MANIFESTS_FILE";
 
 /// The sink kinds the server ships, one manifest file each.
-const BUILTIN_MANIFESTS: [&str; 13] = [
+const BUILTIN_MANIFESTS: [&str; 14] = [
     include_str!("../sinks/webhook_ed25519.toml"),
     include_str!("../sinks/webhook_hmac.toml"),
     include_str!("../sinks/splunk_hec.toml"),
     include_str!("../sinks/otlp_http_json.toml"),
     include_str!("../sinks/otlp_http_protobuf.toml"),
+    include_str!("../sinks/otlp_relay.toml"),
     include_str!("../sinks/chronicle_udm.toml"),
     include_str!("../sinks/elastic_bulk.toml"),
     include_str!("../sinks/sentinel_logs.toml"),

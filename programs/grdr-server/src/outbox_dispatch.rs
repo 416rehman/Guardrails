@@ -16,6 +16,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::relay::RelayedBatch;
 use super::secrets::validate_secret_refs;
 use super::sink_spec::SinkSpec;
 use super::tuning::tuning;
@@ -88,6 +89,7 @@ pub enum OutboxDispatchPayload {
         object_key: String,
         ndjson: String,
     },
+    OtlpRelay(RelayedBatch),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

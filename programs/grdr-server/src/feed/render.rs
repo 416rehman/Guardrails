@@ -157,6 +157,12 @@ fn render_batch(
             rfc5424_lines: syslog_lines(codec, organisation, batch)?,
         },
         Codec::ObjectNdjsonZstd => object_batch(organisation, batch, &dedup_key)?,
+        Codec::OtlpRelay => {
+            return Err(invalid(format!(
+                "A `{}` destination has no batch rendering.",
+                manifest.kind
+            )));
+        }
     };
     Ok(Rendered { dedup_key, payload })
 }

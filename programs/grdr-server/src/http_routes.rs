@@ -99,6 +99,8 @@ pub(crate) enum OwnerModule {
     McpServer,
     Vpa,
     Chat,
+    Gateway,
+    OtlpRelay,
     ConsoleLaunch,
     Listeners,
 }
@@ -172,7 +174,7 @@ impl HttpMethod {
 }
 
 impl OwnerModule {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::Federation,
         Self::Bff,
         Self::Oidc,
@@ -182,6 +184,8 @@ impl OwnerModule {
         Self::McpServer,
         Self::Vpa,
         Self::Chat,
+        Self::Gateway,
+        Self::OtlpRelay,
         Self::ConsoleLaunch,
         Self::Listeners,
     ];
@@ -197,6 +201,8 @@ impl OwnerModule {
             Self::McpServer => "mcp_server",
             Self::Vpa => "vpa",
             Self::Chat => "chat",
+            Self::Gateway => "gateway",
+            Self::OtlpRelay => "otlp_relay",
             Self::ConsoleLaunch => "console_launch",
             Self::Listeners => "listeners",
         }

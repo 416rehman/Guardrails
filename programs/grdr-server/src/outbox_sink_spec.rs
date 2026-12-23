@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -11,6 +12,7 @@ use grdr_model::CodedError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::relay::OtlpSignal;
 use super::sink_auth::SinkAuth;
 use super::sink_manifest::SinkManifest;
 use super::sink_registry::sink_manifest;
@@ -28,6 +30,7 @@ pub enum SettingName {
     RoutingKeySecret,
     Signing,
     Config,
+    Signals,
 }
 
 /// Every setting is independent of the others: a manifest picks the ones its kind takes.
@@ -50,6 +53,8 @@ pub struct SinkSettings {
     pub signing: Option<NotificationSigningKeys>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<SmtpSmartHostConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signals: Option<BTreeSet<OtlpSignal>>,
 }
 
 /// What a destination names for its sink: a kind declared in a manifest, how to authenticate,
@@ -76,7 +81,7 @@ struct RawSinkSpec {
 }
 
 impl SettingName {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Index,
         Self::UseAck,
         Self::Port,
@@ -85,6 +90,7 @@ impl SettingName {
         Self::RoutingKeySecret,
         Self::Signing,
         Self::Config,
+        Self::Signals,
     ];
 
     fn as_str(self) -> &'static str {
@@ -97,6 +103,7 @@ impl SettingName {
             Self::RoutingKeySecret => "routing_key_secret",
             Self::Signing => "signing",
             Self::Config => "config",
+            Self::Signals => "signals",
         }
     }
 }
@@ -118,6 +125,7 @@ impl SinkSettings {
             SettingName::RoutingKeySecret => self.routing_key_secret.is_some(),
             SettingName::Signing => self.signing.is_some(),
             SettingName::Config => self.config.is_some(),
+            SettingName::Signals => self.signals.is_some(),
         }
     }
 
@@ -228,6 +236,16 @@ impl SinkSpec {
 
     pub(crate) fn otlp_http_protobuf() -> Self {
         Self::of("otlp_http_protobuf")
+    }
+
+    pub(crate) fn otlp_relay(signals: impl IntoIterator<Item = OtlpSignal>) -> Self {
+        Self {
+            settings: SinkSettings {
+                signals: Some(signals.into_iter().collect()),
+                ..SinkSettings::default()
+            },
+            ..Self::of("otlp_relay")
+        }
     }
 
     pub(crate) fn splunk_hec(secret_ref: SecretRef, index: &str, use_ack: bool) -> Self {

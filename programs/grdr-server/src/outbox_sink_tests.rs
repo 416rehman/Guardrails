@@ -571,6 +571,7 @@ fn every_built_in_kind_is_declared_and_valid() {
         "splunk_hec",
         "otlp_http_json",
         "otlp_http_protobuf",
+        "otlp_relay",
         "chronicle_udm",
         "elastic_bulk",
         "sentinel_logs",
@@ -598,6 +599,7 @@ fn setting_names_match_their_wire_names() {
         SettingName::RoutingKeySecret,
         SettingName::Signing,
         SettingName::Config,
+        SettingName::Signals,
     ] {
         assert_eq!(json!(name), json!(name.to_string()));
     }

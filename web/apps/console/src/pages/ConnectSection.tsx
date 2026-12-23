@@ -61,6 +61,11 @@ type CopyState =
   | { kind: "copied"; snippetId: string }
   | { kind: "failed"; message: string };
 
+function otlpStatusLabel(otlp: ConnectConfigResponse["otlp"]): string {
+  if (!otlp.enabled) return "Disabled";
+  return otlp.loopback_only ? "Loopback active" : "Active";
+}
+
 export function ConnectSection() {
   const [loadState, setLoadState] = useState<ConnectLoadState>({ kind: "loading" });
   const [copyState, setCopyState] = useState<CopyState>({ kind: "idle" });
@@ -345,28 +350,32 @@ export function ConnectSection() {
             <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 8 }}>
               <HStack gap={2} align="center">
                 <GrdrIcon name="radio" size={16} />
-                <Heading level={2}>Local OTLP collector fan-out</Heading>
+                <Heading level={2}>OTLP collector fan-out</Heading>
               </HStack>
               <StatusInline
                 tone={config.otlp.enabled ? "allow" : "neutral"}
                 dot
-                label={config.otlp.enabled ? "Loopback active" : "Disabled"}
+                label={otlpStatusLabel(config.otlp)}
               />
             </HStack>
 
             <div className="risk-driver-grid">
-              <div className="risk-driver-row">
-                <Text size="sm" color="secondary">
-                  OTLP gRPC endpoint
-                </Text>
-                <Quoted text={`${config.otlp.bind_address}:${config.otlp.grpc_port}`} />
-              </div>
-              <div className="risk-driver-row">
-                <Text size="sm" color="secondary">
-                  OTLP HTTP endpoint
-                </Text>
-                <Quoted text={`${config.otlp.bind_address}:${config.otlp.http_port}`} />
-              </div>
+              {config.otlp.grpc_port > 0 && config.otlp.bind_address !== "" && (
+                <div className="risk-driver-row">
+                  <Text size="sm" color="secondary">
+                    OTLP gRPC endpoint
+                  </Text>
+                  <Quoted text={`${config.otlp.bind_address}:${config.otlp.grpc_port}`} />
+                </div>
+              )}
+              {config.otlp.http_port > 0 && config.otlp.bind_address !== "" && (
+                <div className="risk-driver-row">
+                  <Text size="sm" color="secondary">
+                    OTLP HTTP endpoint
+                  </Text>
+                  <Quoted text={`${config.otlp.bind_address}:${config.otlp.http_port}`} />
+                </div>
+              )}
               <div className="risk-driver-row">
                 <Text size="sm" color="secondary">
                   Accepted spans (24h)

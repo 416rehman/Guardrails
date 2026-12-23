@@ -15,6 +15,7 @@ use jiff::Timestamp;
 
 use super::deliver::DispatchError;
 use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload};
+use super::relay::relay_url;
 use super::sink_auth::HttpAuthContext;
 use super::sink_manifest::{Codec, SinkManifest};
 use super::sink_signing::resolve_signing_keys;
@@ -47,6 +48,10 @@ enum Prepared {
         body_json: String,
     },
     Plain(Body),
+    Relay {
+        endpoint_url: String,
+        body: Body,
+    },
 }
 
 /// Sends one queued payload the way the sink kind declares: its fixed headers, its
@@ -74,6 +79,20 @@ pub(super) async fn deliver_http(
         )
         .await
         .map_err(DispatchError::from),
+        Prepared::Relay { endpoint_url, body } => {
+            let relay_cfg = HttpExportConfig {
+                endpoint_url,
+                ..cfg
+            };
+            deliver_classified(
+                &relay_cfg,
+                body.content_type,
+                body.bytes,
+                delivery.manifest.response,
+            )
+            .await
+            .map_err(DispatchError::from)
+        }
     }
 }
 
@@ -157,6 +176,28 @@ fn prepare(
                 content_type: PROTOBUF,
                 bytes: encode_otlp_logs_protobuf(envelopes),
             }))
+        }
+        (Codec::OtlpRelay, OutboxDispatchPayload::OtlpRelay(batch)) => {
+            let signals = delivery
+                .dest
+                .sink_kind
+                .settings
+                .signals
+                .as_ref()
+                .ok_or_else(|| missing_setting(manifest, "signals"))?;
+            if !signals.contains(&batch.signal) {
+                return Err(mismatch(manifest));
+            }
+            let bytes = batch.body().map_err(|_| {
+                DispatchError::Permanent("The queued OTLP batch is not valid base64.".into())
+            })?;
+            Ok(Prepared::Relay {
+                endpoint_url: relay_url(&delivery.dest.endpoint_url, batch.signal)?,
+                body: Body {
+                    content_type: batch.encoding.content_type(),
+                    bytes,
+                },
+            })
         }
         (Codec::ElasticBulk, OutboxDispatchPayload::ElasticBulk { ndjson_body }) => {
             Ok(Prepared::Plain(Body {

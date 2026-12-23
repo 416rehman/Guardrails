@@ -249,7 +249,7 @@ fn build_operator_router(state: &AppState, bff: Option<Arc<Bff>>) -> Router {
 #[test]
 fn boot_table_validates_against_all_owning_module_handlers() {
     let manifest = validate_boot_routes().expect("route table must validate");
-    assert_eq!(manifest.routes().len(), 53);
+    assert_eq!(manifest.routes().len(), 60);
 
     let mut owners_seen = BTreeSet::new();
     for entry in manifest.routes() {
@@ -276,6 +276,8 @@ fn boot_table_validates_against_all_owning_module_handlers() {
             }
             OwnerModule::Vpa => crate::vpa::binding_for(&entry.handler).is_some(),
             OwnerModule::Chat => crate::chat::binding_for(&entry.handler).is_some(),
+            OwnerModule::Gateway => crate::gateway::binding_for(&entry.handler).is_some(),
+            OwnerModule::OtlpRelay => crate::otlp_relay::binding_for(&entry.handler).is_some(),
             OwnerModule::ConsoleLaunch => {
                 crate::console_launch::binding_for(&entry.handler).is_some()
             }

@@ -917,6 +917,39 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(reset.target.expect("target").circuit_state, "closed");
 
+    let (st, otlp_without_collector): (_, ResetTargetBreakerResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/ResetTargetBreaker",
+        OP_TOK,
+        true,
+        &ResetTargetBreakerRequest {
+            target_id: "target-otlp-fanout".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_ne!(
+        otlp_without_collector.target.expect("otlp").circuit_state,
+        "closed",
+        "fan-out with no collector to receive batches is not healthy"
+    );
+
+    crate::store::outbox::OutboxWorker::for_app_state(&state)
+        .expect("outbox worker")
+        .register_destination(
+            &grdr_ports::OrgId::new(crate::auth::DEFAULT_TENANT).expect("org"),
+            crate::store::outbox::dispatch::OutboxDestinationSpec {
+                destination_id: "team-otel".to_owned(),
+                endpoint_url: "https://otel.example.test".to_owned(),
+                host_constraints: Vec::new(),
+                sink_kind: crate::store::outbox::sink_spec::SinkSpec::otlp_relay([
+                    crate::store::outbox::relay::OtlpSignal::Traces,
+                ]),
+                paused: false,
+                feed: Default::default(),
+            },
+        )
+        .expect("declare a collector");
     let (st, otlp_reset): (_, ResetTargetBreakerResponse) = post_json(
         &operator_app,
         "/grdr.operator.v1alpha1.OperatorService/ResetTargetBreaker",

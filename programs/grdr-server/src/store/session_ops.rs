@@ -14,6 +14,7 @@ use grdr_model::{
 };
 #[cfg(test)]
 use grdr_model::{SessionDetailResponse, SessionSummary};
+use grdr_proto::common::CollectionKind;
 
 use super::AppState;
 use super::decision_state::{
@@ -27,6 +28,38 @@ use crate::device_auth::EndpointRequest;
 impl AppState {
     pub async fn evaluate_and_record(
         &self,
+        input: DecideInput,
+    ) -> Result<DecisionReceipt, CodedError> {
+        self.evaluate_for_org(None, input).await
+    }
+
+    /// Evaluates an action for a caller authenticated for `org_id`. The session and device are
+    /// bound to that organisation first, so another organisation cannot reuse either name.
+    pub async fn evaluate_and_record_for_org(
+        &self,
+        org_id: &str,
+        input: DecideInput,
+    ) -> Result<DecisionReceipt, CodedError> {
+        self.evaluate_for_org(Some(org_id), input).await
+    }
+
+    /// Marks every collection a recorded decision can change, so open Console views refresh.
+    pub(crate) fn bump_decision_revisions(&self) {
+        for collection in [
+            CollectionKind::Sessions,
+            CollectionKind::Approvals,
+            CollectionKind::Findings,
+            CollectionKind::Incidents,
+            CollectionKind::Users,
+            CollectionKind::AuditEvents,
+        ] {
+            self.bump_revision(collection);
+        }
+    }
+
+    async fn evaluate_for_org(
+        &self,
+        bound_org: Option<&str>,
         input: DecideInput,
     ) -> Result<DecisionReceipt, CodedError> {
         if input.target.trim().is_empty() {
@@ -43,6 +76,13 @@ impl AppState {
         let (receipt, org_id) = {
             let mut guard = self.inner.write().await;
             let mut staged = guard.clone();
+            if let Some(org_id) = bound_org {
+                staged.respond.register_tenant_binding(
+                    org_id,
+                    Some(&attempt.session_id),
+                    Some(&attempt.device_id),
+                )?;
+            }
             let org_id = staged
                 .org_for_record(&attempt.session_id, &attempt.device_id)
                 .to_owned();

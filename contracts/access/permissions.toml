@@ -304,6 +304,14 @@ widens = false
 summary = "Ask whether any person or agent may perform an action, as a gateway"
 
 [[permission]]
+id = "telemetry.ingest"
+realm = "console"
+resource = "Organisation"
+kind = "write"
+widens = false
+summary = "Send OTLP telemetry batches to configured relay collectors"
+
+[[permission]]
 id = "step_up.request"
 realm = "console"
 resource = "Organisation"

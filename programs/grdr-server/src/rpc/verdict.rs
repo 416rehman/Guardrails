@@ -53,12 +53,7 @@ pub async fn evaluate(State(state): State<AppState>, request: Request<Body>) -> 
                 summary: req.summary,
             };
             let receipt = state.evaluate_and_record(input).await?;
-            state.bump_revision(CollectionKind::Sessions);
-            state.bump_revision(CollectionKind::Approvals);
-            state.bump_revision(CollectionKind::Findings);
-            state.bump_revision(CollectionKind::Incidents);
-            state.bump_revision(CollectionKind::Users);
-            state.bump_revision(CollectionKind::AuditEvents);
+            state.bump_decision_revisions();
             Ok((
                 EvaluateResponse {
                     receipt: Some(receipt_to_proto(&receipt)),

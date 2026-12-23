@@ -13,7 +13,6 @@ pub mod egress;
 pub mod egress_controls;
 pub mod floor_fallback;
 pub mod gateway;
-pub mod gateway_adapters;
 pub mod gateway_manifest;
 pub mod honeytoken;
 pub mod ipc_client;

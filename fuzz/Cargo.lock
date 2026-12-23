@@ -1147,6 +1147,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-gateway"
+version = "0.1.0"
+dependencies = [
+ "grdr-llm-proto",
+ "grdr-model",
+ "grdr-strings",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "grdr-hook-capture"
 version = "0.1.0"
 dependencies = [
@@ -1338,6 +1350,7 @@ dependencies = [
  "grdr-core",
  "grdr-crypto",
  "grdr-fastpath",
+ "grdr-gateway",
  "grdr-identity",
  "grdr-ipc-os",
  "grdr-llm-proto",

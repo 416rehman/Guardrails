@@ -59,6 +59,7 @@ pub enum Codec {
     SplunkHec,
     OtlpJson,
     OtlpProtobuf,
+    OtlpRelay,
     ElasticBulk,
     ChronicleUdm,
     SentinelLogs,
@@ -146,6 +147,7 @@ impl Codec {
             | Self::SplunkHec
             | Self::OtlpJson
             | Self::OtlpProtobuf
+            | Self::OtlpRelay
             | Self::ElasticBulk
             | Self::ChronicleUdm
             | Self::SentinelLogs => Transport::HttpPost,
@@ -216,6 +218,13 @@ impl SinkManifest {
                     self.transport
                 )));
             }
+        }
+        if self.codec == Some(Codec::OtlpRelay)
+            && (!self.streams.is_empty() || !self.required_settings.contains(&SettingName::Signals))
+        {
+            return Err(self.fault(
+                "an otlp_relay codec takes no event streams and requires `signals`".to_owned(),
+            ));
         }
         if !self.required_settings.is_subset(&self.settings) {
             return Err(self.fault("a required setting is not among its settings".to_owned()));

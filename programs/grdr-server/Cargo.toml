@@ -32,12 +32,14 @@ grdr-crypto = { workspace = true }
 grdr-discover = { workspace = true }
 grdr-egress = { workspace = true }
 grdr-export = { workspace = true }
+grdr-gateway = { workspace = true }
 grdr-identity = { workspace = true }
 grdr-integrations = { workspace = true }
 grdr-intel = { workspace = true }
 grdr-jobs = { workspace = true }
 grdr-keys = { workspace = true }
 grdr-lake = { workspace = true }
+grdr-llm-proto = { workspace = true }
 grdr-messages = { workspace = true }
 grdr-model = { workspace = true }
 grdr-peer-os = { workspace = true }

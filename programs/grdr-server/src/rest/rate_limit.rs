@@ -263,6 +263,42 @@ fn share_of(limit: u32, percent: u32) -> u32 {
     limit.saturating_mul(percent) / 100
 }
 
+pub(crate) async fn rate_limit_for_class(
+    axum::extract::State((app, class)): axum::extract::State<(
+        crate::store::AppState,
+        TrafficClass,
+    )>,
+    axum::extract::Extension(limiter): axum::extract::Extension<TenantRateLimiter>,
+    request: axum::http::Request<axum::body::Body>,
+    next: axum::middleware::Next,
+) -> Response {
+    let Some(auth) = request
+        .extensions()
+        .get::<crate::auth::AuthContext>()
+        .cloned()
+    else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(json!({
+                "code": "unauthenticated",
+                "message": "Authentication context required.",
+            })),
+        )
+            .into_response();
+    };
+    let window_secs =
+        i64::try_from(app.limits.server.rest.rate_limit_window_secs).unwrap_or(i64::MAX);
+    let decision = limiter
+        .check(&auth.tenant_id, &auth.principal_id, class)
+        .await;
+    if !decision.allowed {
+        return rate_limited_response(&decision, window_secs);
+    }
+    let mut response = next.run(request).await;
+    attach_rate_limit_headers(response.headers_mut(), &decision, window_secs);
+    response
+}
+
 pub fn attach_rate_limit_headers(
     headers: &mut HeaderMap,
     decision: &RateDecision,

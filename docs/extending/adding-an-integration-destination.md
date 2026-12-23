@@ -43,6 +43,23 @@ Every destination, whether a SIEM sink, a chat or paging channel, a webhook or t
 
 The webhook is signed with the server's Ed25519 key (Standard Webhooks `v1a`); the receiver verifies it with the published public key.
 
+## Relay OTLP telemetry to your collectors
+
+The server accepts OTLP/HTTP from your agents and AI gateways at `/v1/traces`, `/v1/logs` and `/v1/metrics` on its API address, and hands each accepted batch to every collector you declare with the `otlp_relay` sink. No machine needs its own collector setup: point the exporter's endpoint at the server and give it a service-account token whose role holds `verdict.evaluate` (the built-in `gateway` role does).
+
+```json
+{
+  "organisation_id": "org_acme",
+  "destination_id": "team-otel",
+  "endpoint_url": "https://otel.acme.example:4318",
+  "host_constraints": ["acme.example"],
+  "sink_kind": {"kind": "otlp_relay", "signals": ["traces", "logs", "metrics"]},
+  "paused": false
+}
+```
+
+`endpoint_url` is the collector's base address: the server appends `/v1/traces`, `/v1/logs` or `/v1/metrics`. A destination takes only the signals it lists, and a signal no destination lists is refused with a 403 so the sender knows nothing will carry it. Batches are forwarded as the sender encoded them (`application/x-protobuf` or `application/json`); the server checks that each is a well-formed export request, removes any `Content-Encoding` compression, and does not read or redact their contents. Batches wait in the same durable outbox as every other destination: a collector that answers 5xx or cannot be reached is retried with backoff, a batch queued before a restart is delivered after it, and the same batch sent twice is delivered once. The destination follows the organisation's `egress` settings like every other. The Console's Connect page shows the collectors, whether fan-out is active, and the trace spans accepted in the last 24 hours (counted since the server started). Telemetry export is off when the operator turns it off or no destination takes any signal.
+
 ## Sign notifications
 
 For a Signed webhook notification channel, set the destination's `sink_kind` to:
@@ -74,6 +91,7 @@ A destination's `sink_kind.kind` names a sink kind. Each kind is a manifest, not
 | `webhook_hmac` | Signed JSON (Standard Webhooks `v1`, your secret) | any HTTP scheme | `signing` (required) |
 | `splunk_hec` | Splunk HTTP Event Collector | `bearer` (sent as `Splunk <token>`) | `index` (required), `use_ack` |
 | `otlp_http_json`, `otlp_http_protobuf` | OTLP logs over HTTP | any HTTP scheme | none |
+| `otlp_relay` | OTLP/HTTP batches relayed unchanged to collectors | any HTTP scheme | `signals` (required) |
 | `elastic_bulk` | Elasticsearch bulk API, decisions only | any HTTP scheme | `index` (required) |
 | `chronicle_udm` | Google Chronicle UDM, decisions only | `bearer`, `oauth2_client_credentials` | none |
 | `sentinel_logs` | Microsoft Sentinel Logs Ingestion (ASIM rows), decisions only | `oauth2_client_credentials`, `bearer` | none |

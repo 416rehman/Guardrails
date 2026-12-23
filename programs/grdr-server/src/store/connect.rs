@@ -71,6 +71,7 @@ impl AppState {
 
     pub async fn connect_config(&self, org_id: &str) -> Result<ConnectConfigResponse, CodedError> {
         let deployment_keys = self.deployment_keys(org_id)?;
+        let otlp = self.otlp_fanout_status(org_id).await;
         let guard = self.inner.read().await;
         let integrations = guard
             .integrations_for(org_id)
@@ -90,11 +91,7 @@ impl AppState {
             installers,
             server_origin: self.device_endpoint.origin.clone().unwrap_or_default(),
             deployment_keys,
-            otlp: {
-                let mut otlp = guard.otlp_config.clone();
-                otlp.enabled = guard.operator_ceiling().telemetry_export(otlp.enabled);
-                otlp
-            },
+            otlp,
             integrations,
             deployment_key_profile_options: self.defaults.config.options.install_profiles.clone(),
             default_key_profile: self.defaults.config.deployment_key.default_profile.clone(),
