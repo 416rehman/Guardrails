@@ -87,8 +87,10 @@ for plane in console operator; do
     --cert "$work/${plane}.crt" --key "$work/${plane}.key"
 done
 
-echo "Installing the chart"
-helm install "$release" deploy/helm/grdr-server --namespace "$namespace" \
+echo "Rendering and installing the chart"
+rendered="$work/rendered"
+cargo run --locked --quiet -p grdr-interface-gen -- --render-packaging "$rendered"
+helm install "$release" "$rendered/deploy/helm/grdr-server" --namespace "$namespace" \
   --set fullnameOverride="$release" \
   --set global.imageRegistry="localhost:${registry_port}" \
   --set image.digest="$digest" \

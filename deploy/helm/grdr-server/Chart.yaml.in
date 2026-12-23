@@ -1,0 +1,18 @@
+apiVersion: v2
+name: grdr-server
+description: "@brand:identity.product_name|yaml@ control plane, ingest, encrypted lake, and isolated operator plane"
+type: application
+version: @version@
+appVersion: "@version@"
+kubeVersion: ">=1.31.0-0"
+keywords:
+  - "@brand:identity.short_name|slug|yaml@"
+  - agent-security
+  - adr
+  - cedar
+home: "@brand:links.homepage|yaml@"
+sources:
+  - "@brand:links.homepage|yaml@"
+annotations:
+  grdr.internal/supported-k8s: "1.35 - 1.37"
+  grdr.internal/pod-security-standard: "restricted"

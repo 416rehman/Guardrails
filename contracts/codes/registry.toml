@@ -130,6 +130,9 @@ GRDR-BRAND-0004 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/
 GRDR-BRAND-0005 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
 GRDR-BRAND-0006 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
 GRDR-BRAND-0007 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
+GRDR-BRAND-0008 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
+GRDR-BRAND-0009 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
+GRDR-BRAND-0010 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
 GRDR-BRK-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-BRK-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-BRK-0003 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
@@ -851,3 +854,5 @@ GRDR-WIRE-0041 = { owner = "grdr-wire", file = "crates/grdr-wire/src/socket_unit
 GRDR-WIRE-0042 = { owner = "grdr-wire", file = "crates/grdr-wire/src/socket_units.rs" }
 GRDR-WIRE-0043 = { owner = "grdr-wire", file = "crates/grdr-wire/src/codes.rs" }
 GRDR-WIRE-0044 = { owner = "grdr-wire", file = "crates/grdr-wire/src/codes.rs" }
+GRDR-WIRE-0045 = { owner = "grdr-wire", file = "crates/grdr-wire/src/packaging_render.rs" }
+GRDR-WIRE-0046 = { owner = "grdr-wire", file = "crates/grdr-wire/src/packaging_render.rs" }

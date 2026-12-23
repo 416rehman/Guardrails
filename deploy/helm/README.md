@@ -37,6 +37,12 @@ Platform teams who run the server or the Linux node sensor in a cluster.
 
 ## Use it
 
+Render the brand templates (`Chart.yaml.in`, `NOTES.txt.in`, `daemonset.yaml.in`) before linting or templating:
+
+```sh
+cargo run --locked -p grdr-interface-gen -- --render-packaging /tmp/grdr-rendered
+```
+
 Render a chart to check your values:
 
 ```sh

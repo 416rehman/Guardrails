@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::brand::{BrandManifest, BrandOsIdentity, embedded};
 
 pub const WINDOWS_SERVICES_MANIFEST_RAW: &str =
-    include_str!("../../../deploy/packaging/windows/grdr-services.json");
+    include_str!("../../../deploy/packaging/windows/grdr-services.json.in");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -151,8 +151,11 @@ impl WindowsServiceModel {
 
     fn from_brand_manifest(brand: &BrandManifest, services_json_raw: &str) -> Result<Self, String> {
         let windows_data_dir = brand.os_identity.windows_data_dir.clone();
+        let rendered = brand
+            .render_template(services_json_raw)
+            .map_err(|err| format!("invalid grdr-services.json template: {err}"))?;
 
-        let manifest: RawWindowsServicesManifest = serde_json::from_str(services_json_raw)
+        let manifest: RawWindowsServicesManifest = serde_json::from_str(&rendered)
             .map_err(|err| format!("invalid grdr-services.json: {err}"))?;
         if manifest.schema != "grdr.windows.services.v1alpha1" {
             return Err(format!(

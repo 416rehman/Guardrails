@@ -202,15 +202,48 @@ pub fn write_ocsf13_parquet_object(records: &[Value]) -> Result<Vec<u8>, ExportE
     Ok(out)
 }
 
+fn brand_token(name: &str, fallback: &str, sep: char, lowercase: bool) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut need_sep = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(if lowercase {
+                ch.to_ascii_lowercase()
+            } else {
+                ch
+            });
+            need_sep = false;
+        } else if !out.is_empty() && !need_sep {
+            out.push(sep);
+            need_sep = true;
+        }
+    }
+    if out.ends_with(sep) {
+        out.pop();
+    }
+    if out.is_empty() {
+        fallback.to_owned()
+    } else {
+        out
+    }
+}
+
 #[must_use]
 pub fn generate_splunk_cim_knowledge_objects(identity: &BrandExportIdentity) -> SplunkAppPackage {
     let app_name = format!("TA-{}", identity.namespace);
-    let props_conf = "[guardrails:ocsf:1.9]\nKV_MODE = json\nTIME_PREFIX = \"time\":\nTIME_FORMAT = %s%3N\nFIELDALIAS-dest = resources{}.name AS dest\nFIELDALIAS-signature = resources{}.rule_id AS signature_id\nFIELDALIAS-dvc = device.uid AS dvc\nFIELDALIAS-vendor = metadata.product.vendor_name AS vendor\nFIELDALIAS-product = metadata.product.name AS vendor_product\n".to_owned();
+    let sourcetype_prefix = brand_token(&identity.short_name, &identity.namespace, '_', true);
+    let saved_search_prefix = brand_token(&identity.short_name, &identity.namespace, '_', false);
+    let sourcetype = format!("{sourcetype_prefix}:ocsf:1.9");
+    let props_conf = format!(
+        "[{sourcetype}]\nKV_MODE = json\nTIME_PREFIX = \"time\":\nTIME_FORMAT = %s%3N\nFIELDALIAS-dest = resources{{}}.name AS dest\nFIELDALIAS-signature = resources{{}}.rule_id AS signature_id\nFIELDALIAS-dvc = device.uid AS dvc\nFIELDALIAS-vendor = metadata.product.vendor_name AS vendor\nFIELDALIAS-product = metadata.product.name AS vendor_product\n"
+    );
     let transforms_conf = format!(
         "[{namespace}_dedup]\nREGEX = \"grdr_dedup_key\":\"([^\"]+)\"\nFORMAT = grdr_dedup_key::$1\n",
         namespace = identity.namespace
     );
-    let saved_searches_conf = "[Guardrails_Finding_Summary]\nsearch = sourcetype=\"guardrails:ocsf:1.9\" | stats latest(activity_id) as latest_activity by metadata.correlation_uid\n".to_owned();
+    let saved_searches_conf = format!(
+        "[{saved_search_prefix}_Finding_Summary]\nsearch = sourcetype=\"{sourcetype}\" | stats latest(activity_id) as latest_activity by metadata.correlation_uid\n"
+    );
 
     SplunkAppPackage {
         app_name,

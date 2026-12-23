@@ -4,13 +4,14 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { brandTitlePlugin } from "../../brand-title-plugin";
 
 const appDir = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(appDir, "../..");
 
 export default defineConfig({
   root: appDir,
-  plugins: [react()],
+  plugins: [react(), brandTitlePlugin(webRoot)],
   resolve: {
     alias: {
       "@grdr/tokens/tokens.css": resolve(webRoot, "packages/tokens/src/tokens.css"),

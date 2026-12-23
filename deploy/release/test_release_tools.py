@@ -148,11 +148,11 @@ def _copy_release_config_fixture(dst_root: Path) -> None:
         "deploy/release/tuf/1.root.json",
         "deploy/release/sigstore/trusted_root.json",
         "deploy/packaging/wix/Package.wxs",
-        "deploy/packaging/deb/nfpm.yaml",
-        "deploy/packaging/deb/nfpm-server.yaml",
-        "deploy/packaging/rpm/nfpm.yaml",
-        "deploy/packaging/rpm/nfpm-server.yaml",
-        "deploy/packaging/windows/grdr-services.json",
+        "deploy/packaging/deb/nfpm.yaml.in",
+        "deploy/packaging/deb/nfpm-server.yaml.in",
+        "deploy/packaging/rpm/nfpm.yaml.in",
+        "deploy/packaging/rpm/nfpm-server.yaml.in",
+        "deploy/packaging/windows/grdr-services.json.in",
     ]
     for manifest in sorted((rt.ROOT / "crates").glob("*/Cargo.toml")) + sorted((rt.ROOT / "programs").glob("*/Cargo.toml")):
         rel_files.append(manifest.relative_to(rt.ROOT).as_posix())
@@ -593,7 +593,7 @@ class ReleaseToolsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             bad_nfpm = tmp_path / "nfpm.yaml"
-            orig_nfpm = (rt.ROOT / "deploy" / "packaging" / "deb" / "nfpm.yaml").read_text("utf-8")
+            orig_nfpm = (rt.ROOT / "deploy" / "packaging" / "deb" / "nfpm.yaml.in").read_text("utf-8")
             bad_nfpm.write_text(orig_nfpm + '  - src: "${GRDR_BIN_DIR}/grdr-nonexistent"\n    dst: /usr/bin/grdr-nonexistent\n', "utf-8")
             with self.assertRaisesRegex(ValueError, "grdr-nonexistent"):
                 ct.check_component_manifest_drift(nfpm_paths=[bad_nfpm])
@@ -623,11 +623,11 @@ class ReleaseToolsTests(unittest.TestCase):
             for rel in (
                 "deploy/release/components.toml",
                 "deploy/packaging/wix/Package.wxs",
-                "deploy/packaging/deb/nfpm.yaml",
-                "deploy/packaging/deb/nfpm-server.yaml",
-                "deploy/packaging/rpm/nfpm.yaml",
-                "deploy/packaging/rpm/nfpm-server.yaml",
-                "deploy/packaging/windows/grdr-services.json",
+                "deploy/packaging/deb/nfpm.yaml.in",
+                "deploy/packaging/deb/nfpm-server.yaml.in",
+                "deploy/packaging/rpm/nfpm.yaml.in",
+                "deploy/packaging/rpm/nfpm-server.yaml.in",
+                "deploy/packaging/windows/grdr-services.json.in",
             ):
                 dst = fake_root / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
@@ -636,7 +636,7 @@ class ReleaseToolsTests(unittest.TestCase):
             self.assertIn("grdr_wsl.dll", referenced)
             self.assertIn("grdr_amsi.dll", referenced)
             self.assertIn("grdr-wsl-guest", referenced)
-            svc_path = fake_root / "deploy" / "packaging" / "windows" / "grdr-services.json"
+            svc_path = fake_root / "deploy" / "packaging" / "windows" / "grdr-services.json.in"
             for section, field, bogus in (
                 ("wsl_plugin", "dll_name", "grdr-bogus-wsl.dll"),
                 ("amsi_provider", "dll_name", "grdr-bogus-amsi.dll"),

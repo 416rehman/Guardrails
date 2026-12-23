@@ -52,6 +52,7 @@ linux_systemd_unit_prefix = "grdr"
 linux_service_user = "grdr"
 linux_engine_user = "grdr-engine"
 linux_uplink_user = "grdr-uplink"
+linux_runtime_dir = "guardrails"
 unix_uid = 65532
 unix_gid = 65532
 

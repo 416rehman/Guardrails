@@ -7,7 +7,8 @@
 // example "kubeconform" or "docker run --rm -i ghcr.io/yannh/kubeconform@sha256:<digest>".
 
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { parseSimpleToml } from "./toml-parse.mjs";
@@ -56,8 +57,26 @@ function supportedKubernetesVersions() {
   return support.platform.kubernetes.supported_versions.map((version) => `${version}.0`);
 }
 
-function render({ chart, args }) {
-  return execFileSync("helm", ["template", "kubeconform-check", chart, ...args], {
+function resolveRenderedDir() {
+  if (process.env.GRDR_RENDERED_DIR) {
+    return { dir: resolve(process.env.GRDR_RENDERED_DIR), cleanup: false };
+  }
+  const dir = mkdtempSync(join(tmpdir(), "grdr-rendered-"));
+  try {
+    execFileSync(
+      "cargo",
+      ["run", "--locked", "--quiet", "-p", "grdr-interface-gen", "--", "--render-packaging", dir],
+      { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    return { dir, cleanup: true };
+  } catch (err) {
+    rmSync(dir, { recursive: true, force: true });
+    throw new Error(`failed rendering packaging templates: ${err.stderr?.toString() || err.message}`);
+  }
+}
+
+function render(renderedDir, { chart, args }) {
+  return execFileSync("helm", ["template", "kubeconform-check", join(renderedDir, chart), ...args], {
     cwd: ROOT,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -126,22 +145,27 @@ function main() {
     process.exitCode = 2;
     return;
   }
+  const { dir: renderedDir, cleanup } = resolveRenderedDir();
   const failures = [];
-  for (const entry of RENDERS) {
-    let manifests;
-    try {
-      manifests = render(entry);
-    } catch (err) {
-      failures.push(`${entry.name}: helm template failed: ${err.stderr || err.message}`);
-      continue;
-    }
-    for (const version of supportedKubernetesVersions()) {
+  try {
+    for (const entry of RENDERS) {
+      let manifests;
       try {
-        console.log(`${entry.name} on Kubernetes ${version}: ${validate(command, version, manifests).trim()}`);
+        manifests = render(renderedDir, entry);
       } catch (err) {
-        failures.push(`${entry.name} on Kubernetes ${version}: ${err.stdout || ""}${err.stderr || err.message}`);
+        failures.push(`${entry.name}: helm template failed: ${err.stderr || err.message}`);
+        continue;
+      }
+      for (const version of supportedKubernetesVersions()) {
+        try {
+          console.log(`${entry.name} on Kubernetes ${version}: ${validate(command, version, manifests).trim()}`);
+        } catch (err) {
+          failures.push(`${entry.name} on Kubernetes ${version}: ${err.stdout || ""}${err.stderr || err.message}`);
+        }
       }
     }
+  } finally {
+    if (cleanup) rmSync(renderedDir, { recursive: true, force: true });
   }
   if (failures.length > 0) {
     console.error(failures.join("\n"));

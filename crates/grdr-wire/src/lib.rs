@@ -21,6 +21,7 @@ pub mod device_request;
 pub mod dialer;
 mod dialer_net;
 pub mod endpoint;
+mod endpoint_path;
 #[cfg(feature = "json-envelope")]
 pub mod enrolment_file;
 pub mod hook_spool;
@@ -30,6 +31,7 @@ pub mod install_file;
 pub mod install_layout;
 pub mod install_settings;
 mod install_settings_toml;
+pub mod packaging_render;
 pub mod socket_units;
 pub mod tar_archive;
 #[cfg(feature = "json-envelope")]

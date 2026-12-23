@@ -16,7 +16,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 ROOT = Path(__file__).resolve().parents[2]
-WINDOWS_SERVICES_REL = "deploy/packaging/windows/grdr-services.json"
+WINDOWS_SERVICES_REL = "deploy/packaging/windows/grdr-services.json.in"
 NFPM_BIN_SRC_RE = re.compile(r"\$\{GRDR_BIN_DIR\}/([A-Za-z0-9_.-]+)")
 WIX_SERVICE_VARS = {
     "WindowsWslPluginDll": ("wsl_plugin", "dll_name"),

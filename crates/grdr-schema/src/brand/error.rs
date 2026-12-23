@@ -34,4 +34,14 @@ pub enum BrandError {
         value: String,
         domain: String,
     },
+    #[error("GRDR-BRAND-0008: packaging template token `{token}` is not a brand value: {reason}")]
+    Template { token: String, reason: String },
+    #[error("GRDR-BRAND-0009: `{key}` `{found}` is not a safe single path segment")]
+    UnsafePathSegment { key: String, found: String },
+    #[error("GRDR-BRAND-0010: `{key}` `{value}` is invalid: {reason}")]
+    InvalidField {
+        key: String,
+        value: String,
+        reason: String,
+    },
 }

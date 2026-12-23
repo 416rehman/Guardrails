@@ -119,6 +119,35 @@ fn declarative_manifests_map_ocsf13_ecs_asim_udm_and_splunk_cim() {
 
     let cim = generate_splunk_cim_knowledge_objects(embedded_brand_identity());
     assert!(cim.props_conf.contains("FIELDALIAS-dest"));
+    assert!(cim.props_conf.starts_with("[guardrails:ocsf:1.9]\n"));
+    assert!(
+        cim.saved_searches_conf
+            .starts_with("[Guardrails_Finding_Summary]\n")
+    );
+
+    let mut rebranded = embedded_brand_identity().clone();
+    rebranded.short_name = "Acme Sentinel".to_owned();
+    let rebranded_cim = generate_splunk_cim_knowledge_objects(&rebranded);
+    assert!(
+        rebranded_cim
+            .props_conf
+            .starts_with("[acme_sentinel:ocsf:1.9]\n")
+    );
+    assert!(
+        rebranded_cim
+            .saved_searches_conf
+            .starts_with("[Acme_Sentinel_Finding_Summary]\n")
+    );
+    assert!(
+        !rebranded_cim
+            .props_conf
+            .to_lowercase()
+            .contains("guardrails")
+            && !rebranded_cim
+                .saved_searches_conf
+                .to_lowercase()
+                .contains("guardrails")
+    );
 }
 
 #[test]

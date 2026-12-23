@@ -23,6 +23,7 @@ const SPDX_COPYRIGHT: &str = concat!("SPDX-", "FileCopyrightText");
 #[derive(Serialize)]
 struct BrandLiteralsDoc<'a> {
     schema: &'static str,
+    product_name: &'a str,
     literals: &'a [grdr_schema::brand::BrandLiteral],
     /// Files this generator writes and its drift check verifies; the scan skips them.
     generated: &'a [&'a str],
@@ -69,6 +70,7 @@ pub fn render_brand_literals_json(
 ) -> Result<String, GenError> {
     let doc = BrandLiteralsDoc {
         schema: BRAND_LITERALS_SCHEMA,
+        product_name: &bundle.brand.product_name,
         literals: &bundle.brand.literals,
         generated,
     };

@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Opt-in MDM profile template for fleets explicitly enabling DNS proxy and transparent proxy. -->
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadDisplayName</key>
+      <string>@brand:identity.product_name|xml@ DNS Proxy</string>
+      <key>PayloadIdentifier</key>
+      <string>@brand:os_identity.macos_bundle_id|rdns@.dns-proxy</string>
+      <key>PayloadType</key>
+      <string>com.apple.dnsProxy.managed</string>
+      <key>PayloadUUID</key>
+      <string>11E4F9D2-72B4-4E53-9A41-68B8A201E905</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>UserDefinedName</key>
+      <string>@brand:identity.product_name|xml@ DNS Proxy</string>
+      <key>AppBundleIdentifier</key>
+      <string>@brand:os_identity.macos_bundle_id|rdns@.desktop</string>
+      <key>ProviderBundleIdentifier</key>
+      <string>@brand:os_identity.macos_netext_bundle_id|rdns@</string>
+    </dict>
+    <dict>
+      <key>PayloadDisplayName</key>
+      <string>@brand:identity.product_name|xml@ Transparent Proxy</string>
+      <key>PayloadIdentifier</key>
+      <string>@brand:os_identity.macos_bundle_id|rdns@.transparent-proxy</string>
+      <key>PayloadType</key>
+      <string>com.apple.vpn.managed</string>
+      <key>PayloadUUID</key>
+      <string>11E4F9D2-72B4-4E53-9A41-68B8A201E906</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>UserDefinedName</key>
+      <string>@brand:identity.product_name|xml@ Transparent Proxy</string>
+      <key>VPNType</key>
+      <string>VPN</string>
+      <key>VPNSubType</key>
+      <string>@brand:os_identity.macos_bundle_id|rdns@.desktop</string>
+      <key>VPN</key>
+      <dict>
+        <key>RemoteAddress</key>
+        <string>127.0.0.1</string>
+        <key>ProviderBundleIdentifier</key>
+        <string>@brand:os_identity.macos_netext_bundle_id|rdns@</string>
+        <key>ProviderType</key>
+        <string>app-proxy</string>
+        <key>IncludeAllNetworks</key>
+        <integer>0</integer>
+      </dict>
+      <key>VendorConfig</key>
+      <dict>
+        <key>TransparentProxy</key>
+        <true/>
+      </dict>
+    </dict>
+  </array>
+  <key>PayloadDisplayName</key>
+  <string>@brand:identity.product_name|xml@ Opt-In Network Proxy</string>
+  <key>PayloadIdentifier</key>
+  <string>@brand:os_identity.macos_bundle_id|rdns@.network-proxy.profile</string>
+  <key>PayloadScope</key>
+  <string>System</string>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadUUID</key>
+  <string>11E4F9D2-72B4-4E53-9A41-68B8A201E908</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+</dict>
+</plist>

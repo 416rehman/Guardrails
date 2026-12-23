@@ -201,8 +201,11 @@ fn the_scripts_name_the_path_every_package_installs_the_cli_at() {
     let cli = InstalledCli::from_brand().expect("brand");
     let brand = grdr_schema::brand::embedded().expect("brand");
     let packaging = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/packaging");
-    let read = |file: &str| std::fs::read_to_string(packaging.join(file)).expect(file);
-    for nfpm in ["deb/nfpm.yaml", "rpm/nfpm.yaml"] {
+    let read = |file: &str| {
+        let raw = std::fs::read_to_string(packaging.join(file)).expect(file);
+        brand.render_template(&raw).expect(file)
+    };
+    for nfpm in ["deb/nfpm.yaml.in", "rpm/nfpm.yaml.in"] {
         assert!(
             read(nfpm).contains(&format!("dst: \"{}\"", cli.linux)),
             "{nfpm} does not install the CLI at {}",
@@ -214,13 +217,13 @@ fn the_scripts_name_the_path_every_package_installs_the_cli_at() {
         .strip_suffix(&format!("/{}", brand.identity.namespace))
         .expect("macOS CLI path ends with the program");
     assert!(
-        read("launchd/com.guardrailshq.grdr.daemon.plist.in")
+        read("launchd/{os_identity.macos_daemon_label}.plist.in")
             .contains(&format!("{macos_bin}/{}-daemon", brand.identity.namespace)),
         "the macOS package installs its programs outside {macos_bin}"
     );
     let wix = read("wix/Package.wxs");
     let wix_gen = read("wix/generate-services-wxi.mjs");
-    let win_services = read("windows/grdr-services.json");
+    let win_services = read("windows/grdr-services.json.in");
     let cli_exe = format!("{}.exe", brand.identity.namespace);
     let bin_dir = format!("<Directory Id=\"BinDir\" Name=\"{PACKAGE_BIN_DIR}\"");
     assert!(

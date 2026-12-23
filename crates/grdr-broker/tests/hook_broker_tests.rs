@@ -1484,5 +1484,8 @@ fn shipped_brand_named(name: &str) -> Result<String, Box<dyn std::error::Error>>
             .join(grdr_schema::brand::MANIFEST_PATH),
     )?;
     let product = &grdr_schema::brand::embedded()?.identity.product_name;
-    Ok(shipped.replace(&format!("\"{product}\""), &format!("\"{name}\"")))
+    Ok(shipped.replace(
+        &format!("product_name = \"{product}\""),
+        &format!("product_name = \"{name}\""),
+    ))
 }

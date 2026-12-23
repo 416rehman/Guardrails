@@ -29,7 +29,7 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..", "..", "..");
-const DEFAULT_SERVICES = join(ROOT, "deploy", "packaging", "windows", "grdr-services.json");
+const DEFAULT_SERVICES = join(ROOT, "deploy", "packaging", "windows", "grdr-services.json.in");
 const MAX_CARGO_OUTPUT_BYTES = 256 * 1024 * 1024;
 const ELF_HEADER_BYTES = 64;
 const ELF_CLASS_64 = 2;

@@ -677,10 +677,12 @@ jobs:
         run: |
           node scripts/check-architecture.mjs
           node scripts/licence-lint.mjs
-          helm lint deploy/helm/grdr-server
-          helm lint deploy/helm/grdr-node-sensor
-          node scripts/verify-helm-kubeconform.mjs
-          python3 -I -B deploy/qa/test_helm_server_chart.py -v
+          RENDERED="$RUNNER_TEMP/grdr-rendered"
+          cargo run --locked --quiet -p grdr-interface-gen -- --render-packaging "$RENDERED"
+          helm lint "$RENDERED/deploy/helm/grdr-server"
+          helm lint "$RENDERED/deploy/helm/grdr-node-sensor"
+          GRDR_RENDERED_DIR="$RENDERED" node scripts/verify-helm-kubeconform.mjs
+          GRDR_RENDERED_DIR="$RENDERED" python3 -I -B deploy/qa/test_helm_server_chart.py -v
 
   cargo-vet-and-unsafe:
     needs: plan

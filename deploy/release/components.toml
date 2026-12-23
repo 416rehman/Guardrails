@@ -25,10 +25,10 @@ component = "grdr-node-sensor"
 [drift_checks]
 wix_manifests = ["deploy/packaging/wix/Package.wxs"]
 nfpm_manifests = [
-  "deploy/packaging/deb/nfpm.yaml",
-  "deploy/packaging/deb/nfpm-server.yaml",
-  "deploy/packaging/rpm/nfpm.yaml",
-  "deploy/packaging/rpm/nfpm-server.yaml",
+  "deploy/packaging/deb/nfpm.yaml.in",
+  "deploy/packaging/deb/nfpm-server.yaml.in",
+  "deploy/packaging/rpm/nfpm.yaml.in",
+  "deploy/packaging/rpm/nfpm-server.yaml.in",
 ]
 
 [templates]

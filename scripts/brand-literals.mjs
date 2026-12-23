@@ -13,7 +13,7 @@ export const BRAND_ALLOW_FILE = "contracts/brand-literals-allow.toml";
 export const BRAND_ALLOW_SCHEMA = "grdr.brand-literals-allow.v2";
 const BRAND_LITERALS_SCHEMA = "grdr.brand-literals.v1";
 
-const SOURCE_ROOTS = ["bpf/", "crates/", "deploy/packaging/", "desktop/", "platform/", "programs/", "sdk/", "web/"];
+const SOURCE_ROOTS = ["bpf/", "crates/", "deploy/helm/", "deploy/packaging/", "desktop/", "platform/", "programs/", "sdk/", "web/"];
 const TEST_PATH =
   /(^|\/)(tests?|Tests|__tests__|e2e|fixtures|testdata)\/|(^|\/)tests?\.rs$|_tests?\.(rs|py|go)$|\.(test|spec)\.[cm]?[jt]sx?$|\.d\.ts$|(^|\/)(test_[^/]*|conftest)\.py$/;
 const OWNER = /^#\d+$/;
@@ -62,27 +62,177 @@ export function maskScriptComments(text) {
   return blankSpans(text, spans);
 }
 
-/** Blanks `#` comments (Python, shell, PowerShell): a `#` outside quotes at a line start or after a space. */
+function matchHeredoc(line, start) {
+  if (line[start + 2] === "<") return null;
+  const rest = line.slice(start + 2);
+  const m = rest.match(
+    /^(-?)\s*(?:'([A-Za-z0-9_-]+)'|"([A-Za-z0-9_-]+)"|\\([A-Za-z0-9_-]+)|([A-Za-z0-9_-]+))/,
+  );
+  if (!m) return null;
+  return { stripTabs: m[1] === "-", delim: m[2] ?? m[3] ?? m[4] ?? m[5] };
+}
+
+function scanHashLine(line, { quote = "", requireSpaceBeforeHash = true, detectHeredoc = false } = {}) {
+  let heredoc = null;
+  let commentAt = -1;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote) {
+      if (quote === '"' && ch === "\\") i += 1;
+      else if (ch === quote) quote = "";
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (detectHeredoc && ch === "<" && line[i + 1] === "<") {
+      const next = matchHeredoc(line, i);
+      if (next) heredoc = next;
+      i += 1;
+    } else if (ch === "#" && (!requireSpaceBeforeHash || i === 0 || /\s/.test(line[i - 1]))) {
+      commentAt = i;
+      break;
+    }
+  }
+  const code = commentAt >= 0 ? line.slice(0, commentAt) : line;
+  return { quote, commentAt, heredoc, code };
+}
+
+/** Blanks `#` comments (Python, shell, PowerShell) without treating `\` as escape in `'...'`, carrying quotes across lines and leaving heredocs unmasked. */
 export function maskHashComments(text) {
   const spans = [];
   let offset = 0;
-  for (const line of text.split("\n")) {
+  let quote = "";
+  let heredoc = null;
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (heredoc) {
+      const candidate = heredoc.stripTabs ? line.replace(/^\t+/, "") : line;
+      if (candidate === heredoc.delim) heredoc = null;
+      offset += rawLine.length + 1;
+      continue;
+    }
+    const scan = scanHashLine(line, { quote, detectHeredoc: true });
+    if (scan.commentAt >= 0) spans.push([offset + scan.commentAt, offset + line.length]);
+    quote = scan.quote;
+    heredoc = scan.heredoc;
+    offset += rawLine.length + 1;
+  }
+  return blankSpans(text, spans);
+}
+
+const YAML_BLOCK_SCALAR_END = /[|>](?:[+-]\d*|\d+[+-]?)?\s*$/;
+
+/** YAML comments: carries quotes across lines and skips `#` inside indented block scalars (`|`, `>`, `|2-`, etc.). */
+export function maskYamlComments(text) {
+  const spans = [];
+  let offset = 0;
+  let quote = "";
+  let blockIndent = -1;
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    const indent = line.match(/^[ \t]*/)[0].length;
+    if (blockIndent >= 0) {
+      if (line.trim() === "" || indent > blockIndent) {
+        offset += rawLine.length + 1;
+        continue;
+      }
+      blockIndent = -1;
+    }
+    const scan = scanHashLine(line, { quote });
+    if (scan.commentAt >= 0) spans.push([offset + scan.commentAt, offset + line.length]);
+    if (!scan.quote && /^\s*(?:[^:#\n]+:|-\s*)[^#\n]*[|>](?:[+-]\d*|\d+[+-]?)?\s*$/.test(scan.code)) {
+      const noQuotes = scan.code.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "");
+      if (YAML_BLOCK_SCALAR_END.test(noQuotes)) blockIndent = indent;
+    }
+    quote = scan.quote;
+    offset += rawLine.length + 1;
+  }
+  return blankSpans(text, spans);
+}
+
+/** TOML comments: skips `#` inside single-line and multiline (`"""` / `'''`) strings. */
+export function maskTomlComments(text) {
+  const spans = [];
+  let offset = 0;
+  let multiline = "";
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
     let quote = "";
     for (let i = 0; i < line.length; i += 1) {
       const ch = line[i];
-      if (quote) {
-        if (ch === "\\") i += 1;
+      if (multiline) {
+        if (multiline === '"""' && ch === "\\") {
+          i += 1;
+        } else if (line.startsWith(multiline, i)) {
+          i += 2;
+          multiline = "";
+        }
+      } else if (quote) {
+        if (quote === '"' && ch === "\\") i += 1;
         else if (ch === quote) quote = "";
+      } else if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
+        multiline = line.slice(i, i + 3);
+        i += 2;
       } else if (ch === '"' || ch === "'") {
         quote = ch;
-      } else if (ch === "#" && (i === 0 || /\s/.test(line[i - 1]))) {
+      } else if (ch === "#") {
         spans.push([offset + i, offset + line.length]);
         break;
       }
     }
-    offset += line.length + 1;
+    offset += rawLine.length + 1;
   }
   return blankSpans(text, spans);
+}
+
+function stripGoTemplateComments(text) {
+  const spans = [];
+  let i = 0;
+  let inAction = false;
+  let quote = "";
+  while (i < text.length) {
+    if (!inAction) {
+      if (text.startsWith("{{", i)) {
+        inAction = true;
+        i += text[i + 2] === "-" ? 3 : 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    if (quote) {
+      if (quote === '"' && text[i] === "\\") i += 2;
+      else if (text[i] === quote) {
+        quote = "";
+        i += 1;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    if (text[i] === '"' || text[i] === "`" || text[i] === "'") {
+      quote = text[i];
+      i += 1;
+      continue;
+    }
+    if (text.startsWith("/*", i)) {
+      const end = text.indexOf("*/", i + 2);
+      const stop = end < 0 ? text.length : end + 2;
+      spans.push([i, stop]);
+      i = stop;
+      continue;
+    }
+    if (text.startsWith("}}", i)) {
+      inAction = false;
+      i += 2;
+      continue;
+    }
+    i += 1;
+  }
+  return blankSpans(text, spans);
+}
+
+// Helm templates: blank Go template comments (skipping quoted strings) before masking YAML comments.
+export function maskHelmComments(text) {
+  return maskYamlComments(stripGoTemplateComments(text));
 }
 
 /** PowerShell: `<# ... #>` blocks, then `#` comments. */
@@ -127,7 +277,19 @@ function maskerFor(file) {
   const name = file.endsWith(".in") ? file.slice(0, -3) : file;
   const dot = name.lastIndexOf(".");
   const ext = dot > name.lastIndexOf("/") ? name.slice(dot + 1) : "";
-  return MASKERS.get(ext) ?? (file.endsWith(".in") ? (text) => text : undefined);
+  if (file.startsWith("deploy/helm/") && (["yaml", "yml", "tpl"].includes(ext) || file.endsWith(".txt.in"))) {
+    return ext === "txt" ? (text) => text : maskHelmComments;
+  }
+  const base = MASKERS.get(ext);
+  if (base) return base;
+  if (!file.endsWith(".in")) return undefined;
+  if (["yaml", "yml"].includes(ext)) return maskYamlComments;
+  if (ext === "toml") return maskTomlComments;
+  if (ext === "conf" || /\/(?:pre|post)install$/.test(name)) return maskHashComments;
+  if (["xml", "admx", "adml", "mobileconfig", "template"].includes(ext)) {
+    return maskXmlComments;
+  }
+  return (text) => text;
 }
 
 /**

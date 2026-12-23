@@ -64,7 +64,7 @@ mod version_install;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 
 use crate::caller::{Caller, Contract, Effect, Gate, detect_caller, gate};
 
@@ -75,7 +75,7 @@ pub(crate) enum ProfileArg {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "grdr", version, about = "Guardrails ADR endpoint CLI")]
+#[command(name = "grdr", version)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -91,7 +91,7 @@ pub(crate) enum HookCommand {
         #[arg(long, default_value_t = false)]
         json: bool,
     },
-    /// Install or preview Guardrails ADR PreToolUse hooks for an agent harness.
+    /// Install or preview PreToolUse hooks for an agent harness.
     Install {
         #[arg(long, default_value = "claude-code")]
         agent: String,
@@ -102,7 +102,7 @@ pub(crate) enum HookCommand {
         #[arg(long, default_value_t = false)]
         apply: bool,
     },
-    /// Restore original agent configuration from backup journal and remove Guardrails hooks.
+    /// Restore original agent configuration from backup journal and remove hooks.
     Uninstall {
         #[arg(long, default_value = "claude-code")]
         agent: String,
@@ -213,7 +213,7 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: AuditCommand,
     },
-    /// Install or preview Guardrails ADR PreToolUse hooks for an agent harness.
+    /// Install or preview PreToolUse hooks for an agent harness.
     InstallHook {
         #[arg(long, default_value = "claude-code")]
         agent: String,
@@ -224,7 +224,7 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = false)]
         apply: bool,
     },
-    /// Restore original agent configuration from backup journal and remove Guardrails hooks.
+    /// Restore original agent configuration from backup journal and remove hooks.
     UninstallHook {
         #[arg(long, default_value = "claude-code")]
         agent: String,
@@ -284,7 +284,7 @@ pub(crate) enum Command {
     },
     /// Inspect local endpoint readiness, service, daemon IPC, enrolment, hooks, updates, and network (read-only).
     Doctor(doctor::DoctorCliArgs),
-    /// Print installed Guardrails ADR CLI and component versions.
+    /// Print installed CLI and component versions.
     Version(version::VersionCliArgs),
     /// Inspect effective outbound endpoint destinations (empty in isolated mode unless allow-listed).
     Egress(egress::EgressCliArgs),
@@ -322,7 +322,7 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: enrol_install::InstallCommand,
     },
-    /// Enrol this standalone endpoint to a Guardrails server while preserving local history.
+    /// Enrol this standalone endpoint to a server while preserving local history.
     Join(enrol::JoinCliArgs),
     /// Return an enrolled endpoint to standalone mode while preserving local history.
     Leave(enrol::LeaveCliArgs),
@@ -392,7 +392,15 @@ fn effective_effect(command: &Command, contract: &Contract) -> Effect {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let about = format!("{} endpoint CLI", grdr_strings::BRAND_NAME);
+    let matches = Cli::command().about(about).get_matches();
+    let cli = match Cli::from_arg_matches(&matches) {
+        Ok(cli) => cli,
+        Err(err) => {
+            let _ = err.print();
+            return ExitCode::from(2);
+        }
+    };
     if !matches!(cli.command, Command::Doctor(_))
         && let Err(err) = grdr_crypto::startup_crypto_self_test_from_env()
     {
@@ -423,8 +431,6 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use clap::CommandFactory as _;
-
     use super::*;
 
     #[test]

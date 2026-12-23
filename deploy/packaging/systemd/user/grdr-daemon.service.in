@@ -1,4 +1,4 @@
-# Generated from the .in template by `cargo run -p grdr-wire --example render_socket_units -- --write`; edit the template.
+# Generated from the .in template by grdr-interface-gen --render-packaging; edit the template.
 [Unit]
 Description=@PRODUCT_NAME@ User-Profile Endpoint Daemon
 After=default.target

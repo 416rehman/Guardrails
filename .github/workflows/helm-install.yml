@@ -12,7 +12,9 @@ on:
       - "deploy/helm/**"
       - "deploy/docker/**"
       - "deploy/qa/helm-install.sh"
+      - "contracts/interface/**"
       - "contracts/server-boot.toml"
+      - "crates/grdr-interface-gen/**"
       - "crates/grdr-server-config/**"
       - "programs/grdr-server/**"
       - "security/supply-chain/**"
@@ -24,7 +26,9 @@ on:
       - "deploy/helm/**"
       - "deploy/docker/**"
       - "deploy/qa/helm-install.sh"
+      - "contracts/interface/**"
       - "contracts/server-boot.toml"
+      - "crates/grdr-interface-gen/**"
       - "crates/grdr-server-config/**"
       - "programs/grdr-server/**"
       - "security/supply-chain/**"
@@ -58,8 +62,6 @@ jobs:
           persist-credentials: false
       - id: toolchain
         uses: $/.github/actions/tree-paths
-        with:
-          install: "false"
       - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
         shell: bash
         env:

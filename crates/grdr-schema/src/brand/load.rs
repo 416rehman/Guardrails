@@ -74,8 +74,271 @@ impl BrandManifest {
                 found: self.identity.domain.clone(),
             });
         }
+        if !is_safe_path_segment_len(&self.os_identity.linux_runtime_dir, 64) {
+            return Err(BrandError::UnsafePathSegment {
+                key: "os_identity.linux_runtime_dir".to_owned(),
+                found: self.os_identity.linux_runtime_dir.clone(),
+            });
+        }
+        if !is_safe_path_segment_len(&self.os_identity.windows_data_dir, 128) {
+            return Err(BrandError::UnsafePathSegment {
+                key: "os_identity.windows_data_dir".to_owned(),
+                found: self.os_identity.windows_data_dir.clone(),
+            });
+        }
+        for (key, value) in [
+            (
+                "os_identity.windows_program_dir",
+                self.os_identity.windows_program_dir.as_str(),
+            ),
+            (
+                "os_identity.app_bundle_name",
+                self.os_identity.app_bundle_name.as_str(),
+            ),
+        ] {
+            if !is_safe_display_dir_name(value, 128) {
+                return Err(BrandError::UnsafePathSegment {
+                    key: key.to_owned(),
+                    found: value.to_owned(),
+                });
+            }
+        }
+        for (key, value) in [
+            (
+                "os_identity.macos_bundle_id",
+                self.os_identity.macos_bundle_id.as_str(),
+            ),
+            (
+                "os_identity.macos_daemon_label",
+                self.os_identity.macos_daemon_label.as_str(),
+            ),
+            (
+                "os_identity.macos_agent_label",
+                self.os_identity.macos_agent_label.as_str(),
+            ),
+            (
+                "os_identity.macos_server_label",
+                self.os_identity.macos_server_label.as_str(),
+            ),
+            (
+                "os_identity.macos_netext_bundle_id",
+                self.os_identity.macos_netext_bundle_id.as_str(),
+            ),
+            (
+                "os_identity.macos_esext_bundle_id",
+                self.os_identity.macos_esext_bundle_id.as_str(),
+            ),
+        ] {
+            if !is_valid_rdns(value) {
+                return Err(invalid_field(
+                    key,
+                    value,
+                    "must be a reverse-DNS identifier with dot-separated [A-Za-z0-9-] labels",
+                ));
+            }
+        }
+        for (key, value) in [
+            ("addresses.security", self.addresses.security.value.as_str()),
+            ("addresses.conduct", self.addresses.conduct.value.as_str()),
+            ("addresses.privacy", self.addresses.privacy.value.as_str()),
+            ("addresses.support", self.addresses.support.value.as_str()),
+            ("addresses.legal", self.addresses.legal.value.as_str()),
+        ] {
+            if !is_valid_email(value) {
+                return Err(invalid_field(
+                    key,
+                    value,
+                    "must be a valid email address with no whitespace, quotes, or control chars",
+                ));
+            }
+        }
+        for (key, value) in [
+            ("links.homepage", self.links.homepage.as_str()),
+            ("links.docs", self.links.docs.as_str()),
+            ("links.status", self.links.status.as_str()),
+        ] {
+            if !is_valid_https_url(value) {
+                return Err(invalid_field(
+                    key,
+                    value,
+                    "must be an https:// URL with no whitespace, quotes, or control chars",
+                ));
+            }
+        }
         Ok(())
     }
+}
+
+fn invalid_field(key: &str, value: &str, reason: &str) -> BrandError {
+    BrandError::InvalidField {
+        key: key.to_owned(),
+        value: value.to_owned(),
+        reason: reason.to_owned(),
+    }
+}
+
+fn is_windows_reserved_stem(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// True when `segment` is a safe single ASCII path segment (`<= 128` bytes, no Windows reserved
+/// stems, no leading `.` or `-`, no trailing `.`).
+pub fn is_safe_path_segment(segment: &str) -> bool {
+    is_safe_path_segment_len(segment, 128)
+}
+
+/// [`is_safe_path_segment`] with an explicit byte length limit.
+pub fn is_safe_path_segment_len(segment: &str, max_len: usize) -> bool {
+    !segment.is_empty()
+        && segment.len() <= max_len
+        && !segment.starts_with(['.', '-'])
+        && !segment.ends_with('.')
+        && !is_windows_reserved_stem(segment)
+        && segment
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.'))
+}
+
+/// True when `name` is a single directory or bundle name allowing internal spaces (for example
+/// `Program Files` folders or `.app` bundles) without path separators, control chars, or reserved
+/// Windows device stems.
+pub fn is_safe_display_dir_name(name: &str, max_len: usize) -> bool {
+    !name.is_empty()
+        && name.len() <= max_len
+        && !name.starts_with(['.', '-', ' '])
+        && !name.ends_with(['.', ' '])
+        && !name.contains("..")
+        && !is_windows_reserved_stem(name)
+        && name.bytes().all(|b| {
+            (0x20..0x7f).contains(&b)
+                && !matches!(
+                    b,
+                    b'/' | b'\\' | b':' | b'*' | b'?' | b'"' | b'<' | b'>' | b'|'
+                )
+        })
+}
+
+/// True when `value` is a dot-separated reverse-DNS identifier with at least two labels.
+pub fn is_valid_rdns(value: &str) -> bool {
+    if value.is_empty() || value.len() > 253 {
+        return false;
+    }
+    let mut labels = value.split('.');
+    let mut count = 0usize;
+    for label in labels.by_ref() {
+        count = count.saturating_add(1);
+        let bytes = label.as_bytes();
+        let Some(first) = bytes.first() else {
+            return false;
+        };
+        if !first.is_ascii_alphanumeric()
+            || !bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+            || label.ends_with('-')
+        {
+            return false;
+        }
+    }
+    count >= 2
+}
+
+/// True when `value` is a strict SemVer version (`MAJOR.MINOR.PATCH[-pre][+build]`).
+pub fn is_valid_semver(value: &str) -> bool {
+    if value.is_empty() || value.len() > 128 {
+        return false;
+    }
+    let (without_build, build) = match value.split_once('+') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (value, None),
+    };
+    let (core, pre) = match without_build.split_once('-') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (without_build, None),
+    };
+    let mut core_parts = core.split('.');
+    let valid_num = |part: &str| {
+        !part.is_empty()
+            && part.bytes().all(|b| b.is_ascii_digit())
+            && (part == "0" || !part.starts_with('0'))
+    };
+    let core_ok = core_parts.next().is_some_and(valid_num)
+        && core_parts.next().is_some_and(valid_num)
+        && core_parts.next().is_some_and(valid_num)
+        && core_parts.next().is_none();
+    if !core_ok {
+        return false;
+    }
+    if let Some(pre) = pre
+        && (pre.is_empty()
+            || !pre.split('.').all(|id| {
+                !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            }))
+    {
+        return false;
+    }
+    if let Some(build) = build
+        && (build.is_empty()
+            || !build.split('.').all(|id| {
+                !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            }))
+    {
+        return false;
+    }
+    true
+}
+
+fn is_valid_email(value: &str) -> bool {
+    let Some((local, domain)) = value.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && !value.bytes().any(|b| {
+            b <= 0x20
+                || b == 0x7f
+                || matches!(b, b'"' | b'\'' | b'<' | b'>' | b';' | b'\\' | b'{' | b'}')
+        })
+        && is_valid_brand_domain(domain)
+}
+
+fn is_valid_https_url(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.split(':').next().unwrap_or_default();
+    !host.is_empty()
+        && !value.bytes().any(|b| {
+            b <= 0x20 || b == 0x7f || matches!(b, b'"' | b'\'' | b'<' | b'>' | b'\\' | b'{' | b'}')
+        })
 }
 
 /// The Windows services a client probes to find the installed product. A caller that cannot read
@@ -121,6 +384,11 @@ fn check_values(value: &Value, key: &str, domain: &str) -> Result<(), BrandError
         Value::String(text) if text.trim().is_empty() => Err(BrandError::Empty {
             key: key.to_owned(),
         }),
+        Value::String(text) if text.bytes().any(|b| b < 0x20 || b == 0x7f) => Err(invalid_field(
+            key,
+            text,
+            "control characters including CR and LF are forbidden",
+        )),
         Value::Table(table) => {
             if let (Some(Value::String(bound)), Some(Value::Boolean(true))) =
                 (table.get("value"), table.get("on_domain"))

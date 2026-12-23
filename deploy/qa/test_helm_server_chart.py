@@ -2,7 +2,9 @@
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
 """The server chart installs from its defaults plus one Secret, and the old secret values are gone."""
 
+import atexit
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -35,12 +37,39 @@ OPERATOR_INGRESS = [
 ]
 
 
+_RENDERED_ROOT: pathlib.Path | None = None
+
+
+def rendered_root() -> pathlib.Path:
+    """Returns rendered deploy/packaging and deploy/helm templates for this test process."""
+    global _RENDERED_ROOT
+    override = os.environ.get("GRDR_RENDERED_DIR")
+    if override:
+        return pathlib.Path(override).resolve()
+    if _RENDERED_ROOT is not None:
+        return _RENDERED_ROOT
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="grdr-rendered-"))
+    atexit.register(shutil.rmtree, tmp, True)
+    subprocess.run(
+        [
+            "cargo", "run", "--locked", "--quiet",
+            "-p", "grdr-interface-gen", "--",
+            "--render-packaging", str(tmp),
+        ],
+        cwd=ROOT,
+        check=True,
+    )
+    _RENDERED_ROOT = tmp
+    return tmp
+
+
 def helm(*args: str, cwd: pathlib.Path = ROOT) -> subprocess.CompletedProcess:
     return subprocess.run([HELM, *args], cwd=cwd, capture_output=True, text=True, check=False)
 
 
 def template(*args: str, chart: pathlib.Path | str = SERVER, cwd: pathlib.Path = ROOT) -> subprocess.CompletedProcess:
-    return helm("template", "t", str(chart), *args, cwd=cwd)
+    target = chart if isinstance(chart, pathlib.Path) else rendered_root() / chart
+    return helm("template", "t", str(target), *args, cwd=cwd)
 
 
 def container_secret_refs(rendered: str, container_name: str) -> dict[str, tuple[str, str]]:
@@ -61,7 +90,7 @@ class ServerChartInstallTests(unittest.TestCase):
     def test_both_charts_lint_with_their_default_values(self) -> None:
         for chart in (SERVER, SENSOR):
             with self.subTest(chart=chart):
-                result = helm("lint", chart)
+                result = helm("lint", str(rendered_root() / chart))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_an_unstamped_chart_asks_for_the_release_digest(self) -> None:
@@ -98,7 +127,7 @@ class ServerChartInstallTests(unittest.TestCase):
             (root / "deploy/release").mkdir(parents=True)
             shutil.copy(ROOT / "deploy/release/components.toml", root / "deploy/release/components.toml")
             for chart in (SERVER, SENSOR):
-                shutil.copytree(ROOT / chart, root / chart)
+                shutil.copytree(rendered_root() / chart, root / chart)
             chart_tools.stamp_chart_digests(manifest, root)
             for chart, digest in ((SERVER, DIGEST), (SENSOR, sensor_digest)):
                 with self.subTest(chart=chart):

@@ -10,10 +10,10 @@ web/packages/*/dist*
 deploy/terraform
 deploy/helm
 deploy/packaging/*
-!deploy/packaging/uninstall.toml
+!deploy/packaging/uninstall.toml.in
 !deploy/packaging/windows
 deploy/packaging/windows/*
-!deploy/packaging/windows/grdr-services.json
+!deploy/packaging/windows/grdr-services.json.in
 deploy/compose
 docs/*
 *.log

@@ -15,6 +15,7 @@ ARG DISTROLESS_STATIC=gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c
 FROM ${RUST_IMAGE} AS rust-builder
 ARG TARGETARCH
 ARG KERNEL_OBJECT_DIR=kernel-object-out
+ARG RUNTIME_DIR=guardrails
 WORKDIR /src
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -38,6 +39,10 @@ RUN case "${TARGETARCH}" in \
          echo "KERNEL_OBJECT_DIR needs exactly one signed grdr-kernel-object-*-${KERNEL_ARCH}.o with its manifest" >&2; exit 1; \
        fi \
     && KERNEL_OBJECT="$1" \
+    && brand_rt="$(sed -n 's/^linux_runtime_dir = "\([^"]*\)"/\1/p' contracts/interface/brand/brand.toml)" \
+    && if [ "${RUNTIME_DIR}" != "${brand_rt}" ]; then \
+         echo "RUNTIME_DIR=${RUNTIME_DIR} disagrees with brand.toml linux_runtime_dir=${brand_rt}" >&2; exit 1; \
+       fi \
     && rustup target add "${MUSL_TARGET}" \
     && cargo build --release --locked --target "${MUSL_TARGET}" \
          -p grdr-daemon \
@@ -58,7 +63,7 @@ RUN case "${TARGETARCH}" in \
          /rootfs/var/lib/grdr/data \
          /rootfs/var/lib/grdr/state \
          /rootfs/var/lib/grdr/run \
-         /rootfs/run/guardrails \
+         "/rootfs/run/${RUNTIME_DIR}" \
          /rootfs/tmp \
     && install -m 0755 "target/${MUSL_TARGET}/release/grdr-daemon" /rootfs/usr/local/bin/grdr-daemon \
     && install -m 0755 "target/${MUSL_TARGET}/release/grdr-engine" /rootfs/usr/local/bin/grdr-engine \
@@ -76,12 +81,13 @@ RUN case "${TARGETARCH}" in \
     && install -m 0644 "${KERNEL_OBJECT}.manifest.sig" /rootfs/usr/lib/grdr/grdr-kernel-object.o.manifest.sig \
     && cp /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/ca-certificates.crt \
     && chown -R 65532:65532 /rootfs/var/lib/grdr \
-    && chown 0:0 /rootfs/run/guardrails \
+    && chown 0:0 "/rootfs/run/${RUNTIME_DIR}" \
     && chmod 0750 /rootfs/var/lib/grdr /rootfs/var/lib/grdr/data /rootfs/var/lib/grdr/state \
-    && chmod 0755 /rootfs/var/lib/grdr/run /rootfs/run/guardrails \
+    && chmod 0755 /rootfs/var/lib/grdr/run "/rootfs/run/${RUNTIME_DIR}" \
     && chmod 1777 /rootfs/tmp
 
 FROM ${DISTROLESS_STATIC} AS runtime
+ARG RUNTIME_DIR=guardrails
 LABEL org.opencontainers.image.title="grdr-node-sensor" \
       org.opencontainers.image.description="Guardrails ADR Linux Kubernetes node sensor and sidecar agent" \
       org.opencontainers.image.vendor="Loonaro" \
@@ -93,7 +99,7 @@ COPY --from=rust-builder /rootfs/usr/libexec/grdr /usr/libexec/grdr
 COPY --from=rust-builder /rootfs/usr/lib/grdr /usr/lib/grdr
 COPY --from=rust-builder /rootfs/etc/ssl/certs /etc/ssl/certs
 COPY --from=rust-builder --chown=65532:65532 /rootfs/var/lib/grdr /var/lib/grdr
-COPY --from=rust-builder --chown=0:0 /rootfs/run/guardrails /run/guardrails
+COPY --from=rust-builder --chown=0:0 "/rootfs/run/${RUNTIME_DIR}" "/run/${RUNTIME_DIR}"
 
 USER 65532:65532
 ENV GRDR_DATA_DIR=/var/lib/grdr/data \

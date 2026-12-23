@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use grdr_wire::endpoint::PlatformKind;
 use serde::Deserialize;
 
-const MANIFEST: &str = include_str!("../../../deploy/packaging/uninstall.toml");
+const MANIFEST: &str = include_str!("../../../deploy/packaging/uninstall.toml.in");
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -100,7 +100,12 @@ pub(crate) struct PlanOptions {
 }
 
 pub(crate) fn manifest() -> Result<Manifest, String> {
-    parse_manifest(MANIFEST)
+    let brand = grdr_schema::brand::embedded()
+        .map_err(|err| format!("GRDR-UNINSTALL-0005: brand manifest unavailable: {err}"))?;
+    let rendered = brand
+        .render_template(MANIFEST)
+        .map_err(|err| format!("GRDR-UNINSTALL-0005: invalid removal manifest template: {err}"))?;
+    parse_manifest(&rendered)
 }
 
 pub(crate) fn parse_manifest(text: &str) -> Result<Manifest, String> {
@@ -120,6 +125,18 @@ pub(crate) fn parse_manifest(text: &str) -> Result<Manifest, String> {
             "GRDR-UNINSTALL-0005: Windows service stop poll interval cannot exceed timeout"
                 .to_owned(),
         );
+    }
+    for label in parsed
+        .macos
+        .launch_daemons
+        .iter()
+        .chain(&parsed.macos.package_ids)
+    {
+        if !grdr_schema::brand::is_valid_rdns(label) {
+            return Err(format!(
+                "GRDR-UNINSTALL-0005: invalid macOS reverse-DNS identifier `{label}`"
+            ));
+        }
     }
     Ok(parsed)
 }
@@ -408,7 +425,10 @@ mod tests {
 
     #[test]
     fn rejects_invalid_windows_service_stop_wait_bounds() {
-        let base = include_str!("../../../deploy/packaging/uninstall.toml");
+        let brand = grdr_schema::brand::embedded().expect("embedded brand");
+        let base = brand
+            .render_template(include_str!("../../../deploy/packaging/uninstall.toml.in"))
+            .expect("render uninstall template");
         for (needle, bad) in [
             (
                 "service_stop_timeout_ms = 30000",
@@ -427,7 +447,12 @@ mod tests {
 
     #[test]
     fn debian_postrm_purge_removes_exactly_what_the_manifest_lists() {
-        let postrm = include_str!("../../../deploy/packaging/deb/scripts/postrm.sh");
+        let brand = grdr_schema::brand::embedded().expect("embedded brand");
+        let postrm = brand
+            .render_template(include_str!(
+                "../../../deploy/packaging/deb/scripts/postrm.sh.in"
+            ))
+            .expect("render postrm template");
         let m = manifest().expect("manifest");
         for dir in &m.linux.state_dirs {
             assert!(

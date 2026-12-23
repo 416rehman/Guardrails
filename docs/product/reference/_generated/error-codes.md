@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (848 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (853 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -150,6 +150,9 @@ Generated automatically from `contracts/codes/registry.toml` (848 registered cod
 | `GRDR-BRAND-0005` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
 | `GRDR-BRAND-0006` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
 | `GRDR-BRAND-0007` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
+| `GRDR-BRAND-0008` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
+| `GRDR-BRAND-0009` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
+| `GRDR-BRAND-0010` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
 | `GRDR-BRK-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-BRK-0002` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-BRK-0003` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
@@ -871,3 +874,5 @@ Generated automatically from `contracts/codes/registry.toml` (848 registered cod
 | `GRDR-WIRE-0042` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 | `GRDR-WIRE-0043` | `grdr-wire` | `crates/grdr-wire/src/codes.rs` |
 | `GRDR-WIRE-0044` | `grdr-wire` | `crates/grdr-wire/src/codes.rs` |
+| `GRDR-WIRE-0045` | `grdr-wire` | `crates/grdr-wire/src/packaging_render.rs` |
+| `GRDR-WIRE-0046` | `grdr-wire` | `crates/grdr-wire/src/packaging_render.rs` |

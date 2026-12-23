@@ -3,9 +3,12 @@
 // Verifies Issue #87 deployment, packaging, Helm, Terraform, Compose, and config registries.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 
+import { BRAND_LITERALS_FILE } from "./brand-literals.mjs";
+import { parseSimpleToml } from "./toml-parse.mjs";
 import {
   checkContainersAndCompose,
   checkImageBuildContext,
@@ -39,6 +42,21 @@ const REQUIRED_TOMLS = [
   ...Object.values(PLAN_PATHS),
 ];
 
+const BRAND = parseSimpleToml(readFileSync(join(ROOT, "contracts/interface/brand/brand.toml"), "utf8"));
+const BRAND_PATHS = {
+  domain: BRAND.identity.domain,
+  productName: BRAND.identity.product_name,
+  vendor: BRAND.display?.vendor ?? BRAND.identity.publisher,
+  linuxRuntimeDir: BRAND.os_identity.linux_runtime_dir,
+  macosBundleId: BRAND.os_identity.macos_bundle_id,
+  macosDaemonPlist: `deploy/packaging/launchd/${BRAND.os_identity.macos_daemon_label}.plist`,
+  macosAgentPlist: `deploy/packaging/launchd/${BRAND.os_identity.macos_agent_label}.plist`,
+  macosServerPlist: `deploy/packaging/launchd/${BRAND.os_identity.macos_server_label}.plist`,
+  macosMobileconfig: `deploy/packaging/macos-pkg/mobileconfig/${BRAND.os_identity.macos_bundle_id}.mobileconfig`,
+  admxPath: `deploy/packaging/windows/${BRAND.identity.short_name.toLowerCase()}.admx`,
+  admlPath: `deploy/packaging/windows/en-US/${BRAND.identity.short_name.toLowerCase()}.adml`,
+};
+
 const REQUIRED_FILES = [
   ...REQUIRED_TOMLS,
   ".dockerignore",
@@ -64,12 +82,12 @@ const REQUIRED_FILES = [
   "deploy/packaging/systemd/grdr-server.service",
   "deploy/packaging/systemd/user/grdr-daemon.service",
   "deploy/packaging/homebrew/grdr.rb.in",
-  "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist",
-  "deploy/packaging/launchd/com.guardrailshq.grdr.agent.plist",
-  "deploy/packaging/launchd/com.guardrailshq.grdr.server.plist",
+  BRAND_PATHS.macosDaemonPlist,
+  BRAND_PATHS.macosAgentPlist,
+  BRAND_PATHS.macosServerPlist,
   "deploy/packaging/windows/grdr-services.json",
-  "deploy/packaging/windows/guardrails.admx",
-  "deploy/packaging/windows/en-US/guardrails.adml",
+  BRAND_PATHS.admxPath,
+  BRAND_PATHS.admlPath,
   "deploy/packaging/deb/nfpm.yaml",
   "deploy/packaging/deb/scripts/postinstall.sh",
   "deploy/packaging/deb/scripts/preremove.sh",
@@ -80,7 +98,7 @@ const REQUIRED_FILES = [
   "deploy/packaging/rpm/scripts/preremove.sh",
   "deploy/packaging/macos-pkg/distribution.xml",
   "deploy/packaging/macos-pkg/entitlements/grdr.entitlements.plist",
-  "deploy/packaging/macos-pkg/mobileconfig/com.guardrailshq.grdr.mobileconfig",
+  BRAND_PATHS.macosMobileconfig,
   "deploy/packaging/macos-pkg/scripts/preinstall",
   "deploy/packaging/macos-pkg/scripts/postinstall",
   "deploy/packaging/wix/Package.wxs",
@@ -107,8 +125,35 @@ function walkFiles(dir) {
   return out;
 }
 
-function readRel(rel) {
+function readRel(rel, renderedDir = null) {
+  if (renderedDir && isRenderedRoot(rel)) {
+    const candidate = join(renderedDir, rel);
+    if (existsSync(candidate)) return readFileSync(candidate, "utf8");
+  }
   return readFileSync(join(ROOT, rel), "utf8");
+}
+
+function isRenderedRoot(rel) {
+  return rel.startsWith("deploy/packaging/") || rel.startsWith("deploy/helm/");
+}
+
+function resolveRenderedDir() {
+  const idx = process.argv.indexOf("--rendered-dir");
+  if (idx >= 0 && process.argv[idx + 1]) {
+    return { dir: resolve(process.argv[idx + 1]), cleanup: false };
+  }
+  const dir = mkdtempSync(join(tmpdir(), "grdr-rendered-"));
+  try {
+    execFileSync(
+      "cargo",
+      ["run", "--locked", "--quiet", "-p", "grdr-interface-gen", "--", "--render-packaging", dir],
+      { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    return { dir, cleanup: true };
+  } catch (err) {
+    rmSync(dir, { recursive: true, force: true });
+    throw new Error(`failed rendering packaging templates: ${err.stderr?.toString() || err.message}`);
+  }
 }
 
 function tryCommand(cmd, args, extraEnv = {}) {
@@ -168,15 +213,16 @@ function readBrandDomain() {
   return match ? match[1] : "";
 }
 
-function checkHygiene(errors, targetFiles) {
+function checkHygiene(errors, targetFiles, renderedDir) {
   const domainAllowed = new Set(["contracts/interface/brand/brand.toml", "deploy/release/dist.toml"]);
   const appleIdAllowedPrefix = ["deploy/packaging/launchd/", "deploy/packaging/macos-pkg/"];
   const brandDomain = readBrandDomain();
   const brandReversePrefix = brandDomain.split(".").reverse().join(".");
   for (const rel of targetFiles) {
-    const content = readRel(rel);
+    const isRenderedOutput = isRenderedRoot(rel) && !existsSync(join(ROOT, rel));
+    const content = readRel(rel, renderedDir);
     if (content.includes("\u2014")) errors.push(`hygiene (${rel}): contains forbidden em dash`);
-    if (brandDomain && !domainAllowed.has(rel)) {
+    if (brandDomain && !domainAllowed.has(rel) && !isRenderedOutput) {
       const allowAppleReverse = appleIdAllowedPrefix.some((p) => rel.startsWith(p));
       let sanitized = content;
       if (allowAppleReverse && brandReversePrefix) {
@@ -205,7 +251,33 @@ function checkHygiene(errors, targetFiles) {
   }
 }
 
-function checkTomlAndSchemas(errors, pythonBin) {
+function checkPackagingTemplatesClean(errors) {
+  const literalsDoc = JSON.parse(readFileSync(join(ROOT, BRAND_LITERALS_FILE), "utf8"));
+  const brandTerms = (Array.isArray(literalsDoc.literals) ? literalsDoc.literals : [])
+    .map((entry) => String(entry.value ?? ""))
+    .filter(Boolean);
+  for (const base of ["deploy/packaging", "deploy/helm"]) {
+    for (const full of walkFiles(join(ROOT, base))) {
+      const rel = relative(ROOT, full).replace(/\\/g, "/");
+      if (
+        rel.endsWith("/README.md") ||
+        rel === "deploy/packaging/install.toml" ||
+        rel.startsWith("deploy/packaging/browser-native-hosts/")
+      ) continue;
+      const lines = readFileSync(full, "utf8").split(/\r?\n/);
+      lines.forEach((line, idx) => {
+        if (line.includes("SPDX-FileCopyrightText:")) return;
+        for (const term of brandTerms) {
+          if (line.toLowerCase().includes(term.toLowerCase())) {
+            errors.push(`brand template (${rel}:${idx + 1}): hardcoded "${term}" in source template`);
+          }
+        }
+      });
+    }
+  }
+}
+
+function checkTomlAndSchemas(errors, pythonBin, renderedDir) {
   if (!pythonBin) {
     errors.push("registry check: Python 3 interpreter with tomllib not found on PATH");
     return;
@@ -214,6 +286,7 @@ function checkTomlAndSchemas(errors, pythonBin) {
 import json, plistlib, sys, tomllib, xml.etree.ElementTree as ET
 from pathlib import Path
 
+rendered = Path(sys.argv[3])
 tomls = {}
 for p in json.loads(sys.argv[1]):
     tomls[p] = tomllib.loads(Path(p).read_text("utf-8"))
@@ -222,7 +295,7 @@ brand = tomls["contracts/interface/brand/brand.toml"]
 assert brand["schema"] == "grdr.brand.v1alpha1"
 assert brand["identity"]["namespace"] == "grdr"
 assert brand["legal"]["copyright_holder"] == "The Guardrails ADR Authors"
-assert "$(var.WindowsMsiUpgradeCode)" in Path("deploy/packaging/wix/Package.wxs").read_text("utf-8")
+assert "$(var.WindowsMsiUpgradeCode)" in (rendered / "deploy/packaging/wix/Package.wxs").read_text("utf-8")
 
 limits = tomls["contracts/limits.toml"]
 for sec in ["endpoint", "packs", "uplink", "retry", "server"]:
@@ -275,19 +348,20 @@ for req in ["bundle_version", "commit", "channel", "components", "artefacts", "c
     assert req in schema["required"], f"missing {req} in release-manifest.schema.json"
 
 for chart in ["grdr-server", "grdr-node-sensor"]:
-    vs = json.loads(Path(f"deploy/helm/{chart}/values.schema.json").read_text("utf-8"))
+    vs = json.loads((rendered / f"deploy/helm/{chart}/values.schema.json").read_text("utf-8"))
     assert vs.get("additionalProperties") is False, f"{chart} values.schema.json must set additionalProperties=false"
     assert vs["properties"]["image"]["properties"]["digest"]["not"]["const"] == "${ZERO_DIGEST}"
 
-for plist in Path("deploy/packaging").rglob("*.plist"):
+for plist in (rendered / "deploy/packaging").rglob("*.plist"):
     with plist.open("rb") as fh:
         plistlib.load(fh)
+expected_group = f"$(TeamIdentifierPrefix){brand['os_identity']['macos_bundle_id']}"
 for ent in sorted(Path("platform/macos").rglob("*.entitlements")):
     with ent.open("rb") as fh:
         plist_data = plistlib.load(fh)
     groups = plist_data.get("com.apple.security.application-groups")
-    assert groups == ["$(TeamIdentifierPrefix)com.guardrailshq.grdr"], (
-        f"{ent}: must declare $(TeamIdentifierPrefix)com.guardrailshq.grdr app group, got {groups!r}"
+    assert groups == [expected_group], (
+        f"{ent}: must declare {expected_group} app group, got {groups!r}"
     )
 for ne_ent in [
     Path("platform/macos/ContainerApp/GuardrailsADR.entitlements"),
@@ -301,7 +375,7 @@ for ne_ent in [
         "app-proxy-provider-systemextension",
     ], f"{ne_ent}: NetworkExtension entitlements must use -systemextension suffixes"
 
-wxs_root = ET.parse("deploy/packaging/wix/Package.wxs").getroot()
+wxs_root = ET.parse(rendered / "deploy/packaging/wix/Package.wxs").getroot()
 features = {f.attrib.get("Id"): f for f in wxs_root.iter() if f.tag.endswith("}Feature") or f.tag == "Feature"}
 assert "Core" in features and features["Core"].attrib.get("Level") == "1" and features["Core"].attrib.get("AllowAbsent") == "no"
 for opt_id in ["Proxy", "Tray", "Desktop", "Wsl", "Amsi"]:
@@ -309,15 +383,16 @@ for opt_id in ["Proxy", "Tray", "Desktop", "Wsl", "Amsi"]:
     lvl = int(features[opt_id].attrib.get("Level", "0"))
     assert lvl > 1, f"Package.wxs: optional feature {opt_id} must be opt-in (Level > 1), got Level={lvl}"
 
-for mc in Path("deploy/packaging").rglob("*.mobileconfig"):
+for mc in (rendered / "deploy/packaging").rglob("*.mobileconfig"):
     with mc.open("rb") as fh:
         plistlib.load(fh)
-for xml_path in ["deploy/packaging/windows/guardrails.admx", "deploy/packaging/windows/en-US/guardrails.adml", "deploy/packaging/macos-pkg/distribution.xml", "deploy/packaging/wix/Package.wxs", "deploy/packaging/wix/Package.wixproj"]:
-    ET.parse(xml_path)
-json.loads(Path("deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
+short_lower = brand["identity"]["short_name"].lower()
+for xml_path in [f"deploy/packaging/windows/{short_lower}.admx", f"deploy/packaging/windows/en-US/{short_lower}.adml", "deploy/packaging/macos-pkg/distribution.xml", "deploy/packaging/wix/Package.wxs", "deploy/packaging/wix/Package.wixproj"]:
+    ET.parse(rendered / xml_path)
+json.loads((rendered / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
 `;
   try {
-    execFileSync(pythonBin, ["-c", pyCheck, JSON.stringify(REQUIRED_TOMLS), JSON.stringify(PLAN_PATHS)], {
+    execFileSync(pythonBin, ["-c", pyCheck, JSON.stringify(REQUIRED_TOMLS), JSON.stringify(PLAN_PATHS), renderedDir], {
       cwd: ROOT,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
@@ -389,41 +464,51 @@ function checkTerraformModules(errors) {
 }
 
 function main() {
-  const errors = [];
-  for (const rel of REQUIRED_FILES) {
-    if (!existsSync(join(ROOT, rel))) errors.push(`missing required artifact: ${rel}`);
-  }
-  const allDeployFiles = walkFiles(join(ROOT, "deploy")).map((f) => relative(ROOT, f).replace(/\\/g, "/"));
-  const targetFiles = [...new Set([...REQUIRED_FILES, ...allDeployFiles, ...VERIFIER_SCRIPTS])].filter((p) =>
-    existsSync(join(ROOT, p)),
-  );
-  const helmCtx = {
-    root: ROOT,
-    testDigest: TEST_DIGEST,
-    zeroDigest: ZERO_DIGEST,
-    readRel,
-    walkFiles,
-    mustCommand,
-    assertCommandFails,
-  };
+  const { dir: renderedDir, cleanup } = resolveRenderedDir();
+  try {
+    const errors = [];
+    const readAny = (rel) => readRel(rel, renderedDir);
+    for (const rel of REQUIRED_FILES) {
+      const full = isRenderedRoot(rel) ? join(renderedDir, rel) : join(ROOT, rel);
+      if (!existsSync(full)) errors.push(`missing required artifact: ${rel}`);
+    }
+    const allDeployFiles = walkFiles(join(ROOT, "deploy")).map((f) => relative(ROOT, f).replace(/\\/g, "/"));
+    const targetFiles = [...new Set([...REQUIRED_FILES, ...allDeployFiles, ...VERIFIER_SCRIPTS])].filter((p) => {
+      const full = isRenderedRoot(p) ? join(renderedDir, p) : join(ROOT, p);
+      return existsSync(full);
+    });
+    const helmCtx = {
+      root: ROOT,
+      renderedDir,
+      testDigest: TEST_DIGEST,
+      zeroDigest: ZERO_DIGEST,
+      readRel: readAny,
+      walkFiles,
+      mustCommand,
+      assertCommandFails,
+    };
 
-  checkHygiene(errors, targetFiles);
-  checkTomlAndSchemas(errors, findPython());
-  checkContainersAndCompose({ readRel, mustCommand }, errors);
-  checkKernelObjectHandoff(readRel, errors);
-  checkDanglingReferences(errors);
-  checkImageBuildContext(readRel, errors);
-  checkHelmCharts(helmCtx, errors);
-  checkReplicaSafety(helmCtx, errors);
-  checkTerraformModules(errors);
-  checkPackagingUnits(readRel, errors);
+    checkPackagingTemplatesClean(errors);
+    checkHygiene(errors, targetFiles, renderedDir);
+    checkTomlAndSchemas(errors, findPython(), renderedDir);
+    checkContainersAndCompose({ readRel: readAny, mustCommand }, errors);
+    checkKernelObjectHandoff(readAny, errors);
+    checkDanglingReferences(errors);
+    checkImageBuildContext(readAny, errors);
+    checkHelmCharts(helmCtx, errors);
+    checkReplicaSafety(helmCtx, errors);
+    checkTerraformModules(errors);
+    checkPackagingUnits(readAny, errors, BRAND_PATHS);
 
-  if (errors.length > 0) {
-    for (const e of errors) process.stderr.write(`ERROR: ${e}\n`);
-    process.exitCode = 1;
-    return;
+    if (errors.length > 0) {
+      for (const e of errors) process.stderr.write(`ERROR: ${e}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    process.stdout.write(`verify-deploy-artifacts: PASS (${targetFiles.length} artifacts verified)\n`);
+  } finally {
+    if (cleanup) rmSync(renderedDir, { recursive: true, force: true });
   }
-  process.stdout.write(`verify-deploy-artifacts: PASS (${targetFiles.length} artifacts verified)\n`);
 }
 
 main();

@@ -1,5 +1,6 @@
 {
   "schema": "grdr.brand-literals.v1",
+  "product_name": "Guardrails ADR",
   "literals": [
     {
       "value": "Agent detection and response for autonomous software engineering",

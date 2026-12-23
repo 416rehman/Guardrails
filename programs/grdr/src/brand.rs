@@ -112,13 +112,13 @@ pub(crate) fn brand_paths() -> Result<BrandPaths, String> {
     }
 
     #[cfg(any(target_os = "linux", test))]
-    let short_lower = short_name.to_ascii_lowercase();
+    let runtime_dir = brand.os_identity.linux_runtime_dir.as_str();
     #[cfg(windows)]
     let scm_service_names = grdr_wire::windows_identity::declared_scm_probe_names()
         .map_err(|err| format!("GRDR-CLI-0001: {err}"))?;
     #[cfg(any(target_os = "linux", test))]
     let linux_protected_dirs = [
-        PathBuf::from(format!("/run/{short_lower}")),
+        PathBuf::from("/run").join(runtime_dir),
         protected_dirs(PlatformKind::Linux)?.state_dir,
     ];
     #[cfg(target_os = "macos")]
@@ -178,9 +178,9 @@ pub(crate) fn ipc_budget_ms() -> Result<(u64, u64), String> {
 }
 
 pub(crate) fn user_proposals_dir() -> Result<PathBuf, String> {
-    let paths = brand_paths()?;
     #[cfg(windows)]
     {
+        let paths = brand_paths()?;
         if let Ok(local) = std::env::var("LOCALAPPDATA")
             && !local.trim().is_empty()
         {
@@ -200,11 +200,15 @@ pub(crate) fn user_proposals_dir() -> Result<PathBuf, String> {
     }
     #[cfg(not(windows))]
     {
-        let slug = paths.short_name.to_ascii_lowercase();
+        let slug = grdr_schema::brand::embedded()
+            .map_err(|err| format!("GRDR-CLI-0001: {err}"))?
+            .os_identity
+            .linux_runtime_dir
+            .as_str();
         if let Ok(xdg_state) = std::env::var("XDG_STATE_HOME")
             && !xdg_state.trim().is_empty()
         {
-            return Ok(PathBuf::from(xdg_state).join(&slug).join("proposals"));
+            return Ok(PathBuf::from(xdg_state).join(slug).join("proposals"));
         }
         if let Ok(home) = std::env::var("HOME")
             && !home.trim().is_empty()
@@ -212,7 +216,7 @@ pub(crate) fn user_proposals_dir() -> Result<PathBuf, String> {
             return Ok(PathBuf::from(home)
                 .join(".local")
                 .join("state")
-                .join(&slug)
+                .join(slug)
                 .join("proposals"));
         }
     }

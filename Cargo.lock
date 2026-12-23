@@ -3987,6 +3987,7 @@ dependencies = [
  "grdr-model",
  "grdr-peer-os",
  "grdr-schema",
+ "grdr-wire",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
