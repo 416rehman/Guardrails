@@ -23,7 +23,9 @@ use crate::catalogue::{AgentManifest, HookInstallLayout};
 use crate::install_layout;
 use crate::parse::{
     extract_mcp_servers_by_key, extract_toml_mcp_headers, json_contains_hook_command, read_json,
+    redact_display_path,
 };
+use crate::parse_yaml_mcp::extract_yaml_mcp_servers;
 use crate::resolved_set::{ResolvedSet, resolved_path};
 use crate::windows_process_parse::{WindowsProcessEntry, executable_basename};
 
@@ -145,19 +147,37 @@ pub(crate) fn scan_manifest_filesystem_routes(
 
 pub(crate) use grdr_discover::catalogue::build_program_identity;
 
-/// Adds one agent's MCP servers to the device inventory and returns how many distinct servers it
-/// declares. A server read from the same real file under the same name, whether through two
-/// routes of one agent or through two agents, is one entry that lists every agent.
+fn is_valid_mcp_server(server: &McpServerEntry, max_field_len: usize) -> bool {
+    !server.name.is_empty()
+        && server.name.len() <= max_field_len
+        && !server.name.chars().any(char::is_control)
+        && server.config_path.len() <= max_field_len
+        && !server.config_path.chars().any(char::is_control)
+}
+
+/// Adds one agent's MCP servers to the device inventory and returns how many distinct valid
+/// servers it declares. A server read from the same real file under the same name, whether through
+/// two routes of one agent or through two agents, is one entry that lists every agent.
+/// Entries with an empty name, fields over `max_field_len` bytes, or control characters are
+/// dropped and counted in `dropped`.
 pub(crate) fn absorb_mcp_servers(
+    fs: &dyn LocalFsPort,
     inventory: &mut ResolvedSet<McpServerEntry>,
     declared: Vec<McpServerEntry>,
+    max_field_len: usize,
+    dropped: &mut usize,
 ) -> usize {
     declared
         .into_iter()
-        .map(|server| {
-            let file = resolved_path(Path::new(&server.config_path));
+        .filter_map(|mut server| {
+            let file = resolved_path(fs, Path::new(&server.config_path));
+            server.config_path = redact_display_path(&server.config_path);
+            if !is_valid_mcp_server(&server, max_field_len) {
+                *dropped = dropped.saturating_add(1);
+                return None;
+            }
             let name = server.name.clone();
-            inventory.absorb(file, &name, server)
+            Some(inventory.absorb(file, &name, server))
         })
         .collect::<BTreeSet<_>>()
         .len()
@@ -184,7 +204,29 @@ fn inspect_config_file(
         }
         return;
     }
+    if ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml") {
+        let safe_path = redact_display_path(&display_path(path));
+        match discovery_max_config_bytes() {
+            Ok(max_bytes) => match fs.read_bounded_regular_string(path, max_bytes) {
+                Ok(raw) => {
+                    if let Err(err) = extract_yaml_mcp_servers(
+                        &raw,
+                        &manifest.routes.mcp_config_key,
+                        &manifest.name,
+                        path,
+                        mcp_servers,
+                    ) {
+                        warnings.push(format!("Could not parse {safe_path} ({err})"));
+                    }
+                }
+                Err(_) => warnings.push(format!("Could not read {safe_path} (read error)")),
+            },
+            Err(err) => warnings.push(err.to_string()),
+        }
+        return;
+    }
     if ext.eq_ignore_ascii_case("json") {
+        let safe_path = redact_display_path(&display_path(path));
         match read_json(path, fs) {
             Ok(val) => {
                 match json_contains_hook_command(&val, &manifest.hook.root_key, hook_command) {
@@ -200,7 +242,7 @@ fn inspect_config_file(
                     mcp_servers,
                 );
             }
-            Err(err) => warnings.push(format!("Could not parse {} ({err})", path.display())),
+            Err(err) => warnings.push(format!("Could not parse {safe_path} ({err})")),
         }
     }
 }

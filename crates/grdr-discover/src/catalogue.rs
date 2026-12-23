@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_model::CodedError;
+use grdr_model::discovery_probe::CataloguePackKind;
 use serde::{Deserialize, Serialize};
 
 use crate::attribution::HostExclusivity;
@@ -365,6 +366,33 @@ impl AgentCatalogue {
             }
             agents.push(manifest);
         }
+        Self::from_agents(agents)
+    }
+
+    /// This catalogue with `entry` added. An entry with an id already present replaces it only
+    /// for [`CataloguePackKind::Catalogue`]; an organisation entry that reuses an id is refused.
+    pub fn with_entry(
+        &self,
+        entry: AgentManifest,
+        kind: CataloguePackKind,
+    ) -> Result<Self, CodedError> {
+        let taken = self.agents().iter().any(|agent| agent.id == entry.id);
+        if taken && kind == CataloguePackKind::OrgCatalogue {
+            return Err(cat_err(
+                "GRDR-AGENTS-0004",
+                format!(
+                    "organisation entry `{}` reuses the id of a catalogue agent",
+                    entry.id
+                ),
+            ));
+        }
+        let mut agents: Vec<AgentManifest> = self
+            .agents()
+            .iter()
+            .filter(|agent| agent.id != entry.id)
+            .cloned()
+            .collect();
+        agents.push(entry);
         Self::from_agents(agents)
     }
 

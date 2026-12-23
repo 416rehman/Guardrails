@@ -8,15 +8,41 @@ use std::path::Path;
 use serde_json::Value;
 
 use grdr_discover::route_probe::{
-    command_basename, discovery_max_config_bytes, json_contains_hook_command_with_depth,
+    discovery_max_config_bytes, json_contains_hook_command_with_depth,
 };
 use grdr_model::McpServerEntry;
 use grdr_ports::LocalFsPort;
 
 pub(crate) use grdr_discover::route_probe::{
-    discovery_json_max_depth, display_path, json_value_contains_hook_command_with_depth,
-    runs_hook_command,
+    command_basename, discovery_json_max_depth, display_path,
+    json_value_contains_hook_command_with_depth, runs_hook_command,
 };
+
+const SECRET_TOKEN_PREFIXES: &[&str] = &[
+    "sk-",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "ghu_",
+    "github_pat_",
+    "glpat-",
+    "xoxb-",
+    "xoxp-",
+];
+const SECRET_ASSIGNMENTS: &[&str] = &["token=", "password=", "secret=", "api_key=", "key="];
+const SYSTEM_PATH_PREFIXES: &[&str] = &[
+    "/usr/",
+    "/bin/",
+    "/sbin/",
+    "/opt/",
+    "/lib/",
+    "/etc/",
+    "/applications/",
+    "/system/",
+    "c:/program files/",
+    "c:/program files (x86)/",
+    "c:/windows/",
+];
 
 struct PendingTomlMcp {
     name: String,
@@ -28,7 +54,14 @@ struct PendingTomlMcp {
 pub(crate) fn read_json(path: &Path, fs: &dyn LocalFsPort) -> Result<Value, String> {
     let max_bytes = discovery_max_config_bytes().map_err(|e| e.to_string())?;
     let raw = fs.read_bounded_regular_string(path, max_bytes)?;
-    serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))
+    serde_json::from_str(&raw).map_err(|e| {
+        format!(
+            "invalid JSON at line {}, column {} ({:?})",
+            e.line(),
+            e.column(),
+            e.classify()
+        )
+    })
 }
 
 pub(crate) fn json_contains_hook_command(
@@ -86,7 +119,8 @@ pub(crate) fn extract_mcp_servers_by_key(
             source_agent: source_agent.into(),
             source_agents: vec![source_agent.into()],
             config_path: display_path(config_path),
-            pinned: cfg.get("digest").is_some() || cfg.get("sha256").is_some(),
+            pinned: is_non_empty_json_str(cfg.get("digest"))
+                || is_non_empty_json_str(cfg.get("sha256")),
         });
     }
 }
@@ -208,7 +242,9 @@ pub(crate) fn extract_toml_mcp_headers(
                         pending.url = Some(url);
                     }
                 }
-                "digest" | "sha256" => {
+                "digest" | "sha256"
+                    if parse_toml_scalar_string(raw_v).is_some_and(|s| !s.trim().is_empty()) =>
+                {
                     pending.pinned = true;
                 }
                 _ => {}
@@ -218,6 +254,40 @@ pub(crate) fn extract_toml_mcp_headers(
     flush_toml_mcp(current.take(), source_agent, config_path, out);
 }
 
+fn is_non_empty_json_str(val: Option<&Value>) -> bool {
+    val.and_then(Value::as_str)
+        .is_some_and(|text| !text.trim().is_empty())
+}
+
+fn looks_like_secret_segment(segment: &str) -> bool {
+    let lower = segment.to_ascii_lowercase();
+    if SECRET_ASSIGNMENTS
+        .iter()
+        .any(|marker| lower.contains(marker))
+        || SECRET_TOKEN_PREFIXES.iter().any(|prefix| {
+            lower
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.len() >= 12)
+        })
+        || (segment.starts_with("AKIA")
+            && segment.len() >= 20
+            && segment
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
+        || (segment.starts_with("eyJ") && segment.matches('.').count() == 2 && segment.len() >= 20)
+    {
+        return true;
+    }
+    let has_digit = segment.bytes().any(|b| b.is_ascii_digit());
+    let has_alpha = segment.bytes().any(|b| b.is_ascii_alphabetic());
+    segment.len() >= 24
+        && has_digit
+        && has_alpha
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 pub(crate) fn strip_url_query(raw: &str) -> String {
     let without_frag = raw.split('#').next().unwrap_or(raw);
     let without_query = without_frag.split('?').next().unwrap_or(without_frag);
@@ -225,18 +295,113 @@ pub(crate) fn strip_url_query(raw: &str) -> String {
         return without_query.to_owned();
     };
     let auth_start = scheme_end.saturating_add(3);
+    let Some(scheme) = without_query.get(..auth_start) else {
+        return without_query.to_owned();
+    };
     let Some(rest) = without_query.get(auth_start..) else {
         return without_query.to_owned();
     };
-    let auth_len = rest.find('/').unwrap_or(rest.len());
-    let Some(authority) = rest.get(..auth_len) else {
-        return without_query.to_owned();
+    let (authority, tail) = match rest.split_once('/') {
+        Some((auth, path)) => (auth, Some(path)),
+        None => (rest, None),
     };
-    if let Some(at_pos) = authority.rfind('@')
-        && let Some(scheme) = without_query.get(..auth_start)
-        && let Some(host_and_path) = rest.get(at_pos.saturating_add(1)..)
-    {
-        return format!("{scheme}{host_and_path}");
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let Some(path) = tail else {
+        return format!("{scheme}{host}");
+    };
+    let scrubbed_path = path
+        .split('/')
+        .map(|seg| {
+            if looks_like_secret_segment(seg) {
+                "<redacted>"
+            } else {
+                seg
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    format!("{scheme}{host}/{scrubbed_path}")
+}
+
+/// Replaces user-home prefixes (`/Users/<name>/`, `/home/<name>/`, `C:/Users/<name>/`, `$HOME/`)
+/// with `~/` and scrubs token-shaped segments (P8).
+#[must_use]
+pub fn redact_display_path(raw: &str) -> String {
+    let slash = raw.replace('\\', "/");
+    if let Some(rest) = slash.strip_prefix("$HOME/") {
+        return format!("~/{}", redact_path_tokens(rest));
     }
-    without_query.to_owned()
+    if slash == "$HOME" {
+        return "~".to_owned();
+    }
+    if let Some(redacted) = strip_user_profile_prefix(&slash) {
+        return redacted;
+    }
+    redact_path_tokens(&slash)
+}
+
+/// Scrubs executable paths for reports: keeps home-relative and standard system paths redacted,
+/// and reduces other paths to their file name so usernames in custom drives never leave the host.
+#[must_use]
+pub fn redact_executable_path(raw: &str) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    let redacted = redact_display_path(raw);
+    let lower = redacted.to_ascii_lowercase();
+    if redacted == "~"
+        || redacted.starts_with("~/")
+        || redacted.starts_with("$APPDATA/")
+        || SYSTEM_PATH_PREFIXES
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
+    {
+        return redacted;
+    }
+    redacted
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&redacted)
+        .to_owned()
+}
+
+fn strip_user_profile_prefix(slash: &str) -> Option<String> {
+    let lower = slash.to_ascii_lowercase();
+    for marker in ["/users/", "/home/"] {
+        if let Some(pos) = lower.find(marker) {
+            let valid_start = pos == 0
+                || (pos == 2
+                    && slash.as_bytes().get(1) == Some(&b':')
+                    && slash
+                        .as_bytes()
+                        .first()
+                        .is_some_and(u8::is_ascii_alphabetic));
+            if !valid_start {
+                continue;
+            }
+            let after_marker = pos.saturating_add(marker.len());
+            let rest = slash.get(after_marker..)?;
+            return match rest.split_once('/') {
+                Some((_, tail)) => Some(format!("~/{}", redact_path_tokens(tail))),
+                None => Some("~".to_owned()),
+            };
+        }
+    }
+    None
+}
+
+fn redact_path_tokens(path: &str) -> String {
+    path.split('/')
+        .map(|seg| {
+            if looks_like_secret_segment(seg) {
+                "<redacted>"
+            } else {
+                seg
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
