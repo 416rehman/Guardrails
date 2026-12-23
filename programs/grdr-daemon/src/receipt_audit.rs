@@ -87,6 +87,7 @@ pub(crate) fn persist_snapshot(guard: &mut DaemonData) -> Result<(), String> {
         last_state_reset_id: guard.last_state_reset_id.clone(),
         org_intel_packs: guard.org_intel_packs.clone(),
         org_intel_watermarks: guard.org_intel_watermarks.clone(),
+        policy_revisions: guard.policy_revisions.clone(),
     };
     guard
         .local_store
@@ -101,41 +102,64 @@ pub(crate) fn restore_daemon_snapshot(
 ) -> (
     String,
     Vec<grdr_model::PolicyPack>,
+    Vec<grdr_store_local::policy_revisions::LocalPolicyRevision>,
     Vec<grdr_model::Grant>,
     std::collections::VecDeque<String>,
     Vec<grdr_model::TrustedKeyInfo>,
     KillSwitchState,
     Vec<DecisionReceipt>,
 ) {
-    let (device_id, packs, mut grants, raw_revoked, trusted_keys, kill_switch, recent_receipts) =
-        match snap {
-            Some(s) => (
-                if s.device_id.trim().is_empty() {
-                    derived_id
-                } else {
-                    s.device_id
-                },
-                s.packs,
-                s.grants,
-                s.revoked_grant_ids,
-                s.trusted_keys,
-                s.kill_switch,
-                s.receipts,
-            ),
-            None => (
-                derived_id,
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                KillSwitchState::Inactive,
-                Vec::new(),
-            ),
-        };
+    let (
+        device_id,
+        packs,
+        policy_revisions,
+        mut grants,
+        raw_revoked,
+        trusted_keys,
+        kill_switch,
+        recent_receipts,
+    ) = match snap {
+        Some(s) => (
+            if s.device_id.trim().is_empty() {
+                derived_id
+            } else {
+                s.device_id
+            },
+            s.packs,
+            match grdr_store_local::policy_revisions::validate_restored_revisions(
+                &s.policy_revisions,
+            ) {
+                Ok(()) => s.policy_revisions,
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "dropping invalid persisted policy_revisions; baseline will be rebuilt"
+                    );
+                    Vec::new()
+                }
+            },
+            s.grants,
+            s.revoked_grant_ids,
+            s.trusted_keys,
+            s.kill_switch,
+            s.receipts,
+        ),
+        None => (
+            derived_id,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            KillSwitchState::Inactive,
+            Vec::new(),
+        ),
+    };
     let revoked_grant_ids = crate::grant_ops::restore_revoked_grant_ids(&mut grants, &raw_revoked);
     (
         device_id,
         packs,
+        policy_revisions,
         grants,
         revoked_grant_ids,
         trusted_keys,

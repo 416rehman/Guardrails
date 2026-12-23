@@ -167,6 +167,7 @@ pub fn load_optional_cli(path: &Path) -> Result<Option<CliSpec>, GenError> {
                     Ok((name.clone(), kind.to_owned()))
                 })
                 .collect::<Result<_, GenError>>()?,
+            propose_verbs: opt_str_array(row, "propose_verbs"),
         });
     }
     Ok(Some(CliSpec {

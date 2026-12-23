@@ -14,6 +14,7 @@ use grdr_model::{
     PolicyPack, TrustedKeyInfo,
 };
 use grdr_os_service::ladder::LadderRung;
+use grdr_store_local::policy_revisions::LocalPolicyRevision;
 use grdr_store_local::recorder::FlightRecorderDb;
 use grdr_store_local::spool::SegmentedSpool;
 use grdr_store_local::{LocalStore, StoredContainment, StoredPrincipal};
@@ -142,6 +143,7 @@ pub struct DaemonData {
     pub(crate) workspace_artifacts: crate::workspace_artifacts::WorkspaceArtifactCache,
     pub(crate) inventory: crate::inventory::InventoryState,
     pub packs: Vec<PolicyPack>,
+    pub policy_revisions: Vec<LocalPolicyRevision>,
     pub grants: Vec<Grant>,
     pub approvals: Vec<grdr_store_local::StoredLocalApproval>,
     pub(crate) approval_targets: std::collections::BTreeMap<String, String>,

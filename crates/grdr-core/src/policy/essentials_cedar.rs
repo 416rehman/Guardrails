@@ -43,6 +43,8 @@ const ESSENTIALS_DISK_SESSION_YAML: &str =
 const ESSENTIALS_DISK_VECTORS_YAML: &str =
     include_str!("../../../../packs/essentials/tests/essentials-vectors.yaml");
 const EMBEDDED_TRUST_ROOTS_TOML: &str = include_str!("../../../../packs/trust-roots.toml");
+const BASE_DISK_PACK_TOML: &str = include_str!("../../../../packs/base/pack.toml");
+const BASE_DISK_CEDAR: &str = include_str!("../../../../packs/base/rules/base.cedar");
 
 /// Files covered by the embedded Essentials pack signature.
 pub const ESSENTIALS_SIGNED_FILES: &[(&str, &[u8])] = &[
@@ -68,6 +70,11 @@ pub struct PackTomlMeta {
     pub version: String,
     pub kind: String,
     pub declared_reads: BTreeSet<String>,
+}
+
+/// Compiles the embedded `grdr.base` policy pack providing baseline session and process permits.
+pub fn embedded_base_pack() -> Result<PolicyPack, PolicyError> {
+    compile_cedar_pack_from_sources(BASE_DISK_PACK_TOML, BASE_DISK_CEDAR)
 }
 
 /// Verifies embedded `packs/essentials/` and compiles the authoritative merged `grdr.essentials` `PolicyPack`.
@@ -207,13 +214,15 @@ pub fn compile_cedar_pack_from_sources(
         validate_policy_set(schema, &parsed_set, &rule_id)?;
 
         let anns = parse_rule_annotations(&rule_id, policy)?;
+        let max_mode = parse_optional_mode(&rule_id, policy.annotation("max_mode"), Mode::Block)?;
         let default_mode = if anns.is_final {
             Mode::Block
         } else {
             Mode::Ask
         };
-        let max_mode = parse_optional_mode(&rule_id, policy.annotation("max_mode"), Mode::Block)?;
-        let mut mode = default_mode.min(max_mode);
+        let requested_mode =
+            parse_optional_mode(&rule_id, policy.annotation("mode"), default_mode)?;
+        let mut mode = requested_mode.min(max_mode);
         if anns.is_final && mode >= Mode::Ask {
             mode = Mode::Block;
         }
@@ -270,7 +279,7 @@ pub fn compile_cedar_pack_from_sources(
     })
 }
 
-fn split_cedar_statements(src: &str) -> Result<Vec<String>, PolicyError> {
+pub(crate) fn split_cedar_statements(src: &str) -> Result<Vec<String>, PolicyError> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut in_str = false;

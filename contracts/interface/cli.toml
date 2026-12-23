@@ -172,12 +172,13 @@ effect = "mutate"
 [[command]]
 name = "policy"
 kind = "noun"
-verbs = ["list", "get", "create", "update", "delete", "replay", "apply", "check"]
-desc = "Manage policy packs and rules"
+verbs = ["status", "list", "set-mode", "fmt", "check", "test", "replay", "diff", "explain", "apply", "undo", "pull", "init"]
+desc = "Manage policy packs, local revisions, replay, and drafts"
 flags = ["--json", "--plain", "--lang", "--context"]
-agent_callable = true
-effect = "propose"
-read_verbs = ["list", "get", "replay", "check"]
+agent_callable = false
+effect = "mutate"
+read_verbs = ["status", "list", "check", "test", "replay", "diff", "explain"]
+propose_verbs = ["apply"]
 
 [[command]]
 name = "mode"

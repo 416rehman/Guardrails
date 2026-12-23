@@ -4,15 +4,18 @@
 //! Strict P7 `pack.toml` parser and cryptographically verified Cedar policy pack directory loader (`D-12`, `P7`, `P14`).
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use super::PolicyError;
 use super::essentials_cedar::{PackTomlMeta, compile_cedar_pack_from_sources};
 use crate::analyze::pack_io::{
-    collect_signed_pack_digests, ensure_real_dir, essentials_max_bytes, pack_list_max_bytes,
-    read_bounded_regular_bytes, read_bounded_regular_text, safe_pack_child_path,
+    collect_signed_pack_digests, ensure_real_dir, essentials_max_bytes, is_symlink_or_reparse,
+    pack_list_max_bytes, read_bounded_regular_bytes, read_bounded_regular_text,
+    safe_pack_child_path,
 };
 use crate::detect::pack_sig::{verify_pack_file, verify_pack_signature_json};
+use serde::{Deserialize, Serialize};
 
 const MAX_PACK_TOML_BYTES: u64 = 65_536;
 const MAX_CEDAR_SIG_BYTES: u64 = 1_048_576;
@@ -30,6 +33,21 @@ struct PendingReadEntry {
     seen_keys: BTreeSet<String>,
     path: Option<String>,
     data_class: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum PackSignatureStatus {
+    Verified { key_id: String },
+    UnsignedDraft,
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedCedarPackDir {
+    pub pack: grdr_model::PolicyPack,
+    pub signature: PackSignatureStatus,
+    pub cedar_files: Vec<String>,
+    pub declared_reads: BTreeSet<String>,
 }
 
 /// Parses and enforces strict P7 compliance for a Cedar policy `pack.toml`.
@@ -186,6 +204,133 @@ pub fn load_signed_cedar_policy_pack_from_dir(
     let trust_raw = read_bounded_regular_text(trust_roots_path, trust_cap)
         .map_err(|d| pack_io_err("pack.trust", d))?;
     load_signed_cedar_pack_with_trust_roots(pack_dir, &trust_raw, expected_pack_id)
+}
+
+/// Loads and compiles a local authoring or signed policy pack directory through the shared loader.
+/// When `signature.json` is present, its signature and file digests are strictly verified.
+pub fn load_draft_cedar_pack_from_dir(pack_dir: &Path) -> Result<LoadedCedarPackDir, PolicyError> {
+    ensure_real_dir(pack_dir, "policy pack dir").map_err(|d| pack_io_err("pack.dir", d))?;
+    let max_bytes = essentials_max_bytes().map_err(|d| pack_io_err("pack.limits", d))?;
+    let pack_toml_path =
+        safe_pack_child_path(pack_dir, "pack.toml").map_err(|d| pack_io_err("pack.toml", d))?;
+    let pack_toml = read_bounded_regular_text(&pack_toml_path, MAX_PACK_TOML_BYTES.min(max_bytes))
+        .map_err(|d| pack_io_err("pack.toml", d))?;
+    let meta = parse_pack_toml_meta(&pack_toml)?;
+    let sig_candidate = pack_dir.join("signature.json");
+    if sig_candidate.exists() {
+        let sig_path = safe_pack_child_path(pack_dir, "signature.json")
+            .map_err(|d| pack_io_err("pack.signature", d))?;
+        let sig_raw = read_bounded_regular_text(&sig_path, MAX_CEDAR_SIG_BYTES.min(max_bytes))
+            .map_err(|d| pack_io_err("pack.signature", d))?;
+        let verified = verify_pack_signature_json(&sig_raw, EMBEDDED_TRUST_ROOTS_TOML, &meta.id)
+            .map_err(|e| pack_io_err("pack.signature", e.to_string()))?;
+        let pack =
+            load_signed_cedar_pack_with_trust_roots(pack_dir, EMBEDDED_TRUST_ROOTS_TOML, &meta.id)?;
+        let mut cedar_files: Vec<String> = verified
+            .verified_file_sha256s
+            .keys()
+            .filter(|rel| rel.starts_with("rules/") && rel.ends_with(".cedar"))
+            .cloned()
+            .collect();
+        cedar_files.sort();
+        return Ok(LoadedCedarPackDir {
+            pack,
+            signature: PackSignatureStatus::Verified {
+                key_id: verified.signer_ref,
+            },
+            cedar_files,
+            declared_reads: meta.declared_reads,
+        });
+    }
+
+    let rules_dir =
+        safe_pack_child_path(pack_dir, "rules").map_err(|d| pack_io_err("pack.rules", d))?;
+    ensure_real_dir(&rules_dir, "pack rules dir").map_err(|d| pack_io_err("pack.rules", d))?;
+    let mut entries: Vec<PathBuf> = fs::read_dir(&rules_dir)
+        .map_err(|e| pack_io_err("pack.rules", format!("failed listing rules dir: {e}")))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| pack_io_err("pack.rules", format!("failed reading rules entry: {e}")))?
+        .into_iter()
+        .map(|ent| ent.path())
+        .collect();
+    entries.sort();
+
+    let mut cedar_files = Vec::new();
+    let mut cedar_sources = Vec::new();
+    let mut total_bytes = u64::try_from(pack_toml.len()).unwrap_or(u64::MAX);
+    for path in entries {
+        let fmeta = fs::symlink_metadata(&path)
+            .map_err(|e| pack_io_err("pack.rules", format!("failed stat: {e}")))?;
+        if is_symlink_or_reparse(&fmeta) || !fmeta.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.ends_with(".cedar") {
+            continue;
+        }
+        let text = read_bounded_regular_text(&path, max_bytes)
+            .map_err(|d| pack_io_err("pack.rules", d))?;
+        let add_len = u64::try_from(text.len()).unwrap_or(u64::MAX);
+        total_bytes = total_bytes
+            .checked_add(add_len)
+            .filter(|sum| *sum <= max_bytes)
+            .ok_or_else(|| {
+                pack_io_err(
+                    "pack.limits",
+                    "draft Cedar policy pack exceeds schema byte cap".into(),
+                )
+            })?;
+        cedar_files.push(format!("rules/{name}"));
+        cedar_sources.push(text);
+    }
+    if cedar_sources.is_empty() {
+        return Err(pack_io_err(
+            "pack.rules",
+            "policy pack contains zero `.cedar` files under `rules/`".into(),
+        ));
+    }
+    let pack = compile_cedar_pack_from_sources(&pack_toml, &cedar_sources.join("\n"))?;
+    Ok(LoadedCedarPackDir {
+        pack,
+        signature: PackSignatureStatus::UnsignedDraft,
+        cedar_files,
+        declared_reads: meta.declared_reads,
+    })
+}
+
+/// Discovers one or more Cedar policy pack directories under `root`.
+pub fn discover_policy_pack_dirs(root: &Path) -> Result<Vec<PathBuf>, PolicyError> {
+    ensure_real_dir(root, "policy path").map_err(|d| pack_io_err("pack.dir", d))?;
+    if root.join("pack.toml").is_file() && root.join("rules").is_dir() {
+        return Ok(vec![root.to_path_buf()]);
+    }
+    let scan_root = if root.join("packs").is_dir() {
+        let sub = safe_pack_child_path(root, "packs").map_err(|d| pack_io_err("pack.dir", d))?;
+        ensure_real_dir(&sub, "packs directory").map_err(|d| pack_io_err("pack.dir", d))?;
+        sub
+    } else {
+        root.to_path_buf()
+    };
+    let mut dirs = Vec::new();
+    let entries = fs::read_dir(&scan_root)
+        .map_err(|e| pack_io_err("pack.dir", format!("failed listing packs dir: {e}")))?;
+    for ent in entries {
+        let ent =
+            ent.map_err(|e| pack_io_err("pack.dir", format!("failed reading packs entry: {e}")))?;
+        let candidate = ent.path();
+        let meta = fs::symlink_metadata(&candidate)
+            .map_err(|e| pack_io_err("pack.dir", format!("failed inspecting pack entry: {e}")))?;
+        if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+            continue;
+        }
+        if candidate.join("pack.toml").is_file() && candidate.join("rules").is_dir() {
+            dirs.push(candidate);
+        }
+    }
+    dirs.sort();
+    Ok(dirs)
 }
 
 fn load_signed_cedar_pack_with_trust_roots(

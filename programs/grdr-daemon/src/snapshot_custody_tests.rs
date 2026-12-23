@@ -146,6 +146,7 @@ pub(crate) fn planted_trust_snapshot(schema_version: u32) -> PersistedDaemonSnap
         last_state_reset_id: None,
         org_intel_packs: Vec::new(),
         org_intel_watermarks: Default::default(),
+        policy_revisions: Vec::new(),
     }
 }
 

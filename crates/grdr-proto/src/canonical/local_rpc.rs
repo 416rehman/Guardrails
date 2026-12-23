@@ -7,6 +7,7 @@ pub mod local_defs {
 
     use crate::canonical::common_types::{MessageRef, ProtoTimestamp};
     use crate::canonical::fleet_ops::local::{RelayDisposition, relay_disposition_serde};
+    pub use crate::canonical::local_policy::*;
 
     #[derive(Clone, Copy, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", default)]

@@ -427,6 +427,7 @@ fn run_live_approval_deny() -> Result<(), Box<dyn Error>> {
         last_state_reset_id: None,
         org_intel_packs: Vec::new(),
         org_intel_watermarks: Default::default(),
+        policy_revisions: Vec::new(),
     })?;
     let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, pid);
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
@@ -658,6 +659,7 @@ fn run_relative_read_checks(root: &std::path::Path, pid: u32) -> Result<(), Box<
         last_state_reset_id: None,
         org_intel_packs: Vec::new(),
         org_intel_watermarks: Default::default(),
+        policy_revisions: Vec::new(),
     })?;
     let (decide_ep, local_ep, ingest_ep) = test_endpoints(root, pid);
     let stderr_log = root.join("daemon.stderr");
@@ -1213,6 +1215,7 @@ fn daemon_sealing_hwm_rollback_and_missing_seal_e2e() {
         last_state_reset_id: None,
         org_intel_packs: Vec::new(),
         org_intel_watermarks: Default::default(),
+        policy_revisions: Vec::new(),
     };
     let sealed_v3 = PersistedDaemonSnapshot {
         schema_version: SNAPSHOT_SCHEMA_VERSION,
@@ -4444,6 +4447,7 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
             last_state_reset_id: None,
             org_intel_packs: Vec::new(),
             org_intel_watermarks: Default::default(),
+            policy_revisions: Vec::new(),
         })
         .expect("save sealed snapshot");
 
@@ -4743,6 +4747,7 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
             last_state_reset_id: None,
             org_intel_packs: Vec::new(),
             org_intel_watermarks: Default::default(),
+            policy_revisions: Vec::new(),
         })
         .expect("save sealed snapshot");
 
@@ -5171,6 +5176,7 @@ fn grdr_mcp_sibling_is_verified_enforces_allow_list_and_blocks_spoofed_caller() 
             last_state_reset_id: None,
             org_intel_packs: Vec::new(),
             org_intel_watermarks: Default::default(),
+            policy_revisions: Vec::new(),
         })
         .expect("save sealed snapshot");
 

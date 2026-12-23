@@ -8,6 +8,7 @@ mod fleet_extra;
 pub mod fleet_ops;
 pub mod governance;
 pub mod governance_rpc;
+mod local_policy;
 mod local_rpc;
 mod serde_time;
 pub mod telemetry;

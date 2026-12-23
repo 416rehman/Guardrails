@@ -43,6 +43,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.local.v1alpha1.RequestLeaseResponse'
+  /grdr.local.v1alpha1.LocalService/ApplyPolicyDraft:
+    post:
+      tags:
+        - grdr.local.v1alpha1.LocalService
+      summary: ApplyPolicyDraft
+      description: Applies compiled policy packs to the local layer and creates a new revision.
+      operationId: grdr.local.v1alpha1.LocalService.ApplyPolicyDraft
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.local.v1alpha1.ApplyPolicyDraftRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.local.v1alpha1.ApplyPolicyDraftResponse'
   /grdr.local.v1alpha1.LocalService/Explain:
     post:
       tags:
@@ -82,6 +121,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.local.v1alpha1.ExplainResponse'
+  /grdr.local.v1alpha1.LocalService/GetPolicyStatus:
+    post:
+      tags:
+        - grdr.local.v1alpha1.LocalService
+      summary: GetPolicyStatus
+      description: Returns local policy layer revision status and history summaries.
+      operationId: grdr.local.v1alpha1.LocalService.GetPolicyStatus
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.local.v1alpha1.GetPolicyStatusRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.local.v1alpha1.GetPolicyStatusResponse'
   /grdr.local.v1alpha1.LocalService/GetStatus:
     post:
       tags:
@@ -121,6 +199,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.local.v1alpha1.GetStatusResponse'
+  /grdr.local.v1alpha1.LocalService/ListPolicyRules:
+    post:
+      tags:
+        - grdr.local.v1alpha1.LocalService
+      summary: ListPolicyRules
+      description: Lists effective policy packs and rules for privileged local CLI callers.
+      operationId: grdr.local.v1alpha1.LocalService.ListPolicyRules
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.local.v1alpha1.ListPolicyRulesRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.local.v1alpha1.ListPolicyRulesResponse'
   /grdr.local.v1alpha1.LocalService/LocalQuery:
     post:
       tags:
@@ -199,6 +316,84 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.local.v1alpha1.ProposeResponse'
+  /grdr.local.v1alpha1.LocalService/SetRuleMode:
+    post:
+      tags:
+        - grdr.local.v1alpha1.LocalService
+      summary: SetRuleMode
+      description: Updates a single rule's mode on the local layer and creates a new revision.
+      operationId: grdr.local.v1alpha1.LocalService.SetRuleMode
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.local.v1alpha1.SetRuleModeRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.local.v1alpha1.SetRuleModeResponse'
+  /grdr.local.v1alpha1.LocalService/UndoPolicy:
+    post:
+      tags:
+        - grdr.local.v1alpha1.LocalService
+      summary: UndoPolicy
+      description: Rolls back the local layer to an earlier revision as a new numbered revision.
+      operationId: grdr.local.v1alpha1.LocalService.UndoPolicy
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.local.v1alpha1.UndoPolicyRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.local.v1alpha1.UndoPolicyResponse'
   /grdr.local.v1alpha1.McpRelayService/OpenRelay:
     post:
       tags:
@@ -719,6 +914,46 @@ components:
         - VISIBILITY_OBSERVED
         - VISIBILITY_CROSS_CHECKED
       description: Agent telemetry visibility strength.
+    grdr.local.v1alpha1.ApplyPolicyDraftRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          title: reason
+          description: Human rationale recorded on the revision.
+        packsJson:
+          type: string
+          title: packs_json
+          format: byte
+          description: Bounded JSON-encoded list of compiled PolicyPack definitions.
+      title: ApplyPolicyDraftRequest
+      additionalProperties: false
+      description: Request applying compiled policy packs onto the local layer.
+    grdr.local.v1alpha1.ApplyPolicyDraftResponse:
+      type: object
+      properties:
+        revision:
+          type: string
+          title: revision
+          format: int64
+          description: Newly created revision number.
+        effectiveHash:
+          type: string
+          title: effective_hash
+          description: Effective hash active after applying the draft.
+        layer:
+          type: string
+          title: layer
+          description: Local policy layer name (`user` or `local`).
+        appliedPackIds:
+          type: array
+          items:
+            type: string
+          title: applied_pack_ids
+          description: Pack identifiers updated or inserted by the draft.
+      title: ApplyPolicyDraftResponse
+      additionalProperties: false
+      description: Response confirming a local policy draft application revision.
     grdr.local.v1alpha1.ExplainRequest:
       type: object
       properties:
@@ -753,6 +988,49 @@ components:
       title: ExplainResponse
       additionalProperties: false
       description: Structured explanation response for a decision receipt.
+    grdr.local.v1alpha1.GetPolicyStatusRequest:
+      type: object
+      title: GetPolicyStatusRequest
+      additionalProperties: false
+      description: Request for local daemon policy revision status and active packs summary.
+    grdr.local.v1alpha1.GetPolicyStatusResponse:
+      type: object
+      properties:
+        layer:
+          type: string
+          title: layer
+          description: Active local policy layer (`user` or `local`).
+        currentRevision:
+          type: string
+          title: current_revision
+          format: int64
+          description: Current active local policy revision number.
+        baselineRevision:
+          type: string
+          title: baseline_revision
+          format: int64
+          description: Initial baseline policy revision number.
+        effectiveHash:
+          type: string
+          title: effective_hash
+          description: Effective policy hash for the active revision.
+        packCount:
+          type: integer
+          title: pack_count
+          description: Active pack count on this device.
+        ruleCount:
+          type: integer
+          title: rule_count
+          description: Active rule count on this device.
+        revisions:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.local.v1alpha1.PolicyRevisionSummary'
+          title: revisions
+          description: Ordered summary entries for recorded local revisions.
+      title: GetPolicyStatusResponse
+      additionalProperties: false
+      description: Response describing the active local policy layer, revision number, and revision history.
     grdr.local.v1alpha1.GetStatusRequest:
       type: object
       title: GetStatusRequest
@@ -814,6 +1092,35 @@ components:
       title: HealthCondition
       additionalProperties: false
       description: Local health condition entry exposed by `grdr status` and tray clients (11 section 11).
+    grdr.local.v1alpha1.ListPolicyRulesRequest:
+      type: object
+      title: ListPolicyRulesRequest
+      additionalProperties: false
+      description: Request listing effective local policy packs and rules for privileged CLI callers.
+    grdr.local.v1alpha1.ListPolicyRulesResponse:
+      type: object
+      properties:
+        layer:
+          type: string
+          title: layer
+          description: Local policy layer name (`user` or `local`).
+        revision:
+          type: string
+          title: revision
+          format: int64
+          description: Current active local policy revision number.
+        effectiveHash:
+          type: string
+          title: effective_hash
+          description: Effective hash for the active policy state.
+        packsJson:
+          type: string
+          title: packs_json
+          format: byte
+          description: Bounded JSON-encoded list of active PolicyPack definitions.
+      title: ListPolicyRulesResponse
+      additionalProperties: false
+      description: Response returning the active local policy layer snapshot for privileged CLI callers.
     grdr.local.v1alpha1.LocalQueryRequest:
       type: object
       properties:
@@ -864,6 +1171,37 @@ components:
       title: OpenRelayResponse
       additionalProperties: false
       description: Response confirming relay session handle establishment.
+    grdr.local.v1alpha1.PolicyRevisionSummary:
+      type: object
+      properties:
+        revision:
+          type: string
+          title: revision
+          format: int64
+          description: Monotonic local policy revision number.
+        layer:
+          type: string
+          title: layer
+          description: Local policy layer name (`user` or `local`).
+        effectiveHash:
+          type: string
+          title: effective_hash
+          description: Canonical SHA-256 effective hash over the revision's packs.
+        summary:
+          type: string
+          title: summary
+          description: Plain summary of the change that created this revision.
+        originKind:
+          type: string
+          title: origin_kind
+          description: Change origin kind (`baseline`, `set_mode`, `apply_draft`, `rollback`).
+        createdAt:
+          title: created_at
+          description: Creation timestamp of the revision.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: PolicyRevisionSummary
+      additionalProperties: false
+      description: Summary of a numbered local policy revision stored by the daemon (design 23 section 11).
     grdr.local.v1alpha1.ProposeRequest:
       type: object
       properties:
@@ -989,6 +1327,39 @@ components:
       title: SendFrameResponse
       additionalProperties: false
       description: Relay disposition returned after proxy inspection.
+    grdr.local.v1alpha1.SetRuleModeRequest:
+      type: object
+      properties:
+        ruleId:
+          type: string
+          title: rule_id
+          description: Target rule identifier.
+        mode:
+          type: string
+          title: mode
+          description: Desired mode (`off`, `watch`, `ask`, `block`).
+      title: SetRuleModeRequest
+      additionalProperties: false
+      description: Request to change a single rule's enforcement mode on the local layer.
+    grdr.local.v1alpha1.SetRuleModeResponse:
+      type: object
+      properties:
+        ruleId:
+          type: string
+          title: rule_id
+          description: Target rule identifier.
+        effectiveMode:
+          type: string
+          title: effective_mode
+          description: Effective mode active on the daemon after the change.
+        revision:
+          type: string
+          title: revision
+          format: int64
+          description: Monotonic revision number created by this change.
+      title: SetRuleModeResponse
+      additionalProperties: false
+      description: Response confirming the effective mode and newly created policy revision.
     grdr.local.v1alpha1.SubscribeRequest:
       type: object
       properties:
@@ -1024,6 +1395,41 @@ components:
       title: SubscribeResponse
       additionalProperties: false
       description: Local notification event delivered under credit flow control.
+    grdr.local.v1alpha1.UndoPolicyRequest:
+      type: object
+      properties:
+        toRevision:
+          type: string
+          title: to_revision
+          format: int64
+          description: Target revision number to restore; 0 selects the immediate previous revision.
+      title: UndoPolicyRequest
+      additionalProperties: false
+      description: Request rolling local policy back to a prior revision (creating a new revision).
+    grdr.local.v1alpha1.UndoPolicyResponse:
+      type: object
+      properties:
+        revision:
+          type: string
+          title: revision
+          format: int64
+          description: Newly created revision number.
+        restoredFromRevision:
+          type: string
+          title: restored_from_revision
+          format: int64
+          description: Prior revision number whose packs were restored.
+        effectiveHash:
+          type: string
+          title: effective_hash
+          description: Effective hash active after rollback.
+        layer:
+          type: string
+          title: layer
+          description: Local policy layer name (`user` or `local`).
+      title: UndoPolicyResponse
+      additionalProperties: false
+      description: Response confirming the new rollback revision created on the local layer.
 security: []
 tags:
   - name: grdr.local.v1alpha1.LocalService

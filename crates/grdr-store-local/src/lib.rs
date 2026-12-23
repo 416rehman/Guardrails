@@ -7,6 +7,7 @@ pub mod checkpoint;
 pub mod crc32c;
 pub mod daemon_codecs;
 pub mod fs_hardening;
+pub mod policy_revisions;
 mod principal_records;
 pub mod recorder;
 mod recorder_activity;
@@ -128,6 +129,8 @@ pub struct PersistedDaemonSnapshot {
     /// Persisted highest accepted version and signer role per organisation intel pack id.
     #[serde(default)]
     pub org_intel_watermarks: BTreeMap<String, grdr_model::OrgIntelWatermark>,
+    #[serde(default)]
+    pub policy_revisions: Vec<policy_revisions::LocalPolicyRevision>,
 }
 
 #[derive(Debug, Clone)]
@@ -444,6 +447,7 @@ impl From<&PortSnapshot> for PersistedDaemonSnapshot {
             last_state_reset_id: None,
             org_intel_packs: Vec::new(),
             org_intel_watermarks: BTreeMap::new(),
+            policy_revisions: Vec::new(),
         }
     }
 }
@@ -556,6 +560,7 @@ mod tests {
             last_state_reset_id: None,
             org_intel_packs: Vec::new(),
             org_intel_watermarks: BTreeMap::new(),
+            policy_revisions: vec![],
         };
         store.save_snapshot(&snapshot).unwrap();
         store.append_receipt_wal(&receipt).unwrap();
@@ -606,6 +611,7 @@ mod tests {
             last_state_reset_id: None,
             org_intel_packs: Vec::new(),
             org_intel_watermarks: BTreeMap::new(),
+            policy_revisions: vec![],
         }
     }
 

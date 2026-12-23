@@ -270,6 +270,7 @@ fn organisation_snapshot(device_id: &str, degraded_mode: Mode) -> PersistedDaemo
         last_state_reset_id: None,
         org_intel_packs: Default::default(),
         org_intel_watermarks: Default::default(),
+        policy_revisions: Vec::new(),
     }
 }
 

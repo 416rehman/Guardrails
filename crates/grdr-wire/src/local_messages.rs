@@ -50,6 +50,10 @@ pub enum LocalCommandKind {
     UpdatePin = 25,
     Join = 26,
     Leave = 27,
+    PolicyStatus = 28,
+    UndoPolicy = 29,
+    ApplyPolicyDraft = 30,
+    ListPolicyRules = 31,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -87,6 +91,58 @@ pub struct RuleModeAppliedFrame {
     pub rule_id: String,
     #[prost(string, tag = "2")]
     pub effective_mode: String,
+    #[prost(uint64, tag = "3")]
+    pub revision: u64,
+}
+
+/// Payload of `LocalCommandKind::UndoPolicy`: optional target revision (`0` means previous).
+#[derive(Clone, PartialEq, Eq, prost::Message)]
+pub struct UndoPolicyFrame {
+    #[prost(uint64, tag = "1")]
+    pub to_revision: u64,
+}
+
+impl UndoPolicyFrame {
+    const APPROVAL_TARGET_PREFIX: &'static str = "undo:";
+
+    #[must_use]
+    pub fn approval_target(target_revision: u64) -> String {
+        format!("{}{target_revision}", Self::APPROVAL_TARGET_PREFIX)
+    }
+
+    #[must_use]
+    pub fn request_payload(to_revision: u64) -> Vec<u8> {
+        use prost::Message as _;
+        Self { to_revision }.encode_to_vec()
+    }
+}
+
+/// Payload of `LocalCommandKind::ApplyPolicyDraft`: compiled pack list JSON and rationale.
+#[derive(Clone, PartialEq, Eq, prost::Message)]
+pub struct ApplyPolicyDraftFrame {
+    #[prost(string, tag = "1")]
+    pub reason: String,
+    #[prost(bytes = "vec", tag = "2")]
+    pub packs_json: Vec<u8>,
+}
+
+impl ApplyPolicyDraftFrame {
+    const APPROVAL_TARGET_PREFIX: &'static str = "apply:";
+
+    #[must_use]
+    pub fn approval_target(effective_hash: &str) -> String {
+        format!("{}{effective_hash}", Self::APPROVAL_TARGET_PREFIX)
+    }
+
+    #[must_use]
+    pub fn request_payload(reason: &str, packs_json: Vec<u8>) -> Vec<u8> {
+        use prost::Message as _;
+        Self {
+            reason: reason.to_owned(),
+            packs_json,
+        }
+        .encode_to_vec()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

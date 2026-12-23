@@ -192,11 +192,9 @@ pub fn compile_packs_with_options(
                 detail: "wildcard `*` is not allowed in pack declared_reads".into(),
             });
         }
-        let is_base_pack = pack.id == "grdr.base";
-        let is_essentials_pack = matches!(
-            pack.id.as_str(),
-            "pack-essentials-slice0" | "grdr.essentials" | "essentials"
-        );
+        let is_base_pack = pack.id == grdr_model::RESERVED_BASE_PACK_ID;
+        let is_essentials_pack =
+            grdr_model::RESERVED_ESSENTIALS_PACK_IDS.contains(&pack.id.as_str());
         for (rule_idx, rule) in pack.rules.iter().enumerate() {
             if !rule.enabled {
                 continue;

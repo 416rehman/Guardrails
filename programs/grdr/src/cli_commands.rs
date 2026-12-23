@@ -5,13 +5,10 @@ use std::process::ExitCode;
 
 use clap::{Args, Subcommand, ValueEnum};
 use grdr_agents::discover_local_agents;
-use grdr_core::policy::{
-    CompileOptions, CompiledPolicyBundle, compile_packs_with_options, essentials_pack,
-};
-use grdr_model::{InstallProfile, KillSwitchState, Mode};
+use grdr_model::{InstallProfile, Mode};
 use serde::Serialize;
 
-use crate::cli_contract::{CliErrorDetail, emit_json_error, emit_json_success};
+use crate::cli_contract::{CliErrorDetail, emit_json_success};
 use crate::cli_inspect::OutputFlags;
 use grdr_schema::special_actions::{SpecialActionClass, rule_id_for_class};
 
@@ -39,20 +36,6 @@ pub enum ProposalState {
 pub struct InitArgs {
     #[command(flatten)]
     pub output: OutputFlags,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum PolicyCommand {
-    /// List bundled baseline policy rules and modes.
-    List {
-        #[command(flatten)]
-        output: OutputFlags,
-    },
-    /// Compile and validate baseline Essentials policy packs.
-    Check {
-        #[command(flatten)]
-        output: OutputFlags,
-    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -113,19 +96,6 @@ pub struct ProposalSummary {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PolicyListPayload {
-    rule_count: usize,
-    rules: Vec<String>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PolicyCheckPayload {
-    valid: bool,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct RuleModeAppliedPayload {
     pub rule: String,
     pub mode: CliModeArg,
@@ -166,19 +136,6 @@ fn mode_label(mode: CliModeArg) -> (&'static str, Mode) {
     }
 }
 
-fn compile_essentials_bundle() -> Result<CompiledPolicyBundle, String> {
-    let pack = essentials_pack();
-    compile_packs_with_options(
-        &[pack],
-        &KillSwitchState::Inactive,
-        "cli-check",
-        "local",
-        &CompileOptions::default(),
-        jiff::Timestamp::now(),
-    )
-    .map_err(|e| e.to_string())
-}
-
 pub fn handle_init(args: InitArgs) -> ExitCode {
     let install_profile =
         crate::check::wire_to_install_profile(crate::check::active_default_profile());
@@ -199,74 +156,6 @@ pub fn handle_init(args: InitArgs) -> ExitCode {
         )
     );
     ExitStatusCode::Success.into_exit_code()
-}
-
-pub fn handle_policy(cmd: PolicyCommand) -> ExitCode {
-    match cmd {
-        PolicyCommand::List { output } => {
-            let compiled = compile_essentials_bundle();
-            match compiled {
-                Ok(bundle) => {
-                    if output.json {
-                        let payload = PolicyListPayload {
-                            rule_count: bundle.active_rules.len(),
-                            rules: bundle
-                                .active_rules
-                                .iter()
-                                .map(|r| r.rule_id.clone())
-                                .collect(),
-                        };
-                        return emit_json_success(
-                            "policy.list",
-                            payload,
-                            None,
-                            ExitStatusCode::Success,
-                        );
-                    }
-                    let term = TermKit::new(output.plain);
-                    for r in &bundle.active_rules {
-                        println!("{}", term.kv(&r.rule_id, r.reason_template.as_str()));
-                    }
-                    ExitStatusCode::Success.into_exit_code()
-                }
-                Err(err) => emit_json_error(
-                    "policy.list",
-                    CliErrorDetail {
-                        code: "GRDR-CLI-0004",
-                        reason: "POLICY_COMPILE_ERROR",
-                        class: "INTERNAL",
-                        message: err,
-                        message_id: "POLICY_COMPILE_ERROR",
-                        fix: "Inspect policy pack syntax.",
-                    },
-                    None,
-                    ExitStatusCode::Usage,
-                ),
-            }
-        }
-        PolicyCommand::Check { output } => {
-            let ok = compile_essentials_bundle().is_ok();
-            let exit = if ok {
-                ExitStatusCode::Success
-            } else {
-                ExitStatusCode::NegativeAnswer
-            };
-            if output.json {
-                return emit_json_success(
-                    "policy.check",
-                    PolicyCheckPayload { valid: ok },
-                    None,
-                    exit,
-                );
-            }
-            let term = TermKit::new(output.plain);
-            println!(
-                "{}",
-                term.kv("Policy check", if ok { "valid" } else { "invalid" })
-            );
-            exit.into_exit_code()
-        }
-    }
 }
 
 fn mode_rank(mode: Mode) -> u8 {
@@ -559,12 +448,15 @@ mod tests {
 
     #[test]
     fn policy_check_returns_zero_for_valid_essentials() {
-        let code = handle_policy(PolicyCommand::Check {
-            output: OutputFlags {
-                json: true,
-                plain: true,
-            },
-        });
+        let code =
+            crate::policy_cmd::handle_policy_command(crate::policy_cmd::PolicyCommand::Check {
+                path: None,
+                context: None,
+                output: OutputFlags {
+                    json: true,
+                    plain: true,
+                },
+            });
         assert_eq!(code, ExitCode::from(0));
     }
 

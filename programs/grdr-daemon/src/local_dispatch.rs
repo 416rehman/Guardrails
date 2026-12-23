@@ -298,7 +298,8 @@ pub(crate) fn dispatch_with_access(
         | LocalCommandKind::UpdateStatus
         | LocalCommandKind::QuerySpool
         | LocalCommandKind::ListReceipts
-        | LocalCommandKind::ReadActivity => true,
+        | LocalCommandKind::ReadActivity
+        | LocalCommandKind::PolicyStatus => true,
         LocalCommandKind::PrepareApproval
         | LocalCommandKind::ListApprovals
         | LocalCommandKind::GetApproval
@@ -327,6 +328,8 @@ pub(crate) fn dispatch_with_access(
             | LocalCommandKind::RevokeGrant
             | LocalCommandKind::Reload
             | LocalCommandKind::SetRuleMode
+            | LocalCommandKind::UndoPolicy
+            | LocalCommandKind::ApplyPolicyDraft
             | LocalCommandKind::Join
             | LocalCommandKind::Leave
     );
@@ -367,6 +370,19 @@ pub(crate) fn dispatch_with_access(
         | LocalCommandKind::UpdateResume
         | LocalCommandKind::UpdatePin => {
             crate::update_ops::handle_local_update_command(kind, req, state, privileged_caller)
+        }
+        LocalCommandKind::PolicyStatus => crate::policy_revisions::handle_policy_status(req, state),
+        LocalCommandKind::UndoPolicy => {
+            crate::policy_revisions::handle_undo_policy(req, state, privileged_caller, caller)
+        }
+        LocalCommandKind::ApplyPolicyDraft => crate::policy_revisions::handle_apply_policy_draft(
+            req,
+            state,
+            privileged_caller,
+            caller,
+        ),
+        LocalCommandKind::ListPolicyRules => {
+            crate::policy_revisions::handle_list_policy_rules(req, state, privileged_caller)
         }
         LocalCommandKind::Unspecified => {
             local_err(req, "GRDR-DAEM-0004", "unspecified local command kind")

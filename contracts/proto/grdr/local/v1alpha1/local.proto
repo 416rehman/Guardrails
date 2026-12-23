@@ -213,6 +213,129 @@ message SendFrameResponse {
   reserved 900 to 999;
 }
 
+// Summary of a numbered local policy revision stored by the daemon (design 23 section 11).
+message PolicyRevisionSummary {
+  // Monotonic local policy revision number.
+  uint64 revision = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Local policy layer name (`user` or `local`).
+  string layer = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Canonical SHA-256 effective hash over the revision's packs.
+  string effective_hash = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Plain summary of the change that created this revision.
+  string summary = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Change origin kind (`baseline`, `set_mode`, `apply_draft`, `rollback`).
+  string origin_kind = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Creation timestamp of the revision.
+  google.protobuf.Timestamp created_at = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for local daemon policy revision status and active packs summary.
+message GetPolicyStatusRequest {}
+
+// Response describing the active local policy layer, revision number, and revision history.
+message GetPolicyStatusResponse {
+  // Active local policy layer (`user` or `local`).
+  string layer = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Current active local policy revision number.
+  uint64 current_revision = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Initial baseline policy revision number.
+  uint64 baseline_revision = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Effective policy hash for the active revision.
+  string effective_hash = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Active pack count on this device.
+  uint32 pack_count = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Active rule count on this device.
+  uint32 rule_count = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Ordered summary entries for recorded local revisions.
+  repeated PolicyRevisionSummary revisions = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Request to change a single rule's enforcement mode on the local layer.
+message SetRuleModeRequest {
+  // Target rule identifier.
+  string rule_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Desired mode (`off`, `watch`, `ask`, `block`).
+  string mode = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response confirming the effective mode and newly created policy revision.
+message SetRuleModeResponse {
+  // Target rule identifier.
+  string rule_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Effective mode active on the daemon after the change.
+  string effective_mode = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Monotonic revision number created by this change.
+  uint64 revision = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request rolling local policy back to a prior revision (creating a new revision).
+message UndoPolicyRequest {
+  // Target revision number to restore; 0 selects the immediate previous revision.
+  uint64 to_revision = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response confirming the new rollback revision created on the local layer.
+message UndoPolicyResponse {
+  // Newly created revision number.
+  uint64 revision = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Prior revision number whose packs were restored.
+  uint64 restored_from_revision = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Effective hash active after rollback.
+  string effective_hash = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Local policy layer name (`user` or `local`).
+  string layer = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request applying compiled policy packs onto the local layer.
+message ApplyPolicyDraftRequest {
+  // Human rationale recorded on the revision.
+  string reason = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Bounded JSON-encoded list of compiled PolicyPack definitions.
+  bytes packs_json = 2 [
+    (grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT,
+    (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY
+  ];
+  reserved 900 to 999;
+}
+
+// Response confirming a local policy draft application revision.
+message ApplyPolicyDraftResponse {
+  // Newly created revision number.
+  uint64 revision = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Effective hash active after applying the draft.
+  string effective_hash = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Local policy layer name (`user` or `local`).
+  string layer = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Pack identifiers updated or inserted by the draft.
+  repeated string applied_pack_ids = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request listing effective local policy packs and rules for privileged CLI callers.
+message ListPolicyRulesRequest {}
+
+// Response returning the active local policy layer snapshot for privileged CLI callers.
+message ListPolicyRulesResponse {
+  // Local policy layer name (`user` or `local`).
+  string layer = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Current active local policy revision number.
+  uint64 revision = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Effective hash for the active policy state.
+  string effective_hash = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Bounded JSON-encoded list of active PolicyPack definitions.
+  bytes packs_json = 4 [
+    (grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT,
+    (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY
+  ];
+  reserved 900 to 999;
+}
+
 // Local control and read service exposed on `grdr-daemon`'s `local` socket/pipe.
 service LocalService {
   // Returns current device health, assurance, and stale flags.
@@ -225,6 +348,16 @@ service LocalService {
   rpc LocalQuery(LocalQueryRequest) returns (LocalQueryResponse);
   // Subscribes to credit-paced local notifications.
   rpc Subscribe(SubscribeRequest) returns (stream SubscribeResponse);
+  // Returns local policy layer revision status and history summaries.
+  rpc GetPolicyStatus(GetPolicyStatusRequest) returns (GetPolicyStatusResponse);
+  // Updates a single rule's mode on the local layer and creates a new revision.
+  rpc SetRuleMode(SetRuleModeRequest) returns (SetRuleModeResponse);
+  // Rolls back the local layer to an earlier revision as a new numbered revision.
+  rpc UndoPolicy(UndoPolicyRequest) returns (UndoPolicyResponse);
+  // Applies compiled policy packs to the local layer and creates a new revision.
+  rpc ApplyPolicyDraft(ApplyPolicyDraftRequest) returns (ApplyPolicyDraftResponse);
+  // Lists effective policy packs and rules for privileged local CLI callers.
+  rpc ListPolicyRules(ListPolicyRulesRequest) returns (ListPolicyRulesResponse);
 }
 
 // Endpoint credential broker IPC service mediated exclusively by the daemon.

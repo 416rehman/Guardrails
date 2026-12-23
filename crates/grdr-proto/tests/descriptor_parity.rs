@@ -639,6 +639,50 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
             local::SendFrameResponse::KNOWN_TAGS,
         ),
         (
+            "grdr.local.v1alpha1.PolicyRevisionSummary",
+            local::PolicyRevisionSummary::KNOWN_TAGS,
+        ),
+        (
+            "grdr.local.v1alpha1.GetPolicyStatusRequest",
+            local::GetPolicyStatusRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.local.v1alpha1.GetPolicyStatusResponse",
+            local::GetPolicyStatusResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.local.v1alpha1.SetRuleModeRequest",
+            local::SetRuleModeRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.local.v1alpha1.SetRuleModeResponse",
+            local::SetRuleModeResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.local.v1alpha1.UndoPolicyRequest",
+            local::UndoPolicyRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.local.v1alpha1.UndoPolicyResponse",
+            local::UndoPolicyResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.local.v1alpha1.ApplyPolicyDraftRequest",
+            local::ApplyPolicyDraftRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.local.v1alpha1.ApplyPolicyDraftResponse",
+            local::ApplyPolicyDraftResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.local.v1alpha1.ListPolicyRulesRequest",
+            local::ListPolicyRulesRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.local.v1alpha1.ListPolicyRulesResponse",
+            local::ListPolicyRulesResponse::KNOWN_TAGS,
+        ),
+        (
             "grdr.identity.v1alpha1.ExternalId",
             identity::ExternalId::KNOWN_TAGS,
         ),

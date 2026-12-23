@@ -8,10 +8,10 @@ use grdr_agents::discover_local_agents;
 use grdr_wire::peer_auth::Profile;
 
 use crate::{
-    AuditCommand, Command, HookCommand, PolicyCommand, ProfileArg, airgap, audit, check,
-    cli_commands, cli_inspect, cli_ops, comply, dispatch_hooks, doctor, egress, enrol,
-    enrol_install, import, intel, mcp_proxy, release_tuf, restore, runner, server_cmd, status,
-    support_bundle, uninstall, version,
+    AuditCommand, Command, HookCommand, ProfileArg, airgap, audit, check, cli_commands,
+    cli_inspect, cli_ops, comply, dispatch_hooks, doctor, egress, enrol, enrol_install, import,
+    intel, mcp_proxy, policy_cmd, release_tuf, restore, runner, server_cmd, status, support_bundle,
+    uninstall, version,
 };
 
 /// The name and verb the contract table lists this command under.
@@ -51,14 +51,7 @@ pub(crate) fn contract_key(command: &Command) -> (&'static str, Option<&'static 
         Command::Uninstall(_) => ("uninstall", None),
         Command::Protect(_) => ("protect", None),
         Command::Server { .. } => ("server", None),
-        Command::Policy { action } => (
-            "policy",
-            Some(match action {
-                PolicyCommand::List { .. } => "list",
-                PolicyCommand::Check { .. } => "check",
-                PolicyCommand::Apply { .. } => "apply",
-            }),
-        ),
+        Command::Policy { action } => ("policy", Some(action.contract_verb())),
         Command::Init(_) => ("init", None),
         Command::Why(_) => ("why", None),
         Command::Mode { action } => (
@@ -170,7 +163,7 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
             &allow_env,
             &command,
         ),
-        Command::Policy { action } => dispatch_hooks::policy(action),
+        Command::Policy { action } => policy_cmd::handle_policy_command(action),
         Command::Exceptions { action } => dispatch_hooks::exceptions(action),
         Command::Doctor(args) => doctor::handle_doctor_args(args),
         Command::Version(args) => version::handle_version_args(args),

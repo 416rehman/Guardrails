@@ -60,7 +60,8 @@
       ],
       "agent_callable": false,
       "effect": "mutate",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "scan",
@@ -75,7 +76,8 @@
       ],
       "agent_callable": true,
       "effect": "read",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "protect",
@@ -90,7 +92,8 @@
       ],
       "agent_callable": false,
       "effect": "mutate",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "join",
@@ -105,7 +108,8 @@
       ],
       "agent_callable": false,
       "effect": "mutate",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "install",
@@ -122,7 +126,8 @@
       ],
       "agent_callable": false,
       "effect": "mutate",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "leave",
@@ -137,7 +142,8 @@
       ],
       "agent_callable": false,
       "effect": "mutate",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "uninstall",
@@ -152,7 +158,8 @@
       ],
       "agent_callable": false,
       "effect": "mutate",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "status",
@@ -168,7 +175,8 @@
       ],
       "agent_callable": true,
       "effect": "read",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "why",
@@ -183,7 +191,8 @@
       ],
       "agent_callable": true,
       "effect": "read",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "run",
@@ -199,7 +208,8 @@
       ],
       "agent_callable": false,
       "effect": "mutate",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "doctor",
@@ -214,7 +224,8 @@
       ],
       "agent_callable": true,
       "effect": "read",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "version",
@@ -229,7 +240,8 @@
       ],
       "agent_callable": true,
       "effect": "read",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "egress",
@@ -244,7 +256,8 @@
       ],
       "agent_callable": true,
       "effect": "read",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "support-bundle",
@@ -259,7 +272,8 @@
       ],
       "agent_callable": false,
       "effect": "mutate",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "login",
@@ -274,7 +288,8 @@
       ],
       "agent_callable": false,
       "effect": "mutate",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "logout",
@@ -289,35 +304,47 @@
       ],
       "agent_callable": false,
       "effect": "mutate",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "policy",
       "kind": "noun",
       "verbs": [
+        "status",
         "list",
-        "get",
-        "create",
-        "update",
-        "delete",
+        "set-mode",
+        "fmt",
+        "check",
+        "test",
         "replay",
+        "diff",
+        "explain",
         "apply",
-        "check"
+        "undo",
+        "pull",
+        "init"
       ],
-      "desc": "Manage policy packs and rules",
+      "desc": "Manage policy packs, local revisions, replay, and drafts",
       "flags": [
         "--json",
         "--plain",
         "--lang",
         "--context"
       ],
-      "agent_callable": true,
-      "effect": "propose",
+      "agent_callable": false,
+      "effect": "mutate",
       "read_verbs": [
+        "status",
         "list",
-        "get",
+        "check",
+        "test",
         "replay",
-        "check"
+        "diff",
+        "explain"
+      ],
+      "propose_verbs": [
+        "apply"
       ]
     },
     {
@@ -338,7 +365,8 @@
       "effect": "mutate",
       "read_verbs": [
         "get"
-      ]
+      ],
+      "propose_verbs": []
     },
     {
       "name": "privacy",
@@ -360,7 +388,8 @@
       "read_verbs": [
         "get",
         "export"
-      ]
+      ],
+      "propose_verbs": []
     },
     {
       "name": "console",
@@ -378,7 +407,8 @@
       ],
       "agent_callable": false,
       "effect": "mutate",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "response",
@@ -401,7 +431,8 @@
       "effect": "mutate",
       "read_verbs": [
         "list"
-      ]
+      ],
+      "propose_verbs": []
     },
     {
       "name": "server",
@@ -422,7 +453,8 @@
       ],
       "agent_callable": false,
       "effect": "mutate",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "operator",
@@ -442,7 +474,8 @@
       ],
       "agent_callable": false,
       "effect": "mutate",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "check",
@@ -458,7 +491,8 @@
       ],
       "agent_callable": true,
       "effect": "read",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "hook",
@@ -480,7 +514,8 @@
       "read_verbs": [
         "status",
         "install"
-      ]
+      ],
+      "propose_verbs": []
     },
     {
       "name": "install-hook",
@@ -495,7 +530,8 @@
       ],
       "agent_callable": true,
       "effect": "read",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "uninstall-hook",
@@ -510,7 +546,8 @@
       ],
       "agent_callable": false,
       "effect": "mutate",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "audit",
@@ -527,7 +564,8 @@
       ],
       "agent_callable": true,
       "effect": "read",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "mcp-proxy",
@@ -543,7 +581,8 @@
       ],
       "agent_callable": true,
       "effect": "read",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "comply",
@@ -558,7 +597,8 @@
       ],
       "agent_callable": true,
       "effect": "read",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "import",
@@ -574,7 +614,8 @@
       ],
       "agent_callable": false,
       "effect": "mutate",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "airgap",
@@ -589,7 +630,8 @@
       ],
       "agent_callable": false,
       "effect": "mutate",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "release",
@@ -604,7 +646,8 @@
       ],
       "agent_callable": false,
       "effect": "mutate",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "verify-artefact",
@@ -619,7 +662,8 @@
       ],
       "agent_callable": true,
       "effect": "read",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "update",
@@ -645,7 +689,8 @@
       "effect": "mutate",
       "read_verbs": [
         "status"
-      ]
+      ],
+      "propose_verbs": []
     },
     {
       "name": "sessions",
@@ -668,7 +713,8 @@
         "list",
         "show",
         "timeline"
-      ]
+      ],
+      "propose_verbs": []
     },
     {
       "name": "prompts",
@@ -687,7 +733,8 @@
       "effect": "read",
       "read_verbs": [
         "budget"
-      ]
+      ],
+      "propose_verbs": []
     },
     {
       "name": "approvals",
@@ -716,7 +763,8 @@
         "approvals.deny": "LocalApproval",
         "approvals.list": "LocalApproval[]",
         "approvals.show": "LocalApproval"
-      }
+      },
+      "propose_verbs": []
     },
     {
       "name": "exceptions",
@@ -733,7 +781,8 @@
       ],
       "agent_callable": true,
       "effect": "propose",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     },
     {
       "name": "protection",
@@ -754,7 +803,8 @@
       "effect": "mutate",
       "read_verbs": [
         "status"
-      ]
+      ],
+      "propose_verbs": []
     },
     {
       "name": "intel",
@@ -779,7 +829,8 @@
         "status",
         "lookup",
         "export"
-      ]
+      ],
+      "propose_verbs": []
     },
     {
       "name": "restore",
@@ -797,7 +848,8 @@
       ],
       "agent_callable": false,
       "effect": "mutate",
-      "read_verbs": []
+      "read_verbs": [],
+      "propose_verbs": []
     }
   ]
 }
