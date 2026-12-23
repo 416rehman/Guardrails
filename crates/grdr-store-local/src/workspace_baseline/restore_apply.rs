@@ -113,6 +113,21 @@ impl WorkspaceBaselineStore {
                 }
                 RestoreAction::Rewritten
             }
+            WantedState::BaselineCopied(record) => {
+                let replaced = blobs.write_to(&WriteBlobRequest {
+                    root,
+                    sha256: &record.sha256,
+                    dest: abs,
+                    expected_size: record.size,
+                    file_max_bytes: self.limits.file_max_bytes,
+                    mode: record.mode,
+                    expected_current,
+                })?;
+                if !replaced {
+                    return Ok(PathOutcome::ChangedAfterFreeze);
+                }
+                RestoreAction::Rewritten
+            }
             WantedState::Captured(Prior::Absent) | WantedState::NeverExisted => {
                 let still_matches = verify_expected_destination(
                     root,

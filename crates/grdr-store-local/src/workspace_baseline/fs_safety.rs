@@ -23,6 +23,7 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const STORE_LOCK_FILE: &str = ".store.lock";
+pub(crate) const STAGING_LOCK_FILE: &str = ".staging.lock";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FileIdentity {
@@ -36,6 +37,10 @@ pub(crate) struct FileIdentity {
     mtime_sec: i64,
     #[cfg(unix)]
     mtime_nsec: i64,
+    #[cfg(unix)]
+    ctime_sec: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
     #[cfg(windows)]
     creation_time: u64,
     #[cfg(windows)]
@@ -56,6 +61,8 @@ pub(crate) fn file_identity(meta: &fs::Metadata) -> FileIdentity {
             len: meta.len(),
             mtime_sec: meta.mtime(),
             mtime_nsec: meta.mtime_nsec(),
+            ctime_sec: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
         }
     }
     #[cfg(windows)]
@@ -177,21 +184,61 @@ pub(crate) fn ensure_parent_under_root_nofollow(
 pub(crate) fn open_store_lock(dir: &Path) -> Result<File, BaselineError> {
     verify_dir_nofollow(dir)?;
     let lock_path = dir.join(STORE_LOCK_FILE);
-    let pre_meta = match fs::symlink_metadata(&lock_path) {
+    let file = open_regular_lock_file(&lock_path, true)?.ok_or_else(|| {
+        BaselineError::Io(format!("missing lock {}", redact_path_label(&lock_path)))
+    })?;
+    file.lock()
+        .map_err(|err| io_error("lock store", &lock_path, &err))?;
+    Ok(file)
+}
+
+/// Opens and exclusively locks `<staging_dir>/.staging.lock` so pruning skips live staging dirs.
+pub(crate) fn open_staging_lock(staging_dir: &Path) -> Result<File, BaselineError> {
+    verify_dir_nofollow(staging_dir)?;
+    let lock_path = staging_dir.join(STAGING_LOCK_FILE);
+    let file = open_regular_lock_file(&lock_path, true)?.ok_or_else(|| {
+        BaselineError::Io(format!("missing lock {}", redact_path_label(&lock_path)))
+    })?;
+    file.lock()
+        .map_err(|err| io_error("lock staging", &lock_path, &err))?;
+    Ok(file)
+}
+
+/// Checks whether `<staging_dir>/.staging.lock` is held by another process/thread without blocking.
+/// Returns `Ok(true)` if actively locked, `Ok(false)` if unlocked or absent.
+pub(crate) fn is_staging_dir_locked(staging_dir: &Path) -> Result<bool, BaselineError> {
+    let lock_path = staging_dir.join(STAGING_LOCK_FILE);
+    let Some(file) = open_regular_lock_file(&lock_path, false)? else {
+        return Ok(false);
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(false),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(err)) => Err(io_error("lock staging", &lock_path, &err)),
+    }
+}
+
+fn open_regular_lock_file(lock_path: &Path, create: bool) -> Result<Option<File>, BaselineError> {
+    let pre_meta = match fs::symlink_metadata(lock_path) {
         Ok(meta) => {
             if is_symlink_or_reparse(&meta) || !meta.is_file() {
                 return Err(BaselineError::UnsafePath(format!(
                     "refusing non-regular lock file {}",
-                    redact_path_label(&lock_path)
+                    redact_path_label(lock_path)
                 )));
             }
             Some(file_identity(&meta))
         }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
-        Err(err) => return Err(io_error("inspect lock", &lock_path, &err)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if !create {
+                return Ok(None);
+            }
+            None
+        }
+        Err(err) => return Err(io_error("inspect lock", lock_path, &err)),
     };
     let mut opts = OpenOptions::new();
-    opts.read(true).write(true).create(true);
+    opts.read(true).write(true).create(create);
     #[cfg(unix)]
     {
         opts.mode(0o600);
@@ -199,16 +246,18 @@ pub(crate) fn open_store_lock(dir: &Path) -> Result<File, BaselineError> {
     }
     #[cfg(windows)]
     opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    let file = opts
-        .open(&lock_path)
-        .map_err(|err| io_error("open lock", &lock_path, &err))?;
+    let file = match opts.open(lock_path) {
+        Ok(file) => file,
+        Err(err) if !create && err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(io_error("open lock", lock_path, &err)),
+    };
     let fd_meta = file
         .metadata()
-        .map_err(|err| io_error("stat lock", &lock_path, &err))?;
+        .map_err(|err| io_error("stat lock", lock_path, &err))?;
     if is_symlink_or_reparse(&fd_meta) || !fd_meta.is_file() {
         return Err(BaselineError::UnsafePath(format!(
             "opened non-regular lock file {}",
-            redact_path_label(&lock_path)
+            redact_path_label(lock_path)
         )));
     }
     if let Some(pre) = pre_meta
@@ -216,10 +265,8 @@ pub(crate) fn open_store_lock(dir: &Path) -> Result<File, BaselineError> {
     {
         return Err(BaselineError::UnsafePath(format!(
             "lock file swapped during open at {}",
-            redact_path_label(&lock_path)
+            redact_path_label(lock_path)
         )));
     }
-    file.lock()
-        .map_err(|err| io_error("lock store", &lock_path, &err))?;
-    Ok(file)
+    Ok(Some(file))
 }
