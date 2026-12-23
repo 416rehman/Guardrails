@@ -380,6 +380,7 @@ Generated automatically from `contracts/codes/registry.toml` (826 registered cod
 | `GRDR-FS-0002` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0003` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0004` | `grdr` | `programs/grdr/src/fs_safe.rs` |
+| `GRDR-FS-0005` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-GEN-0001` | `grdr-interface-gen` | `crates/grdr-interface-gen/src/model.rs` |
 | `GRDR-GEN-0002` | `grdr-interface-gen` | `crates/grdr-interface-gen/src/model.rs` |
 | `GRDR-GEN-0003` | `grdr-interface-gen` | `crates/grdr-interface-gen/src/model.rs` |
@@ -539,6 +540,7 @@ Generated automatically from `contracts/codes/registry.toml` (826 registered cod
 | `GRDR-LSTORE-0030` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
 | `GRDR-LSTORE-0031` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
 | `GRDR-LSTORE-0032` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0033` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
 | `GRDR-MACSENS-0001` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
 | `GRDR-MACSENS-0002` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
 | `GRDR-MACSENS-0003` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
@@ -588,6 +590,8 @@ Generated automatically from `contracts/codes/registry.toml` (826 registered cod
 | `GRDR-OPERATOR-0001` | `grdr-server` | `programs/grdr-server/src/store/operator_realm_ledger_ops.rs` |
 | `GRDR-OPERATOR-0002` | `grdr-server` | `programs/grdr-server/src/store/surfaces_operator_ops.rs` |
 | `GRDR-OPERATOR-0003` | `grdr-server` | `programs/grdr-server/src/store/support_access_audit.rs` |
+| `GRDR-OPERATOR-0004` | `grdr-server` | `programs/grdr-server/src/store/surfaces_operator_rollout.rs` |
+| `GRDR-OPERATOR-0005` | `grdr-server` | `programs/grdr-server/src/store/operator_realm.rs` |
 | `GRDR-OUTBOX-0001` | `grdr-server` | `programs/grdr-server/src/outbox_secrets.rs` |
 | `GRDR-PEER-0001` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0002` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
@@ -604,6 +608,7 @@ Generated automatically from `contracts/codes/registry.toml` (826 registered cod
 | `GRDR-PG-0004` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
 | `GRDR-PG-0005` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
 | `GRDR-PG-0006` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
+| `GRDR-PG-0007` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
 | `GRDR-POL-0001` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0002` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0003` | `grdr-core` | `crates/grdr-core/src/policy.rs` |

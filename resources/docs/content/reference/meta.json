@@ -1,0 +1,5 @@
+{
+  "title": "Command reference",
+  "description": "Reference pages for Guardrails CLI commands.",
+  "pages": ["restore"]
+}
