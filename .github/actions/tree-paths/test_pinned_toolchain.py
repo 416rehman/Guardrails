@@ -5,13 +5,17 @@
 pin_rules.py. It reads the working-tree copies of the files in WORKFLOWS and ACTION_FILES, and PIN_ACTION_FILE, and
 each of its rules is a text match. For a workflow or action in a form GitHub runs, whose working-tree copy is the
 committed file byte for byte, it fails when, and claims to fail only when:
-1. a job in a file in WORKFLOWS has an actions/checkout step, and the two steps after its first checkout are not
-   the pin step and the write step;
-2. a file in WORKFLOWS or ACTION_DEFINITIONS holds a layout, a character or a key the reader does not read, or
+1. a job in a file in WORKFLOWS has an actions/checkout step, and the step after its first checkout is not the
+   pin step, or the step after the pin is not the write step while the pin installs the toolchain or a run step
+   of the job names a rustup proxy (a pin with install "false" may go without the write step);
+2. a job in a file in WORKFLOWS has a step of a container action that does not take the pin in the form
+   CONTAINER_PINS in pin_rules.py gives its class in ACTIONS, or that takes the written channel as step env in a
+   job without the write step;
+3. a file in WORKFLOWS or ACTION_DEFINITIONS holds a layout, a character or a key the reader does not read, or
    PIN_ACTION_FILE, read as text with CR and CRLF taken as line breaks, holds one;
-3. a file in WORKFLOWS or ACTION_DEFINITIONS holds a step, job, action or runs key outside the key sets in
+4. a file in WORKFLOWS or ACTION_DEFINITIONS holds a step, job, action or runs key outside the key sets in
    pin_rules.py, or a job's first checkout takes an input outside CHECKOUT_INPUTS;
-4. a file it reads holds a form that a fixture of the test expects it to refuse, in the place that fixture holds
+5. a file it reads holds a form that a fixture of the test expects it to refuse, in the place that fixture holds
    it, outside the declared allowlists.
 The fixtures are the list. The test claims nothing about a form no fixture expects it to refuse, even one of the
 same kind as a fixture's. It claims nothing about a committed file whose working-tree copy differs from it. It is
@@ -81,6 +85,17 @@ WRITE = (
 )
 CARGO = "      - run: cargo test --workspace\n"
 PINNED = CHECKOUT + PIN + WRITE
+UNWRITTEN = CHECKOUT + PIN + '        with:\n          install: "false"\n'
+DENY = (
+    "      - uses: EmbarkStudios/cargo-deny-action@0\n"
+    "        with:\n"
+    "          rust-version: ${{ steps.toolchain.outputs.channel }}\n"
+)
+FUZZ = (
+    "      - uses: google/clusterfuzzlite/actions/build_fuzzers@0\n"
+    "        env:\n"
+    "          RUSTUP_TOOLCHAIN: ${{ env.RUSTUP_TOOLCHAIN }}\n"
+)
 LOCAL_WORKFLOW_CALL = "name: fixture\non: push\njobs:\n  docs:\n    uses: ./.github/workflows/docs.yml\n"
 ODD_CHARACTERS = {"NEL": "\x85", "LS": "\u2028", "PS": "\u2029", "FS": "\x1c", "VT": "\x0b", "tab": "\t", "CR": "\r"}
 
@@ -107,6 +122,14 @@ UNPINNED = {
     "checkout-of-another-repository": CHECKOUT + "          repository: example/other\n" + PIN + WRITE + CARGO,
     "checkout-of-another-ref": CHECKOUT + "          ref: other\n" + PIN + WRITE + CARGO,
     "checkout-into-a-path": CHECKOUT + "          path: other\n" + PIN + WRITE + CARGO,
+    "installing-pin-without-the-write": CHECKOUT + PIN + DENY,
+    "pin-install-not-false-without-the-write": UNWRITTEN.replace('"false"', '"no"') + DENY,
+    "uninstalled-pin-runs-cargo": UNWRITTEN + CARGO,
+    "uninstalled-pin-runs-cargo-in-a-block": UNWRITTEN + DENY + "      - run: |\n          echo start\n          cargo deny check\n",
+    "uninstalled-pin-runs-a-cargo-subcommand": UNWRITTEN + "      - run: cargo-deny check\n",
+    "uninstalled-pin-runs-cargo-by-path": UNWRITTEN + "      - run: $HOME/.cargo/bin/cargo doc\n",
+    "uninstalled-pin-runs-rustc": UNWRITTEN + "      - run: RUSTC.EXE --version\n",
+    "uninstalled-pin-with-a-step-env-action": UNWRITTEN + FUZZ,
 }
 DEFEATED = {
     "plus-toolchain": PINNED + "      - run: cargo +stable test\n",
@@ -160,7 +183,14 @@ DEFEATED = {
     "write-without-the-empty-check": CHECKOUT + PIN + WRITE.replace("${CHANNEL:?}", "$CHANNEL") + CARGO,
     "write-in-another-shell": CHECKOUT + PIN + WRITE.replace("shell: bash", "shell: cmd") + CARGO,
     "write-of-another-output": CHECKOUT + PIN + WRITE.replace("outputs.channel", "outputs.other") + CARGO,
-    "container-action-without-the-pin": PINNED + "      - uses: EmbarkStudios/cargo-deny-action@0\n",
+    "container-action-without-the-pin": PINNED + "      - uses: google/clusterfuzzlite/actions/build_fuzzers@0\n",
+    "rust-version-left-out": PINNED + "      - uses: EmbarkStudios/cargo-deny-action@0\n        with:\n          command: check\n",
+    "rust-version-of-another-output": PINNED + DENY.replace("outputs.channel", "outputs.other"),
+    "rust-version-literal": PINNED + DENY.replace("${{ steps.toolchain.outputs.channel }}", "stable"),
+    "rust-version-beside-step-env": PINNED + DENY + "        env:\n          RUSTUP_TOOLCHAIN: ${{ env.RUSTUP_TOOLCHAIN }}\n",
+    "step-env-in-place-of-rust-version": PINNED + "      - uses: EmbarkStudios/cargo-deny-action@0\n"
+    "        env:\n          RUSTUP_TOOLCHAIN: ${{ env.RUSTUP_TOOLCHAIN }}\n",
+    "rust-version-in-place-of-step-env": PINNED + DENY.replace("EmbarkStudios/cargo-deny-action", "google/clusterfuzzlite/actions/build_fuzzers"),
     "unclassified-action": PINNED + "      - uses: dtolnay/rust-toolchain@0\n",
     "status-always": PINNED + "      - if: always()\n        run: cargo test\n",
     "status-always-capitals": PINNED + "      - if: ${{ Always() }}\n        run: cargo test\n",
@@ -224,7 +254,7 @@ NEEDS_ONE_REFUSAL = {
     "steps-as-a-mapping": "      checkout:\n        uses: actions/checkout@0\n      cargo:\n        run: cargo doc\n",
     "pin-step-of-another-action": CHECKOUT + "      - id: toolchain\n        uses: actions/upload-artifact@0\n" + WRITE + CARGO,
     "container-action-with-another-toolchain": PINNED
-    + "      - uses: EmbarkStudios/cargo-deny-action@0\n        env:\n          RUSTUP_TOOLCHAIN: stable\n",
+    + "      - uses: google/clusterfuzzlite/actions/build_fuzzers@0\n        env:\n          RUSTUP_TOOLCHAIN: stable\n",
     "status-through-an-alias": PINNED + "      - name: &after always()\n        run: echo\n      - if: *after\n        run: cargo test\n",
 }
 LISTED_STATUS_STEP = "      - if: always()\n        uses: actions/upload-artifact@0\n"
@@ -424,6 +454,9 @@ class WorkflowTest(unittest.TestCase):
         second_checkout = CHECKOUT + "          repository: example/rules\n          path: rules\n"
         self.assertEqual(workflow_problems(fixture(PINNED + second_checkout + CARGO)), [])
         self.assertEqual(workflow_problems(LOCAL_WORKFLOW_CALL), [])
+        self.assertEqual(workflow_problems(fixture(PINNED + DENY + FUZZ)), [])
+        self.assertEqual(workflow_problems(fixture(UNWRITTEN + DENY)), [])
+        self.assertEqual(workflow_problems(fixture(UNWRITTEN + "      - run: |\n          test \"$X\" = failure\n" + DENY)), [])
         self.assertEqual(action_problems(COMPOSITE + ECHO), [])
 
     def test_a_job_is_read_whatever_its_key_line(self):
