@@ -11,3 +11,8 @@ export * from "./DeviceAssuranceDrawer";
 export * from "./ApprovalCard";
 export * from "./ViewStateFrame";
 export * from "./WhyCardDrawer";
+export * from "./TraceWaterfall";
+export * from "./TraceSessionList";
+export * from "./TraceViewer";
+export type * from "./traceTypes";
+export { quoteFilterValue, sessionFilter } from "./traceViewerState";
