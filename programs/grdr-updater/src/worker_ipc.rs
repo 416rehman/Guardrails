@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use grdr_ipc_os::inherited_stdio_pipe;
 use grdr_ipc_os::proto_io::ProtoIpcStream;
+use grdr_model::sanitize_log_fragment;
 use grdr_os_clock::{Clock, SystemClock};
+use grdr_os_keystore::device_keystore::redact_local_text;
 use grdr_os_service::current_process_rss_bytes;
 use grdr_wire::frame::{WireFrame, WirePayload, decode_proto_payload, encode_proto_payload};
 use grdr_wire::limits::embedded_limits;
@@ -21,6 +23,9 @@ use grdr_wire::peer_auth::{
 
 use crate::error::UpdaterError;
 use crate::worker::{UpdaterWorkerConfig, UpdaterWorkerRuntimeOptions, UpdaterWorkerState};
+
+/// Matches the daemon's cap on a child handshake error, so the reply arrives whole.
+const STARTUP_ERROR_MESSAGE_MAX_BYTES: usize = 512;
 
 fn inherited_server_policy() -> ServerIdentityPolicy {
     ServerIdentityPolicy {
@@ -33,6 +38,13 @@ fn inherited_server_policy() -> ServerIdentityPolicy {
         require_open_as_self_pipe_check: false,
         require_kernel_peer_token: false,
     }
+}
+
+fn startup_error_message(err: &UpdaterError) -> String {
+    sanitize_log_fragment(
+        &redact_local_text(&err.to_string()),
+        STARTUP_ERROR_MESSAGE_MAX_BYTES,
+    )
 }
 
 fn reply_startup_error_on_pipe(max_frame_bytes: usize, read_timeout: Duration, err: &UpdaterError) {
@@ -51,9 +63,7 @@ fn reply_startup_error_on_pipe(max_frame_bytes: usize, read_timeout: Duration, e
         1,
         WirePayload::Error(ErrorFrame {
             code: err.code().to_owned(),
-            message: grdr_os_keystore::device_keystore::sanitize_device_key_detail(
-                &err.to_string(),
-            ),
+            message: startup_error_message(err),
             retryable: matches!(err, UpdaterError::JournalKeyStoreUnavailable { .. }),
         }),
     );
@@ -184,4 +194,17 @@ pub fn run_stdio_daemon_worker_with_runtime(
         seq = seq.saturating_add(1);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_silent_key_store_reply_keeps_the_hresult_that_names_why() {
+        let err = UpdaterError::JournalKeyStoreUnavailable {
+            detail: "open the journal key store: GRDR-ID-0021: backend WindowsCngTpm unavailable: NCryptOpenStorageProvider unavailable (HRESULT 0x80090030)".to_owned(),
+        };
+        assert!(startup_error_message(&err).ends_with("(HRESULT 0x80090030)"));
+    }
 }

@@ -22,6 +22,16 @@ const UNIX_ROOTS: [&str; 10] = [
 /// removed, cut to a bounded length.
 #[must_use]
 pub fn sanitize_device_key_detail(raw: &str) -> String {
+    redact_local_text(raw)
+        .chars()
+        .take(MAX_DETAIL_CHARS)
+        .collect()
+}
+
+/// `sanitize_device_key_detail` without the length cut, for a caller that bounds the whole
+/// message itself and must not lose its tail, such as an `(HRESULT 0x...)` suffix.
+#[must_use]
+pub fn redact_local_text(raw: &str) -> String {
     let mut out: String = raw
         .chars()
         .filter(|c| !c.is_control() || *c == ' ')
@@ -33,7 +43,7 @@ pub fn sanitize_device_key_detail(raw: &str) -> String {
             out = redact_user_token(&out, &user);
         }
     }
-    redact_paths(&out).chars().take(MAX_DETAIL_CHARS).collect()
+    redact_paths(&out)
 }
 
 pub(crate) fn redact_user_token(input: &str, token: &str) -> String {
@@ -246,6 +256,13 @@ mod tests {
             "ratio 3/4 and C: drive"
         );
         assert_eq!(redact_paths("ends with C:\\"), "ends with C:\\");
+    }
+
+    #[test]
+    fn redacting_local_text_keeps_the_tail_the_detail_cut_drops() {
+        let raw = format!("{} (HRESULT 0x80090030)", "x".repeat(300));
+        assert!(!sanitize_device_key_detail(&raw).contains("0x80090030"));
+        assert!(redact_local_text(&raw).ends_with("(HRESULT 0x80090030)"));
     }
 
     #[test]

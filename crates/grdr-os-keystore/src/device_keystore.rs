@@ -19,7 +19,7 @@ pub use crate::device_key_verify::{
 };
 #[cfg(windows)]
 use crate::device_key_windows::WindowsCngTpmStore;
-pub use crate::redact::sanitize_device_key_detail;
+pub use crate::redact::{redact_local_text, sanitize_device_key_detail};
 
 pub const CODE_ID_DEVICE_KEY_UNAVAILABLE: &str = "GRDR-ID-0021";
 pub const CODE_ID_DEVICE_KEY_FAILED: &str = "GRDR-ID-0022";
