@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-//! Machine-checked parity tests linking `descriptors/proto.binpb` to Rust codecs and method tables.
+//! Machine-checked parity tests linking the descriptor set built from `contracts/proto` to Rust codecs and method tables.
 
 use std::collections::{BTreeMap, BTreeSet};
 

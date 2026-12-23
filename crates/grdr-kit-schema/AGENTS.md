@@ -10,7 +10,7 @@ Holds the `grdr.kit.v1alpha1` prost wire types and ProtoJSON codecs for the outp
 
 ## Invariants
 - Never depend on `grdr-proto`, `grdr-core`, `grdr-model`, `grdr-wire`, `grdr-crypto`, or any Layer 1-4 crate (`contracts/architecture.toml`, tested via `cargo tree`).
-- Descriptor parity tests (`tests/descriptor_parity.rs`) hold every message, field tag, field `data_class`, `content_kind`, enum `wire_name`, and transitive reachability isolation from `grdr.decision`, `grdr.finding`, `grdr.assurance`, and `grdr.event.v1alpha1.Action` against `crates/grdr-proto/descriptors/proto.binpb`.
+- Descriptor parity tests (`tests/descriptor_parity.rs`) hold every message, field tag, field `data_class`, `content_kind`, enum `wire_name`, and transitive reachability isolation from `grdr.decision`, `grdr.finding`, `grdr.assurance`, and `grdr.event.v1alpha1.Action` against the descriptor set that `build.rs` compiles from `contracts/proto` (the same `crates/grdr-proto/build_descriptor.rs` that `grdr-proto` uses; no dependency edge).
 - Builds for `wasm32-unknown-unknown`: `cargo check --locked --target wasm32-unknown-unknown -p grdr-kit-schema`.
 - Checked or saturating arithmetic via `#![deny(clippy::arithmetic_side_effects)]`, `#![forbid(unsafe_code)]`, and zero panic paths in non-test code.
 - Formats no operator or user-facing text (`renders = "none"`).
@@ -20,7 +20,7 @@ Nothing below layer 0. Same-layer edges in `contracts/architecture.toml`: none.
 
 ## How to test
 - `cargo test --locked -p grdr-kit-schema`
-- Oracle: regenerated `crates/grdr-proto/descriptors/proto.binpb` compiled from `contracts/proto/grdr/kit/v1alpha1/*.proto`.
+- Oracle: the descriptor set `build.rs` compiles from `contracts/proto`, kit files included.
 - Fuzz and differential targets: none (wire deserialization via generated `prost` + `serde_json` codecs).
 
 ## Data classes

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-//! Offline protobuf FileDescriptorSet decoder backed by the committed `proto.binpb`.
+//! Offline protobuf FileDescriptorSet decoder backed by the `proto.binpb` that `build.rs` compiles
+//! from `contracts/proto`.
 
 use std::collections::BTreeMap;
 
@@ -12,7 +13,8 @@ use crate::descriptor_wire::{
     MAX_DESCRIPTOR_BYTES, decode_file_descriptor, read_len_delimited, skip_other_field,
 };
 
-pub const FILE_DESCRIPTOR_SET_BYTES: &[u8] = include_bytes!("../descriptors/proto.binpb");
+pub const FILE_DESCRIPTOR_SET_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/proto.binpb"));
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DescriptorSet {

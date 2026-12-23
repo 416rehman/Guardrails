@@ -43,4 +43,4 @@ node scripts/check-docs.mjs
 node scripts/check-docs-gen.mjs --write
 ```
 
-Pages under `product/` need front matter (`id`, `type`, `personas`, `shapes`, `covers`, `owner_squad`, `stability`); the check reports a page that lacks it. Generated pages are under `product/reference/_generated/`: do not edit them, run the second command.
+Pages under `product/` need front matter (`id`, `type`, `personas`, `shapes`, `covers`, `owner_squad`, `stability`); the check reports a page that lacks it. Generated pages are under `product/reference/_generated/`: they are not committed, `check-docs.mjs` writes them, and the second command writes them without the other checks.

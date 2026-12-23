@@ -672,7 +672,7 @@ fn rejects_dot_dir_mapentry_transitive_content_off_prefix_and_source_drift() -> 
         ),
     )?;
 
-    // Copy real repo files into temp dir and test (a) off-prefix .proto and (b) source vs proto.binpb option drift.
+    // Copy real repo files into temp dir and test (a) off-prefix .proto and (b) source vs embedded descriptor option drift.
     let root = repo_root();
     let tmp = std::env::temp_dir().join(format!("grdr_lint_parity_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
@@ -680,11 +680,6 @@ fn rejects_dot_dir_mapentry_transitive_content_off_prefix_and_source_drift() -> 
     copy_dir_tree(
         &root.join("crates/grdr-schema"),
         &tmp.join("crates/grdr-schema"),
-    )?;
-    fs::create_dir_all(tmp.join("crates/grdr-proto/descriptors"))?;
-    fs::copy(
-        root.join("crates/grdr-proto/descriptors/proto.binpb"),
-        tmp.join("crates/grdr-proto/descriptors/proto.binpb"),
     )?;
     fs::create_dir_all(tmp.join("crates/grdr-schema-lint"))?;
     fs::copy(
@@ -716,7 +711,7 @@ fn rejects_dot_dir_mapentry_transitive_content_off_prefix_and_source_drift() -> 
     )?;
     let _ = fs::remove_dir_all(tmp.join("contracts/proto/rogue"));
 
-    // (b) Source vs proto.binpb drift: change a field number in source .proto without updating proto.binpb.
+    // (b) Source vs embedded descriptor drift: change a field number in a source .proto the descriptor was not built from.
     let target_proto = tmp.join("contracts/proto/grdr/common/v1alpha1/ids.proto");
     let orig = fs::read_to_string(&target_proto)?;
     let mutated_src = orig
@@ -727,7 +722,7 @@ fn rejects_dot_dir_mapentry_transitive_content_off_prefix_and_source_drift() -> 
     let rep_drift = lint_repo_root(&tmp)?;
     check(
         !rep_drift.is_clean(),
-        "source vs proto.binpb drift must fail lint_repo_root",
+        "source vs embedded descriptor drift must fail lint_repo_root",
     )?;
 
     let _ = fs::remove_dir_all(&tmp);
@@ -1070,11 +1065,6 @@ fn round4_source_parity_rpc_oneof_extendee_whitespace_boundary_and_suffix() -> T
     copy_dir_tree(
         &root.join("crates/grdr-schema"),
         &tmp.join("crates/grdr-schema"),
-    )?;
-    fs::create_dir_all(tmp.join("crates/grdr-proto/descriptors"))?;
-    fs::copy(
-        root.join("crates/grdr-proto/descriptors/proto.binpb"),
-        tmp.join("crates/grdr-proto/descriptors/proto.binpb"),
     )?;
     fs::create_dir_all(tmp.join("crates/grdr-schema-lint"))?;
     fs::copy(

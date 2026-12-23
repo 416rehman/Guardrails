@@ -68,7 +68,6 @@ pub use vocab_lint::{
 };
 
 pub(crate) const MAX_LINT_FILE_BYTES: u64 = 2 * 1024 * 1024;
-pub(crate) const MAX_DESCRIPTOR_BINPB_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const MAX_LINT_DIR_DEPTH: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

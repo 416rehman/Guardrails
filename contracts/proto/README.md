@@ -19,13 +19,13 @@ The server speaks these over Connect (HTTP with Protobuf or JSON); the Rust type
 
 ## Use it
 
-Run the protobuf gate (lint, breaking comparison against `main`, descriptor rebuild, OpenAPI regeneration, and generated-file drift check):
+Run the protobuf gate (lint, breaking comparison against `main`, OpenAPI regeneration, and generated-file drift check):
 
 ```sh
 node scripts/dev/proto-gate.mjs
 ```
 
-The gate installs the pinned `buf` and generator plugins into `target/tools/bin` when absent, checks `STANDARD` and `COMMENTS` lint rules (`disallow_comment_ignores` is enabled so inline ignores do not silence findings), checks `WIRE_JSON` compatibility across all packages (`FILE` for `grdr/kit`), rebuilds [`proto.binpb`](../../crates/grdr-proto/descriptors/proto.binpb), regenerates OpenAPI specifications under `gen/openapi/`, and fails if generated files drift from committed output. Deliberate pre-release breaking changes fail locally and require the `contract:breaking` pull request label in CI.
+The gate installs the pinned `buf` and generator plugins into `target/tools/bin` when absent, checks `STANDARD` and `COMMENTS` lint rules (`disallow_comment_ignores` is enabled so inline ignores do not silence findings), checks `WIRE_JSON` compatibility across all packages (`FILE` for `grdr/kit`), regenerates OpenAPI specifications under `gen/openapi/`, and fails if the OpenAPI files drift from committed output. The descriptor set that Rust code embeds is not committed: `grdr-proto` compiles it from these files whenever it builds, so a `.proto` file that does not compile fails the build. Deliberate pre-release breaking changes fail locally and require the `contract:breaking` pull request label in CI.
 
 Check the files against their compiled descriptor and schema rules:
 

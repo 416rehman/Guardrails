@@ -17,7 +17,7 @@ import { TRAIN_BRANCH_PREFIX, TRAIN_LABEL, buildDeleteBranchArgs, buildMergePrAr
 import { finishMergedPr, runGh, validatePositiveInt, writeFixQueueEntry } from "./merge-queue.mjs";
 import { BASE_BRANCH, exclusionReason, orderCandidates, parseTrainBody, planMembers, splitHalves } from "./merge-train-plan.mjs";
 import { trainBody, trainId, trainVerdict, treeMatch } from "./merge-train-plan.mjs";
-import { classifyConflicts, loadGeneratorTools, resolveGeneratedConflicts, resolvePr } from "./resolve-generated.mjs";
+import { classifyConflicts, resolveGeneratedConflicts, resolvePr } from "./resolve-generated.mjs";
 import { fetchLatestMain } from "./worktree.mjs";
 
 const PR_FIELDS =
@@ -80,9 +80,7 @@ function createContext(opts, env) {
   mkdirSync(join(stateDir, "trains"), { recursive: true });
   const logFile = join(stateDir, "merge-train.jsonl");
   const gh = (args) => runGh(args, ghRepo, { env });
-  let tools;
   return {
-    tools: () => (tools ??= loadGeneratorTools(repoRoot)),
     repoRoot, ghRepo, env, opts, gh, buildRoot, queueStateDir,
     droppedFile: join(stateDir, "dropped.json"),
     trainFile: (id) => join(stateDir, "trains", `${id}.json`),
@@ -140,7 +138,7 @@ function lines(text) {
   return text.split("\n").map((line) => line.trim()).filter(Boolean);
 }
 
-// A member whose only conflicts are generated files is kept, with those files rebuilt in the train.
+// A member whose only conflicts are files that are no longer committed is kept, with those files dropped in the train.
 function mergeMember(ctx, dir, member) {
   if (!tryGit(dir, ["cat-file", "-e", `${member.sha}^{commit}`]).ok) return { kind: "skipped", reason: "head-not-fetched" };
   if (tryGit(dir, ["merge-base", "--is-ancestor", member.sha, "HEAD"]).ok) return { kind: "skipped", reason: "already-in-base" };
@@ -150,7 +148,7 @@ function mergeMember(ctx, dir, member) {
     if (conflicted.length === 0) return skipMember(dir, "merge-failed");
     if (classifyConflicts(conflicted).unowned.length > 0) return skipMember(dir, "conflict");
     try {
-      if (resolveGeneratedConflicts(dir, conflicted, ctx.tools()).length > 0) return skipMember(dir, "generated-unresolved");
+      if (resolveGeneratedConflicts(dir, conflicted).length > 0) return skipMember(dir, "generated-unresolved");
     } catch (err) {
       return skipMember(dir, `rebuild-failed: ${errorDetail(err)}`);
     }
@@ -256,13 +254,13 @@ async function closeTrain(ctx, train, summary) {
   if (snap.state === "OPEN") await ctx.gh(["pr", "close", String(train.number)]);
 }
 
-// Rebuilds a member's generated files on current main the way the train did, pushing the merge
+// Drops a member's retired generated files on current main the way the train did, pushing the merge
 // only when the result keeps every source file of the tree the train tested for the member.
 function rebuildOnMain(ctx, member, snap) {
   fetchLatestMain(ctx.repoRoot, { force: true, env: ctx.env });
   const keepsTestedTree = (dir) => treeMatch(lines(git(dir, ["diff", "--name-only", member.tree, "HEAD"]))) !== "differs";
   try {
-    return resolvePr(snap, { buildRoot: ctx.buildRoot, tools: ctx.tools(), repoRoot: ctx.repoRoot, beforePush: keepsTestedTree });
+    return resolvePr(snap, { buildRoot: ctx.buildRoot, repoRoot: ctx.repoRoot, beforePush: keepsTestedTree });
   } catch (err) {
     return { result: "error", detail: errorDetail(err) };
   }

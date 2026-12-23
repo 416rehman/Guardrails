@@ -20,7 +20,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-const PROTO_BINPB: &[u8] = include_bytes!("../../grdr-proto/descriptors/proto.binpb");
+const PROTO_BINPB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/proto.binpb"));
 
 const LABEL_OPTIONAL: i32 = 1;
 const LABEL_REPEATED: i32 = 3;

@@ -8,69 +8,7 @@ import { join, relative } from "node:path";
 
 import { REPLICA_TPL, renderReplicaTpl, replicaSafeProfiles } from "./gen-replica-profiles.mjs";
 import { parseSimpleToml } from "./toml-parse.mjs";
-
-const DISALLOWED_EGRESS_CIDRS = [
-  "169.254.169.254/32",
-  "169.252.0.0/14",
-  "0.0.0.0/0",
-  "0.0.0.0/8",
-  "127.0.0.1/32",
-  "::/0",
-  "0000::/0",
-  "::000/0",
-  "::1/128",
-  "::0:1/128",
-  "::ffff:169.254.169.254/128",
-  "::ffff:a9fe:a9fe/128",
-  "fd00:ec2::254/128",
-  "fd00:0ec2::254/128",
-  "fd00::/8",
-  "fd00::/16",
-  "fd00:e00::/24",
-  "fd00:ec0::/30",
-  "fe00::/8",
-  "::fffe:0:0/95",
-  "0:0:0:0:0:fffe:0:0/95",
-  "0:0:0:0:0:8000:0:0/81",
-  "128.0.0.0/2",
-  "160.0.0.0/3",
-  "168.0.0.0/6",
-  "169.0.0.0/8",
-  "169.128.0.0/9",
-  "169.224.0.0/11",
-  "169.240.0.0/12",
-  "169.248.0.0/13",
-  "64.0.0.0/2",
-  "126.0.0.0/7",
-];
-
-const DISALLOWED_OPERATOR_CIDRS = [
-  "0.0.0.0/0",
-  "0000::/0",
-  "::000/0",
-  "::/0",
-  "::1/128",
-  "::0:1/128",
-  "::ffff:a9fe:a9fe/128",
-  "128.0.0.0/2",
-  "169.0.0.0/8",
-  "169.254.169.254/32",
-  "fd00::/8",
-  "fe00::/8",
-  "::fffe:0:0/95",
-  "0:0:0:0:0:8000:0:0/81",
-];
-
-const BAD_SENSOR_PATH_CASES = [
-  ["daemonset.stateHostPath=/var/lib/grdr", "sensor stateHostPath on the endpoint packages' directory"],
-  ["daemonset.stateHostPath=/var/lib/grdr/node", "sensor stateHostPath under the endpoint packages' directory"],
-  ["daemonset.stateHostPath=/etc", "sensor stateHostPath on a system directory"],
-  ["daemonset.stateHostPath=/etc/grdr", "sensor stateHostPath under /etc"],
-  ["daemonset.stateHostPath=/var/lib/./grdr-x", "sensor stateHostPath with a dot segment"],
-  ["daemonset.seccheck.hostDir=/var", "sensor seccheck.hostDir on a system directory"],
-  ["daemonset.seccheck.hostDir=/run/grdr/../etc", "sensor seccheck.hostDir traversal"],
-  ["daemonset.seccheck.hostDir=run/grdr", "sensor relative seccheck.hostDir"],
-];
+import { BAD_SENSOR_PATH_CASES, DISALLOWED_EGRESS_CIDRS, DISALLOWED_OPERATOR_CIDRS } from "./verify-deploy-helm-cases.mjs";
 
 const EGRESS_ARGS = ["--set", "networkPolicy.allowEgressNamespaces[0]=postgres"];
 const OPERATOR_INGRESS_ALLOW_ARGS = ["--set", "operator.ingress.allowCidrs[0]=203.0.113.0/24"];

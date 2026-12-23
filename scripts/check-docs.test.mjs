@@ -18,19 +18,39 @@ import {
   runAllDocsChecks,
   stripMarkdownCodeAndComments,
 } from './check-docs.mjs';
-import { buildGeneratedArtifacts, REPO_ROOT, syncGeneratedDocs } from './check-docs-gen.mjs';
+import { buildGeneratedArtifacts, checkGeneratedDocs, REPO_ROOT, writeGeneratedDocs } from './check-docs-gen.mjs';
 import { countNonTestCodeLines } from '../.claude/hooks/structure-scan.mjs';
 
 function makeTempRoot() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'grdr-check-docs-'));
 }
 
-test('repository passes full check-docs suite once generated files are synced', () => {
-  syncGeneratedDocs({ root: REPO_ROOT, write: true });
+test('repository passes full check-docs suite and writes the untracked generated pages', () => {
   const generated = buildGeneratedArtifacts(REPO_ROOT);
   assert.ok([...generated.keys()].every((key) => !key.startsWith('website/static/')));
   const errors = runAllDocsChecks(REPO_ROOT);
   assert.deepEqual(errors, []);
+  for (const rel of generated.keys()) {
+    assert.ok(fs.existsSync(path.join(REPO_ROOT, rel)), `${rel} is written by the check`);
+  }
+});
+
+test('generated pages are checked by building them twice, never against a committed copy', () => {
+  writeGeneratedDocs(REPO_ROOT);
+  const target = path.join(REPO_ROOT, 'docs/product/reference/_generated/error-codes.md');
+  fs.writeFileSync(target, 'stale copy\n', 'utf8');
+  assert.deepEqual(checkGeneratedDocs(REPO_ROOT).problems, []);
+  writeGeneratedDocs(REPO_ROOT);
+  assert.match(fs.readFileSync(target, 'utf8'), /^---\nid: ref-error-codes\n/);
+});
+
+test('checkGeneratedDocs fails when a source cannot be parsed', () => {
+  const dir = makeTempRoot();
+  try {
+    assert.throws(() => checkGeneratedDocs(dir));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('checkVocabularyAndHygiene rejects em-dash, posture, pipe-to-shell, CDNs, and internal plan anchors', () => {

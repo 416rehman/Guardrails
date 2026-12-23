@@ -35,13 +35,13 @@ pub(crate) fn verify_source_parity(
     if parsed.syntax.as_deref() != Some(desc.syntax.as_str()) {
         findings.push(parity_err(
             rel,
-            "SL09: `.proto` syntax differs from committed `proto.binpb`",
+            "SL09: `.proto` syntax differs from embedded `proto.binpb`",
         ));
     }
     if parsed.package.as_deref() != Some(desc.package.as_str()) {
         findings.push(parity_err(
             rel,
-            "SL09: `.proto` package differs from committed `proto.binpb`",
+            "SL09: `.proto` package differs from embedded `proto.binpb`",
         ));
         return Ok(());
     }
@@ -73,7 +73,7 @@ pub(crate) fn verify_source_parity(
     {
         findings.push(parity_err(
             rel,
-            "SL09: `.proto` imports differ from committed `proto.binpb`; regenerate descriptor set",
+            "SL09: `.proto` imports differ from embedded `proto.binpb`; rebuild grdr-proto",
         ));
     }
 
@@ -137,7 +137,7 @@ fn check_root_extends_parity(
     if !all_ok {
         findings.push(parity_err(
             rel,
-            "SL09: `.proto` top-level extensions differ from committed `proto.binpb`",
+            "SL09: `.proto` top-level extensions differ from embedded `proto.binpb`",
         ));
     }
 }
@@ -370,7 +370,7 @@ fn compare_enum_maps(
     if s_names != d_names {
         findings.push(parity_err(
             rel,
-            "SL09: `.proto` enums differ from committed `proto.binpb`",
+            "SL09: `.proto` enums differ from embedded `proto.binpb`",
         ));
         return Ok(());
     }

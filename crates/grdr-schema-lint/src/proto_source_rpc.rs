@@ -179,7 +179,7 @@ pub(crate) fn compare_services(
     if src_names != desc_names {
         findings.push(rpc_parity_err(
             rel,
-            "SL09: `.proto` service declarations differ from committed `proto.binpb`",
+            "SL09: `.proto` service declarations differ from embedded `proto.binpb`",
         ));
         return Ok(());
     }

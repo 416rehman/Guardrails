@@ -21,5 +21,8 @@ zeroize = { workspace = true }
 grdr-schema = { workspace = true }
 serde_json = { workspace = true }
 
+[build-dependencies]
+protox = { workspace = true }
+
 [lints]
 workspace = true

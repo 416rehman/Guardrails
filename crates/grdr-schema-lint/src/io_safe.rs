@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::Path;
 
-use grdr_proto::descriptor::decode_descriptor_set;
+use grdr_proto::descriptor::load_embedded_descriptor_set;
 
 use crate::capture_toml::{
     CaptureConfig, ReclassificationEntry, parse_capture_toml, parse_reclassifications_toml,
@@ -19,9 +19,7 @@ pub(crate) use crate::io_safe_fs::{
 };
 use crate::proto_lint::check_proto_sources_against_descriptors;
 use crate::schema_compare::validate_reclassifications_entries;
-use crate::{
-    LintError, LintFinding, MAX_DESCRIPTOR_BINPB_BYTES, MAX_LINT_DIR_DEPTH, MAX_LINT_FILE_BYTES,
-};
+use crate::{LintError, LintFinding, MAX_LINT_DIR_DEPTH, MAX_LINT_FILE_BYTES};
 
 pub(crate) fn run_descriptor_and_capture_checks(
     canon_root: &Path,
@@ -60,13 +58,8 @@ pub(crate) fn run_descriptor_and_capture_checks(
     let mut disk_paths = Vec::new();
     collect_proto_rel_paths(&canon_proto, &canon_proto, 0, &mut disk_paths)?;
 
-    let binpb_bytes = read_bounded_regular_bytes(
-        canon_root,
-        &canon_root.join("crates/grdr-proto/descriptors/proto.binpb"),
-        MAX_DESCRIPTOR_BINPB_BYTES,
-    )?;
-    let set = decode_descriptor_set(&binpb_bytes).map_err(|e| LintError::ProtoViolation {
-        file: "crates/grdr-proto/descriptors/proto.binpb".into(),
+    let set = load_embedded_descriptor_set().map_err(|e| LintError::ProtoViolation {
+        file: "contracts/proto".into(),
         detail: e.to_string(),
     })?;
 

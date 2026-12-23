@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { REPO_ROOT, syncGeneratedDocs } from './check-docs-gen.mjs';
+import { REPO_ROOT, checkGeneratedDocs, writeGeneratedDocs } from './check-docs-gen.mjs';
 
 import {
   RELOCATED_DOCS_PATHS,
@@ -442,10 +442,9 @@ export function checkLegalGovernanceAndOps(root, referenceDate = new Date()) {
 
 export function runAllDocsChecks(root = REPO_ROOT) {
   const errors = [];
-  const gen = syncGeneratedDocs({ root, write: false });
-  if (gen.drifted.length > 0) {
-    errors.push(`F1: stale generated artifacts (${gen.drifted.join(', ')})`);
-  }
+  const gen = checkGeneratedDocs(root);
+  for (const problem of gen.problems) errors.push(`F1: generated artifact ${problem}`);
+  writeGeneratedDocs(root);
   errors.push(...checkMarkdownLinks(root));
   errors.push(...checkVocabularyAndHygiene(root));
   errors.push(...checkProductAndRunbooks(root));
