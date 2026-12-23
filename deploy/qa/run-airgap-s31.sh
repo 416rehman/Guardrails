@@ -219,12 +219,13 @@ if [ "$CHECK_EC" -ne 1 ] || ! grep -q "^Verdict: Deny " "$WORK_DIR/check.out"; t
 fi
 
 python3 -I -c '
-import hashlib, json, sys
+import hashlib, json, struct, sys
 out_path = sys.argv[1]
 prev = "sha256:" + ("0" * 64)
 rec = {"event": "decision", "prev_hash": prev, "receipt_id": "rcp_s31_verified_01", "seq": 0}
 payload = json.dumps(rec, sort_keys=True, separators=(",", ":")).encode()
-digest = hashlib.sha256(b"grdr.audit.chain.v1\x00" + prev.encode() + b"\x00" + payload).hexdigest()
+frame = lambda part: struct.pack(">Q", len(part)) + part
+digest = hashlib.sha256(b"grdr.audit.chain.v1\x00" + frame(prev.encode()) + frame(payload)).hexdigest()
 rec["entry_hash"] = "sha256:" + digest
 with open(out_path, "w", encoding="utf-8") as fh:
     fh.write(json.dumps(rec) + "\n")
