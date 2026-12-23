@@ -125,6 +125,10 @@ impl LocalFsPort for OsLocalFs {
         }
     }
 
+    fn canonical_path(&self, path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+
     fn ensure_dir_nofollow(&self, dir: &Path, private_dir: bool) -> Result<(), String> {
         ensure_dir_nofollow_impl(dir, private_dir)
     }

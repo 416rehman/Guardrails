@@ -23,6 +23,7 @@ mod catalogue_artifacts;
 mod catalogue_attribution;
 mod catalogue_hook;
 mod catalogue_keys;
+mod catalogue_overlay;
 mod catalogue_parse;
 mod catalogue_parse_hook;
 mod catalogue_routes;
@@ -55,7 +56,9 @@ mod json_edit;
 pub mod lineage;
 pub mod mdm_render;
 mod parse;
+mod parse_yaml_mcp;
 mod resolved_set;
+pub mod snapshot_fs;
 #[cfg(test)]
 mod test_fs;
 pub mod triage;
@@ -97,9 +100,9 @@ pub use catalogue::{
 };
 pub use catalogue_parse_hook::FORBIDDEN_OBSERVE_TOKENS;
 pub use discover::{
-    FourPassDiscoveryInput, FourPassDiscoveryReport, Pass1CandidateSummary, detect_home_dir,
-    detect_hostname, discover_four_pass, discover_from_roots, discover_from_roots_with_workspace,
-    discover_local_agents,
+    FourPassDiscoveryInput, FourPassDiscoveryReport, ObservedProcessFacts, Pass1CandidateSummary,
+    detect_home_dir, detect_hostname, discover_four_pass, discover_from_roots,
+    discover_from_roots_with_workspace, discover_local_agents,
 };
 pub use discover_routes::{ContainmentTier, evaluate_hook_assurance};
 #[cfg(feature = "content-scan")]
@@ -109,6 +112,7 @@ pub use endpoints_creds::{
     ModelEndpointBasis, ModelEndpointRecord, ModelEndpointRegistry, ModelEndpointState,
     load_embedded_credential_locators,
 };
+pub use grdr_discover::discover::BehavioralObservation;
 pub use hook_codec::{parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect};
 pub use hook_dialects::{
     AUTO_DETECT_NAME, BlockSignal, CLASSIFICATION_KEYS, FIELD_SLOTS, HOOK_CLASSIFICATION_SCHEMA,
@@ -130,6 +134,7 @@ pub use install::{
 pub use install_entries::HookTimeoutRounding;
 pub use install_journal::{detect_state_dir, state_dir_for_home};
 pub use mdm_render::{MdmTemplateFormat, render_mdm_snippet};
+pub use parse::{redact_display_path, redact_executable_path};
 pub use triage::{
     TriageDisposition, TriageItem, TriageObservationUpdate, TriageReopenTrigger,
     apply_triage_disposition, evaluate_triage_reopen, triage_finding_from_assessment,

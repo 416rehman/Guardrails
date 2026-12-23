@@ -14,6 +14,8 @@ const KIB_USIZE: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EmbeddedLimits {
+    pub discovery: grdr_schema::limits::EndpointDiscoveryLimits,
+    pub process_snapshot_max: usize,
     pub max_frame_bytes: usize,
     pub connect_timeout_ms: u64,
     pub read_timeout_ms: u64,
@@ -188,6 +190,8 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
     let signature_max_ttl_s = cfg.uplink.schedule.fleet_response_signature_max_ttl_s;
 
     Ok(EmbeddedLimits {
+        discovery: cfg.endpoint.discovery,
+        process_snapshot_max: cfg.endpoint.windows_sensor.process_snapshot_max,
         max_frame_bytes,
         connect_timeout_ms: cfg.endpoint.ipc.connect_timeout_ms,
         read_timeout_ms: cfg.endpoint.ipc.read_timeout_ms,

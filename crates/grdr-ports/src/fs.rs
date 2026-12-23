@@ -71,6 +71,10 @@ pub trait LocalFsPort: Send + Sync {
     fn read_bounded_regular_bytes(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>, String>;
     fn read_bounded_regular_string(&self, path: &Path, max_bytes: u64) -> Result<String, String>;
     fn read_dir_entries(&self, dir: &Path) -> Result<Vec<PathBuf>, String>;
+    /// Resolves symlinks for de-duplication; virtual filesystems return `path` unchanged.
+    fn canonical_path(&self, path: &Path) -> PathBuf {
+        path.to_path_buf()
+    }
     fn ensure_dir_nofollow(&self, dir: &Path, private_dir: bool) -> Result<(), String>;
     fn atomic_write_nofollow(
         &self,

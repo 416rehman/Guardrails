@@ -119,16 +119,13 @@ impl<E: AgentSourced> ResolvedSet<E> {
     }
 }
 
-pub(crate) fn resolved_path_via(fs: &dyn LocalFsPort, path: &Path) -> PathBuf {
-    fs.canonicalize_dir(path)
-        .unwrap_or_else(|_| path.to_path_buf())
-}
-
-pub(crate) fn resolved_path(path: &Path) -> PathBuf {
+/// The resolved path of `path` according to `fs`, so virtual filesystems never touch disk. A
+/// network path stands for itself: it is never resolved.
+pub(crate) fn resolved_path(fs: &dyn LocalFsPort, path: &Path) -> PathBuf {
     if !grdr_ports::is_local_non_network_path(path) {
         return path.to_path_buf();
     }
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    fs.canonical_path(path)
 }
 
 fn sorted_unique(mut agents: Vec<String>) -> Vec<String> {

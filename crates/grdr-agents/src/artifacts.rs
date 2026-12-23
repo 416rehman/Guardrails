@@ -35,8 +35,8 @@ pub struct ArtifactScanRoots<'a> {
 }
 
 #[derive(Default)]
-struct CompiledRoutes {
-    home: Vec<ArtifactRouteSpec>,
+pub(crate) struct CompiledRoutes {
+    pub(crate) home: Vec<ArtifactRouteSpec>,
     workspace: Vec<ArtifactRouteSpec>,
     managed_by_agent: Vec<(PathBuf, Vec<ArtifactRouteSpec>)>,
 }
@@ -129,7 +129,7 @@ fn managed_route_mode(template: &str, default_mode: ArtifactRouteMode) -> Artifa
     }
 }
 
-fn build_routes_from_catalogue(
+pub(crate) fn build_routes_from_catalogue(
     catalogue: &AgentCatalogue,
     roots: &ArtifactScanRoots<'_>,
 ) -> CompiledRoutes {

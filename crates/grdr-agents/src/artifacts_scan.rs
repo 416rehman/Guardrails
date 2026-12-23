@@ -21,7 +21,7 @@ pub(crate) use crate::artifacts_hash::{
 use crate::artifacts_refs::find_skill_manifest;
 use crate::catalogue::{ArtifactRouteMode, PluginLayoutSpec};
 use crate::inspection_pack::InspectionPack;
-use crate::resolved_set::{ResolvedSet, resolved_path_via};
+use crate::resolved_set::{ResolvedSet, resolved_path};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArtifactScanLimits {
@@ -171,11 +171,7 @@ pub(crate) fn scan_single_file(
         EntryMetadata::default(),
         warnings,
     ) {
-        out.absorb(
-            resolved_path_via(ctx.fs, target),
-            kind_tag(spec.kind),
-            entry,
-        );
+        out.absorb(resolved_path(ctx.fs, target), kind_tag(spec.kind), entry);
     }
 }
 
@@ -395,7 +391,7 @@ pub(crate) fn scan_file_children(
             warnings,
         ) {
             out.absorb(
-                resolved_path_via(ctx.fs, &child_path),
+                resolved_path(ctx.fs, &child_path),
                 kind_tag(spec.kind),
                 entry,
             );
