@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useMemo } from "react";
-import { QueryClient, QueryClientProvider, useQueries, useQueryClient } from "@tanstack/react-query";
-export { QueryClient, QueryClientProvider };
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+export { QueryClient, QueryClientProvider, useQuery };
 import {
   api,
   type ApprovalRequest,
@@ -71,6 +77,7 @@ export const consoleQueryKeys = {
     [CONSOLE_SCOPE, "providerWorkspace", { orgSet }] as const,
   whyExplanation: (reference: string) =>
     [CONSOLE_SCOPE, "whyExplanation", { reference }] as const,
+  complianceLiveSessions: () => [CONSOLE_SCOPE, "complianceLiveSessions", {}] as const,
   supportAccess: () => [CONSOLE_SCOPE, "supportAccess", {}] as const,
   activeSupportAccess: () => [CONSOLE_SCOPE, "supportAccess", { active: true }] as const,
 };
@@ -94,12 +101,16 @@ export function createConsoleQueryClient(): QueryClient {
   });
 }
 
-/** Refreshes the queries a live topic names in the route registry. */
+function isLiveTopic(topic: string): topic is LiveTopic {
+  return Object.hasOwn(TOPIC_QUERY_KEYS, topic);
+}
+
+/** Refreshes the queries a live topic names in the route registry; a topic it does not know refreshes everything. */
 export function invalidateLiveTopic(
   queryClient: QueryClient,
-  topic: LiveTopic,
+  topic: string,
 ): Promise<void[]> {
-  const keys = TOPIC_QUERY_KEYS[topic];
+  const keys = isLiveTopic(topic) ? TOPIC_QUERY_KEYS[topic] : "all";
   if (keys === "all") {
     return Promise.all([queryClient.invalidateQueries({ queryKey: consoleQueryKeys.all })]);
   }

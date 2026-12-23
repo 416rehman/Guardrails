@@ -244,7 +244,11 @@ html[data-theme="dark"] .grdr-brand-img {
 }
 
 .rail-footer {
+  position: sticky;
+  inset-block-end: 0;
   margin-block-start: auto;
+  padding-block-end: var(--space-3);
+  background-color: var(--bg-rail);
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -302,6 +306,12 @@ html[data-theme="dark"] .grdr-brand-img {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+}
+
+.live-status-compact {
+  display: none;
+  font-size: 12px;
+  color: var(--ink-muted);
 }
 
 .search-trigger {
@@ -1236,6 +1246,9 @@ tr.selected td {
   }
   .rail-footer {
     display: none;
+  }
+  .live-status-compact {
+    display: inline-flex;
   }
   .topbar {
     flex-wrap: wrap;

@@ -28,7 +28,6 @@ export type WhyDrawerState =
 
 export type SidebarDisplay = "expanded" | "collapsed";
 export type PaletteState = "closed" | "open";
-export type StreamState = { kind: "connected" } | { kind: "reconnecting" };
 export type TokenBarState = { kind: "hidden" } | { kind: "editing"; input: string };
 export type DevicePick = { kind: "none" } | { kind: "selected"; deviceId: string };
 export type SessionPick = { kind: "auto" } | { kind: "selected"; sessionId: string };

@@ -16,10 +16,12 @@ pub mod emit_catalogue;
 mod emit_catalogue_rust;
 pub mod emit_contracts;
 pub mod emit_i18n;
+pub mod emit_live_limits_ts;
 pub mod emit_routes_rust;
 pub mod emit_routes_ts;
 pub mod emit_rust;
 pub mod emit_rust_extra;
+pub mod emit_topics_rust;
 pub mod emit_web;
 pub mod entity_validate;
 pub mod loader;
@@ -52,9 +54,11 @@ use crate::emit_contracts::{
     render_routes_json, render_rune_theme_json, render_shortcuts_json,
 };
 use crate::emit_i18n::render_i18n_generated_ts;
+use crate::emit_live_limits_ts::{LIVE_LIMITS_TS_PATH, render_live_limits_ts};
 use crate::emit_routes_rust::{ROUTE_ID_RS_PATH, render_route_id_rs};
 use crate::emit_routes_ts::{ROUTES_TS_PATH, render_routes_ts};
 use crate::emit_rust::{render_grdr_messages, render_grdr_strings};
+use crate::emit_topics_rust::{LIVE_TOPIC_RS_PATH, render_live_topic_rs};
 use crate::emit_web::{render_tokens_css, render_tokens_ts};
 use crate::loader::load_interface_bundle;
 use crate::model::{GenError, InterfaceBundle};
@@ -74,6 +78,11 @@ pub struct GeneratedArtifact {
 
 /// Renders all deterministic Rust, Web, and cross-surface contract artifacts from `InterfaceBundle`.
 pub fn render_artifacts(bundle: &InterfaceBundle) -> Result<Vec<GeneratedArtifact>, GenError> {
+    let limits =
+        grdr_schema::limits::load_embedded_limits().map_err(|err| GenError::Validation {
+            file: "contracts/limits.toml".into(),
+            detail: err.to_string(),
+        })?;
     let mut artifacts = vec![
         GeneratedArtifact {
             relative_path: "crates/grdr-strings/src/generated.rs",
@@ -106,6 +115,14 @@ pub fn render_artifacts(bundle: &InterfaceBundle) -> Result<Vec<GeneratedArtifac
         GeneratedArtifact {
             relative_path: ROUTE_ID_RS_PATH,
             content: render_route_id_rs(bundle),
+        },
+        GeneratedArtifact {
+            relative_path: LIVE_LIMITS_TS_PATH,
+            content: render_live_limits_ts(bundle, &limits.server.live_stream),
+        },
+        GeneratedArtifact {
+            relative_path: LIVE_TOPIC_RS_PATH,
+            content: render_live_topic_rs(bundle),
         },
         GeneratedArtifact {
             relative_path: REGISTRY_TS_PATH,

@@ -535,7 +535,6 @@ async fn all_conditions_enabled_coverage_and_realm_isolation() {
 
     // Independent realm-boundary pins catching accidental `plane` flips in contracts/http-routes.toml.
     for console_only in [
-        (HttpMethod::Get, "/bff/live"),
         (HttpMethod::Get, "/.well-known/openid-configuration"),
         (HttpMethod::Get, "/scim/v2/Users"),
         (HttpMethod::Post, "/mcp"),

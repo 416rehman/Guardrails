@@ -44,12 +44,12 @@ import {
   type OpenObject,
 } from "./components/navigation";
 import { SidebarNav } from "./components/SidebarNav";
+import { LiveStatus } from "./components/LiveStatus";
 import { useConsoleStream } from "./components/useConsoleStream";
 import {
   type PaletteState,
   type PrefillDraft,
   type SidebarDisplay,
-  type StreamState,
   type TokenBarState,
   type WhyDrawerState,
 } from "./consoleState";
@@ -82,7 +82,6 @@ export function ConsoleShell() {
   const [sidebarDisplay, setSidebarDisplay] = useState<SidebarDisplay>("expanded");
   const [searchQuery, setSearchQuery] = useState("");
   const [palette, setPalette] = useState<PaletteState>("closed");
-  const [streamState, setStreamState] = useState<StreamState>({ kind: "connected" });
   const [tokenBar, setTokenBar] = useState<TokenBarState>({ kind: "hidden" });
   const [streamVersion, setStreamVersion] = useState(0);
   const [prefill, setPrefill] = useState<PrefillDraft>({ kind: "none" });
@@ -92,11 +91,7 @@ export function ConsoleShell() {
     useConsoleSnapshotQueries(streamVersion);
   const { devices, sessions, approvals, users } = snapshot;
 
-  const handleDisconnectedChange = useCallback((disconnected: boolean) => {
-    setStreamState(disconnected ? { kind: "reconnecting" } : { kind: "connected" });
-  }, []);
-
-  useConsoleStream(streamVersion, handleDisconnectedChange);
+  const streamStatus = useConsoleStream(streamVersion);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -276,7 +271,7 @@ export function ConsoleShell() {
       value={{
         snapshot,
         loadPhase,
-        streamState,
+        streamStatus,
         streamVersion,
         invalidateAll,
         theme,
@@ -308,7 +303,7 @@ export function ConsoleShell() {
             }
             onSelectArea={(next) => navigateRoute(next)}
             attention={{ approvals: pendingApprovals }}
-            streamDisconnected={streamState.kind === "reconnecting"}
+            streamStatus={streamStatus}
             deviceCount={devices.length}
             sessionCount={sessions.length}
           />
@@ -332,6 +327,9 @@ export function ConsoleShell() {
               </button>
 
               <div className="topbar-actions">
+                <span className="live-status-compact">
+                  <LiveStatus status={streamStatus} />
+                </span>
                 <Button
                   label="Sync"
                   variant="secondary"

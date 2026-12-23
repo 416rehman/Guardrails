@@ -30,6 +30,8 @@ pub const CONSOLE_ADMIN_ID: &str = "console-admin";
 pub const OPERATOR_ADMIN_ID: &str = "operator-admin";
 pub const DEVICE_ENROLLER_ID: &str = "device-enroller";
 pub const DEFAULT_TENANT: &str = "org-default";
+const CONSOLE_LIVE_PATH: &str = "/grdr.api.overview.v1alpha1.OverviewService/LiveEvents";
+const OPERATOR_LIVE_PATH: &str = "/grdr.operator.v1alpha1.OperatorService/LiveEvents";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthPlane {
@@ -316,11 +318,9 @@ pub async fn require_console_auth(
     if let Some(bff) = auth_state.security.bff.as_deref() {
         match bff.auth(&mut request, AuthPlane::Console).await {
             Ok(Some(ctx)) => {
-                if matches!(
-                    request.uri().path(),
-                    "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket"
-                        | "/grdr.api.overview.v1alpha1.OverviewService/LiveEvents"
-                ) {
+                if request.uri().path() == CONSOLE_LIVE_PATH
+                    || crate::rpc::contract::is_live_ticket_rpc(request.uri().path())
+                {
                     return crate::bff::Error::Forbidden.into_response();
                 }
                 let extensions = request.extensions_mut();
@@ -333,14 +333,8 @@ pub async fn require_console_auth(
         }
     }
     let security = &auth_state.security;
-    if request.uri().path() == "/grdr.api.overview.v1alpha1.OverviewService/LiveEvents"
-        && let Some(query) = request.uri().query()
-        && let Some(ticket) = extract_query_param(query, "ticket")
-        && let Some(ctx) = auth_state.app.consume_live_ticket(&ticket)
-        && ctx.plane == AuthPlane::Console
-    {
-        request.extensions_mut().insert(ctx);
-        return next.run(request).await;
+    if request.uri().path() == CONSOLE_LIVE_PATH {
+        return run_ticketed_stream(&auth_state, request, next, AuthPlane::Console).await;
     }
 
     let Some(token) = bearer_token(request.headers()) else {
@@ -431,6 +425,11 @@ pub async fn require_dedicated_operator_auth(
     if let Some(bff) = auth_state.security.bff.as_deref() {
         match bff.auth(&mut request, AuthPlane::Operator).await {
             Ok(Some(ctx)) => {
+                if request.uri().path() == OPERATOR_LIVE_PATH
+                    || crate::rpc::contract::is_live_ticket_rpc(request.uri().path())
+                {
+                    return crate::bff::Error::Forbidden.into_response();
+                }
                 let extensions = request.extensions_mut();
                 extensions.insert(ctx);
                 extensions.insert(crate::bff::OperatorBrowser);
@@ -439,6 +438,9 @@ pub async fn require_dedicated_operator_auth(
             Ok(None) => {}
             Err(error) => return error.into_response(),
         }
+    }
+    if request.uri().path() == OPERATOR_LIVE_PATH {
+        return run_ticketed_stream(&auth_state, request, next, AuthPlane::Operator).await;
     }
     let security = &auth_state.security;
     let Some(token) = bearer_token(request.headers()) else {
@@ -489,6 +491,33 @@ pub async fn require_dedicated_operator_auth(
     )
 }
 
+/// A live stream is opened with a single-use ticket in the URL, because `EventSource` cannot set
+/// headers; a request without a valid ticket is refused before it can subscribe.
+async fn run_ticketed_stream(
+    auth_state: &AuthLayerState,
+    mut request: Request,
+    next: Next,
+    plane: AuthPlane,
+) -> Response {
+    let grant = request
+        .uri()
+        .query()
+        .and_then(|query| extract_query_param(query, "ticket"))
+        .and_then(|ticket| auth_state.app.live.consume_ticket(&ticket, plane));
+    let Some(grant) = grant else {
+        let req_id = extract_request_id(request.headers());
+        return unauthorized_response(
+            &req_id,
+            "A valid single-use live stream ticket is required.",
+            "Request a new live ticket, then open the stream with it.",
+        );
+    };
+    let extensions = request.extensions_mut();
+    extensions.insert(grant.auth.clone());
+    extensions.insert(grant);
+    next.run(request).await
+}
+
 fn unauthorized_response(request_id: &str, message: &str, next_step: &str) -> Response {
     let err = ApiError::unauthenticated(message, next_step);
     encode_connect_error(WireEncoding::Json, request_id, &err)
@@ -508,7 +537,7 @@ pub(crate) fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'
     values.next().is_none().then_some(value)
 }
 
-fn extract_query_param(query: &str, key: &str) -> Option<String> {
+pub(crate) fn extract_query_param(query: &str, key: &str) -> Option<String> {
     for pair in query.split('&') {
         if let Some((k, v)) = pair.split_once('=')
             && k == key

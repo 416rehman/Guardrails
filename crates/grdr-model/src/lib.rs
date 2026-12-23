@@ -65,6 +65,7 @@ pub mod inventory_delta;
 pub mod inventory_summary;
 #[cfg(feature = "runtime")]
 pub mod key_purpose;
+pub mod live_topic;
 #[cfg(feature = "runtime")]
 pub mod log_safe;
 #[cfg(feature = "runtime")]

@@ -83,7 +83,7 @@ export function CompliancePage({ onChanged }: { onChanged?: () => Promise<void> 
     queryFn: () => api.getComplianceWorkspace(),
   });
   const sessionsQuery = useQuery({
-    queryKey: ["compliance", "live-sessions"],
+    queryKey: consoleQueryKeys.complianceLiveSessions(),
     queryFn: () => api.listSessionsPage({ page_size: 10 }),
   });
 

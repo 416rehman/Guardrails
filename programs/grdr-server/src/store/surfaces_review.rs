@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_model::live_topic::LiveTopic;
 use jiff::Timestamp;
 
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
@@ -283,7 +284,7 @@ impl AppState {
         self.emit_live(
             &auth.tenant_id,
             crate::access::perm::POLICY_READ,
-            "policy.changed",
+            LiveTopic::PolicyChanged,
             format!("Review triage applied on {}", updated.rule_id),
             None,
         );

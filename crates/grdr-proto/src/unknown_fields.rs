@@ -247,6 +247,8 @@ impl_known_field_tags!(
     operator_rpc::CompatCheckEntry => [1, 2, 3, 4, 5, 6, 7, 8],
     operator_rpc::TargetHealthEntry => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
     operator_rpc::BackupDrillRecord => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    operator_rpc::IssueLiveTicketRequest => [],
+    operator_rpc::IssueLiveTicketResponse => [1, 2],
     operator_rpc::GetOperatorStateRequest => [],
     operator_rpc::GetOperatorStateResponse => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     operator_rpc::StageConfigRevisionRequest => [1, 2, 3, 4, 5, 6],

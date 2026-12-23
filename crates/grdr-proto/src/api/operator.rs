@@ -436,3 +436,17 @@ pub struct ApproveServerCertificateSwitchResponse {
     #[prost(message, optional, tag = "1")]
     pub rotation: Option<ServerCertificateRotation>,
 }
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IssueLiveTicketRequest {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IssueLiveTicketResponse {
+    #[prost(string, tag = "1")]
+    pub ticket: String,
+    #[prost(uint32, tag = "2")]
+    #[serde(alias = "expires_in_seconds")]
+    pub expires_in_seconds: u32,
+}

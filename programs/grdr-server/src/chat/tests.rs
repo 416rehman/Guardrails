@@ -605,7 +605,7 @@ async fn chat_callback_uses_configured_non_default_organisation_for_secret_pack_
         ApprovalState::Pending { .. }
     ));
 
-    let mut rx = state.live_tx.subscribe();
+    let mut rx = state.live.firehose();
     assert_eq!(press_alpha_route("apr_alpha_chat").await, StatusCode::OK);
     assert!(matches!(
         state_of(&state, "apr_alpha_chat").await,
@@ -631,7 +631,7 @@ async fn chat_callback_uses_configured_non_default_organisation_for_secret_pack_
     );
     let mut live_tenants = Vec::new();
     while let Ok(ev) = rx.try_recv() {
-        live_tenants.push(ev.tenant);
+        live_tenants.push(ev.event.organisation_id);
     }
     assert_eq!(live_tenants, vec![alpha.to_owned()]);
 }

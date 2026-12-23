@@ -3,6 +3,7 @@
 
 use grdr_core::policy;
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND};
+use grdr_model::live_topic::LiveTopic;
 use grdr_model::{
     ApprovalGrade, CodedError, CreateRuleInput, Mode, PolicyAuditSource, PolicyRule, ReplaySummary,
     UpdateRuleInput, UpdateRuleModeInput, slugify_id,
@@ -166,7 +167,7 @@ impl AppState {
         self.emit_live(
             &tenant_id,
             crate::access::perm::POLICY_READ,
-            "policy.changed",
+            LiveTopic::PolicyChanged,
             format!("Created rule {} in {} mode", rule.title, rule.mode.label()),
             None,
         );
@@ -232,7 +233,7 @@ impl AppState {
         self.emit_live(
             &tenant_id,
             crate::access::perm::POLICY_READ,
-            "policy.changed",
+            LiveTopic::PolicyChanged,
             format!("Rule {} set to {}", updated.title, updated.mode.label()),
             None,
         );
@@ -331,7 +332,7 @@ impl AppState {
         self.emit_live(
             &tenant_id,
             crate::access::perm::POLICY_READ,
-            "policy.changed",
+            LiveTopic::PolicyChanged,
             format!("Updated rule {}", updated.title),
             None,
         );
@@ -380,7 +381,7 @@ impl AppState {
         self.emit_live(
             &tenant_id,
             crate::access::perm::POLICY_READ,
-            "policy.changed",
+            LiveTopic::PolicyChanged,
             format!("Deleted rule {}", removed.title),
             None,
         );

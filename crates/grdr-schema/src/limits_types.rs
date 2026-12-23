@@ -14,6 +14,7 @@ pub use crate::limits_filter::FilterLimits;
 pub use crate::limits_ipc::EndpointIpcLimits;
 pub use crate::limits_keys::ServerKeysLimits;
 pub use crate::limits_latency::EndpointLatencyMs;
+pub use crate::limits_live_stream::ServerLiveStreamLimits;
 pub use crate::limits_local_identity::{EndpointLocalIdentityLimits, TcbRevocationOffline};
 use crate::limits_model::ModelLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
@@ -398,6 +399,7 @@ pub struct ServerLimits {
     pub rest: ServerRestLimits,
     pub mcp: ServerMcpLimits,
     pub rpc: ServerRpcLimits,
+    pub live_stream: ServerLiveStreamLimits,
     pub tiers: ServerTierLimits,
     pub router: ServerRouterLimits,
     pub scale: ServerScaleLimits,

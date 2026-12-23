@@ -1,56 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { fetchLiveEventsUrl } from "@grdr/api";
-import { TOPIC_QUERY_KEYS, type LiveTopic } from "@grdr/i18n";
+import { fetchLiveEventsUrl, type LiveStreamStatus } from "@grdr/api";
+import { TOPIC_QUERY_KEYS } from "@grdr/i18n";
 import { consoleQueryKeys, invalidateLiveTopic } from "../queries";
+import { useLiveStream } from "./useLiveStream";
 
-const LIVE_TOPICS = Object.keys(TOPIC_QUERY_KEYS) as LiveTopic[];
+const KNOWN_TOPICS: ReadonlySet<string> = new Set(Object.keys(TOPIC_QUERY_KEYS));
 
-export function useConsoleStream(
-  streamVersion: number,
-  onDisconnectedChange: (disconnected: boolean) => void,
-) {
+/** Refreshes the console's queries as live updates arrive, and reports the stream's status. */
+export function useConsoleStream(streamVersion: number): LiveStreamStatus {
   const queryClient = useQueryClient();
 
   useEffect(() => {
     if (streamVersion > 0) {
       void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.all });
     }
-    const controller = new AbortController();
-    let active = true;
-    let events: EventSource | null = null;
-    const listeners: Array<{ eventName: LiveTopic; handler: () => void }> = [];
+  }, [queryClient, streamVersion]);
 
-    void fetchLiveEventsUrl(controller.signal)
-      .then((url) => {
-        if (!active || controller.signal.aborted) return;
-        events = new EventSource(url);
-        events.onopen = () => onDisconnectedChange(false);
-        events.onerror = () => onDisconnectedChange(true);
-        for (const eventName of LIVE_TOPICS) {
-          const handler = () => {
-            void invalidateLiveTopic(queryClient, eventName);
-          };
-          events.addEventListener(eventName, handler);
-          listeners.push({ eventName, handler });
-        }
-      })
-      .catch(() => {
-        if (active && !controller.signal.aborted) onDisconnectedChange(true);
-      });
+  const onTopic = useCallback(
+    (topic: string) => void invalidateLiveTopic(queryClient, topic),
+    [queryClient],
+  );
+  const onCatchUp = useCallback(
+    () => void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.all }),
+    [queryClient],
+  );
 
-    return () => {
-      active = false;
-      controller.abort();
-      if (events) {
-        for (const { eventName, handler } of listeners) {
-          events.removeEventListener?.(eventName, handler);
-        }
-        events.close();
-      }
-    };
-  }, [queryClient, onDisconnectedChange, streamVersion]);
+  return useLiveStream(
+    { openUrl: fetchLiveEventsUrl, knownTopics: KNOWN_TOPICS, onTopic, onCatchUp },
+    streamVersion,
+  );
 }

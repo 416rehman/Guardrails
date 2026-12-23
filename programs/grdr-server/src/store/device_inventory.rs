@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::error::CODE_INVALID_INPUT;
+use grdr_model::live_topic::LiveTopic;
 use grdr_model::{
     ArtifactEntry, AuditEntry, CheckinRefusal, CodedError, Device, DeviceCheckinRequest,
     DeviceCheckinResponse, DeviceLifecycle, Grant, IdentityMode, InstallProfile, Inventory,
@@ -357,7 +358,7 @@ impl AppState {
         self.emit_live(
             &device_org,
             crate::access::perm::INVENTORY_READ,
-            "inventory.device",
+            LiveTopic::InventoryDevice,
             format!(
                 "Endpoint {} checked in ({} agents)",
                 device.id,
@@ -593,7 +594,7 @@ impl AppState {
         self.emit_live(
             &device_org,
             crate::access::perm::INVENTORY_READ,
-            "inventory.update_report",
+            LiveTopic::InventoryUpdateReport,
             format!(
                 "Endpoint {} update report ({}): {} -> {}",
                 device_id, report.outcome, report.from_version, report.target_version
