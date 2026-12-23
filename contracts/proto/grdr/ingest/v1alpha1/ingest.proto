@@ -9,6 +9,7 @@ package grdr.ingest.v1alpha1;
 import "google/protobuf/timestamp.proto";
 import "grdr/common/v1alpha1/enums.proto";
 import "grdr/common/v1alpha1/options.proto";
+import "grdr/common/v1alpha1/resources.proto";
 import "grdr/event/v1alpha1/event.proto";
 import "grdr/feed/v1alpha1/feed.proto";
 import "grdr/fleet/v1alpha1/fleet.proto";
@@ -25,6 +26,9 @@ enum LaneAckStatus {
   LANE_ACK_STATUS_OUT_OF_ORDER = 3 [(grdr.common.v1alpha1.wire_name) = "out_of_order"];
   // Rejected temporarily due to admission shedding; keep in spool and retry with backoff.
   LANE_ACK_STATUS_SHED = 4 [(grdr.common.v1alpha1.wire_name) = "shed"];
+  // Batch accepted but sits past expected_seq: the server recorded an open gap and the endpoint
+  // must backfill from expected_seq or send a gap record that explains the missing range.
+  LANE_ACK_STATUS_GAP_DETECTED = 5 [(grdr.common.v1alpha1.wire_name) = "gap_detected"];
 }
 
 // Per-lane durable watermark acknowledgement returned by PushBatch (20 section 4).
@@ -75,6 +79,10 @@ message PushBatchRequest {
   string head_signature = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Per-boot key identifier.
   string signer_key_id = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Action attempts in this window, one lane sequence number each.
+  repeated grdr.common.v1alpha1.ActionAttempt attempts = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Locally signed decision receipts in this window, one lane sequence number each.
+  repeated grdr.common.v1alpha1.DecisionReceipt receipts = 11 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
@@ -92,11 +100,18 @@ message PushBatchResponse {
   string response_key_id = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Signature binding acks, server_epoch, and request digest under fleet trust root.
   bytes response_signature = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Device the acknowledgements were issued to, so a reply cannot be replayed to another machine.
+  string device_id = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
 // Unary Connect/gRPC telemetry batch ingest service hosted by server `ingest` target.
 service IngestService {
   // Appends a signed endpoint lane batch idempotently on (device, epoch, lane, seq).
-  rpc PushBatch(PushBatchRequest) returns (PushBatchResponse);
+  rpc PushBatch(PushBatchRequest) returns (PushBatchResponse) {
+    option (grdr.common.v1alpha1.permission) = "device.self.ingest";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_NONE;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INGEST;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
 }

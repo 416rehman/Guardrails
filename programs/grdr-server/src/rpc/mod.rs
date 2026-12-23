@@ -9,6 +9,9 @@ pub(crate) mod contract;
 pub mod device_admission;
 pub mod device_keys;
 mod execute;
+pub(crate) mod ingest;
+#[cfg(test)]
+mod ingest_tests;
 pub mod inventory;
 pub(crate) mod inventory_checkin;
 pub(crate) mod inventory_fleet;

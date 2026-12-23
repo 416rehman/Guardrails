@@ -100,9 +100,9 @@ pub(crate) struct SecurityOptions {
 
 impl RuntimeServices {
     /// Starts outbox delivery, the server certificate pin gate, the operator ceiling sync,
-    /// the expired configuration apply reaper, the stuck GitOps operation sweep, support retention
-    /// and the pollers, each only when its target runs in this process, and hands back where to
-    /// find the bootstrap credential, if one is open.
+    /// the expired configuration apply reaper, the stuck GitOps operation sweep, support retention,
+    /// the telemetry gap sweep and the pollers, each only when its target runs in this process, and
+    /// hands back where to find the bootstrap credential, if one is open.
     pub(crate) fn start(self, state: &AppState, starter: &TaskStarter) -> Option<Notice> {
         starter.start(Task::OutboxDelivery, || {
             state.start_outbox_delivery(self.outbox.as_ref());
@@ -129,6 +129,11 @@ impl RuntimeServices {
         });
         starter.start(Task::SupportRetention, || {
             tokio::spawn(crate::store::support_access_audit::run_support_retention(
+                state.clone(),
+            ))
+        });
+        starter.start(Task::GapFindingSweep, || {
+            tokio::spawn(crate::store::gap_findings::run_gap_finding_sweep(
                 state.clone(),
             ))
         });

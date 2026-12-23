@@ -166,6 +166,7 @@ fn device(index: usize) -> Device {
         last_seen: Timestamp::UNIX_EPOCH,
         public_key: None,
         last_refusal: None,
+        telemetry: Default::default(),
     }
 }
 

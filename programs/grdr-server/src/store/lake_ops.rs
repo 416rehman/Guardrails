@@ -8,13 +8,14 @@ use serde_json::Value;
 
 use grdr_lake::LakeStore;
 use grdr_model::error::CODE_STORE_IO;
-use grdr_model::{ActionAttempt, BatchEventsInput, CodedError, ProvenanceSource};
+use grdr_model::{ActionAttempt, BatchEventsInput, CodedError, ProvenanceSource, TelemetryLane};
 use grdr_ports::{
     BusAppendMessage, BusOffsetRange, EventsPort, FencingToken, LakeBatch, LakeObservable,
     LakeRecord, RetentionClass, SingleCtx,
 };
 
 use super::{EVENTS_STREAM, EmbeddedStorage, LakeBlobs, STORE_CONSUMER_GROUP};
+use crate::store::lane_stream::ExplicitGap;
 
 impl EmbeddedStorage {
     pub(crate) fn append_and_commit_event(
@@ -23,6 +24,41 @@ impl EmbeddedStorage {
         payload_bytes: &[u8],
     ) -> Result<(), CodedError> {
         self.append_events(device_id, Vec::new(), payload_bytes)
+    }
+
+    pub(crate) fn append_and_commit_gap_records(
+        &self,
+        device_id: &str,
+        org_id: &str,
+        epoch: u64,
+        lane: TelemetryLane,
+        gaps: &[ExplicitGap],
+    ) -> Result<(), CodedError> {
+        let archive = encode_gap_archive(device_id, org_id, epoch, lane, gaps)?;
+        self.append_events(device_id, Vec::new(), &archive)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn archived_gap_records(&self) -> Vec<Value> {
+        use grdr_ports::TenantCtx;
+
+        let ctx = TenantCtx::Single(self.org_ctx.clone());
+        let messages = self
+            .bus
+            .fetch(&ctx, EVENTS_STREAM, 0, None, 1000)
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for msg in messages {
+            let Ok(rows) = serde_json::from_slice::<Vec<Value>>(&msg.payload) else {
+                continue;
+            };
+            for row in rows {
+                if row.get("kind").and_then(Value::as_str) == Some("gap_record") {
+                    out.push(row);
+                }
+            }
+        }
+        out
     }
 
     pub(crate) fn append_and_commit_batch(
@@ -201,12 +237,59 @@ fn build_record_from_payload(
     }
 }
 
+fn encode_gap_archive(
+    device_id: &str,
+    org_id: &str,
+    epoch: u64,
+    lane: TelemetryLane,
+    gaps: &[ExplicitGap],
+) -> Result<Vec<u8>, CodedError> {
+    let records: Vec<Value> = gaps
+        .iter()
+        .map(|gap| {
+            serde_json::json!({
+                "kind": "gap_record",
+                "device_id": device_id,
+                "org_id": org_id,
+                "epoch": epoch,
+                "lane": lane.as_str(),
+                "start_seq": gap.range.start,
+                "end_seq": gap.range.end,
+                "reason": gap.reason,
+                "detected_at": gap.detected_at.to_string(),
+            })
+        })
+        .collect();
+    serde_json::to_vec(&records).map_err(|_| {
+        CodedError::new(
+            CODE_STORE_IO,
+            "Could not encode gap records.",
+            "Retry sending the telemetry batch.",
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use grdr_blob::{S3BlobConfig, S3BlobStore, S3Credentials};
     use grdr_crypto::AeadKey;
     use grdr_ports::{OrgId, TenantCtx};
+
+    #[test]
+    fn gap_archive_uses_resolved_org_id_when_gap_omits_it() {
+        let gap = ExplicitGap {
+            org_id: String::new(),
+            range: crate::store::lane_stream::SeqRange::new(1, 2).unwrap(),
+            reason: grdr_model::GapReason::SpoolFull,
+            detected_at: Timestamp::UNIX_EPOCH,
+        };
+        let bytes =
+            encode_gap_archive("dev-1", "org-resolved", 1, TelemetryLane::Spine, &[gap]).unwrap();
+        let rows: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["org_id"], "org-resolved");
+    }
 
     #[test]
     fn trace_record_uses_unverified_when_origin_is_missing() {

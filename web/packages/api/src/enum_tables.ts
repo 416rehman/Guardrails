@@ -451,6 +451,8 @@ export const GAP_REASON_VALUES = {
     { number: 2, protoName: "GAP_REASON_RECORDER_EXPIRED", wireName: "recorder_expired" },
     { number: 3, protoName: "GAP_REASON_COLLECTOR_LOSS", wireName: "collector_loss" },
     { number: 4, protoName: "GAP_REASON_CLOCK_JUMP", wireName: "clock_jump" },
+    { number: 5, protoName: "GAP_REASON_SPOOL_FULL", wireName: "spool-full" },
+    { number: 6, protoName: "GAP_REASON_REINSTALL", wireName: "reinstall" },
     { number: 99, protoName: "GAP_REASON_OTHER", wireName: "other" },
   ],
 } as const satisfies ProtoEnumValueTable;
@@ -815,6 +817,15 @@ export const TARGET_HEALTH_STATUS_VALUES = {
   ],
 } as const satisfies ProtoEnumValueTable;
 
+export const TELEMETRY_GAP_STATUS_VALUES = {
+  enumName: "TelemetryGapStatus",
+  unspecifiedName: "TELEMETRY_GAP_STATUS_UNSPECIFIED",
+  entries: [
+    { number: 1, protoName: "TELEMETRY_GAP_STATUS_OPEN", wireName: "open" },
+    { number: 2, protoName: "TELEMETRY_GAP_STATUS_EXPLAINED", wireName: "explained" },
+  ],
+} as const satisfies ProtoEnumValueTable;
+
 export const VERDICT_VALUES = {
   enumName: "Verdict",
   unspecifiedName: "VERDICT_UNSPECIFIED",
@@ -910,6 +921,7 @@ export const ENUM_VALUE_TABLES = {
   SubjectRequestStatus: SUBJECT_REQUEST_STATUS_VALUES,
   TamperGrade: TAMPER_GRADE_VALUES,
   TargetHealthStatus: TARGET_HEALTH_STATUS_VALUES,
+  TelemetryGapStatus: TELEMETRY_GAP_STATUS_VALUES,
   Verdict: VERDICT_VALUES,
   Visibility: VISIBILITY_VALUES,
 } as const;

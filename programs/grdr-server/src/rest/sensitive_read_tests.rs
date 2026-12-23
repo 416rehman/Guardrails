@@ -604,6 +604,7 @@ async fn rest_sensitive_read_path_parameters_remain_authoritative_over_query_par
             last_seen: now,
             public_key: None,
             last_refusal: None,
+            telemetry: Default::default(),
         });
         guard.user_directory.push(DirectoryUserRecord {
             id: "usr_rest_audit_2".into(),
@@ -881,6 +882,7 @@ fn rest_inventory_device(
         last_seen: now,
         public_key: None,
         last_refusal: None,
+        telemetry: Default::default(),
     }
 }
 

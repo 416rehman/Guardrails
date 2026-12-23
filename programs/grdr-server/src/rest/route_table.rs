@@ -60,7 +60,6 @@ fn handler_for(endpoint: &EndpointSpec, plane: EndpointPlane) -> Option<MethodRo
             post(crate::step_up::post_operator_step_up_challenge)
         }
         ("issue_step_up_challenge", _) => post(crate::step_up::post_step_up_challenge),
-        ("ingest", _) => post(guard::post_ingest),
         ("list_devices", _) => get(collections::list_devices),
         ("list_agents", _) => get(collections::list_agents),
         ("list_mcp_servers", _) => get(collections::list_mcp_servers),

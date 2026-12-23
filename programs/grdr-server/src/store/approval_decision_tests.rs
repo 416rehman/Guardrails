@@ -97,6 +97,7 @@ async fn seed_approval(
         last_seen: now,
         public_key: None,
         last_refusal: None,
+        telemetry: Default::default(),
     });
     if let Some(user_id) = owner {
         g.device_owners.insert(

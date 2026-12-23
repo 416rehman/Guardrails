@@ -105,6 +105,22 @@ export interface ArtifactEntry {
   detected_at: string;
 }
 
+export type TelemetryGapStatus = "open" | "explained";
+
+/** A range of telemetry records the server never received from one device lane. */
+export interface TelemetryGap {
+  epoch: number;
+  lane: string;
+  start_seq: number;
+  end_seq: number;
+  status: TelemetryGapStatus;
+  /** The device's reason in wire form, such as "spool-full"; absent while the gap is open. */
+  reason?: string | null;
+  /** Device-supplied plain-text reason when `reason` is `"other"`. */
+  reason_other?: string | null;
+  detected_at: string;
+}
+
 export interface Device {
   id: string;
   hostname: string;
@@ -120,6 +136,9 @@ export interface Device {
   user_id?: string | null;
   user_display?: string | null;
   last_seen: string;
+  telemetry_complete_through?: number | null;
+  open_gap_count: number;
+  telemetry_gaps: TelemetryGap[];
 }
 
 export interface TurnSummary {

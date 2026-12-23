@@ -50,8 +50,8 @@ use grdr_proto::api::tenancy::{
 };
 use grdr_proto::api::verdict::{
     EvaluateBrowserRequest, EvaluateBrowserResponse, EvaluateRequest, EvaluateResponse,
-    IngestBatchRequest,
 };
+use grdr_proto::canonical::ingest::PushBatchRequest;
 use grdr_proto::common::{
     ActionAttempt, ActionClass, ApprovalStatus, DeploymentKeyStatus, DiscoveredAgent, KillAction,
     KillScope, KillState, RuleMatch, SecondaryAction, Verdict,
@@ -257,7 +257,7 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
         ActionAttempt, ControlPoint, KillSwitchState, SigningKeypairExt as _,
         receipt_target_fingerprint,
     };
-    use grdr_proto::api::verdict::IngestBatchResponse;
+    use grdr_proto::canonical::ingest::{LaneAckStatus, PushBatchResponse};
     use grdr_proto::common::ProvenanceSource;
     use serde_json::json;
 
@@ -268,7 +268,7 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
     let endpoint = crate::device_auth_tests::TestEndpoint::named(&state, "trace-origin");
     endpoint.enrol(&app, &state, "trace-endpoint").await;
     let ingest = |body: serde_json::Value| {
-        endpoint.request(grdr_wire::device_request::INGEST_PATH, &body, None)
+        endpoint.request(grdr_wire::device_request::PUSH_BATCH_PATH, &body, None)
     };
     let mut receipts = Vec::new();
     let mut late_receipt = None;
@@ -322,16 +322,34 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
     }
     let (status, value) = crate::device_auth_tests::post(
         &app,
-        ingest(json!({ "deviceId": endpoint.id, "attempts": attempts, "receipts": receipts })),
+        ingest(json!({
+            "deviceId": endpoint.id,
+            "epoch": 1,
+            "lane": "LANE_SPINE",
+            "firstSeq": 1,
+            "lastSeq": 7,
+            "attempts": attempts,
+            "receipts": receipts,
+        })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{value}");
-    let ingested: IngestBatchResponse = serde_json::from_value(value).unwrap();
-    assert_eq!(ingested.accepted, 7);
+    let ingested: PushBatchResponse = serde_json::from_value(value).unwrap();
+    let ack = ingested.acks.first().unwrap();
+    assert_eq!(ack.status, LaneAckStatus::Durable as i32);
+    assert_eq!(ack.acked_through, 7);
+    assert_eq!(ingested.device_id, endpoint.id);
 
     let (status, _) = crate::device_auth_tests::post(
         &app,
-        ingest(json!({ "deviceId": endpoint.id, "receipts": [unsigned_receipt.unwrap()] })),
+        ingest(json!({
+            "deviceId": endpoint.id,
+            "epoch": 1,
+            "lane": "LANE_SPINE",
+            "firstSeq": 8,
+            "lastSeq": 8,
+            "receipts": [unsigned_receipt.unwrap()],
+        })),
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -358,7 +376,14 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
 
     let (status, value) = crate::device_auth_tests::post(
         &app,
-        ingest(json!({ "deviceId": endpoint.id, "receipts": [late_receipt.unwrap()] })),
+        ingest(json!({
+            "deviceId": endpoint.id,
+            "epoch": 1,
+            "lane": "LANE_SPINE",
+            "firstSeq": 8,
+            "lastSeq": 8,
+            "receipts": [late_receipt.unwrap()],
+        })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{value}");
@@ -381,7 +406,7 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
 async fn a_browser_event_reaches_the_event_api_with_control_point_browser() {
     use grdr_model::proto_conv::attempt_to_proto;
     use grdr_model::{ActionAttempt, ControlPoint, ProvenanceSource};
-    use grdr_proto::api::verdict::IngestBatchResponse;
+    use grdr_proto::canonical::ingest::{LaneAckStatus, PushBatchResponse};
     use serde_json::json;
 
     let state = AppState::init(StorageBackend::Memory, false)
@@ -404,9 +429,13 @@ async fn a_browser_event_reaches_the_event_api_with_control_point_browser() {
     let (status, value) = crate::device_auth_tests::post(
         &app,
         endpoint.request(
-            grdr_wire::device_request::INGEST_PATH,
+            grdr_wire::device_request::PUSH_BATCH_PATH,
             &json!({
                 "deviceId": endpoint.id,
+                "epoch": 1,
+                "lane": "LANE_SPINE",
+                "firstSeq": 1,
+                "lastSeq": 1,
                 "attempts": [attempt_to_proto(&attempt)],
                 "receipts": [],
             }),
@@ -415,8 +444,10 @@ async fn a_browser_event_reaches_the_event_api_with_control_point_browser() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{value}");
-    let ingested: IngestBatchResponse = serde_json::from_value(value).unwrap();
-    assert_eq!(ingested.accepted, 1);
+    let ingested: PushBatchResponse = serde_json::from_value(value).unwrap();
+    let ack = ingested.acks.first().unwrap();
+    assert_eq!(ack.status, LaneAckStatus::Durable as i32);
+    assert_eq!(ack.acked_through, 1);
 
     let (status, detail): (_, GetSessionResponse) = rpc_post_json(
         &app,
@@ -1760,8 +1791,12 @@ async fn connect_rejects_over_limit_repeated_lists() {
     )
     .await;
 
-    let ingest_body = serde_json::to_value(IngestBatchRequest {
+    let ingest_body = serde_json::to_value(PushBatchRequest {
         device_id: endpoint.id.clone(),
+        epoch: 1,
+        lane: grdr_proto::canonical::common_types::Lane::Spine as i32,
+        first_seq: 1,
+        last_seq: 1,
         attempts: vec![ActionAttempt {
             secondary_actions: vec![
                 SecondaryAction::default();
@@ -1769,12 +1804,16 @@ async fn connect_rejects_over_limit_repeated_lists() {
             ],
             ..Default::default()
         }],
-        receipts: Vec::new(),
+        ..Default::default()
     })
     .unwrap();
     let (status, body) = crate::device_auth_tests::post(
         &app,
-        endpoint.request(grdr_wire::device_request::INGEST_PATH, &ingest_body, None),
+        endpoint.request(
+            grdr_wire::device_request::PUSH_BATCH_PATH,
+            &ingest_body,
+            None,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");

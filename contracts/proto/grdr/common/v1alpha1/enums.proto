@@ -766,6 +766,10 @@ enum GapReason {
   GAP_REASON_COLLECTOR_LOSS = 3 [(wire_name) = "collector_loss"];
   // Non-monotonic host clock discontinuity forced epoch rollover.
   GAP_REASON_CLOCK_JUMP = 4 [(wire_name) = "clock_jump"];
+  // Local telemetry spool reached its cap and dropped records.
+  GAP_REASON_SPOOL_FULL = 5 [(wire_name) = "spool-full"];
+  // Endpoint reinstall or local state reset started a fresh sequence stream.
+  GAP_REASON_REINSTALL = 6 [(wire_name) = "reinstall"];
   // Other documented telemetry gap reason.
   GAP_REASON_OTHER = 99 [(wire_name) = "other"];
 }
@@ -902,6 +906,16 @@ enum BackupDrillStatus {
   BACKUP_DRILL_STATUS_RUNNING = 2 [(wire_name) = "running"];
   // Backup drill failed verification.
   BACKUP_DRILL_STATUS_FAILED = 3 [(wire_name) = "failed"];
+}
+
+// Whether a missing telemetry range is still unexplained or the device gave a reason (closed enum).
+enum TelemetryGapStatus {
+  // Unspecified telemetry gap status.
+  TELEMETRY_GAP_STATUS_UNSPECIFIED = 0;
+  // Records are missing and the device has not said why.
+  TELEMETRY_GAP_STATUS_OPEN = 1 [(wire_name) = "open"];
+  // The device reported a reason for the missing records, for example spool-full.
+  TELEMETRY_GAP_STATUS_EXPLAINED = 2 [(wire_name) = "explained"];
 }
 
 // Authorised signer role for an organisation intel pack.

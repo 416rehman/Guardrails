@@ -13,6 +13,7 @@ pub mod codes;
 pub mod cold_store;
 pub mod defaults;
 mod defaults_parse;
+mod defaults_telemetry;
 pub mod defaults_types;
 pub mod health;
 pub mod json_scan;

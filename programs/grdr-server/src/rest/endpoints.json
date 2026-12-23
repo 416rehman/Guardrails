@@ -49,19 +49,6 @@
       "confirm": "none"
     },
     {
-      "operation_id": "ingest",
-      "method": "post",
-      "path": "/ingest",
-      "summary": "Ingest authenticated device telemetry",
-      "permission": "device.self.ingest",
-      "planes": [
-        "device"
-      ],
-      "agent_runtime": true,
-      "traffic_class": "ingest",
-      "confirm": "none"
-    },
-    {
       "operation_id": "list_devices",
       "method": "get",
       "path": "/devices",

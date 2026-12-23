@@ -5,5 +5,4 @@
 
 export const AGENT_ENDPOINTS = {
   guard: "/v1/guard",
-  ingest: "/v1/ingest",
 } as const;

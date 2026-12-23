@@ -454,6 +454,7 @@ mod tests {
             last_seen: Timestamp::UNIX_EPOCH,
             public_key: None,
             last_refusal: None,
+            telemetry: Default::default(),
         });
         assert_eq!(state.last_full_sent_unix_s, Some(1_000));
         assert_eq!(state.pending_full_sent_unix_s, None);

@@ -204,6 +204,23 @@ pub(crate) async fn deployment_key(state: &AppState, max_uses: u32) -> CreateDep
         .unwrap()
 }
 
+/// Gives a PushBatch body the next unused window of the test lane, whose size is its record count.
+/// An empty body gets no window, which the server answers with the lane's watermark.
+pub(crate) fn next_window(state: &AppState, device_id: &str, mut body: Value) -> Value {
+    let count = ["attempts", "receipts", "gaps"]
+        .into_iter()
+        .map(|key| body[key].as_array().map_or(0, Vec::len))
+        .sum::<usize>();
+    body["epoch"] = json!(crate::store::push_test_support::TEST_EPOCH);
+    body["lane"] = json!("LANE_SPINE");
+    if let Some(span) = u64::try_from(count).ok().filter(|n| *n > 0) {
+        let first = crate::store::push_test_support::next_seq(state, device_id);
+        body["firstSeq"] = json!(first);
+        body["lastSeq"] = json!(first.saturating_add(span).saturating_sub(1));
+    }
+    body
+}
+
 pub(crate) async fn post(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
@@ -815,7 +832,7 @@ fn grant(device_id: &str, id: &str) -> grdr_model::Grant {
 
 #[tokio::test]
 async fn ingest_rejects_entire_batch_for_invalid_receipt_or_foreign_grant() {
-    use grdr_wire::device_request::INGEST_PATH;
+    use grdr_wire::device_request::PUSH_BATCH_PATH;
 
     let state = AppState::init(crate::store::StorageBackend::Memory, false)
         .unwrap()
@@ -843,15 +860,19 @@ async fn ingest_rejects_entire_batch_for_invalid_receipt_or_foreign_grant() {
     let mut unscoped_grant = receipt(&a.id, Some("all"));
     a.key.sign_receipt(&mut unscoped_grant).unwrap();
     for (path, invalid, expected) in [
-        (INGEST_PATH, missing, StatusCode::UNAUTHORIZED),
-        (INGEST_PATH, wrong_key, StatusCode::UNAUTHORIZED),
-        (INGEST_PATH, wrong_device, StatusCode::FORBIDDEN),
-        ("/v1/ingest", wrong_grant, StatusCode::FORBIDDEN),
-        (INGEST_PATH, unscoped_grant, StatusCode::FORBIDDEN),
+        (PUSH_BATCH_PATH, missing, StatusCode::UNAUTHORIZED),
+        (PUSH_BATCH_PATH, wrong_key, StatusCode::UNAUTHORIZED),
+        (PUSH_BATCH_PATH, wrong_device, StatusCode::FORBIDDEN),
+        (PUSH_BATCH_PATH, wrong_grant, StatusCode::FORBIDDEN),
+        (PUSH_BATCH_PATH, unscoped_grant, StatusCode::FORBIDDEN),
     ] {
         let req = a.request(
             path,
-            &json!({"deviceId": a.id, "receipts": [good, invalid]}),
+            &next_window(
+                &state,
+                &a.id,
+                json!({"deviceId": a.id, "receipts": [good, invalid]}),
+            ),
             None,
         );
         let (status, error) = post(&app, req).await;
@@ -867,8 +888,8 @@ async fn ingest_rejects_entire_batch_for_invalid_receipt_or_foreign_grant() {
     }
     let ingest = || {
         a.request(
-            INGEST_PATH,
-            &json!({"deviceId": a.id, "receipts": [good]}),
+            PUSH_BATCH_PATH,
+            &next_window(&state, &a.id, json!({"deviceId": a.id, "receipts": [good]})),
             None,
         )
     };
@@ -882,8 +903,12 @@ async fn ingest_rejects_entire_batch_for_invalid_receipt_or_foreign_grant() {
     let (status, result) = post(
         &app,
         a.request(
-            INGEST_PATH,
-            &json!({"deviceId": a.id, "receipts": [changed]}),
+            PUSH_BATCH_PATH,
+            &next_window(
+                &state,
+                &a.id,
+                json!({"deviceId": a.id, "receipts": [changed]}),
+            ),
             None,
         ),
     )
@@ -909,8 +934,12 @@ async fn ingest_rejects_entire_batch_for_invalid_receipt_or_foreign_grant() {
     let reply = post(
         &app,
         b.request(
-            INGEST_PATH,
-            &json!({"deviceId": b.id, "receipts": [foreign_receipt_id]}),
+            PUSH_BATCH_PATH,
+            &next_window(
+                &state,
+                &b.id,
+                json!({"deviceId": b.id, "receipts": [foreign_receipt_id]}),
+            ),
             None,
         ),
     )
@@ -922,8 +951,12 @@ async fn ingest_rejects_entire_batch_for_invalid_receipt_or_foreign_grant() {
     let reply = post(
         &app,
         b.request(
-            INGEST_PATH,
-            &json!({"deviceId": b.id, "receipts": [other_device]}),
+            PUSH_BATCH_PATH,
+            &next_window(
+                &state,
+                &b.id,
+                json!({"deviceId": b.id, "receipts": [other_device]}),
+            ),
             None,
         ),
     )
@@ -1085,7 +1118,7 @@ async fn checkin_returns_only_active_verified_device_scoped_grants() {
 #[tokio::test]
 async fn ingest_refuses_exhausted_and_expired_grants_while_preserving_idempotent_retry() {
     use grdr_model::GrantScope;
-    use grdr_wire::device_request::INGEST_PATH;
+    use grdr_wire::device_request::PUSH_BATCH_PATH;
 
     let state = AppState::init(crate::store::StorageBackend::Memory, false)
         .unwrap()
@@ -1128,8 +1161,12 @@ async fn ingest_refuses_exhausted_and_expired_grants_while_preserving_idempotent
     let (status, reply) = post(
         &app,
         a.request(
-            INGEST_PATH,
-            &json!({"deviceId": a.id, "receipts": [r1, r2]}),
+            PUSH_BATCH_PATH,
+            &next_window(
+                &state,
+                &a.id,
+                json!({"deviceId": a.id, "receipts": [r1, r2]}),
+            ),
             None,
         ),
     )
@@ -1143,8 +1180,8 @@ async fn ingest_refuses_exhausted_and_expired_grants_while_preserving_idempotent
 
     let upload_r1 = || {
         a.request(
-            INGEST_PATH,
-            &json!({"deviceId": a.id, "receipts": [r1]}),
+            PUSH_BATCH_PATH,
+            &next_window(&state, &a.id, json!({"deviceId": a.id, "receipts": [r1]})),
             None,
         )
     };
@@ -1156,8 +1193,8 @@ async fn ingest_refuses_exhausted_and_expired_grants_while_preserving_idempotent
     let (status, reply) = post(
         &app,
         a.request(
-            INGEST_PATH,
-            &json!({"deviceId": a.id, "receipts": [r2]}),
+            PUSH_BATCH_PATH,
+            &next_window(&state, &a.id, json!({"deviceId": a.id, "receipts": [r2]})),
             None,
         ),
     )
@@ -1167,8 +1204,8 @@ async fn ingest_refuses_exhausted_and_expired_grants_while_preserving_idempotent
     let (status, reply) = post(
         &app,
         a.request(
-            INGEST_PATH,
-            &json!({"deviceId": a.id, "receipts": [r3]}),
+            PUSH_BATCH_PATH,
+            &next_window(&state, &a.id, json!({"deviceId": a.id, "receipts": [r3]})),
             None,
         ),
     )
@@ -1308,7 +1345,7 @@ async fn rotation_and_reenrollment_reject_reuse_of_current_historical_or_foreign
 #[tokio::test]
 async fn historical_prerotation_receipts_stay_verified_across_rotation_and_disk_restart() {
     use grdr_wire::device_request::{
-        INGEST_PATH, NEXT_DEVICE_KEY_DOMAIN, ROTATE_DEVICE_KEY_PATH, next_device_key_payload,
+        NEXT_DEVICE_KEY_DOMAIN, PUSH_BATCH_PATH, ROTATE_DEVICE_KEY_PATH, next_device_key_payload,
     };
 
     let dir = std::env::temp_dir().join(format!("grdr-rotate-persist-{}", uuid::Uuid::now_v7()));
@@ -1346,12 +1383,16 @@ async fn historical_prerotation_receipts_stay_verified_across_rotation_and_disk_
         post(
             &app,
             a.request(
-                INGEST_PATH,
-                &json!({
-                    "deviceId": a.id,
-                    "attempts": [grdr_model::proto_conv::attempt_to_proto(&attempt1)],
-                    "receipts": [r1]
-                }),
+                PUSH_BATCH_PATH,
+                &next_window(
+                    &state,
+                    &a.id,
+                    json!({
+                        "deviceId": a.id,
+                        "attempts": [grdr_model::proto_conv::attempt_to_proto(&attempt1)],
+                        "receipts": [r1]
+                    })
+                ),
                 None
             ),
         )
@@ -1407,8 +1448,12 @@ async fn historical_prerotation_receipts_stay_verified_across_rotation_and_disk_
         post(
             &app,
             a.request(
-                INGEST_PATH,
-                &json!({"deviceId": a.id, "receipts": [stale_rcpt]}),
+                PUSH_BATCH_PATH,
+                &next_window(
+                    &state,
+                    &a.id,
+                    json!({"deviceId": a.id, "receipts": [stale_rcpt]})
+                ),
                 None,
             ),
         )
@@ -1431,8 +1476,12 @@ async fn historical_prerotation_receipts_stay_verified_across_rotation_and_disk_
         post(
             &app,
             a.request(
-                INGEST_PATH,
-                &json!({"deviceId": a.id, "receipts": [stale_rcpt]}),
+                PUSH_BATCH_PATH,
+                &next_window(
+                    &state,
+                    &a.id,
+                    json!({"deviceId": a.id, "receipts": [stale_rcpt]})
+                ),
                 None,
             ),
         )
@@ -1452,8 +1501,8 @@ async fn historical_prerotation_receipts_stay_verified_across_rotation_and_disk_
         post(
             &app,
             k2.request(
-                INGEST_PATH,
-                &json!({"deviceId": a.id, "receipts": [r2]}),
+                PUSH_BATCH_PATH,
+                &next_window(&state, &k2.id, json!({"deviceId": a.id, "receipts": [r2]})),
                 None
             ),
         )
@@ -1477,7 +1526,7 @@ async fn historical_prerotation_receipts_stay_verified_across_rotation_and_disk_
 #[tokio::test]
 async fn ingest_rejects_grant_mismatch_or_excessive_clock_skew() {
     use grdr_model::{ActionClass, GrantScope, receipt_target_fingerprint};
-    use grdr_wire::device_request::INGEST_PATH;
+    use grdr_wire::device_request::PUSH_BATCH_PATH;
 
     let state = AppState::init(crate::store::StorageBackend::Memory, false)
         .unwrap()
@@ -1599,8 +1648,8 @@ async fn ingest_rejects_grant_mismatch_or_excessive_clock_skew() {
         let (status, reply) = post(
             &app,
             a.request(
-                INGEST_PATH,
-                &json!({"deviceId": a.id, "receipts": [bad]}),
+                PUSH_BATCH_PATH,
+                &next_window(&state, &a.id, json!({"deviceId": a.id, "receipts": [bad]})),
                 None,
             ),
         )
@@ -1629,8 +1678,12 @@ async fn ingest_rejects_grant_mismatch_or_excessive_clock_skew() {
     let (status, reply) = post(
         &app,
         a.request(
-            INGEST_PATH,
-            &json!({"deviceId": a.id, "receipts": [ok_digest, ok_hour_other_session]}),
+            PUSH_BATCH_PATH,
+            &next_window(
+                &state,
+                &a.id,
+                json!({"deviceId": a.id, "receipts": [ok_digest, ok_hour_other_session]}),
+            ),
             None,
         ),
     )
@@ -1645,7 +1698,7 @@ async fn ingest_rejects_grant_mismatch_or_excessive_clock_skew() {
 async fn post_rotation_k2_ingest_accepts_prerotation_k1_receipt_retries_and_preserves_provenance() {
     use grdr_model::{ActionAttempt, ProvenanceSource, proto_conv::attempt_to_proto};
     use grdr_wire::device_request::{
-        INGEST_PATH, NEXT_DEVICE_KEY_DOMAIN, ROTATE_DEVICE_KEY_PATH, next_device_key_payload,
+        NEXT_DEVICE_KEY_DOMAIN, PUSH_BATCH_PATH, ROTATE_DEVICE_KEY_PATH, next_device_key_payload,
     };
 
     let dir = std::env::temp_dir().join(format!("grdr-rotate-retry-{}", uuid::Uuid::now_v7()));
@@ -1677,12 +1730,16 @@ async fn post_rotation_k2_ingest_accepts_prerotation_k1_receipt_retries_and_pres
     let (status, reply) = post(
         &app,
         a.request(
-            INGEST_PATH,
-            &json!({
-                "deviceId": a.id,
-                "attempts": [attempt_to_proto(&attempt1)],
-                "receipts": [r1],
-            }),
+            PUSH_BATCH_PATH,
+            &next_window(
+                &state,
+                &a.id,
+                json!({
+                    "deviceId": a.id,
+                    "attempts": [attempt_to_proto(&attempt1)],
+                    "receipts": [r1],
+                }),
+            ),
             None,
         ),
     )
@@ -1738,8 +1795,8 @@ async fn post_rotation_k2_ingest_accepts_prerotation_k1_receipt_retries_and_pres
     let (status, reply) = post(
         &app,
         k2.request(
-            INGEST_PATH,
-            &json!({"deviceId": a.id, "receipts": [r1]}),
+            PUSH_BATCH_PATH,
+            &next_window(&state, &k2.id, json!({"deviceId": a.id, "receipts": [r1]})),
             None,
         ),
     )
@@ -1749,12 +1806,16 @@ async fn post_rotation_k2_ingest_accepts_prerotation_k1_receipt_retries_and_pres
     let (status, reply) = post(
         &app,
         k2.request(
-            INGEST_PATH,
-            &json!({
-                "deviceId": a.id,
-                "attempts": [attempt_to_proto(&attempt2)],
-                "receipts": [r_buffered],
-            }),
+            PUSH_BATCH_PATH,
+            &next_window(
+                &state,
+                &k2.id,
+                json!({
+                    "deviceId": a.id,
+                    "attempts": [attempt_to_proto(&attempt2)],
+                    "receipts": [r_buffered],
+                }),
+            ),
             None,
         ),
     )
@@ -2026,7 +2087,7 @@ async fn enrolment_rollback_removes_orphan_inventory_row_on_audit_failure() {
 #[tokio::test]
 async fn ingest_dedup_survives_500_event_eviction_and_connect_enforces_max_batch_events() {
     use grdr_model::GrantScope;
-    use grdr_wire::device_request::INGEST_PATH;
+    use grdr_wire::device_request::PUSH_BATCH_PATH;
 
     let dir = std::env::temp_dir().join(format!("grdr-dedup-500-{}", uuid::Uuid::now_v7()));
     crate::fleet_key::ensure_online_keys(&dir);
@@ -2056,8 +2117,12 @@ async fn ingest_dedup_survives_500_event_eviction_and_connect_enforces_max_batch
     let (status, reply) = post(
         &app,
         a.request(
-            INGEST_PATH,
-            &json!({"deviceId": a.id, "receipts": [r_grant]}),
+            PUSH_BATCH_PATH,
+            &next_window(
+                &state,
+                &a.id,
+                json!({"deviceId": a.id, "receipts": [r_grant]}),
+            ),
             None,
         ),
     )
@@ -2076,8 +2141,8 @@ async fn ingest_dedup_survives_500_event_eviction_and_connect_enforces_max_batch
     let (status, reply) = post(
         &app,
         b.request(
-            INGEST_PATH,
-            &json!({"deviceId": b.id, "receipts": filler}),
+            PUSH_BATCH_PATH,
+            &next_window(&state, &b.id, json!({"deviceId": b.id, "receipts": filler})),
             None,
         ),
     )
@@ -2091,8 +2156,12 @@ async fn ingest_dedup_survives_500_event_eviction_and_connect_enforces_max_batch
     let (status, reply) = post(
         &reopened_app,
         a.request(
-            INGEST_PATH,
-            &json!({"deviceId": a.id, "receipts": [r_grant]}),
+            PUSH_BATCH_PATH,
+            &next_window(
+                &reopened,
+                &a.id,
+                json!({"deviceId": a.id, "receipts": [r_grant]}),
+            ),
             None,
         ),
     )
@@ -2116,8 +2185,12 @@ async fn ingest_dedup_survives_500_event_eviction_and_connect_enforces_max_batch
     let (status, _) = post(
         &reopened_app,
         a.request(
-            INGEST_PATH,
-            &json!({"deviceId": a.id, "attempts": too_many, "receipts": []}),
+            PUSH_BATCH_PATH,
+            &next_window(
+                &reopened,
+                &a.id,
+                json!({"deviceId": a.id, "attempts": too_many, "receipts": []}),
+            ),
             None,
         ),
     )
@@ -2163,7 +2236,7 @@ async fn audit_endpoint_preserves_concurrent_in_memory_audit_entries() {
 #[tokio::test]
 async fn trusted_proxy_isolates_client_ips_and_ingest_bypasses_enrolment_hourly_cap() {
     use axum::extract::ConnectInfo;
-    use grdr_wire::device_request::INGEST_PATH;
+    use grdr_wire::device_request::PUSH_BATCH_PATH;
     use std::net::SocketAddr;
 
     let mut state = AppState::init(crate::store::StorageBackend::Memory, false)
@@ -2249,14 +2322,16 @@ async fn trusted_proxy_isolates_client_ips_and_ingest_bypasses_enrolment_hourly_
         StatusCode::TOO_MANY_REQUESTS
     );
 
-    for path in [INGEST_PATH, "/v1/ingest"] {
-        for _ in 0..4 {
-            let req = a.request(
-                path,
-                &json!({"deviceId": a.id, "attempts": [], "receipts": []}),
-                None,
-            );
-            assert_eq!(post(&app, req).await.0, StatusCode::OK);
-        }
+    for _ in 0..4 {
+        let req = a.request(
+            PUSH_BATCH_PATH,
+            &next_window(
+                &state,
+                &a.id,
+                json!({"deviceId": a.id, "attempts": [], "receipts": []}),
+            ),
+            None,
+        );
+        assert_eq!(post(&app, req).await.0, StatusCode::OK);
     }
 }

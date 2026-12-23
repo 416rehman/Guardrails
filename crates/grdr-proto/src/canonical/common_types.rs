@@ -253,6 +253,8 @@ pub enum GapReason {
     RecorderExpired = 2,
     CollectorLoss = 3,
     ClockJump = 4,
+    SpoolFull = 5,
+    Reinstall = 6,
     Other = 99,
 }
 proto_enum_codec!(GapReason, gap_reason_serde, [
@@ -261,6 +263,8 @@ proto_enum_codec!(GapReason, gap_reason_serde, [
     GapReason::RecorderExpired => "GAP_REASON_RECORDER_EXPIRED" | "recorder_expired",
     GapReason::CollectorLoss => "GAP_REASON_COLLECTOR_LOSS" | "collector_loss",
     GapReason::ClockJump => "GAP_REASON_CLOCK_JUMP" | "clock_jump",
+    GapReason::SpoolFull => "GAP_REASON_SPOOL_FULL" | "spool-full",
+    GapReason::Reinstall => "GAP_REASON_REINSTALL" | "reinstall",
     GapReason::Other => "GAP_REASON_OTHER" | "other",
 ]);
 

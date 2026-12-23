@@ -1137,6 +1137,23 @@ components:
             - type: "null"
           title: last_refusal
           description: Last check-in reply this device refused, until a later reply is accepted.
+        telemetryCompleteThrough:
+          type:
+            - string
+            - "null"
+          title: telemetry_complete_through
+          format: int64
+          description: Highest lane sequence number every telemetry lane has received or had explained without a hole.
+        openGapCount:
+          type: integer
+          title: open_gap_count
+          description: Number of telemetry ranges still unexplained.
+        telemetryGaps:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.TelemetryGapSummary'
+          title: telemetry_gaps
+          description: Open and device-explained telemetry gaps, newest epoch first.
       title: Device
       additionalProperties: false
       description: Enrolled endpoint device managed by Guardrails ADR.
@@ -1287,6 +1304,19 @@ components:
         - FINDING_SEVERITY_HIGH
         - FINDING_SEVERITY_CRITICAL
       description: Severity level of a finding or incident.
+    grdr.common.v1alpha1.GapReason:
+      type: string
+      title: GapReason
+      enum:
+        - GAP_REASON_UNSPECIFIED
+        - GAP_REASON_SPOOL_SHEDDING
+        - GAP_REASON_RECORDER_EXPIRED
+        - GAP_REASON_COLLECTOR_LOSS
+        - GAP_REASON_CLOCK_JUMP
+        - GAP_REASON_SPOOL_FULL
+        - GAP_REASON_REINSTALL
+        - GAP_REASON_OTHER
+      description: Explicit reason documenting a missing or expired sequence range on an audit lane (P9).
     grdr.common.v1alpha1.IdentityMode:
       type: string
       title: IdentityMode
@@ -1303,6 +1333,17 @@ components:
         - INSTALL_PROFILE_USER
         - INSTALL_PROFILE_PROTECTED
       description: Endpoint daemon installation profile.
+    grdr.common.v1alpha1.Lane:
+      type: string
+      title: Lane
+      enum:
+        - LANE_UNSPECIFIED
+        - LANE_DECISION
+        - LANE_SPINE
+        - LANE_BULK
+        - LANE_EVIDENCE
+        - LANE_LOCAL
+      description: Canonical telemetry shipping lanes mapped 1:1 to spool files and retention (04 section 2, ADR-0041).
     grdr.common.v1alpha1.McpServerEntry:
       type: object
       properties:
@@ -1562,6 +1603,59 @@ components:
         - TAMPER_GRADE_ADMIN
         - TAMPER_GRADE_PLATFORM
       description: Tamper-resistance grade of the deployed boundary.
+    grdr.common.v1alpha1.TelemetryGapStatus:
+      type: string
+      title: TelemetryGapStatus
+      enum:
+        - TELEMETRY_GAP_STATUS_UNSPECIFIED
+        - TELEMETRY_GAP_STATUS_OPEN
+        - TELEMETRY_GAP_STATUS_EXPLAINED
+      description: Whether a missing telemetry range is still unexplained or the device gave a reason (closed enum).
+    grdr.common.v1alpha1.TelemetryGapSummary:
+      type: object
+      properties:
+        epoch:
+          type: string
+          title: epoch
+          format: int64
+          description: Device epoch the range belongs to.
+        lane:
+          title: lane
+          description: Telemetry lane the range belongs to.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Lane'
+        startSeq:
+          type: string
+          title: start_seq
+          format: int64
+          description: First missing sequence number.
+        endSeq:
+          type: string
+          title: end_seq
+          format: int64
+          description: Last missing sequence number.
+        status:
+          title: status
+          description: Open until the device explains the range or sends the records.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.TelemetryGapStatus'
+        reason:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.GapReason'
+            - type: "null"
+          title: reason
+          description: Reason the device gave, for example spool-full.
+        detectedAt:
+          type: string
+          title: detected_at
+          description: RFC 3339 time the server first saw the range missing.
+        reasonOther:
+          type:
+            - string
+            - "null"
+          title: reason_other
+          description: Device-supplied reason text when the reason is GAP_REASON_OTHER.
+      title: TelemetryGapSummary
+      additionalProperties: false
+      description: A range of telemetry records the server never received from a device, with the device's reason when it gave one.
     grdr.common.v1alpha1.TrustedKeyInfo:
       type: object
       properties:

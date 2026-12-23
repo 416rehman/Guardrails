@@ -238,6 +238,7 @@ pub(super) fn device(id: &str, user_id: Option<&str>) -> grdr_model::Device {
         last_seen: Timestamp::now(),
         public_key: None,
         last_refusal: None,
+        telemetry: Default::default(),
     }
 }
 

@@ -46,6 +46,7 @@ pub(crate) enum Task {
     ServerCertificateGate,
     ConsoleSessionExpiry,
     FederationPrune,
+    GapFindingSweep,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -73,7 +74,7 @@ pub(crate) struct TargetTable {
 }
 
 impl Task {
-    pub(crate) const ALL: [Task; 12] = [
+    pub(crate) const ALL: [Task; 13] = [
         Task::Pollers,
         Task::GitopsSweep,
         Task::StorageSchemaMonitor,
@@ -86,6 +87,7 @@ impl Task {
         Task::ServerCertificateGate,
         Task::ConsoleSessionExpiry,
         Task::FederationPrune,
+        Task::GapFindingSweep,
     ];
 }
 

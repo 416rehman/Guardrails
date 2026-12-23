@@ -53,7 +53,6 @@ var OpGetSession = Operation{ID: "get_session", Method: "GET", Path: "/sessions/
 var OpGetWebhookEndpoint = Operation{ID: "get_webhook_endpoint", Method: "GET", Path: "/webhook-endpoints/{id}", Summary: "Get webhook endpoint details", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpGuard = Operation{ID: "guard", Method: "POST", Path: "/guard", Summary: "Gateway Guardrail decision evaluation", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpImportPolicyBundle = Operation{ID: "import_policy_bundle", Method: "POST", Path: "/policy-bundle:import", Summary: "Verify a signed organisation policy repository and propose it as a PolicyChange", Idempotent: true, Paginated: false, ItemsField: "", Plane: "console"}
-var OpIngest = Operation{ID: "ingest", Method: "POST", Path: "/ingest", Summary: "Ingest authenticated device telemetry", Idempotent: false, Paginated: false, ItemsField: "", Plane: "device"}
 var OpIssueStepUpChallenge = Operation{ID: "issue_step_up_challenge", Method: "POST", Path: "/step-up:challenge", Summary: "Issue the calling principal a single-use step-up challenge to sign with its approval key", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpListAgents = Operation{ID: "list_agents", Method: "GET", Path: "/agents", Summary: "List discovered agents", Idempotent: false, Paginated: true, ItemsField: "items", Plane: "console"}
 var OpListApprovals = Operation{ID: "list_approvals", Method: "GET", Path: "/approvals", Summary: "List pending and decided approval requests", Idempotent: false, Paginated: true, ItemsField: "approvals", Plane: "console"}
@@ -121,7 +120,6 @@ var Operations = []Operation{
 	OpGetWebhookEndpoint,
 	OpGuard,
 	OpImportPolicyBundle,
-	OpIngest,
 	OpIssueStepUpChallenge,
 	OpListAgents,
 	OpListApprovals,
@@ -310,11 +308,6 @@ func (c *Client) Guard(ctx context.Context, body map[string]any, opts ...CallOpt
 // ImportPolicyBundle: Verify a signed organisation policy repository and propose it as a PolicyChange.
 func (c *Client) ImportPolicyBundle(ctx context.Context, body map[string]any, opts ...CallOption) (map[string]any, error) {
 	return c.Invoke(ctx, OpImportPolicyBundle, nil, body, opts...)
-}
-
-// Ingest: Ingest authenticated device telemetry.
-func (c *Client) Ingest(ctx context.Context, body map[string]any, opts ...CallOption) (map[string]any, error) {
-	return c.Invoke(ctx, OpIngest, nil, body, opts...)
 }
 
 // IssueStepUpChallenge: Issue the calling principal a single-use step-up challenge to sign with its approval key.

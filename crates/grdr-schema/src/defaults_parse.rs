@@ -56,6 +56,7 @@ pub(crate) const ALLOWED_SETTING_SECTIONS: &[(&str, &[&str])] = &[
             "release_channel",
         ],
     ),
+    ("telemetry", &["gap_finding_after_s"]),
     (
         "deployment_key",
         &[

@@ -39,8 +39,8 @@ test("collection operations declare the field that holds their items", () => {
   }
 });
 
-test("agent runtime operations are limited to guard and ingest", () => {
+test("agent runtime operations are limited to guard", () => {
   const { operations } = operationsFromSpec(SPEC);
   const runtime = operations.filter((o) => o.agentRuntime).map((o) => o.id);
-  assert.deepEqual(runtime, ["guard", "ingest"]);
+  assert.deepEqual(runtime, ["guard"]);
 });

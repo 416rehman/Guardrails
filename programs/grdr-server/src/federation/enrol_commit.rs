@@ -216,6 +216,7 @@ pub(super) async fn commit_rule_join(
         last_seen: now,
         public_key: Some(device_key),
         last_refusal: None,
+        telemetry: Default::default(),
     });
     if let Err(err) = st.app.persist_store(&store) {
         let rb = revert_admitted_store(st, &mut store, join.device_id, undo, &rollback);

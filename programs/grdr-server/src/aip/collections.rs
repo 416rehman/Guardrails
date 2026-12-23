@@ -73,8 +73,19 @@ pub const DEVICE_FILTERS: &[FilterFieldSpec] = &[
         name: "last_seen",
         ty: FilterFieldType::Timestamp,
     },
+    FilterFieldSpec {
+        name: "open_gap_count",
+        ty: FilterFieldType::U64,
+    },
 ];
-pub const DEVICE_SORT: &[&str] = &["id", "hostname", "os", "last_seen"];
+pub const DEVICE_SORT: &[&str] = &[
+    "id",
+    "hostname",
+    "os",
+    "last_seen",
+    "open_gap_count",
+    "telemetry_complete_through",
+];
 pub const DEVICE_DEFAULT_ORDER: OrderSpec = OrderSpec {
     field: "last_seen",
     desc: true,
@@ -227,6 +238,7 @@ impl FilterRecord for Device {
             "hook_effective" => Some(FilterValue::Bool(self.hook_effective)),
             "user_id" => self.user_id.clone().map(FilterValue::Text),
             "last_seen" => Some(FilterValue::Timestamp(self.last_seen)),
+            "open_gap_count" => Some(FilterValue::U64(u64::from(self.telemetry.open_gap_count()))),
             _ => None,
         }
     }
@@ -242,6 +254,10 @@ impl KeysetItem for Device {
             "hostname" => SortKeyValue::Text(self.hostname.clone()),
             "os" => SortKeyValue::Text(self.os.clone()),
             "last_seen" => SortKeyValue::TimestampNanos(self.last_seen.as_nanosecond()),
+            "open_gap_count" => SortKeyValue::U64(u64::from(self.telemetry.open_gap_count())),
+            "telemetry_complete_through" => {
+                SortKeyValue::U64(self.telemetry.complete_through.unwrap_or(0))
+            }
             _ => SortKeyValue::Text(self.id.clone()),
         }
     }

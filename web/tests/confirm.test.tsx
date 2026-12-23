@@ -1005,6 +1005,8 @@ describe("Server-checked confirmations web client and UI", () => {
             ],
             mcp_servers: [],
             last_seen: "2026-11-24T10:00:00Z",
+            open_gap_count: 0,
+            telemetry_gaps: [],
           },
         ]}
         killSwitch={{

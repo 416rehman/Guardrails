@@ -8,7 +8,7 @@ use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::{CreateDeploymentKeyRequest, DeviceCheckinResponse, SigningKeypairExt as _};
 use grdr_wire::checkin_reply::decode_checkin_reply;
 use grdr_wire::device_request::{
-    CHECKIN_PATH, ENROL_DEVICE_PATH, INGEST_PATH, ROTATE_DEVICE_KEY_PATH,
+    CHECKIN_PATH, ENROL_DEVICE_PATH, PUSH_BATCH_PATH, ROTATE_DEVICE_KEY_PATH,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
@@ -495,7 +495,7 @@ async fn leaving_releases_a_device_whatever_its_admission_and_audits_it() {
 }
 
 async fn ingest(fleet: &Fleet, device: &TestEndpoint) -> (StatusCode, String) {
-    let request = device.request(INGEST_PATH, &json!({ "verdicts": [] }), None);
+    let request = device.request(PUSH_BATCH_PATH, &json!({ "verdicts": [] }), None);
     let (status, body) = post(&fleet.app, request).await;
     (status, body.to_string())
 }
@@ -816,6 +816,7 @@ async fn a_device_without_an_enrolment_is_listed_to_no_organisation() {
         last_seen: jiff::Timestamp::UNIX_EPOCH,
         public_key: None,
         last_refusal: None,
+        telemetry: Default::default(),
     };
     for art in &mut unenrolled.artifacts {
         art.device_id = "dev-unenrolled".into();

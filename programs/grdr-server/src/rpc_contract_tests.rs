@@ -476,6 +476,7 @@ async fn sensitive_reads_append_audit_access_naming_the_principal() {
             last_seen: now,
             public_key: None,
             last_refusal: None,
+            telemetry: Default::default(),
         });
         guard
             .respond
@@ -498,6 +499,7 @@ async fn sensitive_reads_append_audit_access_naming_the_principal() {
             last_seen: now,
             public_key: None,
             last_refusal: None,
+            telemetry: Default::default(),
         });
         guard.findings.push(grdr_model::Finding {
             id: "fnd-beta-contract".into(),
@@ -1737,7 +1739,7 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
         DeviceCheckinRequest, InstallProfile, KeyPurpose, Mode, SigningKeypairExt as _, Verdict,
     };
     use grdr_wire::device_request::{
-        CHECKIN_PATH, INGEST_PATH, NEXT_DEVICE_KEY_DOMAIN, ROTATE_DEVICE_KEY_PATH,
+        CHECKIN_PATH, NEXT_DEVICE_KEY_DOMAIN, PUSH_BATCH_PATH, ROTATE_DEVICE_KEY_PATH,
         next_device_key_payload,
     };
 
@@ -1859,7 +1861,7 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
     assert_eq!(ok_rot_status, StatusCode::OK, "{ok_rot_body}");
 
     // 3. audit_denial from an authenticated device proof attributes the denial to org-alpha.
-    let bad_req = next_ep.endpoint_request(&state, INGEST_PATH, b"{}");
+    let bad_req = next_ep.endpoint_request(&state, PUSH_BATCH_PATH, b"{}");
     let denied_ingest = crate::device_auth::audit_denial::<()>(
         &state,
         "device.ingest_denied",
@@ -1880,7 +1882,7 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
         .await
         .expect("unauth audit");
 
-    // 4. evaluate_and_record + ingest_batch route live events and rule hits strictly to org-alpha.
+    // 4. evaluate_and_record + push_batch route live events and rule hits strictly to org-alpha.
     let eval_receipt = state
         .evaluate_and_record(DecideInput {
             session_id: Some("sess-alpha-eval".into()),
@@ -1922,18 +1924,18 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
         root_session_id: None,
     };
     next_ep.key.sign_receipt(&mut batch_receipt).expect("sign");
-    let ingest_req = next_ep.endpoint_request(&state, INGEST_PATH, b"{}");
-    let ingested = state
-        .ingest_batch(
-            &ingest_req,
-            BatchEventsInput {
-                device_id: ep.id.clone(),
-                attempts: Vec::new(),
-                receipts: vec![batch_receipt],
-            },
-        )
-        .await
-        .expect("ingest_batch");
+    let ingest_req = next_ep.endpoint_request(&state, PUSH_BATCH_PATH, b"{}");
+    let ingested = crate::store::push_test_support::push_next(
+        &state,
+        &ingest_req,
+        BatchEventsInput {
+            device_id: ep.id.clone(),
+            attempts: Vec::new(),
+            receipts: vec![batch_receipt],
+        },
+    )
+    .await
+    .expect("push_batch");
     assert_eq!(ingested.accepted, 1);
 
     // 4b. An org-alpha device carrying a session_id owned by org-beta cannot inject into org-beta
@@ -1999,18 +2001,18 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
         .key
         .sign_receipt(&mut forged_session_receipt)
         .expect("sign forged receipt");
-    let forged_req = next_ep.endpoint_request(&state, INGEST_PATH, b"{}");
-    let forged_err = state
-        .ingest_batch(
-            &forged_req,
-            BatchEventsInput {
-                device_id: ep.id.clone(),
-                attempts: Vec::new(),
-                receipts: vec![forged_session_receipt],
-            },
-        )
-        .await
-        .expect_err("org-alpha device must not ingest into org-beta owned session");
+    let forged_req = next_ep.endpoint_request(&state, PUSH_BATCH_PATH, b"{}");
+    let forged_err = crate::store::push_test_support::push_next(
+        &state,
+        &forged_req,
+        BatchEventsInput {
+            device_id: ep.id.clone(),
+            attempts: Vec::new(),
+            receipts: vec![forged_session_receipt],
+        },
+    )
+    .await
+    .expect_err("org-alpha device must not ingest into org-beta owned session");
     assert_eq!(
         forged_err.code,
         crate::store::device_credentials::CODE_DEVICE_FORBIDDEN

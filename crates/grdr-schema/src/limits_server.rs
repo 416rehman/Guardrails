@@ -38,6 +38,11 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
                 i,
                 "distributed_tls_conn_per_sec_per_cell",
             )?,
+            gap_finding_after_min_s: req_u64(sections, i, "gap_finding_after_min_s")?,
+            gap_finding_after_max_s: req_u64(sections, i, "gap_finding_after_max_s")?,
+            gap_sweep_interval_s: req_u64(sections, i, "gap_sweep_interval_s")?,
+            max_streams_per_device: req_usize(sections, i, "max_streams_per_device")?,
+            max_gaps_per_stream: req_usize(sections, i, "max_gaps_per_stream")?,
         },
         detect: ServerDetectLimits {
             max_seen_events: req_usize(sections, "server.detect", "max_seen_events")?,

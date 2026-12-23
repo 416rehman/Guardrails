@@ -23,6 +23,19 @@ proto_enum_codec_from_table!(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
+pub enum TelemetryGapStatus {
+    Unspecified = 0,
+    Open = 1,
+    Explained = 2,
+}
+proto_enum_codec_from_table!(
+    TelemetryGapStatus,
+    telemetry_gap_status_serde,
+    super::enum_tables::TELEMETRY_GAP_STATUS_VALUES
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
+#[repr(i32)]
 pub enum FindingSeverity {
     Unspecified = 0,
     Low = 1,

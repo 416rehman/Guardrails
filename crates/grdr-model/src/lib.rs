@@ -90,6 +90,8 @@ pub mod session_limits;
 #[cfg(feature = "runtime")]
 pub mod signing;
 #[cfg(feature = "runtime")]
+pub mod telemetry_gap;
+#[cfg(feature = "runtime")]
 mod trace;
 #[cfg(feature = "runtime")]
 pub mod update;
@@ -170,6 +172,8 @@ pub use secret_markers::{
 pub use session_limits::session_join_limits;
 #[cfg(feature = "runtime")]
 pub use signing::*;
+#[cfg(feature = "runtime")]
+pub use telemetry_gap::*;
 #[cfg(feature = "runtime")]
 pub use trace::{is_target_fingerprint, receipt_target_fingerprint};
 #[cfg(feature = "runtime")]

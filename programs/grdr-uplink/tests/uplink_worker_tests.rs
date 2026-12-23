@@ -67,6 +67,7 @@ fn flush_directive_bytes(
     verified_ack: Option<serde_json::Value>,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     Ok(serde_json::to_vec(&serde_json::json!({
+        "epoch": 1,
         "records": [{
             "seq": seq,
             "entry_hash_hex": entry_hash_hex,
@@ -356,7 +357,7 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         &device_kp.public_key_b64(),
         now_s,
     )?;
-    let body = br#"{"ackedThrough":9,"durableThrough":9,"serverEpoch":"epoch-a","lane":"spine","deviceId":"dev-real-01"}"#;
+    let body = br#"{"acks":[{"lane":"LANE_SPINE","ackedThrough":9,"durableThrough":9,"status":"LANE_ACK_STATUS_DURABLE","expectedSeq":10}],"serverEpoch":1,"deviceId":"dev-real-01"}"#;
     let nonce = generate_nonce()?;
     let req_headers = signer.sign_request(
         "POST",
@@ -457,7 +458,7 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
             format!("expected sent_unacked record before epoch flip: {epoch_queued:?}").into(),
         );
     }
-    let epoch_body = br#"{"ackedThrough":9,"durableThrough":9,"serverEpoch":"epoch-b","lane":"spine","deviceId":"dev-real-01"}"#;
+    let epoch_body = br#"{"acks":[{"lane":"LANE_SPINE","ackedThrough":9,"durableThrough":9,"status":"LANE_ACK_STATUS_DURABLE","expectedSeq":10}],"serverEpoch":2,"deviceId":"dev-real-01"}"#;
     let epoch_nonce = generate_nonce()?;
     let epoch_req_hdr = signer.sign_request(
         "POST",
@@ -499,14 +500,19 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         },
         &clock,
     );
-    if !epoch_ev.degraded_reason.is_empty() || st.queued_total() == 0 {
+    // Both seq 10 (backfill_from_seq) and seq 11 must be requeued on epoch change.
+    if !epoch_ev.degraded_reason.is_empty() || st.queued_total() != 2 {
         return Err(
-            format!("ServerEpochChanged must requeue backfill records: {epoch_ev:?}").into(),
+            format!(
+                "ServerEpochChanged must requeue backfill_from_seq and newer records (got {}): {epoch_ev:?}",
+                st.queued_total()
+            )
+            .into(),
         );
     }
 
     // Mismatched deviceId or wrong lane inside signed PushAck body must fail closed.
-    let bad_body = br#"{"ackedThrough":99,"durableThrough":99,"serverEpoch":"epoch-a","lane":"decision","deviceId":"dev-other"}"#;
+    let bad_body = br#"{"acks":[{"lane":"LANE_DECISION","ackedThrough":99,"durableThrough":99,"status":"LANE_ACK_STATUS_DURABLE","expectedSeq":100}],"serverEpoch":1,"deviceId":"dev-other"}"#;
     let nonce_bad = generate_nonce()?;
     let bad_req_hdr = signer.sign_request(
         "POST",

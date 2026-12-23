@@ -4,8 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    ActionAttempt, DecisionReceipt, action_class_serde, browser_dlp_class_serde,
-    control_point_serde, mode_serde, verdict_serde,
+    DecisionReceipt, action_class_serde, browser_dlp_class_serde, control_point_serde, mode_serde,
+    verdict_serde,
 };
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -134,26 +134,4 @@ pub struct EvaluateBrowserResponse {
     #[prost(enumeration = "crate::common::BrowserDlpClass", tag = "6")]
     #[serde(with = "browser_dlp_class_serde", alias = "dlp_class")]
     pub dlp_class: i32,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct IngestBatchRequest {
-    #[prost(string, tag = "1")]
-    #[serde(alias = "device_id")]
-    pub device_id: String,
-    #[prost(message, repeated, tag = "2")]
-    pub attempts: Vec<ActionAttempt>,
-    #[prost(message, repeated, tag = "3")]
-    pub receipts: Vec<DecisionReceipt>,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct IngestBatchResponse {
-    #[prost(uint64, tag = "1")]
-    pub accepted: u64,
-    #[prost(uint64, tag = "2")]
-    #[serde(alias = "findings_created")]
-    pub findings_created: u64,
 }

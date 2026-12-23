@@ -57,6 +57,7 @@ pub fn assert_relational_store_contract(store: &impl RelationalStorePort) -> Res
         last_seen: now,
         public_key: None,
         last_refusal: None,
+        telemetry: Default::default(),
     };
     let mut dev_b = dev_a.clone();
     dev_b.hostname = "laptop-beta".into();

@@ -324,6 +324,8 @@ components:
         - GAP_REASON_RECORDER_EXPIRED
         - GAP_REASON_COLLECTOR_LOSS
         - GAP_REASON_CLOCK_JUMP
+        - GAP_REASON_SPOOL_FULL
+        - GAP_REASON_REINSTALL
         - GAP_REASON_OTHER
       description: Explicit reason documenting a missing or expired sequence range on an audit lane (P9).
     grdr.common.v1alpha1.GrantScope:
@@ -624,6 +626,14 @@ components:
         - TARGET_HEALTH_STATUS_DEGRADED
         - TARGET_HEALTH_STATUS_OPEN_CIRCUIT
       description: Operator service target readiness status (closed enum).
+    grdr.common.v1alpha1.TelemetryGapStatus:
+      type: string
+      title: TelemetryGapStatus
+      enum:
+        - TELEMETRY_GAP_STATUS_UNSPECIFIED
+        - TELEMETRY_GAP_STATUS_OPEN
+        - TELEMETRY_GAP_STATUS_EXPLAINED
+      description: Whether a missing telemetry range is still unexplained or the device gave a reason (closed enum).
     grdr.common.v1alpha1.Verdict:
       type: string
       title: Verdict

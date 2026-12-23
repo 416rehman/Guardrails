@@ -69,7 +69,6 @@ export const OPERATIONS = {
   getWebhookEndpoint: { id: "get_webhook_endpoint", method: "GET", path: "/webhook-endpoints/{id}", summary: "Get webhook endpoint details", idempotent: false, paginated: false, itemsField: null },
   guard: { id: "guard", method: "POST", path: "/guard", summary: "Gateway Guardrail decision evaluation", idempotent: false, paginated: false, itemsField: null },
   importPolicyBundle: { id: "import_policy_bundle", method: "POST", path: "/policy-bundle:import", summary: "Verify a signed organisation policy repository and propose it as a PolicyChange", idempotent: true, paginated: false, itemsField: null },
-  ingest: { id: "ingest", method: "POST", path: "/ingest", summary: "Ingest authenticated device telemetry", idempotent: false, paginated: false, itemsField: null },
   issueStepUpChallenge: { id: "issue_step_up_challenge", method: "POST", path: "/step-up:challenge", summary: "Issue the calling principal a single-use step-up challenge to sign with its approval key", idempotent: false, paginated: false, itemsField: null },
   listAgents: { id: "list_agents", method: "GET", path: "/agents", summary: "List discovered agents", idempotent: false, paginated: true, itemsField: "items" },
   listApprovals: { id: "list_approvals", method: "GET", path: "/approvals", summary: "List pending and decided approval requests", idempotent: false, paginated: true, itemsField: "approvals" },
@@ -261,11 +260,6 @@ export abstract class GeneratedOperations {
   /** Verify a signed organisation policy repository and propose it as a PolicyChange */
   importPolicyBundle(body?: JsonObject, options?: CallOptions): Promise<JsonObject> {
     return this.invoke(OPERATIONS.importPolicyBundle, { pathParams: [], body, idempotencyKey: options?.idempotencyKey });
-  }
-
-  /** Ingest authenticated device telemetry */
-  ingest(body?: JsonObject): Promise<JsonObject> {
-    return this.invoke(OPERATIONS.ingest, { pathParams: [], body });
   }
 
   /** Issue the calling principal a single-use step-up challenge to sign with its approval key */

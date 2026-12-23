@@ -134,6 +134,12 @@ pub struct BaselineDefaults {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelemetryDefaults {
+    /// Seconds a gap in a machine's telemetry may stay open before it becomes a Finding.
+    pub gap_finding_after_s: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeploymentKeyDefaults {
     pub default_profile: String,
     pub default_wave: String,
@@ -163,6 +169,7 @@ pub struct DefaultsConfig {
     pub privacy: PrivacyDefaults,
     pub network: NetworkDefaults,
     pub baseline: BaselineDefaults,
+    pub telemetry: TelemetryDefaults,
     pub deployment_key: DeploymentKeyDefaults,
     pub options: OptionsCatalog,
 }

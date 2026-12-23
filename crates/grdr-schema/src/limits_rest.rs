@@ -323,6 +323,16 @@ pub(crate) fn validate_ingest(ingest: &ServerIngestLimits) -> Result<(), LimitsE
             u64::try_from(ingest.max_body_bytes).unwrap_or(u64::MAX),
         ),
         ("max_skew_seconds", ingest.max_skew_seconds),
+        ("gap_finding_after_min_s", ingest.gap_finding_after_min_s),
+        ("gap_sweep_interval_s", ingest.gap_sweep_interval_s),
+        (
+            "max_streams_per_device",
+            u64::try_from(ingest.max_streams_per_device).unwrap_or(u64::MAX),
+        ),
+        (
+            "max_gaps_per_stream",
+            u64::try_from(ingest.max_gaps_per_stream).unwrap_or(u64::MAX),
+        ),
     ] {
         if value == 0 {
             return Err(LimitsError::InvalidBound {
@@ -330,6 +340,12 @@ pub(crate) fn validate_ingest(ingest: &ServerIngestLimits) -> Result<(), LimitsE
                 reason: "must be > 0".into(),
             });
         }
+    }
+    if ingest.gap_finding_after_min_s > ingest.gap_finding_after_max_s {
+        return Err(LimitsError::InvalidBound {
+            key: "server.ingest.gap_finding_after_min_s".into(),
+            reason: "must not exceed gap_finding_after_max_s".into(),
+        });
     }
     Ok(())
 }

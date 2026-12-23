@@ -186,6 +186,7 @@ pub mod ingest {
     use crate::canonical::common_types::ProtoTimestamp;
     use crate::canonical::fleet_ops::fleet::Schedule;
     use crate::canonical::telemetry::{event::Event, feed::GapRecord};
+    use crate::common::{ActionAttempt, DecisionReceipt};
     use crate::proto_enum_codec;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
@@ -196,6 +197,7 @@ pub mod ingest {
         Duplicate = 2,
         OutOfOrder = 3,
         Shed = 4,
+        GapDetected = 5,
     }
     proto_enum_codec!(LaneAckStatus, lane_ack_status_serde, [
         LaneAckStatus::Unspecified => "LANE_ACK_STATUS_UNSPECIFIED",
@@ -203,6 +205,7 @@ pub mod ingest {
         LaneAckStatus::Duplicate => "LANE_ACK_STATUS_DUPLICATE" | "duplicate",
         LaneAckStatus::OutOfOrder => "LANE_ACK_STATUS_OUT_OF_ORDER" | "out_of_order",
         LaneAckStatus::Shed => "LANE_ACK_STATUS_SHED" | "shed",
+        LaneAckStatus::GapDetected => "LANE_ACK_STATUS_GAP_DETECTED" | "gap_detected",
     ]);
 
     // grdr:allow-s4 prost enum wire tags require i32 fields for LaneAckStatus
@@ -258,6 +261,10 @@ pub mod ingest {
         pub head_signature: String,
         #[prost(string, tag = "9")]
         pub signer_key_id: String,
+        #[prost(message, repeated, tag = "10")]
+        pub attempts: Vec<ActionAttempt>,
+        #[prost(message, repeated, tag = "11")]
+        pub receipts: Vec<DecisionReceipt>,
     }
 
     #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -276,6 +283,8 @@ pub mod ingest {
         #[prost(bytes = "vec", tag = "6")]
         #[serde(with = "crate::serde_proto::bytes_b64_serde")]
         pub response_signature: Vec<u8>,
+        #[prost(string, tag = "7")]
+        pub device_id: String,
     }
 }
 

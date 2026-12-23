@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! The detect stage reached the way a device reaches it: a signed `IngestBatch` over the router.
+//! The detect stage reached the way a device reaches it: a signed `PushBatch` over the router.
 
 use std::path::PathBuf;
 
@@ -15,9 +15,10 @@ use grdr_model::{
     ActionAttempt, ActionClass, ControlPoint, KillSwitchState, SigningKeypairExt as _, Verdict,
     receipt_target_fingerprint,
 };
+use grdr_proto::canonical::ingest::{LaneAckStatus, PushBatchResponse};
 
 use super::tests::{R17, R24, attempt, credential_read, paste_upload};
-use crate::device_auth_tests::{TestEndpoint, post};
+use crate::device_auth_tests::{TestEndpoint, next_window, post};
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
@@ -25,10 +26,11 @@ const DEVICE_NAME: &str = "detect-rpc-device";
 
 async fn ingest(
     app: &Router,
+    state: &AppState,
     endpoint: &TestEndpoint,
     attempts: &[ActionAttempt],
     allowed: &[&ActionAttempt],
-) -> serde_json::Value {
+) -> PushBatchResponse {
     let attempts: Vec<_> = attempts
         .iter()
         .map(|a| serde_json::to_value(attempt_to_proto(a)).unwrap())
@@ -49,14 +51,18 @@ async fn ingest(
             serde_json::to_value(receipt_to_proto(&receipt)).unwrap()
         })
         .collect();
-    let body = json!({ "deviceId": endpoint.id, "attempts": attempts, "receipts": receipts });
+    let body = next_window(
+        state,
+        &endpoint.id,
+        json!({ "deviceId": endpoint.id, "attempts": attempts, "receipts": receipts }),
+    );
     let (status, value) = post(
         app,
-        endpoint.request(grdr_wire::device_request::INGEST_PATH, &body, None),
+        endpoint.request(grdr_wire::device_request::PUSH_BATCH_PATH, &body, None),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{value}");
-    value
+    serde_json::from_value(value).unwrap()
 }
 
 async fn rule_ids(state: &AppState) -> Vec<String> {
@@ -94,9 +100,17 @@ async fn an_allowed_upload_to_a_webhook_host_raises_the_egress_finding() {
         Timestamp::now(),
     );
 
-    let response = ingest(&app, &endpoint, std::slice::from_ref(&request), &[&request]).await;
+    let response = ingest(
+        &app,
+        &state,
+        &endpoint,
+        std::slice::from_ref(&request),
+        &[&request],
+    )
+    .await;
 
-    assert_eq!(response["accepted"], 2);
+    assert_eq!(response.acks[0].status, LaneAckStatus::Durable as i32);
+    assert_eq!(response.acks[0].acked_through, 2);
     assert!(rule_ids(&state).await.contains(&R17.to_owned()));
     let guard = state.inner.read().await;
     assert!(
@@ -117,12 +131,9 @@ async fn a_credential_read_then_a_paste_upload_raises_the_finding() {
     let read = credential_read("att-read", &endpoint.id, now);
     let upload = paste_upload("att-upload", &endpoint.id, now);
 
-    let response = ingest(&app, &endpoint, &[read.clone(), upload], &[&read]).await;
+    let response = ingest(&app, &state, &endpoint, &[read.clone(), upload], &[&read]).await;
 
-    assert!(
-        response["findingsCreated"].as_u64().unwrap_or(0) >= 1,
-        "{response}"
-    );
+    assert_eq!(response.acks[0].status, LaneAckStatus::Durable as i32);
     assert!(rule_ids(&state).await.contains(&R24.to_owned()));
 }
 
@@ -137,7 +148,14 @@ async fn the_finding_follows_a_restart_between_the_two_events() {
         let endpoint = TestEndpoint::named(&state, DEVICE_NAME);
         endpoint.enrol(&app, &state, "detect-host").await;
         let read = credential_read("att-read", &endpoint.id, now);
-        ingest(&app, &endpoint, std::slice::from_ref(&read), &[&read]).await;
+        ingest(
+            &app,
+            &state,
+            &endpoint,
+            std::slice::from_ref(&read),
+            &[&read],
+        )
+        .await;
         assert!(!rule_ids(&state).await.contains(&R24.to_owned()));
         let shared = state
             .storage
@@ -158,7 +176,7 @@ async fn the_finding_follows_a_restart_between_the_two_events() {
         let app = routes::build_router(state.clone(), None);
         let endpoint = TestEndpoint::named(&state, DEVICE_NAME);
         let upload = paste_upload("att-upload", &endpoint.id, now);
-        ingest(&app, &endpoint, &[upload], &[]).await;
+        ingest(&app, &state, &endpoint, &[upload], &[]).await;
         assert!(rule_ids(&state).await.contains(&R24.to_owned()));
     }
     std::fs::remove_dir_all(dir).unwrap();
@@ -180,14 +198,18 @@ async fn a_batch_of_another_device_raises_nothing_for_this_one() {
         "https://webhook.site/6f1c-demo",
         Timestamp::now(),
     );
-    let body = json!({
-        "deviceId": endpoint.id,
-        "attempts": [serde_json::to_value(attempt_to_proto(&foreign)).unwrap()],
-    });
+    let body = next_window(
+        &state,
+        &endpoint.id,
+        json!({
+            "deviceId": endpoint.id,
+            "attempts": [serde_json::to_value(attempt_to_proto(&foreign)).unwrap()],
+        }),
+    );
 
     let (status, _) = post(
         &app,
-        endpoint.request(grdr_wire::device_request::INGEST_PATH, &body, None),
+        endpoint.request(grdr_wire::device_request::PUSH_BATCH_PATH, &body, None),
     )
     .await;
 
@@ -211,14 +233,18 @@ async fn an_invalid_attempt_id_is_refused_before_detection() {
         "https://webhook.site/6f1c-demo",
         Timestamp::now(),
     );
-    let body = json!({
-        "deviceId": endpoint.id,
-        "attempts": [serde_json::to_value(attempt_to_proto(&bad)).unwrap()],
-    });
+    let body = next_window(
+        &state,
+        &endpoint.id,
+        json!({
+            "deviceId": endpoint.id,
+            "attempts": [serde_json::to_value(attempt_to_proto(&bad)).unwrap()],
+        }),
+    );
 
     let (status, _) = post(
         &app,
-        endpoint.request(grdr_wire::device_request::INGEST_PATH, &body, None),
+        endpoint.request(grdr_wire::device_request::PUSH_BATCH_PATH, &body, None),
     )
     .await;
 

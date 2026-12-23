@@ -704,10 +704,6 @@ mod tests {
         assert!(requires_idempotency_key(&Method::PATCH, "/v1/findings/f1"));
         assert!(!requires_idempotency_key(&Method::GET, "/v1/devices"));
         assert_eq!(
-            traffic_class(&Method::POST, "/v1/ingest"),
-            TrafficClass::Ingest
-        );
-        assert_eq!(
             traffic_class(&Method::GET, "/v1/audit-events"),
             TrafficClass::Bulk
         );

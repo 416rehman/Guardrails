@@ -76,7 +76,6 @@ OPERATIONS: dict[str, Operation] = {
     "get_webhook_endpoint": Operation("get_webhook_endpoint", "GET", "/webhook-endpoints/{id}", "Get webhook endpoint details", False, False, None),
     "guard": Operation("guard", "POST", "/guard", "Gateway Guardrail decision evaluation", False, False, None),
     "import_policy_bundle": Operation("import_policy_bundle", "POST", "/policy-bundle:import", "Verify a signed organisation policy repository and propose it as a PolicyChange", True, False, None),
-    "ingest": Operation("ingest", "POST", "/ingest", "Ingest authenticated device telemetry", False, False, None),
     "issue_step_up_challenge": Operation("issue_step_up_challenge", "POST", "/step-up:challenge", "Issue the calling principal a single-use step-up challenge to sign with its approval key", False, False, None),
     "list_agents": Operation("list_agents", "GET", "/agents", "List discovered agents", False, True, "items"),
     "list_approvals": Operation("list_approvals", "GET", "/approvals", "List pending and decided approval requests", False, True, "approvals"),
@@ -248,10 +247,6 @@ class GeneratedOperations:
     def import_policy_bundle(self, body: JsonObject | None = None, *, idempotency_key: str | None = None) -> JsonObject:
         """Verify a signed organisation policy repository and propose it as a PolicyChange"""
         return self._invoke(OPERATIONS["import_policy_bundle"], (), body=body, idempotency_key=idempotency_key)
-
-    def ingest(self, body: JsonObject | None = None) -> JsonObject:
-        """Ingest authenticated device telemetry"""
-        return self._invoke(OPERATIONS["ingest"], (), body=body)
 
     def issue_step_up_challenge(self, body: JsonObject | None = None) -> JsonObject:
         """Issue the calling principal a single-use step-up challenge to sign with its approval key"""

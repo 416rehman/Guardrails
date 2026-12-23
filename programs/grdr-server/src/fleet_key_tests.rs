@@ -429,12 +429,13 @@ async fn unplaced_server_refuses_device_mutations_and_preserves_nonces_and_key_u
 
     assert_eq!(
         unplaced
-            .ingest_batch(
+            .push_batch(
                 &enrolled_req,
-                grdr_model::BatchEventsInput {
+                crate::store::push_batch::SequencedBatch {
                     device_id: enrolled.id.clone(),
-                    attempts: Vec::new(),
-                    receipts: Vec::new(),
+                    epoch: 1,
+                    lane: grdr_model::TelemetryLane::Spine,
+                    content: crate::store::push_batch::PushContent::Nothing,
                 },
             )
             .await
@@ -444,7 +445,7 @@ async fn unplaced_server_refuses_device_mutations_and_preserves_nonces_and_key_u
     );
 
     unplaced
-        .require_admission_for(&enrolled.id, grdr_wire::device_request::INGEST_PATH)
+        .require_admission_for(&enrolled.id, grdr_wire::device_request::PUSH_BATCH_PATH)
         .expect("leaving: true must not release device when fleet key is unplaced");
     let (active_key, _) = unplaced
         .verify_enrolled_endpoint_no_nonce(&enrolled_req.proof)

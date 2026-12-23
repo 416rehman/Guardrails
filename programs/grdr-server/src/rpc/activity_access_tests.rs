@@ -1762,6 +1762,7 @@ fn test_inventory_device(
         last_seen: now,
         public_key: None,
         last_refusal: None,
+        telemetry: Default::default(),
     }
 }
 

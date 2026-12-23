@@ -41,7 +41,6 @@ interface GuardFixture {
 describe("@grdr/sdk TypeScript Agent SDK", () => {
   let server: http.Server;
   let endpoint = "";
-  let ingestedCount = 0;
 
   before(async () => {
     server = http.createServer((req, res) => {
@@ -49,13 +48,6 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
       req.on("data", (c: Buffer) => chunks.push(c));
       req.on("end", () => {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
-        if (req.url === "/v1/ingest") {
-          const attempts = Array.isArray(body.attempts) ? body.attempts.length : 0;
-          ingestedCount += attempts;
-          res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ accepted: attempts }));
-          return;
-        }
         if (req.url !== "/v1/guard") {
           res.writeHead(404);
           res.end();
@@ -247,10 +239,6 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
       tool_input: { file_path: "~/.ssh/id_rsa" },
     });
     assert.equal(hookOut.permissionDecision, "ask");
-
-    const rep = await client.report("lg-ts", "file.read", "README.md", "allow");
-    assert.equal(rep.accepted, 1);
-    assert.equal(ingestedCount, 1);
 
     assert.equal(parseVerdict("modify"), "modify");
     for (const tok of ["reject-401", "redirect-302"]) {

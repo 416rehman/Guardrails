@@ -24,6 +24,11 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "ha_endpoint_ceiling_5k",
             "ha_endpoint_ceiling_100k",
             "distributed_tls_conn_per_sec_per_cell",
+            "gap_finding_after_min_s",
+            "gap_finding_after_max_s",
+            "gap_sweep_interval_s",
+            "max_streams_per_device",
+            "max_gaps_per_stream",
         ],
     ),
     (

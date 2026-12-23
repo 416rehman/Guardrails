@@ -76,6 +76,8 @@ const devicesFixture: Device[] = [
     online: true,
     hook_effective: false,
     last_seen: "2026-11-23T12:00:00Z",
+    open_gap_count: 0,
+    telemetry_gaps: [],
     agents: [
       {
         id: "agent-claude",

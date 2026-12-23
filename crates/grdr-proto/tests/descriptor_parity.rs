@@ -150,7 +150,10 @@ fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), St
 
     let mut proto_methods = BTreeSet::new();
     for file in &set.files {
-        if !file.package.starts_with("grdr.api.") && file.package != "grdr.operator.v1alpha1" {
+        if !file.package.starts_with("grdr.api.")
+            && file.package != "grdr.operator.v1alpha1"
+            && file.package != "grdr.ingest.v1alpha1"
+        {
             continue;
         }
         for svc in &file.services {

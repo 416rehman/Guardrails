@@ -125,6 +125,9 @@ fn build_config(sections: &DefaultsSections) -> Result<DefaultsConfig, DefaultsE
             protected_detect_mode: req_string(sections, "baseline", "protected_detect_mode")?,
             release_channel: req_string(sections, "baseline", "release_channel")?,
         },
+        telemetry: TelemetryDefaults {
+            gap_finding_after_s: req_u32(sections, "telemetry", "gap_finding_after_s")?,
+        },
         deployment_key: DeploymentKeyDefaults {
             default_profile: req_string(sections, "deployment_key", "default_profile")?,
             default_wave: req_string(sections, "deployment_key", "default_wave")?,
@@ -263,6 +266,7 @@ fn validate_defaults_config(cfg: &DefaultsConfig) -> Result<(), DefaultsError> {
         &cfg.options.release_channels,
     )?;
     validate_deployment_key(cfg)?;
+    crate::defaults_telemetry::validate_telemetry(&cfg.telemetry)?;
     Ok(())
 }
 

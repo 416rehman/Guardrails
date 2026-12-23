@@ -164,7 +164,7 @@ name = "ingest"
 tier = 1
 listener = "api"
 paths = ["/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch"]
-tasks = ["pollers"]
+tasks = ["pollers", "gap_finding_sweep"]
 
 [[server_target]]
 name = "control"

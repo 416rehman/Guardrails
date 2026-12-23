@@ -103,6 +103,7 @@ fn device(id: &str, daemon_version: &str) -> Device {
         last_seen: jiff::Timestamp::now(),
         public_key: None,
         last_refusal: None,
+        telemetry: Default::default(),
     }
 }
 

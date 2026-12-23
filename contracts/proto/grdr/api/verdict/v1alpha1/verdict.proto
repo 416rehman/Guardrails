@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-// Real-time policy decision evaluation, dry-run action testing and daemon telemetry batch ingest.
+// Real-time policy decision evaluation and dry-run action testing.
 syntax = "proto3";
 
 package grdr.api.verdict.v1alpha1;
@@ -110,27 +110,7 @@ message EvaluateBrowserResponse {
   reserved 900 to 999;
 }
 
-// Request for IngestBatch.
-message IngestBatchRequest {
-  // Sending endpoint device identifier.
-  string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Action attempts observed since the previous batch.
-  repeated grdr.common.v1alpha1.ActionAttempt attempts = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Decision receipts evaluated locally by the endpoint daemon.
-  repeated grdr.common.v1alpha1.DecisionReceipt receipts = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  reserved 900 to 999;
-}
-
-// Response for IngestBatch.
-message IngestBatchResponse {
-  // Number of attempts and receipts accepted by the server.
-  uint64 accepted = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Number of new security findings synthesized during ingest.
-  uint64 findings_created = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
-  reserved 900 to 999;
-}
-
-// Policy verdict evaluation and endpoint telemetry batch ingestion.
+// Policy verdict evaluation.
 service VerdictService {
   // Evaluates a single agent action attempt against active packs and grants.
   rpc Evaluate(EvaluateRequest) returns (EvaluateResponse) {
@@ -154,14 +134,6 @@ service VerdictService {
     option (grdr.common.v1alpha1.permission) = "verdict.evaluate";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
-    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
-  }
-
-  // Ingests batched action attempts and locally signed decision receipts from endpoints.
-  rpc IngestBatch(IngestBatchRequest) returns (IngestBatchResponse) {
-    option (grdr.common.v1alpha1.permission) = "device.self.ingest";
-    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_NONE;
-    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INGEST;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
   }
 }

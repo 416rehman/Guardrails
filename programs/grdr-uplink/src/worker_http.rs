@@ -9,7 +9,7 @@ use std::net::IpAddr;
 
 use grdr_wire::WireError;
 use grdr_wire::checkin_reply::verify_checkin_reply;
-use grdr_wire::device_request::{INGEST_PATH, PENDING_COMMANDS_PATH, REPORT_UPDATE_PATH};
+use grdr_wire::device_request::{PENDING_COMMANDS_PATH, PUSH_BATCH_PATH, REPORT_UPDATE_PATH};
 use grdr_wire::messages::UplinkCommandFrame;
 
 use crate::auth::{
@@ -21,12 +21,12 @@ use crate::error::UplinkError;
 use crate::lanes::{Lane, PackedPushBatch, WatermarkAdvance};
 use crate::tls_pin::{TlsPinPolicy, TlsTransportOptions, TlsVersionPolicy};
 use crate::watermark::WatermarkTracker;
-use crate::worker_connect::apply_connect_ingest_ack;
+use crate::worker_connect::apply_push_ack;
 use crate::worker_pool::WorkerHttpPool;
 use crate::worker_verify::{CheckInDirective, check_and_record_replay};
 use crate::worker_wire::{
-    anchor_to_trusted_keys, append_rpc_path, build_bound_request_headers,
-    build_ingest_batch_request, extract_checkin_sig_b64, extract_signed_response_headers,
+    anchor_to_trusted_keys, append_rpc_path, build_bound_request_headers, build_push_batch_request,
+    extract_checkin_sig_b64, extract_signed_response_headers,
 };
 
 /// What every live fleet request needs besides the pool and the mutable verification state.
@@ -48,6 +48,7 @@ pub(crate) struct LiveEnv<'a> {
 /// The lane, destination and records of one spool flush.
 pub(crate) struct FlushRequest<'a> {
     pub(crate) lane: Lane,
+    pub(crate) epoch: u64,
     pub(crate) server_url: &'a str,
     pub(crate) resolved_ips: &'a [IpAddr],
     pub(crate) batch: &'a PackedPushBatch,
@@ -281,6 +282,7 @@ pub(crate) fn execute_live_flush_batch(
     } = env;
     let FlushRequest {
         lane,
+        epoch,
         server_url,
         resolved_ips,
         batch,
@@ -288,13 +290,9 @@ pub(crate) fn execute_live_flush_batch(
     let verifier = verifier.ok_or_else(|| UplinkError::AckUnverified {
         reason: "offline-queued: awaiting pinned fleet trust anchor".to_owned(),
     })?;
-    let payload = build_ingest_batch_request(device_id, &batch.records)?;
-    let expected_count = payload
-        .receipts
-        .len()
-        .saturating_add(payload.attempts.len());
+    let payload = build_push_batch_request(device_id, epoch, lane, &batch.records)?;
     let req_bytes = serde_json::to_vec(&payload).map_err(|e| UplinkError::Transport {
-        detail: format!("encode IngestBatchRequest JSON: {e}"),
+        detail: format!("encode PushBatchRequest JSON: {e}"),
     })?;
     let client = pool.client_for_target(
         network_mode,
@@ -306,7 +304,7 @@ pub(crate) fn execute_live_flush_batch(
         tls_options,
         now_mono_ms,
     )?;
-    let target_url = append_rpc_path(server_url, INGEST_PATH)?;
+    let target_url = append_rpc_path(server_url, PUSH_BATCH_PATH)?;
     let req_headers = build_bound_request_headers(
         None,
         signer,
@@ -337,7 +335,7 @@ pub(crate) fn execute_live_flush_batch(
         now_mono_ms,
     )?;
     check_and_record_replay(seen_digests, &req_headers.request_sig_digest_b64)?;
-    apply_connect_ingest_ack(watermarks, lane, batch.max_seq, expected_count, &body)
+    apply_push_ack(watermarks, device_id, lane, &body)
 }
 
 #[derive(serde::Deserialize)]
@@ -535,7 +533,7 @@ mod tests {
     }
 
     #[test]
-    fn builds_proto_ingest_batch_request_and_requires_server_time_header() {
+    fn builds_push_batch_request_and_requires_server_time_header() {
         let receipt = DecisionReceipt {
             receipt_id: "rcp-1".to_string(),
             attempt_id: "att-1".to_string(),
@@ -568,8 +566,10 @@ mod tests {
             enqueued_mono_ms: 100,
             payload,
         };
-        let batch = build_ingest_batch_request("dev-1", &[rec]).expect("build IngestBatchRequest");
+        let batch = build_push_batch_request("dev-1", 1, Lane::Decision, &[rec])
+            .expect("build PushBatchRequest");
         assert_eq!(batch.device_id, "dev-1");
+        assert_eq!((batch.first_seq, batch.last_seq), (1, 1));
         assert_eq!(batch.receipts.len(), 1);
         assert!(batch.attempts.is_empty());
 

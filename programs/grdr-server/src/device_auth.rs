@@ -13,7 +13,7 @@ use grdr_model::CodedError;
 use grdr_proto::common::find_method;
 use grdr_wire::device_request::{
     CHECKIN_PATH, DEVICE_NOT_ENROLLED, DeviceRequestProof, DeviceRequestTarget, ENROL_DEVICE_PATH,
-    ENROL_TOKEN_HEADER, INGEST_PATH, PENDING_COMMANDS_PATH, REPORT_UPDATE_PATH,
+    ENROL_TOKEN_HEADER, PENDING_COMMANDS_PATH, PUSH_BATCH_PATH, REPORT_UPDATE_PATH,
     ROTATE_DEVICE_KEY_PATH, SignedDeviceRequest,
 };
 use grdr_wire::fleet_response::{HEADER_CONTENT_DIGEST, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT};
@@ -31,8 +31,6 @@ use crate::routes::gitops::GitopsStore;
 use crate::routes::rest::rate_limit::{TrafficClass, rate_limited_response};
 use crate::store::AppState;
 use crate::store::device_credentials::{forbidden, invalid_proof};
-
-pub(crate) const REST_INGEST_PATH: &str = "/v1/ingest";
 
 pub(crate) struct EndpointRequest {
     pub(crate) proof: DeviceRequestProof,
@@ -206,8 +204,7 @@ pub(crate) fn device_scope(path: &str) -> Option<&'static str> {
         _ => {}
     }
     let method = match path {
-        ENROL_DEVICE_PATH | CHECKIN_PATH | INGEST_PATH | ROTATE_DEVICE_KEY_PATH => path,
-        REST_INGEST_PATH => INGEST_PATH,
+        ENROL_DEVICE_PATH | CHECKIN_PATH | ROTATE_DEVICE_KEY_PATH | PUSH_BATCH_PATH => path,
         _ => return None,
     };
     find_method(method).map(|descriptor| descriptor.permission)
@@ -324,7 +321,7 @@ pub(crate) async fn require_device_proof(
             }
             let kind = match uri.path() {
                 ENROL_DEVICE_PATH => "device.enrol_denied",
-                INGEST_PATH | REST_INGEST_PATH => "device.ingest_denied",
+                PUSH_BATCH_PATH => "device.ingest_denied",
                 ROTATE_DEVICE_KEY_PATH => "device.rotation_denied",
                 REPORT_UPDATE_PATH => "device.update_report_denied",
                 PENDING_COMMANDS_PATH => "device.commands_denied",
@@ -358,7 +355,7 @@ pub(crate) async fn require_device_proof(
             return response;
         }
     };
-    let device_class = if matches!(uri.path(), INGEST_PATH | REST_INGEST_PATH) {
+    let device_class = if uri.path() == PUSH_BATCH_PATH {
         TrafficClass::Ingest
     } else {
         TrafficClass::Critical

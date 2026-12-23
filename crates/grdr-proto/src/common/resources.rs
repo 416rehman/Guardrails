@@ -10,7 +10,7 @@ use super::enums::{
 };
 use super::enums_ext::{
     artifact_kind_serde, artifact_scope_serde, finding_severity_serde, provenance_source_serde,
-    session_label_serde, span_kind_serde,
+    session_label_serde, span_kind_serde, telemetry_gap_status_serde,
 };
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -34,6 +34,38 @@ pub struct CheckinRefusal {
     #[prost(string, tag = "2")]
     #[serde(alias = "refused_at")]
     pub refused_at: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TelemetryGapSummary {
+    #[prost(uint64, tag = "1")]
+    pub epoch: u64,
+    #[prost(enumeration = "crate::canonical::common_types::Lane", tag = "2")]
+    #[serde(with = "crate::canonical::common_types::lane_serde")]
+    pub lane: i32,
+    #[prost(uint64, tag = "3")]
+    #[serde(alias = "start_seq")]
+    pub start_seq: u64,
+    #[prost(uint64, tag = "4")]
+    #[serde(alias = "end_seq")]
+    pub end_seq: u64,
+    #[prost(enumeration = "super::enums_ext::TelemetryGapStatus", tag = "5")]
+    #[serde(with = "telemetry_gap_status_serde")]
+    pub status: i32,
+    #[prost(
+        enumeration = "crate::canonical::common_types::GapReason",
+        optional,
+        tag = "6"
+    )]
+    #[serde(with = "crate::canonical::common_types::gap_reason_serde::opt")]
+    pub reason: Option<i32>,
+    #[prost(string, tag = "7")]
+    #[serde(alias = "detected_at")]
+    pub detected_at: String,
+    #[prost(string, optional, tag = "8")]
+    #[serde(alias = "reason_other")]
+    pub reason_other: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -217,6 +249,15 @@ pub struct Device {
     #[prost(message, optional, tag = "16")]
     #[serde(alias = "last_refusal")]
     pub last_refusal: Option<CheckinRefusal>,
+    #[prost(uint64, optional, tag = "17")]
+    #[serde(alias = "telemetry_complete_through")]
+    pub telemetry_complete_through: Option<u64>,
+    #[prost(uint32, tag = "18")]
+    #[serde(alias = "open_gap_count")]
+    pub open_gap_count: u32,
+    #[prost(message, repeated, tag = "19")]
+    #[serde(alias = "telemetry_gaps")]
+    pub telemetry_gaps: Vec<TelemetryGapSummary>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

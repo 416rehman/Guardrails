@@ -468,6 +468,11 @@ pub struct ServerIngestLimits {
     pub ha_endpoint_ceiling_5k: u32,
     pub ha_endpoint_ceiling_100k: u32,
     pub distributed_tls_conn_per_sec_per_cell: u32,
+    pub gap_finding_after_min_s: u64,
+    pub gap_finding_after_max_s: u64,
+    pub gap_sweep_interval_s: u64,
+    pub max_streams_per_device: usize,
+    pub max_gaps_per_stream: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
