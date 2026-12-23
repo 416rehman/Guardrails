@@ -213,8 +213,8 @@ set +e
 "$GRDR_BIN" check --action file.write --target .claude/settings.json --agent claude-code > "$WORK_DIR/check.out"
 CHECK_EC=$?
 set -e
-if [ "$CHECK_EC" -ne 2 ]; then
-  echo "ERROR: expected exit code 2 (Deny) for control-file write, got $CHECK_EC" >&2
+if [ "$CHECK_EC" -ne 1 ] || ! grep -q "^Verdict: Deny " "$WORK_DIR/check.out"; then
+  echo "ERROR: expected exit code 1 and a Deny verdict for control-file write, got $CHECK_EC" >&2
   exit 1
 fi
 
