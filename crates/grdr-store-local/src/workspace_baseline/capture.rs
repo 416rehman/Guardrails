@@ -72,7 +72,7 @@ impl WorkspaceBaselineStore {
         match fs::symlink_metadata(&record_path) {
             Ok(meta) if !is_symlink_or_reparse(&meta) && meta.is_file() => return Ok(()),
             Ok(_) => {
-                return Err(BaselineError::Record(format!(
+                return Err(BaselineError::UnsafePath(format!(
                     "capture record is not a regular file: {}",
                     redact_path_label(&record_path)
                 )));
@@ -206,7 +206,7 @@ impl WorkspaceBaselineStore {
             let meta =
                 fs::symlink_metadata(&path).map_err(|err| io_error("inspect", &path, &err))?;
             if is_symlink_or_reparse(&meta) || !meta.is_file() {
-                return Err(BaselineError::Record(format!(
+                return Err(BaselineError::UnsafePath(format!(
                     "capture record is not a regular file: {}",
                     redact_path_label(&path)
                 )));
