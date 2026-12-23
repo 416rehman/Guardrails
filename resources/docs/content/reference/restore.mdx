@@ -1,0 +1,70 @@
+---
+id: cli-restore
+type: reference
+personas:
+  - developer
+  - operator
+shapes:
+  - solo
+  - team
+  - self-hosted
+covers:
+  - cli
+  - workspace-snapshots
+owner_squad: endpoint
+stability: beta
+title: grdr restore
+description: Restore workspace files from a session snapshot while keeping edits made after the freeze.
+---
+
+Restore project files after an agent session goes wrong. The command freezes the session snapshot if it is still recording, puts back files that remain in their frozen state, leaves files edited after the freeze untouched, and prints the receipt file path.
+
+## Syntax
+
+```bash
+grdr restore --session <id> [--path <glob>] [--state-dir <dir>] [--json] [--plain]
+```
+
+## Options
+
+| Option | Description |
+| --- | --- |
+| `--session <id>` | Session identifier whose workspace snapshot to restore. |
+| `--path <glob>` | Relative glob pattern (for example `src/**/*.rs`) limiting which files are restored. Repeat to pass multiple patterns. |
+| `--state-dir <dir>` | Override the state directory containing `workspace-baseline/`. Defaults to the user state directory (`GRDR_STATE_DIR` or platform default). |
+| `--json` | Emit structured JSON output using the `grdr.cli.v1alpha1` envelope. |
+| `--plain` | Disable terminal colour formatting. |
+
+## Output
+
+The command reports:
+
+- Restored files and whether each file was rewritten or removed.
+- Count of changed files already matching the snapshot.
+- Files changed after the freeze, left untouched in place.
+- Files that could not be restored because no prior copy was saved or the file exceeded the backup size cap.
+- Skipped files outside `--path`, when a filter is given (the snapshot state stays `partially_restored` until the rest are restored).
+- The path to the JSON receipt under `<store>/<snapshot-id>/restores/<receipt-id>.json`.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Every selected file was restored or was already unchanged (when `--path` selects a subset and all selected files restore cleanly, the snapshot state remains `partially_restored` and skipped paths are listed). |
+| `1` | One or more selected files were left in place (changed after the freeze or not restorable), no snapshot was found, or `--path` matched no files. |
+| `2` | Invalid session ID (empty, whitespace-only, invisible/control chars, slashes, or over 128 bytes) or unsafe `--path` pattern (absolute path, `..` traversal, or malformed bracket class). |
+| `4` | Refused because the caller is an agent process lineage or the store path contained a symlink or reparse point. |
+
+## Examples
+
+Restore every changed file from a session:
+
+```bash
+grdr restore --session sess-01j9
+```
+
+Restore only files under `src/`:
+
+```bash
+grdr restore --session sess-01j9 --path "src/**"
+```

@@ -19,6 +19,12 @@ const WINDOWS_RESERVED_DEVICES: &[&str] = &[
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
+#[derive(Clone, Copy)]
+enum TargetSymlinks {
+    Reject,
+    DeferToRestore,
+}
+
 #[must_use]
 pub(crate) fn path_key(raw: &str) -> String {
     if cfg!(any(windows, target_os = "macos")) {
@@ -75,7 +81,11 @@ pub(crate) fn validate_baseline_rel_path(rel: &str) -> Result<(), String> {
 
 /// Strips `root` from `target` without canonicalizing inside `root` (so symlinks inside `root`
 /// are rejected rather than followed). Only ancestors strictly above `root` may be canonicalized.
-fn relative_components(root: &Path, target: &Path) -> Result<PathBuf, BaselineError> {
+fn relative_components(
+    root: &Path,
+    target: &Path,
+    symlinks: TargetSymlinks,
+) -> Result<PathBuf, BaselineError> {
     let bad = || BaselineError::BadPath(redact_path_label(target));
     if !target.is_absolute() {
         return Ok(target.to_path_buf());
@@ -92,7 +102,9 @@ fn relative_components(root: &Path, target: &Path) -> Result<PathBuf, BaselineEr
             Ok(real) => {
                 if path_eq(&real.to_string_lossy(), &root.to_string_lossy()) {
                     let rel: PathBuf = rest.iter().rev().collect();
-                    reject_symlink_components_under(root, &rel)?;
+                    if matches!(symlinks, TargetSymlinks::Reject) {
+                        reject_symlink_components_under(root, &rel)?;
+                    }
                     return Ok(rel);
                 }
                 let Some(name) = probe.file_name().map(std::ffi::OsString::from) else {
@@ -150,8 +162,27 @@ pub(crate) fn resolve_target(
     excluded_keys: &BTreeSet<String>,
     target: &str,
 ) -> Result<Option<String>, BaselineError> {
+    resolve_target_with_mode(root, excluded_keys, target, TargetSymlinks::Reject)
+}
+
+/// Normalizes a restore target while deferring in-root symlink checks to `restore_path` so a
+/// post-freeze symlink marks only that path as `changed_after_freeze`.
+pub(crate) fn resolve_restore_target(
+    root: &Path,
+    excluded_keys: &BTreeSet<String>,
+    target: &str,
+) -> Result<Option<String>, BaselineError> {
+    resolve_target_with_mode(root, excluded_keys, target, TargetSymlinks::DeferToRestore)
+}
+
+fn resolve_target_with_mode(
+    root: &Path,
+    excluded_keys: &BTreeSet<String>,
+    target: &str,
+    symlinks: TargetSymlinks,
+) -> Result<Option<String>, BaselineError> {
     let bad = || BaselineError::BadPath(redact_path_label(Path::new(target)));
-    let relative = relative_components(root, Path::new(target))?;
+    let relative = relative_components(root, Path::new(target), symlinks)?;
     let mut parts: Vec<&str> = Vec::new();
     for component in relative.components() {
         match component {
@@ -171,7 +202,9 @@ pub(crate) fn resolve_target(
     }
     let rel = parts.join("/");
     validate_baseline_rel_path(&rel).map_err(|_| bad())?;
-    reject_symlink_components_under(root, Path::new(&rel))?;
+    if matches!(symlinks, TargetSymlinks::Reject) {
+        reject_symlink_components_under(root, Path::new(&rel))?;
+    }
     Ok(Some(rel))
 }
 
