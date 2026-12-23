@@ -8,6 +8,7 @@ use cedar_policy::{Effect, PolicySet};
 use grdr_model::{ActionClass, IdentityMode};
 
 use super::PolicyError;
+use super::entities_mcp::MCP_APPROVED_CLASS;
 pub(crate) use super::lint_scan::{
     MAX_CEDAR_NESTING_DEPTH, cedar_body_slice, check_cedar_nesting_depth, scope_header_slice,
     strip_comments_and_strings,
@@ -117,7 +118,7 @@ pub fn lint_cedar_source_extended(
 
     if let Some(declared) = declared_reads {
         for req_path in read_field_names(&reads) {
-            if !declared.contains(req_path) && !declared.contains("*") {
+            if !declared.contains(req_path) {
                 return Err(PolicyError::ValidationFailed {
                     rule_id: rule_id.into(),
                     detail: format!("rule accesses `{req_path}` missing from pack.toml [[reads]]"),
@@ -128,30 +129,136 @@ pub fn lint_cedar_source_extended(
     Ok(reads)
 }
 
-fn compact_and_normalized(cedar_source: &str) -> (String, String) {
+fn compact_and_normalized(cedar_source: &str) -> (String, String, String) {
     let body = cedar_body_slice(cedar_source);
+    let no_comments = strip_comments_and_strings(body, true);
     let sanitized = strip_comments_and_strings(body, false);
     let compact: String = sanitized.chars().filter(|c| !c.is_whitespace()).collect();
-    let with_str_compact: String = strip_comments_and_strings(body, true)
+    let normalized: String = strip_strings_preserving_bracket_keys(&no_comments)
         .chars()
         .filter(|c| !c.is_whitespace())
         .collect();
-    let normalized = with_str_compact
-        .replace("[\"", ".")
-        .replace("\"]", "")
-        .replace("['", ".")
-        .replace("']", "");
-    (compact, normalized)
+    (compact, normalized, no_comments)
+}
+
+fn strip_strings_preserving_bracket_keys(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut i: usize = 0;
+    let mut out = String::with_capacity(input.len());
+    while let Some(&b) = bytes.get(i) {
+        if b == b'"' || b == b'\'' {
+            let quote = b;
+            out.push(quote as char);
+            out.push(quote as char);
+            i = skip_quoted(bytes, i, quote);
+            continue;
+        }
+        if b == b'['
+            && let Some(prev) = out.bytes().rev().find(|c| !c.is_ascii_whitespace())
+            && (prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b']' | b')'))
+            && let Some((key, next_idx)) = parse_bracket_key(bytes, i)
+        {
+            out.push('.');
+            out.push_str(key);
+            i = next_idx;
+            continue;
+        }
+        out.push(b as char);
+        i = i.saturating_add(1);
+    }
+    out
+}
+
+fn skip_quoted(bytes: &[u8], start: usize, quote: u8) -> usize {
+    let mut i = start.saturating_add(1);
+    let mut escaped = false;
+    while let Some(&b) = bytes.get(i) {
+        i = i.saturating_add(1);
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' {
+            escaped = true;
+        } else if b == quote {
+            break;
+        }
+    }
+    i
+}
+
+fn parse_bracket_key(bytes: &[u8], open_bracket: usize) -> Option<(&str, usize)> {
+    let mut i = open_bracket.saturating_add(1);
+    while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+        i = i.saturating_add(1);
+    }
+    let quote = match bytes.get(i) {
+        Some(&q @ (b'"' | b'\'')) => q,
+        _ => return None,
+    };
+    let key_start = i.saturating_add(1);
+    let mut j = key_start;
+    while let Some(&b) = bytes.get(j) {
+        if b == quote {
+            break;
+        }
+        if !(b.is_ascii_alphanumeric() || b == b'_') {
+            return None;
+        }
+        j = j.saturating_add(1);
+    }
+    if j == key_start || bytes.get(j) != Some(&quote) {
+        return None;
+    }
+    let key = std::str::from_utf8(bytes.get(key_start..j)?).ok()?;
+    let mut k = j.saturating_add(1);
+    while bytes.get(k).is_some_and(u8::is_ascii_whitespace) {
+        k = k.saturating_add(1);
+    }
+    (bytes.get(k) == Some(&b']')).then_some((key, k.saturating_add(1)))
+}
+
+fn reads_context_has_field(no_comments: &str, field: &str) -> bool {
+    let bytes = no_comments.as_bytes();
+    let mut tokens: Vec<(bool, &str)> = Vec::new();
+    let mut i: usize = 0;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'"' || b == b'\'' {
+            let start = i.saturating_add(1);
+            let end_after_quote = skip_quoted(bytes, i, b);
+            let end = end_after_quote.saturating_sub(1).max(start);
+            if let Some(Ok(s)) = bytes.get(start..end).map(std::str::from_utf8) {
+                tokens.push((true, s));
+            }
+            i = end_after_quote;
+            continue;
+        }
+        if b.is_ascii_alphanumeric() || b == b'_' {
+            let start = i;
+            while bytes
+                .get(i)
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+            {
+                i = i.saturating_add(1);
+            }
+            if let Some(Ok(s)) = bytes.get(start..i).map(std::str::from_utf8) {
+                tokens.push((false, s));
+            }
+            continue;
+        }
+        i = i.saturating_add(1);
+    }
+    tokens
+        .windows(3)
+        .any(|w| matches!(w, [(false, "context"), (false, "has"), (_, name)] if *name == field))
 }
 
 pub(crate) fn reads_session_label_epoch(cedar_source: &str) -> bool {
-    let (compact, normalized) = compact_and_normalized(cedar_source);
+    let (compact, normalized, _) = compact_and_normalized(cedar_source);
     compact.contains("context.session.label_epoch")
         || normalized.contains("context.session.label_epoch")
 }
 
 pub fn compute_cedar_reads(cedar_source: &str) -> BTreeSet<ContextField> {
-    let (compact, normalized) = compact_and_normalized(cedar_source);
+    let (compact, normalized, no_comments) = compact_and_normalized(cedar_source);
 
     let mut reads = BTreeSet::new();
     let pairs: &[(&[&str], ContextField)] = &[
@@ -190,6 +297,7 @@ pub fn compute_cedar_reads(cedar_source: &str) -> BTreeSet<ContextField> {
         ),
         (&["resource.identity_pinned"], ContextField::McpServerPin),
         (&["resource.manifest_pinned"], ContextField::McpToolPin),
+        (&["resource.write_capable"], ContextField::McpWriteCapable),
         (
             &["context.args.classes", "context.args.extracted"],
             ContextField::McpArgs,
@@ -197,6 +305,7 @@ pub fn compute_cedar_reads(cedar_source: &str) -> BTreeSet<ContextField> {
         (&["context.child"], ContextField::ChildAgentMeta),
         (&["context.change_classes"], ContextField::ConfigClasses),
         (&["Grdr::User"], ContextField::UserIdentity),
+        (&["context.schedule"], ContextField::Schedule),
         (
             &["resource.classes", "resource.write_capable"],
             ContextField::TargetClasses,
@@ -205,12 +314,44 @@ pub fn compute_cedar_reads(cedar_source: &str) -> BTreeSet<ContextField> {
     for &(needles, field) in pairs {
         if needles
             .iter()
-            .any(|needle| compact.contains(needle) || normalized.contains(needle))
+            .any(|needle| has_attr_token(&compact, needle) || has_attr_token(&normalized, needle))
         {
             reads.insert(field);
         }
     }
+    if reads_context_has_field(&no_comments, "schedule") {
+        reads.insert(ContextField::Schedule);
+    }
+    let approval_token = format!("\"{MCP_APPROVED_CLASS}\"");
+    let with_strings = strip_comments_and_strings(cedar_body_slice(cedar_source), true);
+    let with_strings_compact: String = with_strings
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if with_strings_compact.contains(&approval_token) {
+        reads.insert(ContextField::McpServerApproval);
+    }
     reads
+}
+
+fn has_attr_token(haystack: &str, needle: &str) -> bool {
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut start = 0;
+    while let Some(rel) = haystack.get(start..).and_then(|s| s.find(needle)) {
+        let idx = start.saturating_add(rel);
+        let end = idx.saturating_add(needle.len());
+        let before_ok = idx == 0
+            || haystack
+                .as_bytes()
+                .get(idx.saturating_sub(1))
+                .is_none_or(|b| !is_ident(*b));
+        let after_ok = haystack.as_bytes().get(end).is_none_or(|b| !is_ident(*b));
+        if before_ok && after_ok {
+            return true;
+        }
+        start = end;
+    }
+    false
 }
 
 pub(crate) fn body_has_unless_clause(policy_text: &str) -> bool {
@@ -266,7 +407,7 @@ pub(crate) fn extract_policy_actions(policy_text: &str) -> Vec<ActionClass> {
     actions
 }
 
-fn read_field_names(reads: &BTreeSet<ContextField>) -> Vec<&'static str> {
+pub(crate) fn read_field_names(reads: &BTreeSet<ContextField>) -> Vec<&'static str> {
     reads
         .iter()
         .map(|f| match f {
@@ -278,13 +419,16 @@ fn read_field_names(reads: &BTreeSet<ContextField>) -> Vec<&'static str> {
             ContextField::HttpClasses => "context.http.classes",
             ContextField::CloudMeta => "context.cloud",
             ContextField::LlmTenant => "context.tenant",
-            ContextField::McpServerPin => "mcp.identity_pinned",
-            ContextField::McpToolPin => "mcp.manifest_pinned",
+            ContextField::McpServerPin => "resource.identity_pinned",
+            ContextField::McpServerApproval => "resource.classes",
+            ContextField::McpToolPin => "resource.manifest_pinned",
+            ContextField::McpWriteCapable => "resource.write_capable",
             ContextField::McpArgs => "context.args",
             ContextField::ChildAgentMeta => "context.child",
             ContextField::ConfigClasses => "config.change_classes",
             ContextField::UserIdentity => "user.identity",
             ContextField::TargetClasses => "resource.classes",
+            ContextField::Schedule => "context.schedule",
         })
         .collect()
 }

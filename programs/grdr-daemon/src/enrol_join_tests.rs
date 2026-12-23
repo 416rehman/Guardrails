@@ -708,6 +708,7 @@ fn seed_mixed_org_and_local_policy(fixture: &Fixture, kill_switch: grdr_model::K
             reason_template: "local block".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };
@@ -738,6 +739,7 @@ fn seed_mixed_org_and_local_policy(fixture: &Fixture, kill_switch: grdr_model::K
             reason_template: "org block".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };
@@ -819,6 +821,23 @@ fn seed_mixed_org_and_local_policy(fixture: &Fixture, kill_switch: grdr_model::K
     guard.grants = vec![org_grant, local_owned_grant, local_queued_grant];
     guard.kill_switch = kill_switch;
     guard.fleet = crate::state::FleetEnrollment::Enrolled;
+    let intel_pack = grdr_intel::sign_org_intel_pack(
+        &fleet,
+        grdr_intel::OrgIntelPackDraft {
+            id: "org.intel.kept-out",
+            version: 7,
+            expires_at: exp,
+            mode: Mode::Ask,
+            signer_role: grdr_intel::OrgIntelSignerRole::Deployment,
+            pack: include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json"),
+        },
+    )
+    .expect("sign org intel pack");
+    guard.org_intel_watermarks.insert(
+        intel_pack.id.clone(),
+        grdr_intel::OrgIntelWatermark::active(&intel_pack),
+    );
+    guard.org_intel_packs = vec![intel_pack];
     fixture
         .state
         .prepare_engine_bundle_from_data(&mut guard)
@@ -841,6 +860,8 @@ fn assert_org_policy_and_floor_shed(fixture: &Fixture) {
         let guard = fixture.state.inner.lock().expect("lock");
         assert_eq!(guard.fleet, crate::state::FleetEnrollment::Unenrolled);
         assert_eq!(guard.kill_switch, KillSwitchState::Inactive);
+        assert!(guard.org_intel_packs.is_empty());
+        assert!(guard.org_intel_watermarks.is_empty());
         let pack_ids: Vec<&str> = guard.packs.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(pack_ids, ["pack-local-custom"]);
         let grant_ids: Vec<&str> = guard.grants.iter().map(|g| g.grant_id.as_str()).collect();
@@ -1175,7 +1196,7 @@ fn device_scoped_freeze_is_detected_and_shed_when_standalone() {
         };
     }
     assert!(
-        crate::enrol_settle::has_non_local_policy_for_standalone(&fixture.state),
+        crate::enrol_shed::has_non_local_policy_for_standalone(&fixture.state),
         "device-scoped freeze must be treated as non-local policy"
     );
     let forced = fixture.leave(true);
@@ -1184,7 +1205,7 @@ fn device_scoped_freeze_is_detected_and_shed_when_standalone() {
         fixture.state.inner.lock().expect("lock").kill_switch,
         grdr_model::KillSwitchState::Inactive
     );
-    assert!(!crate::enrol_settle::has_non_local_policy_for_standalone(
+    assert!(!crate::enrol_shed::has_non_local_policy_for_standalone(
         &fixture.state
     ));
 }
@@ -1313,7 +1334,7 @@ fn apply_server_terms_released_during_enrolling_rolls_back_and_retries_shed_fail
         fixture.state.inner.lock().expect("lock").server_enrolment,
         ServerEnrolment::Applied(_)
     ));
-    assert!(!crate::enrol_settle::has_non_local_policy_for_standalone(
+    assert!(!crate::enrol_shed::has_non_local_policy_for_standalone(
         &fixture.state
     ));
 }
@@ -1356,4 +1377,130 @@ fn rejoin_released_after_enrolled_transitions_to_standalone_and_sheds_org_policy
     ));
     assert!(!fixture.key_file().exists());
     assert_org_policy_and_floor_shed(&fixture);
+}
+
+#[test]
+fn join_refuses_malformed_deployment_root_fingerprint() {
+    let fixture = Fixture::new("bad-root-fp");
+    let valid_fp = format!("fp_{}", "0a".repeat(32));
+    for bad in [
+        "",
+        "   ",
+        &format!(" {valid_fp}"),
+        &format!("{valid_fp} "),
+        "not-a-fp",
+    ] {
+        let payload = serde_json::to_vec(&JoinRequest {
+            server_url: SERVER.into(),
+            enrol_token: KEY.into(),
+            backfill_audit: false,
+            project_root_fingerprint: None,
+            deployment_root_fingerprint: Some(bad.to_owned()),
+            fleet_trust: fleet_trust(),
+        })
+        .expect("payload");
+        let resp = fixture.send(LocalCommandKind::Join, payload, LocalAccess::Privileged);
+        assert_eq!(resp.error_code, CODE_ENROLMENT, "{bad:?}: {}", resp.message);
+    }
+}
+
+#[test]
+fn rejoin_refuses_dropping_pinned_deployment_root_fingerprint_without_leave() {
+    let fixture = Fixture::new("drop-root-fp");
+    let fp = format!("fp_{}", "0a".repeat(32));
+    let mut enrolled = enrolled_record(SERVER);
+    if let DeviceLifecycleState::Enrolled {
+        deployment_root_fingerprint,
+        ..
+    } = &mut enrolled
+    {
+        *deployment_root_fingerprint = Some(fp.clone());
+    }
+    fixture.seed(&enrolled);
+    let resp = fixture.join(SERVER);
+    assert_eq!(
+        resp.error_code,
+        crate::enrol_join::CODE_JOIN_CONFLICT,
+        "{}",
+        resp.message
+    );
+    assert_eq!(
+        fixture
+            .record()
+            .as_ref()
+            .and_then(crate::fleet_root::record_deployment_root_fp),
+        Some(fp.as_str())
+    );
+
+    let other_fp = format!("fp_{}", "0b".repeat(32));
+    let swap_payload = serde_json::to_vec(&JoinRequest {
+        server_url: SERVER.into(),
+        enrol_token: KEY.into(),
+        backfill_audit: false,
+        project_root_fingerprint: None,
+        deployment_root_fingerprint: Some(other_fp),
+        fleet_trust: fleet_trust(),
+    })
+    .expect("swap payload");
+    let swap_resp = fixture.send(
+        LocalCommandKind::Join,
+        swap_payload,
+        LocalAccess::Privileged,
+    );
+    assert_eq!(
+        swap_resp.error_code,
+        crate::enrol_join::CODE_JOIN_CONFLICT,
+        "{}",
+        swap_resp.message
+    );
+    assert_eq!(
+        fixture
+            .record()
+            .as_ref()
+            .and_then(crate::fleet_root::record_deployment_root_fp),
+        Some(fp.as_str())
+    );
+}
+
+#[test]
+fn settling_enrolling_without_root_fp_preserves_previous_enrolled_root_fp() {
+    let fixture = Fixture::new("preserve-root-fp");
+    let fp = format!("fp_{}", "0a".repeat(32));
+    let mut previous = enrolled_record(SERVER);
+    if let DeviceLifecycleState::Enrolled {
+        deployment_root_fingerprint,
+        ..
+    } = &mut previous
+    {
+        *deployment_root_fingerprint = Some(fp.clone());
+    }
+    let now = crate::state::now_wall();
+    let enrolling = DeviceLifecycleState::Enrolling {
+        server_url: SERVER.into(),
+        profile: InstallProfile::User,
+        capture_level: CaptureLevel::Metadata,
+        local_org_alias: LOCAL_ORG_ID.into(),
+        backfill_audit: false,
+        history_preserved_entries: 0,
+        started_at: now,
+        deadline: now
+            .checked_add(jiff::SignedDuration::from_hours(1))
+            .expect("deadline"),
+        project_root_fingerprint: None,
+        deployment_root_fingerprint: None,
+        previous: Some(Box::new(previous)),
+        fleet_trust: Box::new(fleet_trust()),
+    };
+    fixture.seed(&enrolling);
+    fixture.restart();
+    fixture.server_says(DeviceAdmission::Admitted);
+    drive(&fixture.state);
+    assert_eq!(
+        fixture
+            .record()
+            .as_ref()
+            .and_then(crate::fleet_root::record_deployment_root_fp),
+        Some(fp.as_str()),
+        "settling an Enrolling record must retain the previous pinned deployment root"
+    );
 }

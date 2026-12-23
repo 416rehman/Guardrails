@@ -68,7 +68,9 @@ fn forged_body_for_path(path: &str, victim: &TestEndpoint) -> Value {
 
 #[tokio::test]
 async fn spoofed_device_proofs_charge_unauth_limiter_and_never_throttle_victim() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, security_with_proxy());
     let victim = TestEndpoint::named(&state, "victim");
     victim.enrol(&app, &state, "victim-host").await;
@@ -186,7 +188,9 @@ async fn spoofed_device_proofs_charge_unauth_limiter_and_never_throttle_victim()
 
 #[tokio::test]
 async fn invalid_enrol_preauth_charges_unauth_limiter_and_protects_victim() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, security_with_proxy());
     let victim = TestEndpoint::named(&state, "enrol-victim");
     victim.enrol(&app, &state, "victim-enrol").await;
@@ -243,7 +247,9 @@ async fn invalid_enrol_preauth_charges_unauth_limiter_and_protects_victim() {
 
 #[tokio::test]
 async fn xff_walks_right_to_left_without_letting_malformed_prefix_throttle_proxy() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, security_with_proxy());
     let unauth_limit = state
         .limits
@@ -298,7 +304,9 @@ async fn xff_walks_right_to_left_without_letting_malformed_prefix_throttle_proxy
 
 #[tokio::test]
 async fn valid_enrol_token_with_missing_or_mismatched_key_never_claims_nonce_or_device_audit() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, security_with_proxy());
     let valid_token = deployment_key(&state, 5).await.plaintext_token.clone();
     let candidate = TestEndpoint::named(&state, "h2-unenrolled");
@@ -410,7 +418,9 @@ fn verify_signed_reply_headers(
 
 #[tokio::test]
 async fn unenrolled_signed_checkin_returns_signed_404_that_verifies_for_enrolment() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, security_with_proxy());
     let valid_token = deployment_key(&state, 5).await.plaintext_token.clone();
     let candidate = TestEndpoint::named(&state, "signed-404-candidate");
@@ -422,6 +432,7 @@ async fn unenrolled_signed_checkin_returns_signed_404_that_verifies_for_enrolmen
     let anchor = FleetTrustAnchor {
         deployment_id: state.fleet_replies.deployment_id().to_owned(),
         fleet_public_keys,
+        deployment_root: grdr_uplink::deployment_root::DeploymentRootPin::Unpinned,
     };
     let now_s = Timestamp::now().as_second();
     let mut verifier = ResponseVerifier::new(anchor, now_s, 1_000);

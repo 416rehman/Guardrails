@@ -1,0 +1,43 @@
+# Columns the lake promotes out of `LakeRecord::fields` into typed Parquet columns.
+# Each name must be a field of the schema registry (`grdr-schema`); the registry supplies its type.
+# Fields that are not listed stay in the residual `fields` map column.
+# `bloom` adds a row-group filter in the catalogue (Parquet cannot write filters on encrypted
+# columns, so the filters live next to the segment statistics).
+
+envelope_bloom_columns = ["event_id", "root_session_id", "session_id", "tool_call_id"]
+
+[[promoted]]
+field = "trace_id"
+bloom = true
+
+[[promoted]]
+field = "span_id"
+bloom = true
+
+[[promoted]]
+field = "parent_span_id"
+
+[[promoted]]
+field = "turn_index"
+
+[[promoted]]
+field = "duration_ms"
+
+[[promoted]]
+field = "input_tokens"
+
+[[promoted]]
+field = "output_tokens"
+
+[[promoted]]
+field = "verdict"
+
+[[promoted]]
+field = "action_class"
+
+[[promoted]]
+field = "rule_id"
+bloom = true
+
+[[promoted]]
+field = "target"

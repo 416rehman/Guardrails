@@ -5,11 +5,20 @@ use jiff::Timestamp;
 
 use grdr_model::eval::add_seconds;
 use grdr_model::{
-    ArtifactEntry, ArtifactKind, ArtifactRiskFlag, ArtifactScope, AssuranceRecord, ControlStrength,
-    Device, DiscoveredAgent, InstallProfile, McpServerEntry, OnFailure, TamperGrade, Visibility,
+    ArtifactEntry, ArtifactKind, ArtifactRiskSignal, ArtifactScope, AssuranceRecord,
+    ControlStrength, Device, DiscoveredAgent, FindingSeverity, InstallProfile, McpServerEntry,
+    OnFailure, TamperGrade, Visibility,
 };
 
 use crate::store::users::DirectoryUserRecord;
+
+fn demo_signal(rule_id: &str, severity: FindingSeverity, message: &str) -> ArtifactRiskSignal {
+    ArtifactRiskSignal {
+        rule_id: rule_id.into(),
+        severity,
+        message: message.into(),
+    }
+}
 
 pub(crate) fn demo_user_directory() -> Vec<DirectoryUserRecord> {
     vec![
@@ -98,6 +107,7 @@ pub(crate) fn demo_devices(now: Timestamp) -> Vec<Device> {
                     transport: "stdio".into(),
                     command: "mcp-server-filesystem".into(),
                     source_agent: "Claude Code".into(),
+                    source_agents: vec!["Claude Code".into()],
                     config_path: "~/.claude/settings.json".into(),
                     pinned: true,
                 },
@@ -106,6 +116,7 @@ pub(crate) fn demo_devices(now: Timestamp) -> Vec<Device> {
                     transport: "stdio".into(),
                     command: "npx".into(),
                     source_agent: "Cursor".into(),
+                    source_agents: vec!["Cursor".into()],
                     config_path: "~/.cursor/mcp.json".into(),
                     pinned: false,
                 },
@@ -118,15 +129,24 @@ pub(crate) fn demo_devices(now: Timestamp) -> Vec<Device> {
                     kind_other: None,
                     scope: ArtifactScope::User,
                     source_agent: "Claude Code".into(),
+                    source_agents: vec!["Claude Code".into()],
                     path: "~/.claude/skills/deploy-helper".into(),
                     content_digest: "9b71d224bd62f3785d96d46ad3ea3d73319b04a2b1c9e8d7".into(),
                     file_count: 3,
                     total_bytes: 18420,
                     usage_count: 14,
                     pinned: false,
-                    risk_flags: vec![
-                        ArtifactRiskFlag::HasScripts,
-                        ArtifactRiskFlag::RequestsBroadTools,
+                    risk_signals: vec![
+                        demo_signal(
+                            "has-scripts",
+                            FindingSeverity::Medium,
+                            "Contains scripts or programs that can run on this machine.",
+                        ),
+                        demo_signal(
+                            "requests-broad-tools",
+                            FindingSeverity::High,
+                            "Asks for every tool, or to skip permission checks.",
+                        ),
                     ],
                     device_id: "dev-demo-01".into(),
                     device_name: "dev-macbook-pro".into(),
@@ -140,13 +160,18 @@ pub(crate) fn demo_devices(now: Timestamp) -> Vec<Device> {
                     kind_other: None,
                     scope: ArtifactScope::Workspace,
                     source_agent: "Cursor".into(),
+                    source_agents: vec!["Cursor".into()],
                     path: ".cursor/rules/security.mdc".into(),
                     content_digest: "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f".into(),
                     file_count: 1,
                     total_bytes: 2140,
                     usage_count: 4,
                     pinned: false,
-                    risk_flags: vec![ArtifactRiskFlag::BidiObfuscation],
+                    risk_signals: vec![demo_signal(
+                        "bidi-obfuscation",
+                        FindingSeverity::High,
+                        "Contains text direction controls that can hide what the text really says.",
+                    )],
                     device_id: "dev-demo-01".into(),
                     device_name: "dev-macbook-pro".into(),
                     user_id: Some("usr-maya-chen".into()),
@@ -185,6 +210,7 @@ pub(crate) fn demo_devices(now: Timestamp) -> Vec<Device> {
                 transport: "stdio".into(),
                 command: "uvx".into(),
                 source_agent: "Codex".into(),
+                source_agents: vec!["Codex".into()],
                 config_path: "~/.codex/config.toml".into(),
                 pinned: true,
             }],
@@ -194,14 +220,15 @@ pub(crate) fn demo_devices(now: Timestamp) -> Vec<Device> {
                 kind: ArtifactKind::Rule,
                 kind_other: None,
                 scope: ArtifactScope::Workspace,
-                source_agent: "Shared".into(),
+                source_agent: "Codex".into(),
+                source_agents: vec!["Codex".into(), "Cursor".into()],
                 path: "AGENTS.md".into(),
                 content_digest: "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49".into(),
                 file_count: 1,
                 total_bytes: 5120,
                 usage_count: 22,
                 pinned: true,
-                risk_flags: vec![],
+                risk_signals: vec![],
                 device_id: "dev-demo-02".into(),
                 device_name: "sec-linux-ws".into(),
                 user_id: Some("usr-devon-patel".into()),
@@ -242,13 +269,14 @@ pub(crate) fn demo_devices(now: Timestamp) -> Vec<Device> {
                 kind_other: None,
                 scope: ArtifactScope::Workspace,
                 source_agent: "Claude Code".into(),
+                source_agents: vec!["Claude Code".into()],
                 path: ".claude/commands/release-check.md".into(),
                 content_digest: "d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90".into(),
                 file_count: 1,
                 total_bytes: 980,
                 usage_count: 8,
                 pinned: true,
-                risk_flags: vec![],
+                risk_signals: vec![],
                 device_id: "dev-demo-03".into(),
                 device_name: "win-build-04".into(),
                 user_id: Some("usr-elena-rostova".into()),

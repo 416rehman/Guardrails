@@ -35,7 +35,9 @@ routes:
   artifacts:
     skills: [$WORKSPACE/.github/skills]
     plugins: []
-    rules: [.github/copilot-instructions.md, $WORKSPACE/.github/copilot-instructions.md]
+    rules:
+      - {path: .github/copilot-instructions.md, mode: file}
+      - {path: $WORKSPACE/.github/copilot-instructions.md, mode: file}
     commands: [$WORKSPACE/.github/prompts]
     subagents: [$WORKSPACE/.github/agents]
     transcripts: []
@@ -50,6 +52,9 @@ hook:
   all_events: [preToolUse, postToolUse, sessionStart, sessionEnd]
   payload_session_keys: [session_id]
   response_format: permission-decision
+  observe_response:
+    stdout: "{}"
+    exit_code: 0
   modify_field: modifiedArgs
   default_event: preToolUse
   event_hints: [preToolUse, permissionRequest, userPromptSubmitted]
@@ -58,3 +63,20 @@ hook:
   mdm_ids:
     plist_domain: com.github.copilot
     registry_subkey: 'Software\Policies\GitHub\Copilot'
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child
+    - surface: ide-extension
+      shared_host: vscode
+      exclusivity: shared-host
+      min_attribution_grade: 2
+      attribution_scope: instance-level
+      binding_mode: strict-k5-and-direct-child

@@ -40,8 +40,14 @@ pub fn resolve_defaults(
 
     for layer in layers {
         let parsed = parse_defaults_sections(layer.src, layer.label, layer.allow_install_extras)?;
+        let own_schema = if layer.allow_install_extras {
+            INSTALL_SCHEMA_V1ALPHA1
+        } else {
+            DEFAULTS_SCHEMA_V1ALPHA1
+        };
         if let Some(layer_schema) = opt_string(&parsed, "", "schema")?
             && layer_schema != DEFAULTS_SCHEMA_V1ALPHA1
+            && layer_schema != own_schema
         {
             return Err(DefaultsError::UnsupportedSchema {
                 found: layer_schema,
@@ -78,7 +84,6 @@ fn build_config(sections: &DefaultsSections) -> Result<DefaultsConfig, DefaultsE
         retention_presets: parse_option_group(sections, "options.retention_presets")?,
         release_channels: parse_option_group(sections, "options.release_channels")?,
         residency_zones: parse_option_group(sections, "options.residency_zones")?,
-        deployment_key_profiles: parse_option_group(sections, "options.deployment_key_profiles")?,
     };
     Ok(DefaultsConfig {
         schema,
@@ -304,7 +309,7 @@ fn validate_deployment_key(cfg: &DefaultsConfig) -> Result<(), DefaultsError> {
     ensure_in_options(
         "deployment_key.default_profile",
         &dk.default_profile,
-        &cfg.options.deployment_key_profiles,
+        &cfg.options.install_profiles,
     )?;
     ensure_non_empty("deployment_key.default_wave", &dk.default_wave)?;
     if dk.max_uses_limit == 0 || dk.default_max_uses == 0 || dk.default_max_uses > dk.max_uses_limit
@@ -424,6 +429,31 @@ mod tests {
             ValueSource::Shipped
         );
         assert_eq!(resolved.config.options.retention_presets.len(), 7);
+    }
+
+    #[test]
+    fn the_install_layer_accepts_its_own_schema_and_no_other_layer_does() {
+        let install = "schema = \"grdr.install.v1alpha1\"\n[install]\nprofile = \"protected\"\n";
+        let layer = |kind, allow_install_extras| DefaultsLayerInput {
+            kind,
+            label: "layer.toml",
+            src: install,
+            allow_install_extras,
+        };
+        let resolved = resolve_defaults(
+            EMBEDDED_DEFAULTS_TOML,
+            &[layer(DefaultLayerKind::Install, true)],
+        )
+        .expect("the install layer names the install schema");
+        assert_eq!(resolved.config.install.profile, "protected");
+        let refused = resolve_defaults(
+            EMBEDDED_DEFAULTS_TOML,
+            &[layer(DefaultLayerKind::Organisation, false)],
+        );
+        assert!(matches!(
+            refused,
+            Err(DefaultsError::UnsupportedSchema { .. })
+        ));
     }
 
     #[test]

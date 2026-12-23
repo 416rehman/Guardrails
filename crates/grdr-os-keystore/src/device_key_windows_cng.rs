@@ -23,7 +23,7 @@ use windows_sys::Win32::Security::{GetSecurityDescriptorLength, PSECURITY_DESCRI
 use crate::device_key_windows::{
     HR_NOT_SUPPORTED, HR_NTE_EXISTS, HR_NTE_NOT_SUPPORTED, classify_security_descr_set_result,
     encode_wide_nul, key_flags, map_hresult, persisted_key_name, protected_security_descr_flags,
-    protected_security_descr_query_flags, tpm_absent, tpm_precondition, verify_non_exportable,
+    protected_security_descr_query_flags, verify_non_exportable,
 };
 use crate::device_keystore::{DeviceKeyBackendKind, DeviceKeyError};
 
@@ -62,7 +62,7 @@ impl Drop for NCryptGuard {
     }
 }
 
-pub(crate) fn open_platform_provider() -> Result<NCryptGuard, DeviceKeyError> {
+pub(crate) fn open_platform_provider(scope: KeyFileScope) -> Result<NCryptGuard, DeviceKeyError> {
     let mut prov: NCRYPT_PROV_HANDLE = 0;
     // Never fall back to MS_KEY_STORAGE_PROVIDER; only TPM Platform Crypto Provider satisfies hardware-tpm.
     #[allow(
@@ -71,16 +71,13 @@ pub(crate) fn open_platform_provider() -> Result<NCryptGuard, DeviceKeyError> {
     )]
     // SAFETY: prov receives provider handle; MS_PLATFORM_CRYPTO_PROVIDER is a static constant.
     let hr = unsafe { NCryptOpenStorageProvider(&mut prov, MS_PLATFORM_CRYPTO_PROVIDER, 0) };
-    if let Some(absent) = tpm_absent(hr, "NCryptOpenStorageProvider") {
-        return Err(absent);
+    if hr != 0 {
+        return Err(map_hresult(hr, scope, "NCryptOpenStorageProvider"));
     }
-    if let Some(precond) = tpm_precondition(hr, "NCryptOpenStorageProvider") {
-        return Err(precond);
-    }
-    if hr != 0 || prov == 0 {
+    if prov == 0 {
         return Err(DeviceKeyError::Unavailable {
             backend: DeviceKeyBackendKind::WindowsCngTpm,
-            detail: format!("MS_PLATFORM_CRYPTO_PROVIDER unavailable (HRESULT 0x{hr:08x})"),
+            detail: "MS_PLATFORM_CRYPTO_PROVIDER returned null provider handle".into(),
         });
     }
     Ok(NCryptGuard(prov))
@@ -131,7 +128,7 @@ pub(crate) fn find_existing_pcp_key(
 }
 
 pub(crate) fn delete_pcp_key(label: &str, scope: KeyFileScope) -> Result<(), DeviceKeyError> {
-    let prov = open_platform_provider()?;
+    let prov = open_platform_provider(scope)?;
     let key_name = persisted_key_name(label, scope)?;
     let key_w = encode_wide_nul(&key_name)?;
     let flags = key_flags(scope);
@@ -140,6 +137,7 @@ pub(crate) fn delete_pcp_key(label: &str, scope: KeyFileScope) -> Result<(), Dev
         Err(NTE_BAD_KEYSET | NTE_NOT_FOUND) => return Ok(()),
         Err(hr) => return Err(map_hresult(hr, scope, "NCryptOpenKey")),
     };
+    // MS_PLATFORM_CRYPTO_PROVIDER rejects NCRYPT_SILENT_FLAG in NCryptDeleteKey with NTE_BAD_FLAGS (0x80090009).
     #[allow(
         unsafe_code,
         reason = "Delete persisted key from CNG Platform Crypto Provider."

@@ -91,7 +91,7 @@ function installSurfacesMock(opts?: {
         open_incidents: 0,
         kill_switch: { state: "inactive" },
         tiles: [],
-        setup_steps: [{ id: "scan", label: "Scan", done: true, detail: "Ready" }],
+        setup_steps: [{ id: "scan", label: "Scan", done: true, detail: "Ready", action: "" }],
       });
     }
     if (path === CONNECT_PATHS.listUsers) return jsonResp({ users: [], pageInfo: { totalSizeEstimate: 0 } });
@@ -286,11 +286,6 @@ function installSurfacesMock(opts?: {
             { value: "uk-london", label: "UK London" },
             { value: "on-prem-airgap", label: "Self-hosted isolated" },
           ],
-          deployment_key_profiles: [
-            { value: "standard", label: "Standard" },
-            { value: "enforced", label: "Enforced boundary" },
-            { value: "watch", label: "Watch baseline" },
-          ],
         },
         setting_sources: [
           { key: "privacy.profile", value: "standard", source: "distribution" },
@@ -307,7 +302,7 @@ function installSurfacesMock(opts?: {
           selected_profile: "protected",
           confirmed: false,
           step_up_enabled: true,
-          steps: [{ id: "s1", label: "Scan endpoints", detail: "Found Claude Code", done: true }],
+          steps: [{ id: "s1", label: "Scan endpoints", detail: "Found Claude Code", done: true, action: "" }],
         },
       });
     }
@@ -356,7 +351,6 @@ function installSurfacesMock(opts?: {
             { value: "eu-central", label: "EU Central" },
             { value: "uk-london", label: "UK London" },
           ],
-          deployment_key_profiles: [{ value: "standard", label: "Standard" }],
         },
         setting_sources: [
           { key: "privacy.profile", value: "standard", source: "shipped" },

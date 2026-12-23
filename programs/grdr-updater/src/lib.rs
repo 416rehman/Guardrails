@@ -25,7 +25,7 @@ mod slot_journal;
 pub(crate) mod slot_store;
 pub mod slots;
 mod slots_ops;
-mod state_lock;
+pub mod state_lock;
 mod state_path;
 mod tuf_freshness;
 mod tuf_journal;

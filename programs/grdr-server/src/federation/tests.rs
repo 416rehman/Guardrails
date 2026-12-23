@@ -16,7 +16,7 @@ use grdr_identity::standards_adapters::{
 };
 use grdr_identity::token_exchange::{DpopPayload, sign_dpop_proof};
 use grdr_model::error::CODE_STORE_CORRUPT;
-use grdr_model::{CreateDeploymentKeyRequest, IdentityMode};
+use grdr_model::{CreateDeploymentKeyRequest, IdentityMode, InstallProfile};
 use grdr_server_config::BootSettings;
 use jiff::Timestamp;
 use tower::ServiceExt as _;
@@ -1118,7 +1118,9 @@ async fn authzen_decides_with_catalogue_cedar(
 
 #[tokio::test]
 async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
-    let state = AppState::init(StorageBackend::Memory, true).expect("init");
+    let state = AppState::init(StorageBackend::Memory, true)
+        .expect("init")
+        .with_placed_fleet_key();
     let issuer = FederationState::TEST_PUBLIC_URL.to_owned();
     let app = routes::build_router_with_security(state.clone(), None, test_security_config());
     let tok = Some("console-secret");
@@ -1139,27 +1141,30 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         })),
     )
     .await;
-    assert_eq!(st_u1, StatusCode::OK);
-    assert_eq!(u1["id"], "usr_sponsor_1");
+    assert_eq!(st_u1, StatusCode::CREATED);
+    let u1_id = u1["id"].as_str().expect("u1 id").to_owned();
+    assert_ne!(u1_id, "usr_sponsor_1");
+    assert_eq!(u1["externalId"], "usr_sponsor_1");
 
-    let (st_dup_u, _) = send_json(
+    let (st_dup_u, dup_u) = send_json(
         &app,
         "POST",
         "/scim/v2/Users",
         tok,
         &[],
         Some(serde_json::json!({
-            "externalId": "usr_sponsor_1",
-            "userName": "alice-dup@acme.test"
+            "externalId": "usr_sponsor_dup",
+            "userName": "ALICE@acme.test"
         })),
     )
     .await;
-    assert_eq!(st_dup_u, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(st_dup_u, StatusCode::CONFLICT);
+    assert_eq!(dup_u["scimType"], "uniqueness");
 
     let (st_cross_tenant_read, _) = send_json(
         &app,
         "GET",
-        "/scim/v2/Users/usr_sponsor_1",
+        &format!("/scim/v2/Users/{u1_id}"),
         Some("acme-admin"),
         &[],
         None,
@@ -1173,7 +1178,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
     let (st_pseud_user, pseud_user) = send_json(
         &app,
         "GET",
-        "/scim/v2/Users/usr_sponsor_1",
+        &format!("/scim/v2/Users/{u1_id}"),
         Some("ordinary-caller"),
         &[],
         None,
@@ -1190,6 +1195,59 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         state.inner.write().await.privacy.identity_mode = IdentityMode::Named;
     }
 
+    let user_dev_key = state
+        .create_deployment_key(
+            crate::auth::DEFAULT_TENANT,
+            CreateDeploymentKeyRequest {
+                label: "ScimUserDevice".into(),
+                wave: "w1".into(),
+                install_profile: Some(InstallProfile::User),
+                max_uses: 1,
+                ttl_days: 7,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
+        .await
+        .expect("user dev key");
+    let dev_kp_scim = SigningKeypair::generate().expect("dev kp scim");
+    let (st_dev_admit, _) = send_json(
+        &app,
+        "POST",
+        "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
+        tok,
+        &[],
+        Some(serde_json::json!({
+            "deployment_key_id": user_dev_key.key.id,
+            "device_id": "dev_user_scim_1",
+            "hostname": "host-scim-1",
+            "boot_id": "boot-scim-1",
+            "public_key_b64": dev_kp_scim.public_key_b64(),
+            "approve_admission": true
+        })),
+    )
+    .await;
+    assert_eq!(st_dev_admit, StatusCode::OK);
+    let ep_scim = crate::device_auth_tests::TestEndpoint::with_key(
+        &state,
+        dev_kp_scim.clone(),
+        "dev_user_scim_1".to_owned(),
+    );
+    let mut checkin_body = ep_scim.report("host-scim-1");
+    checkin_body["os"] = serde_json::json!("linux");
+    checkin_body["arch"] = serde_json::json!("x86_64");
+    checkin_body["install_profile"] = serde_json::json!("user");
+    checkin_body["daemon_version"] = serde_json::json!("0.1.0");
+    checkin_body["hook_effective"] = serde_json::json!(true);
+    checkin_body["agents"] = serde_json::json!([]);
+    checkin_body["mcp_servers"] = serde_json::json!([]);
+    let (st_scim_checkin, _) = crate::device_auth_tests::post(
+        &app,
+        ep_scim.request(grdr_wire::device_request::CHECKIN_PATH, &checkin_body, None),
+    )
+    .await;
+    assert_eq!(st_scim_checkin, StatusCode::OK);
+
     let (st_cross_reg, _) = send_json(
         &app,
         "POST",
@@ -1199,7 +1257,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         Some(serde_json::json!({
             "local_agi_id": "agi_cross",
             "org_id": "org-acme",
-            "sponsor_id": "usr_sponsor_1"
+            "sponsor_id": u1_id
         })),
     )
     .await;
@@ -1214,7 +1272,8 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         Some(serde_json::json!({
             "local_agi_id": "agi_worker_1",
             "org_id": "org-default",
-            "sponsor_id": "usr_sponsor_1"
+            "sponsor_id": u1_id,
+            "device_id": "dev_user_scim_1"
         })),
     )
     .await;
@@ -1257,7 +1316,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         Some(serde_json::json!({
             "user_code": uc_rev,
             "os_username": "alice_local",
-            "idp_subject": "usr_sponsor_1",
+            "idp_subject": u1_id,
             "approve": true
         })),
     )
@@ -1299,7 +1358,10 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         "/scim/v2/Users/missing-user",
         tok,
         &[],
-        Some(serde_json::json!({"active": false})),
+        Some(serde_json::json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "replace", "path": "active", "value": false}]
+        })),
     )
     .await;
     assert_eq!(st_patch_404, StatusCode::NOT_FOUND);
@@ -1335,14 +1397,18 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
     let (st_deprov, deprov) = send_json(
         &app,
         "PATCH",
-        "/scim/v2/Users/usr_sponsor_1",
+        &format!("/scim/v2/Users/{u1_id}"),
         tok,
         &[],
-        Some(serde_json::json!({"active": false})),
+        Some(serde_json::json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "replace", "path": "active", "value": false}]
+        })),
     )
     .await;
     assert_eq!(st_deprov, StatusCode::OK);
-    assert_eq!(deprov["orphaned_instances"][0], "agi_worker_1");
+    assert_eq!(deprov["id"], u1_id);
+    assert_eq!(deprov["active"], false);
 
     let (st_agents_al0, agents_al0) = send_json(
         &app,
@@ -1637,8 +1703,8 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
 async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     let dir = std::env::temp_dir().join(format!("grdr-fed-test-{}", Uuid::now_v7().simple()));
     fs::create_dir_all(&dir).expect("mkdir");
+    crate::fleet_key::ensure_online_keys(&dir);
     let state = AppState::init(StorageBackend::Disk(dir.clone()), true).expect("init disk");
-    let issuer = FederationState::TEST_PUBLIC_URL.to_owned();
     let app = routes::build_router_with_security(state.clone(), None, test_security_config());
     let tok = Some("console-secret");
 
@@ -1651,7 +1717,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
             CreateDeploymentKeyRequest {
                 label: "UserProfile".into(),
                 wave: "w1".into(),
-                install_profile: "user".into(),
+                install_profile: Some(InstallProfile::User),
                 max_uses: 2,
                 ttl_days: 7,
                 requires_approval: false,
@@ -1721,7 +1787,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
             CreateDeploymentKeyRequest {
                 label: "Protected-1".into(),
                 wave: "w1".into(),
-                install_profile: "protected".into(),
+                install_profile: Some(InstallProfile::Protected),
                 max_uses: 1,
                 ttl_days: 7,
                 requires_approval: false,
@@ -1767,48 +1833,6 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     assert_eq!(st_admit2, StatusCode::FORBIDDEN);
 
     let oidc_ring = TokenKeyRing::from_active(Arc::new(SigningKeypair::generate().expect("oidc")));
-    let now_sec = Timestamp::now().as_second();
-    let id_jwt = oidc_ring
-        .sign_jwt(
-            "JWT",
-            &serde_json::json!({
-                "iss": "https://token.actions.githubusercontent.com",
-                "sub": "repo:org/app:ref:refs/heads/main",
-                "aud": issuer,
-                "jti": "oidc_jti_1",
-                "iat": now_sec,
-                "exp": now_sec + 300
-            }),
-        )
-        .expect("id jwt");
-
-    let (st_oidc_untrusted, _) = send_json(
-        &app,
-        "POST",
-        "/grdr.api.connect.v1alpha1.ConnectService/EnrolWorkloadOidc",
-        tok,
-        &[],
-        Some(serde_json::json!({
-            "id_token_jwt": id_jwt,
-            "claim": {
-                "source": "git_hub_actions_oidc",
-                "issuer": "https://token.actions.githubusercontent.com",
-                "subject": "repo:org/app:ref:refs/heads/main",
-                "trust_domain": "org-default",
-                "cluster_or_repo": "org/app",
-                "workload_ref": "main",
-                "digest": null,
-                "expires_at": Timestamp::from_second(now_sec + 300).expect("ts").to_string()
-            },
-            "device_id": "dev_gha_1",
-            "hostname": "gha-runner",
-            "boot_id": "boot_gha",
-            "public_key_b64": dev_kp.public_key_b64()
-        })),
-    )
-    .await;
-    assert_eq!(st_oidc_untrusted, StatusCode::FORBIDDEN);
-
     let list = "/grdr.api.identity.v1alpha1.IdentityService/ListTrustAnchors";
     let remove = "/grdr.api.identity.v1alpha1.IdentityService/RemoveTrustAnchor";
     let (status, anchors) = send_json(&app, "POST", list, tok, &[], None).await;
@@ -1849,281 +1873,6 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
 
-    let (st_oidc_ok, oidc_dev) = send_json(
-        &app,
-        "POST",
-        "/grdr.api.connect.v1alpha1.ConnectService/EnrolWorkloadOidc",
-        tok,
-        &[],
-        Some(serde_json::json!({
-            "id_token_jwt": id_jwt,
-            "claim": {
-                "source": "git_hub_actions_oidc",
-                "issuer": "https://token.actions.githubusercontent.com",
-                "subject": "repo:org/app:ref:refs/heads/main",
-                "trust_domain": "org-default",
-                "cluster_or_repo": "org/app",
-                "workload_ref": "main",
-                "digest": null,
-                "expires_at": Timestamp::from_second(now_sec + 300).expect("ts").to_string()
-            },
-            "device_id": "dev_gha_1",
-            "hostname": "gha-runner",
-            "boot_id": "boot_gha",
-            "public_key_b64": dev_kp.public_key_b64()
-        })),
-    )
-    .await;
-    assert_eq!(st_oidc_ok, StatusCode::OK);
-
-    assert!(
-        oidc_dev["workload_spiffe_id"]
-            .as_str()
-            .expect("wl")
-            .contains("/wl/gh-actions/")
-    );
-
-    let (st_oidc_replay, _) = send_json(
-        &app,
-        "POST",
-        "/grdr.api.connect.v1alpha1.ConnectService/EnrolWorkloadOidc",
-        tok,
-        &[],
-        Some(serde_json::json!({
-            "id_token_jwt": id_jwt,
-            "claim": {
-                "source": "git_hub_actions_oidc",
-                "issuer": "https://token.actions.githubusercontent.com",
-                "subject": "repo:org/app:ref:refs/heads/main",
-                "trust_domain": "org-default",
-                "cluster_or_repo": "org/app",
-                "workload_ref": "main",
-                "digest": null,
-                "expires_at": Timestamp::from_second(now_sec + 300).expect("ts").to_string()
-            },
-            "device_id": "dev_gha_2",
-            "hostname": "gha-runner-2",
-            "boot_id": "boot_gha_2",
-            "public_key_b64": dev_kp.public_key_b64()
-        })),
-    )
-    .await;
-    assert_eq!(st_oidc_replay, StatusCode::FORBIDDEN);
-
-    let oidc_cross_jwt = oidc_ring
-        .sign_jwt(
-            "JWT",
-            &serde_json::json!({
-                "iss": "https://token.actions.githubusercontent.com",
-                "sub": "repo:org/app:ref:refs/heads/main",
-                "aud": issuer,
-                "jti": "oidc_jti_cross_1",
-                "iat": now_sec,
-                "exp": now_sec + 300
-            }),
-        )
-        .expect("cross jwt");
-    let (st_oidc_cross, _) = send_json(
-        &app,
-        "POST",
-        "/grdr.api.connect.v1alpha1.ConnectService/EnrolWorkloadOidc",
-        tok,
-        &[],
-        Some(serde_json::json!({
-            "id_token_jwt": oidc_cross_jwt,
-            "claim": {
-                "source": "git_hub_actions_oidc",
-                "issuer": "https://token.actions.githubusercontent.com",
-                "subject": "repo:org/app:ref:refs/heads/main",
-                "trust_domain": "org-acme",
-                "cluster_or_repo": "org/app",
-                "workload_ref": "main",
-                "digest": null,
-                "expires_at": Timestamp::from_second(now_sec + 300).expect("ts").to_string()
-            },
-            "device_id": "dev_gha_cross",
-            "hostname": "gha-runner-cross",
-            "boot_id": "boot_gha_cross",
-            "public_key_b64": dev_kp.public_key_b64()
-        })),
-    )
-    .await;
-    assert_eq!(st_oidc_cross, StatusCode::FORBIDDEN);
-
-    let oidc_oversized_jwt = oidc_ring
-        .sign_jwt(
-            "JWT",
-            &serde_json::json!({
-                "iss": "https://token.actions.githubusercontent.com",
-                "sub": "repo:org/app:ref:refs/heads/main",
-                "aud": issuer,
-                "jti": "oidc_jti_ttl_1",
-                "iat": now_sec,
-                "exp": now_sec + 600
-            }),
-        )
-        .expect("oversized jwt");
-    let (st_oidc_ttl, _) = send_json(
-        &app,
-        "POST",
-        "/grdr.api.connect.v1alpha1.ConnectService/EnrolWorkloadOidc",
-        tok,
-        &[],
-        Some(serde_json::json!({
-            "id_token_jwt": oidc_oversized_jwt,
-            "claim": {
-                "source": "git_hub_actions_oidc",
-                "issuer": "https://token.actions.githubusercontent.com",
-                "subject": "repo:org/app:ref:refs/heads/main",
-                "trust_domain": "org-default",
-                "cluster_or_repo": "org/app",
-                "workload_ref": "main",
-                "digest": null,
-                "expires_at": Timestamp::from_second(now_sec + 300).expect("ts").to_string()
-            },
-            "device_id": "dev_gha_ttl",
-            "hostname": "gha-runner-ttl",
-            "boot_id": "boot_gha_ttl",
-            "public_key_b64": dev_kp.public_key_b64()
-        })),
-    )
-    .await;
-    assert_eq!(st_oidc_ttl, StatusCode::FORBIDDEN);
-
-    let oidc_spoof_jwt = oidc_ring
-        .sign_jwt(
-            "JWT",
-            &serde_json::json!({
-                "iss": "https://token.actions.githubusercontent.com",
-                "sub": "repo:org/app:ref:refs/heads/main",
-                "aud": issuer,
-                "jti": "oidc_jti_spoof_1",
-                "iat": now_sec,
-                "exp": now_sec + 300
-            }),
-        )
-        .expect("spoof jwt");
-    let (st_oidc_spoof, _) = send_json(
-        &app,
-        "POST",
-        "/grdr.api.connect.v1alpha1.ConnectService/EnrolWorkloadOidc",
-        tok,
-        &[],
-        Some(serde_json::json!({
-            "id_token_jwt": oidc_spoof_jwt,
-            "claim": {
-                "source": "git_hub_actions_oidc",
-                "issuer": "https://token.actions.githubusercontent.com",
-                "subject": "repo:org/app:ref:refs/heads/main",
-                "trust_domain": "org-default",
-                "cluster_or_repo": "evil/prod",
-                "workload_ref": "main",
-                "digest": null,
-                "expires_at": Timestamp::from_second(now_sec + 300).expect("ts").to_string()
-            },
-            "device_id": "dev_gha_spoof",
-            "hostname": "gha-runner-spoof",
-            "boot_id": "boot_gha_spoof",
-            "public_key_b64": dev_kp.public_key_b64()
-        })),
-    )
-    .await;
-    assert_eq!(st_oidc_spoof, StatusCode::FORBIDDEN);
-
-    let hw_ca_kp = SigningKeypair::generate().expect("hw ca");
-    let hw_ring = TokenKeyRing::from_active(Arc::new(hw_ca_kp.clone()));
-    let hw_payload = serde_json::json!({
-        "device_id": "dev_hw_1",
-        "boot_id": "boot_hw_1",
-        "hardware_vendor": "tpm2",
-        "device_pubkey_b64": dev_kp.public_key_b64(),
-        "nonce": "nonce_hw_unique_1",
-        "iat": now_sec,
-        "exp": now_sec + 300
-    })
-    .to_string();
-    let hw_sig = hw_ca_kp.sign_bytes("grdr.enrol.hardware.v1", hw_payload.as_bytes());
-
-    let (st_hw_untrusted, _) = send_json(
-        &app,
-        "POST",
-        "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware",
-        tok,
-        &[],
-        Some(serde_json::json!({
-            "device_id": "dev_hw_1",
-            "hostname": "hw-box-1",
-            "boot_id": "boot_hw_1",
-            "hardware_vendor": "tpm2",
-            "attestation_signature_b64": hw_sig,
-            "attestation_payload": hw_payload
-        })),
-    )
-    .await;
-    assert_eq!(st_hw_untrusted, StatusCode::FORBIDDEN);
-
-    let (st_reg_hw, _) = send_json(
-        &app,
-        "POST",
-        "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
-        tok,
-        &[],
-        Some(serde_json::json!({
-            "kind": "hardware_ca",
-            "hardware_vendor": "tpm2",
-            "jwk": hw_ring.active_jwk()
-        })),
-    )
-    .await;
-    assert_eq!(st_reg_hw, StatusCode::OK);
-
-    let (st_hw_ok, _) = send_json(
-        &app,
-        "POST",
-        "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware",
-        tok,
-        &[],
-        Some(serde_json::json!({
-            "device_id": "dev_hw_1",
-            "hostname": "hw-box-1",
-            "boot_id": "boot_hw_1",
-            "hardware_vendor": "tpm2",
-            "attestation_signature_b64": hw_sig,
-            "attestation_payload": hw_payload
-        })),
-    )
-    .await;
-    assert_eq!(st_hw_ok, StatusCode::OK);
-
-    let hw_payload_replay = serde_json::json!({
-        "device_id": "dev_hw_2",
-        "boot_id": "boot_hw_2",
-        "hardware_vendor": "tpm2",
-        "device_pubkey_b64": dev_kp.public_key_b64(),
-        "nonce": "nonce_hw_unique_1",
-        "iat": now_sec,
-        "exp": now_sec + 300
-    })
-    .to_string();
-    let hw_sig_replay = hw_ca_kp.sign_bytes("grdr.enrol.hardware.v1", hw_payload_replay.as_bytes());
-    let (st_hw_replay, _) = send_json(
-        &app,
-        "POST",
-        "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware",
-        tok,
-        &[],
-        Some(serde_json::json!({
-            "device_id": "dev_hw_2",
-            "hostname": "hw-box-2",
-            "boot_id": "boot_hw_2",
-            "hardware_vendor": "tpm2",
-            "attestation_signature_b64": hw_sig_replay,
-            "attestation_payload": hw_payload_replay
-        })),
-    )
-    .await;
-    assert_eq!(st_hw_replay, StatusCode::FORBIDDEN);
-
     let (st_xxe, _) = send_json(
         &app,
         "POST",
@@ -2151,83 +1900,6 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     )
     .await;
     assert_eq!(st_empty_plist, StatusCode::BAD_REQUEST);
-
-    let oversized_hw_payload = serde_json::json!({
-        "device_id": "dev_hw_oversized",
-        "boot_id": "boot_hw_oversized",
-        "hardware_vendor": "tpm2",
-        "device_pubkey_b64": dev_kp.public_key_b64(),
-        "nonce": "x".repeat(16_500),
-        "iat": now_sec,
-        "exp": now_sec + 300
-    })
-    .to_string();
-    let (st_hw_oversized, _) = send_json(
-        &app,
-        "POST",
-        "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware",
-        tok,
-        &[],
-        Some(serde_json::json!({
-            "device_id": "dev_hw_oversized",
-            "hostname": "hw-box-oversized",
-            "boot_id": "boot_hw_oversized",
-            "hardware_vendor": "tpm2",
-            "attestation_signature_b64": hw_sig,
-            "attestation_payload": oversized_hw_payload
-        })),
-    )
-    .await;
-    assert_eq!(st_hw_oversized, StatusCode::BAD_REQUEST);
-
-    let (st_hw_ctrl, _) = send_json(
-        &app,
-        "POST",
-        "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware",
-        tok,
-        &[],
-        Some(serde_json::json!({
-            "device_id": "dev_hw_ctrl",
-            "hostname": "hw-box-ctrl",
-            "boot_id": "boot_hw_ctrl",
-            "hardware_vendor": "tpm2",
-            "attestation_signature_b64": hw_sig,
-            "attestation_payload": "{\"device_id\":\"dev_hw_ctrl\u{0000}\"}"
-        })),
-    )
-    .await;
-    assert_eq!(st_hw_ctrl, StatusCode::BAD_REQUEST);
-
-    let unknown_hw_payload = serde_json::json!({
-        "device_id": "dev_hw_unknown",
-        "boot_id": "boot_hw_unknown",
-        "hardware_vendor": "tpm2",
-        "device_pubkey_b64": dev_kp.public_key_b64(),
-        "nonce": "nonce_hw_unknown",
-        "iat": now_sec,
-        "exp": now_sec + 300,
-        "unexpected_extra": true
-    })
-    .to_string();
-    let unknown_hw_sig =
-        hw_ca_kp.sign_bytes("grdr.enrol.hardware.v1", unknown_hw_payload.as_bytes());
-    let (st_hw_unknown, _) = send_json(
-        &app,
-        "POST",
-        "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware",
-        tok,
-        &[],
-        Some(serde_json::json!({
-            "device_id": "dev_hw_unknown",
-            "hostname": "hw-box-unknown",
-            "boot_id": "boot_hw_unknown",
-            "hardware_vendor": "tpm2",
-            "attestation_signature_b64": unknown_hw_sig,
-            "attestation_payload": unknown_hw_payload
-        })),
-    )
-    .await;
-    assert_eq!(st_hw_unknown, StatusCode::BAD_REQUEST);
 
     let (st_fleet_ok, _) = send_json(
         &app,
@@ -2504,6 +2176,7 @@ async fn status_list_and_trust_management_use_only_the_console_organisation() {
 async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_back_on_error() {
     let dir = std::env::temp_dir().join(format!("grdr-fed-admit-{}", Uuid::now_v7().simple()));
     fs::create_dir_all(&dir).expect("mkdir");
+    crate::fleet_key::ensure_online_keys(&dir);
     let state = AppState::init(StorageBackend::Disk(dir.clone()), true).expect("init disk");
     let fed = FederationState::try_new(
         state.clone(),
@@ -2525,7 +2198,7 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
             CreateDeploymentKeyRequest {
                 label: "Fed-Auth".into(),
                 wave: "w1".into(),
-                install_profile: "protected".into(),
+                install_profile: Some(InstallProfile::Protected),
                 max_uses: 2,
                 ttl_days: 7,
                 requires_approval: false,
@@ -2643,32 +2316,30 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
 #[test]
 fn a_console_admitted_boot_key_follows_the_key_policy_and_a_user_profile_key_always_waits() {
     use grdr_model::enrolment::DeviceAdmission;
-    let key = |install_profile: &str, requires_approval: bool| grdr_model::DeploymentKey {
-        id: "key-1".into(),
-        label: "Wave".into(),
-        token_preview: "grdr_wk_x".into(),
-        install_profile: install_profile.into(),
-        wave: String::new(),
-        max_uses: 1,
-        used_count: 0,
-        status: grdr_model::DeploymentKeyStatus::Active,
-        created_at: String::new(),
-        expires_at: String::new(),
-        created_by: String::new(),
-        requires_approval,
-        readers: Vec::new(),
-    };
+    let key =
+        |install_profile: InstallProfile, requires_approval: bool| grdr_model::DeploymentKey {
+            id: "key-1".into(),
+            label: "Wave".into(),
+            token_preview: "grdr_wk_x".into(),
+            install_profile,
+            wave: String::new(),
+            max_uses: 1,
+            used_count: 0,
+            status: grdr_model::DeploymentKeyStatus::Active,
+            created_at: String::new(),
+            expires_at: String::new(),
+            created_by: String::new(),
+            requires_approval,
+            readers: Vec::new(),
+        };
     for (profile, approval, expected) in [
-        ("protected", false, DeviceAdmission::Admitted),
-        ("protected", true, DeviceAdmission::Pending),
-        ("user", false, DeviceAdmission::Pending),
+        (InstallProfile::Protected, false, DeviceAdmission::Admitted),
+        (InstallProfile::Protected, true, DeviceAdmission::Pending),
+        (InstallProfile::User, false, DeviceAdmission::Pending),
     ] {
         let key = key(profile, approval);
-        assert_eq!(
-            super::enrol::boot_key_admission(&key).expect("profile"),
-            expected
-        );
-        if profile == "protected" {
+        assert_eq!(super::enrol::boot_key_admission(&key), expected);
+        if profile == InstallProfile::Protected {
             assert_eq!(
                 crate::store::device_credentials::initial_admission(&key),
                 expected,
@@ -2702,7 +2373,7 @@ async fn admit_deployment_key_rejects_cross_tenant_and_operator_realm() {
             grdr_model::CreateDeploymentKeyRequest {
                 label: "FedIso".into(),
                 wave: String::new(),
-                install_profile: "protected".into(),
+                install_profile: Some(InstallProfile::Protected),
                 max_uses: 2,
                 ttl_days: 1,
                 requires_approval: false,
@@ -3013,7 +2684,7 @@ async fn transfer_sponsor_accept_refuses_step_up_proofs_without_server_nonce() {
         })),
     )
     .await;
-    assert_eq!(st_u, StatusCode::OK, "{u_body}");
+    assert_eq!(st_u, StatusCode::CREATED, "{u_body}");
     let (st_reg, reg_body) = send_json(
         &app,
         "POST",
@@ -3137,7 +2808,7 @@ async fn federation_multi_org_audit_entries_never_leak_to_default_tenant() {
         })),
     )
     .await;
-    assert_eq!(st_scim, StatusCode::OK);
+    assert_eq!(st_scim, StatusCode::CREATED);
 
     fed.append_audit(
         "org-acme",

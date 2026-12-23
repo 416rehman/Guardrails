@@ -11,7 +11,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use grdr_crypto::{KeyFileScope, SignatureKind, SigningKeypair, verify_bytes};
 use grdr_os_keystore::device_keystore::{
-    DeviceKeyAlgorithm, DeviceKeyDescriptor, DeviceKeyStore, KeyCustodyTier,
+    DeviceKeyAlgorithm, DeviceKeyDescriptor, DeviceKeyStore, KeyCustodyTier, KeyExportPolicy,
     verify_descriptor_key_id, verify_device_signature,
 };
 
@@ -53,6 +53,23 @@ impl JournalSigner {
         scope: KeyFileScope,
         descriptor: DeviceKeyDescriptor,
     ) -> Result<Self, UpdaterError> {
+        if store.export_policy() != KeyExportPolicy::NonExportableHardware {
+            return Err(crate::journal_key::custody_error(
+                "the key store does not keep keys non-exportable in hardware".to_string(),
+            ));
+        }
+        if descriptor.custody_tier == KeyCustodyTier::SoftwareFallback {
+            return Err(crate::journal_key::custody_error(
+                "the key store returned a software fallback key instead of a hardware key"
+                    .to_string(),
+            ));
+        }
+        if descriptor.key_protection != "hardware" {
+            return Err(crate::journal_key::custody_error(format!(
+                "the key store returned unexpected key protection '{}'",
+                descriptor.key_protection
+            )));
+        }
         let public_key = verify_descriptor_key_id(&descriptor)
             .map_err(|e| crate::journal_key::custody_error(e.to_string()))?;
         Ok(Self {
@@ -164,7 +181,7 @@ mod tests {
 
     use super::*;
 
-    struct DummyStore;
+    struct DummyStore(KeyExportPolicy);
 
     impl DeviceKeyStore for DummyStore {
         fn backend_kind(&self) -> DeviceKeyBackendKind {
@@ -176,7 +193,7 @@ mod tests {
         }
 
         fn export_policy(&self) -> KeyExportPolicy {
-            KeyExportPolicy::NonExportableHardware
+            self.0
         }
 
         fn probe_availability(&self) -> Result<(), DeviceKeyError> {
@@ -242,7 +259,7 @@ mod tests {
         };
         assert_ne!(desc.key_id, valid_id);
         let err = JournalSigner::in_store(
-            Arc::new(DummyStore),
+            Arc::new(DummyStore(KeyExportPolicy::NonExportableHardware)),
             "label".into(),
             KeyFileScope::User,
             desc,
@@ -250,5 +267,53 @@ mod tests {
         .err()
         .expect("mismatched key_id must fail");
         assert_eq!(err.code(), "GRDR-UPDATER-0014");
+    }
+
+    #[test]
+    fn in_store_rejects_exportable_store_or_non_hardware_descriptor() {
+        let kp = SigningKeypair::from_seed([9u8; 32]);
+        let pk = kp.public_key_bytes();
+        let valid_desc = DeviceKeyDescriptor {
+            key_id: compute_device_key_id(&pk),
+            custody_tier: KeyCustodyTier::HardwareTpm,
+            backend: DeviceKeyBackendKind::WindowsCngTpm,
+            algorithm: DeviceKeyAlgorithm::Ed25519,
+            key_protection: "hardware".into(),
+            public_key_b64: B64.encode(pk),
+        };
+
+        let exportable = JournalSigner::in_store(
+            Arc::new(DummyStore(KeyExportPolicy::OwnerOnlyFileBacked)),
+            "label".into(),
+            KeyFileScope::User,
+            valid_desc.clone(),
+        )
+        .err()
+        .expect("exportable store must fail");
+        assert_eq!(exportable.code(), "GRDR-UPDATER-0014");
+
+        let mut software_tier = valid_desc.clone();
+        software_tier.custody_tier = KeyCustodyTier::SoftwareFallback;
+        let tier_err = JournalSigner::in_store(
+            Arc::new(DummyStore(KeyExportPolicy::NonExportableHardware)),
+            "label".into(),
+            KeyFileScope::User,
+            software_tier,
+        )
+        .err()
+        .expect("software fallback tier must fail");
+        assert_eq!(tier_err.code(), "GRDR-UPDATER-0014");
+
+        let mut bad_protection = valid_desc;
+        bad_protection.key_protection = "software_file".into();
+        let prot_err = JournalSigner::in_store(
+            Arc::new(DummyStore(KeyExportPolicy::NonExportableHardware)),
+            "label".into(),
+            KeyFileScope::User,
+            bad_protection,
+        )
+        .err()
+        .expect("non-hardware protection label must fail");
+        assert_eq!(prot_err.code(), "GRDR-UPDATER-0014");
     }
 }

@@ -11,6 +11,7 @@ import {
   type Incident,
   type KillScope,
   type KillSwitchState,
+  type StepUpMutationOptions,
 } from "@grdr/api";
 import {
   CONSOLE_ROUTES,
@@ -29,7 +30,9 @@ import {
 } from "../consoleState";
 import type { ConsoleSearchParams } from "../searchSchema";
 import { KillSwitchSection, type KillSwitchFlow, type KillSwitchTriggerResult } from "./KillSwitchControls";
+import { RESPOND_APPROVAL_NOTE } from "./ApprovalStepUpDialog";
 import { FindingsSection } from "./FindingsSection";
+import { SuppressionsCard } from "./SuppressionsCard";
 import {
   CorrelatedIncidentsSection,
   PendingApprovalsSection,
@@ -133,6 +136,7 @@ export function RespondPage({
   const sessions = workspace?.snapshot.sessions ?? [];
   const [feedback, setFeedback] = useState<RespondFeedback>({ kind: "idle" });
   const [refreshKey, setRefreshKey] = useState(0);
+  const [suppressionsKey, setSuppressionsKey] = useState(0);
   const [scope, setScope] = useState<KillScope>("session");
   const [targetId, setTargetId] = useState(defaultSessionId);
   const [killReason, setKillReason] = useState("Containment triggered by operator during triage");
@@ -197,13 +201,13 @@ export function RespondPage({
     onUpdated();
   }
 
-  async function handleAllow(reqId: string, grantScope: GrantScope) {
-    try {
-      await api.decideApproval(reqId, true, grantScope, "Approved via Respond console");
-      bumpRefresh();
-    } catch (err) {
-      setFeedback({ kind: "error", message: (err as Error).message });
-    }
+  async function handleAllow(
+    reqId: string,
+    grantScope: GrantScope,
+    opts?: StepUpMutationOptions,
+  ) {
+    await api.decideApproval(reqId, true, grantScope, RESPOND_APPROVAL_NOTE, opts);
+    bumpRefresh();
   }
 
   async function handleDeny(reqId: string) {
@@ -371,6 +375,7 @@ export function RespondPage({
       )}
 
       {page === "respond.findings" && (
+      <>
       <FindingsSection
         devices={devices}
         refreshKey={refreshKey}
@@ -380,7 +385,10 @@ export function RespondPage({
         onOpenEntity={onOpenEntity}
         onOpenSessionTurn={onOpenSessionTurn}
         onExplainReceipt={onExplainReceipt}
+        onSuppressed={() => setSuppressionsKey((key) => key + 1)}
       />
+      <SuppressionsCard refreshKey={suppressionsKey} onOpenEntity={onOpenEntity} />
+      </>
       )}
 
       {page === "respond.kill_switch" && (

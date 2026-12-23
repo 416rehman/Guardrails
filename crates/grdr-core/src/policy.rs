@@ -17,16 +17,26 @@ mod engine_snapshot;
 mod engine_snapshot_ext;
 mod engine_types;
 mod entities;
+mod entities_mcp;
 mod essentials_cedar;
+mod floor_lowering;
 mod layers;
 mod lint;
 mod lint_scan;
 mod matrix;
+mod org_bundle;
+mod org_bundle_delta;
+mod org_bundle_docs;
+mod org_bundle_toml;
 mod pack_meta;
 mod render;
 mod replay;
 mod request;
 mod request_ctx;
+mod request_effects;
+mod request_mcp;
+mod schedule;
+mod schedule_yaml;
 mod session_eval;
 mod signals;
 mod signals_scan;
@@ -59,6 +69,7 @@ pub use essentials_cedar::{
     ESSENTIALS_DISK_CEDAR, ESSENTIALS_DISK_SIG_JSON, ESSENTIALS_PARITY_CEDAR,
     ESSENTIALS_SIGNED_FILES, canonical_essentials_pack, compile_cedar_pack_from_sources,
 };
+pub(crate) use floor_lowering::with_lowered_patterns;
 pub use grdr_model::eval::{essentials_pack, sha256_hex};
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, BoundaryObserver, CommandParseStatus,
@@ -77,13 +88,33 @@ pub(crate) use lint_scan::{
     strip_comments_and_strings as strip_comments_for_compile,
 };
 pub use matrix::{degrade_verdict, derive_verdict, effective_timelock_allowance};
-pub use pack_meta::{load_cedar_policy_pack_from_dir, load_signed_cedar_policy_pack_from_dir};
+pub use org_bundle::{
+    BundleManifest, BundleSignature, ManifestFile, OrgBundleError, OrgBundleSource,
+    PATH_LAYER_SETTINGS, PATH_MANIFEST, PATH_REPO_CONFIG, PATH_SIGNATURE, PolicyTree,
+    REPO_SCHEMA_VERSION, VerifiedOrgBundle, bundle_signer, effective_policy_hash,
+    export_org_bundle, verify_org_bundle,
+};
+pub use org_bundle_delta::{
+    ChangeEffect, PolicyDelta, RuleDelta, classify_policy_change, classify_rule_delta, mode_rank,
+};
+pub use pack_meta::{
+    load_cedar_policy_pack_from_dir, load_signed_cedar_policy_pack_from_dir,
+    validate_declared_read_path,
+};
 pub use render::{render_rule_cedar, validate_cedar_rule};
-pub use replay::{FourBucketReplayResult, ReplayAttemptRecord, replay_pack_4bucket, replay_rule};
+pub use replay::{
+    FourBucketReplayResult, ReplayAttemptRecord, replay_pack_4bucket,
+    replay_pack_4bucket_with_windows, replay_rule, replay_rule_with_windows,
+};
 pub use request::{
     ActorKind, AssuranceHints, CedarRequest, ContextField, CredUseMode, McpRequestHints,
     RequestBuildOptions, SessionFreezeState, SkillRequestMeta, VerificationHints,
     build_cedar_request_with_options,
+};
+pub use request_effects::EffectRequest;
+pub use request_mcp::{default_mcp_approval_rule_ids, mcp_approval_rule_ids};
+pub use schedule::{
+    ScheduleContext, ScheduleWindow, ScheduleWindowCatalog, default_schedule_window_catalog,
 };
 pub use verdict::{VerdictEvalConfig, VerdictEvalOutput, resolve_verdict};
 pub use views::{
@@ -95,7 +126,7 @@ pub use views::{
 use compiler::compile_packs;
 use request::build_cedar_request;
 
-use crate::analyze::{classify_target, normalize_attempt_target};
+use crate::analyze::classify_attempt_with_cwd;
 use crate::session::SessionRuleState;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -110,7 +141,7 @@ pub enum PolicyError {
     ValidationFailed { rule_id: String, detail: String },
     #[error("GRDR-POL-0005: failed to build Cedar request: {detail}")]
     RequestBuildFailed { detail: String },
-    #[error("GRDR-POL-0006: layer `{layer}` violated locked ceiling on `{rule_id}`: {detail}")]
+    #[error("GRDR-POL-0006: layer `{layer}` violated policy hierarchy on `{rule_id}`: {detail}")]
     LayerViolation {
         layer: String,
         rule_id: String,
@@ -132,6 +163,8 @@ pub enum PolicyError {
     LimitsUnavailable {
         source: grdr_schema::limits::LimitsError,
     },
+    #[error("GRDR-POL-0013: invalid schedule window `{window}`: {detail}")]
+    ScheduleInvalid { window: String, detail: String },
 }
 
 pub struct ReceiptDigestInput<'a> {
@@ -186,9 +219,9 @@ pub fn evaluate_with_session(
     session_state: &mut SessionRuleState,
     now: Timestamp,
 ) -> DecisionReceipt {
-    let (_normalized_target, command_status) =
-        normalize_attempt_target(attempt.action_class, &attempt.target);
-    let analysis = classify_target(attempt.action_class, &attempt.target);
+    let analysis =
+        classify_attempt_with_cwd(attempt, attempt.attributes.get("cwd").map(String::as_str));
+    let command_status = analysis.command_status;
 
     if command_status == CommandParseStatus::Malformed {
         let receipt = build_receipt(
@@ -485,6 +518,16 @@ fn build_receipt(
 }
 
 #[cfg(test)]
+mod engine_session_cap_tests;
+#[cfg(test)]
+mod org_bundle_tests;
+#[cfg(test)]
+mod schedule_tests;
+#[cfg(test)]
+mod skill_rules_tests;
+#[cfg(test)]
+mod tests_mcp_approval;
+#[cfg(test)]
 mod tests_wave1;
 
 #[cfg(test)]
@@ -633,6 +676,7 @@ mod tests {
                 reason_template: "Ask curl".into(),
                 cedar: None,
             }],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -662,6 +706,7 @@ mod tests {
                 reason_template: "Block curl".into(),
                 cedar: None,
             }],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -929,6 +974,7 @@ mod tests {
                 reason_template: "Cursor deploy requires approval.".into(),
                 cedar: None,
             }],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };

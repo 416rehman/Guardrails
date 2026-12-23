@@ -1,0 +1,596 @@
+{
+  "version": "1",
+  "protocol": {
+    "mediaType": "application/scim+json",
+    "basePath": "/scim/v2",
+    "defaultCount": 50,
+    "maxResults": 200,
+    "maxFilterLength": 2048,
+    "maxFilterTerms": 32,
+    "maxFilterDepth": 8,
+    "maxPatchOperations": 200,
+    "maxErrorDetailBytes": 16384,
+    "schemas": {
+      "error": "urn:ietf:params:scim:api:messages:2.0:Error",
+      "listResponse": "urn:ietf:params:scim:api:messages:2.0:ListResponse",
+      "patchOp": "urn:ietf:params:scim:api:messages:2.0:PatchOp",
+      "serviceProviderConfig": "urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig",
+      "resourceType": "urn:ietf:params:scim:schemas:core:2.0:ResourceType",
+      "schema": "urn:ietf:params:scim:schemas:core:2.0:Schema",
+      "coreUser": "urn:ietf:params:scim:schemas:core:2.0:User",
+      "coreGroup": "urn:ietf:params:scim:schemas:core:2.0:Group",
+      "agentExtension": "urn:ietf:params:scim:schemas:extension:agent:2.0:Agent"
+    },
+    "supportedFilterOps": [
+      "eq",
+      "co",
+      "sw",
+      "pr"
+    ],
+    "supportedLogicalOps": [
+      "and"
+    ],
+    "supportedPatchOps": [
+      "add",
+      "replace",
+      "remove"
+    ]
+  },
+  "serviceProviderConfig": {
+    "schemas": [
+      "urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"
+    ],
+    "documentationUri": "/scim",
+    "patch": {
+      "supported": true
+    },
+    "bulk": {
+      "supported": false,
+      "maxOperations": 0,
+      "maxPayloadSize": 0
+    },
+    "filter": {
+      "supported": true,
+      "maxResults": 200
+    },
+    "changePassword": {
+      "supported": false
+    },
+    "sort": {
+      "supported": false
+    },
+    "etag": {
+      "supported": false
+    },
+    "authenticationSchemes": [
+      {
+        "type": "oauthbearertoken",
+        "name": "OAuth Bearer Token",
+        "description": "Authentication scheme using the OAuth Bearer Token Standard",
+        "specUri": "https://www.rfc-editor.org/info/rfc6750",
+        "documentationUri": "/scim/auth",
+        "primary": true
+      }
+    ],
+    "meta": {
+      "location": "/scim/v2/ServiceProviderConfig",
+      "resourceType": "ServiceProviderConfig"
+    }
+  },
+  "resourceTypes": [
+    {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:ResourceType"
+      ],
+      "id": "User",
+      "name": "User",
+      "endpoint": "/Users",
+      "description": "User Account",
+      "schema": "urn:ietf:params:scim:schemas:core:2.0:User",
+      "schemaExtensions": [],
+      "filterableAttributes": [
+        "userName",
+        "externalId",
+        "displayName"
+      ],
+      "meta": {
+        "location": "/scim/v2/ResourceTypes/User",
+        "resourceType": "ResourceType"
+      }
+    },
+    {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:ResourceType"
+      ],
+      "id": "Group",
+      "name": "Group",
+      "endpoint": "/Groups",
+      "description": "Group",
+      "schema": "urn:ietf:params:scim:schemas:core:2.0:Group",
+      "schemaExtensions": [],
+      "filterableAttributes": [
+        "displayName",
+        "externalId"
+      ],
+      "meta": {
+        "location": "/scim/v2/ResourceTypes/Group",
+        "resourceType": "ResourceType"
+      }
+    },
+    {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:ResourceType"
+      ],
+      "id": "Agent",
+      "name": "Agent",
+      "endpoint": "/Agents",
+      "description": "Guardrails Agent Instance",
+      "schema": "urn:ietf:params:scim:schemas:core:2.0:User",
+      "schemaExtensions": [
+        {
+          "schema": "urn:ietf:params:scim:schemas:extension:agent:2.0:Agent",
+          "required": true
+        }
+      ],
+      "filterableAttributes": [
+        "userName",
+        "externalId"
+      ],
+      "meta": {
+        "location": "/scim/v2/ResourceTypes/Agent",
+        "resourceType": "ResourceType"
+      }
+    }
+  ],
+  "schemas": [
+    {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:Schema"
+      ],
+      "id": "urn:ietf:params:scim:schemas:core:2.0:User",
+      "name": "User",
+      "description": "User Account",
+      "attributes": [
+        {
+          "name": "userName",
+          "type": "string",
+          "multiValued": false,
+          "description": "Unique identifier for the User, typically used to authenticate.",
+          "required": true,
+          "caseExact": false,
+          "mutability": "readWrite",
+          "returned": "default",
+          "uniqueness": "server"
+        },
+        {
+          "name": "name",
+          "type": "complex",
+          "multiValued": false,
+          "description": "The components of the user's real name.",
+          "required": false,
+          "mutability": "readWrite",
+          "returned": "default",
+          "uniqueness": "none",
+          "subAttributes": [
+            {
+              "name": "formatted",
+              "type": "string",
+              "multiValued": false,
+              "description": "The full name formatted for display.",
+              "required": false,
+              "caseExact": false,
+              "mutability": "readWrite",
+              "returned": "default",
+              "uniqueness": "none"
+            },
+            {
+              "name": "familyName",
+              "type": "string",
+              "multiValued": false,
+              "description": "The family name of the User.",
+              "required": false,
+              "caseExact": false,
+              "mutability": "readWrite",
+              "returned": "default",
+              "uniqueness": "none"
+            },
+            {
+              "name": "givenName",
+              "type": "string",
+              "multiValued": false,
+              "description": "The given name of the User.",
+              "required": false,
+              "caseExact": false,
+              "mutability": "readWrite",
+              "returned": "default",
+              "uniqueness": "none"
+            }
+          ]
+        },
+        {
+          "name": "displayName",
+          "type": "string",
+          "multiValued": false,
+          "description": "The name of the User suitable for display to end-users.",
+          "required": false,
+          "caseExact": false,
+          "mutability": "readWrite",
+          "returned": "default",
+          "uniqueness": "none"
+        },
+        {
+          "name": "externalId",
+          "type": "string",
+          "multiValued": false,
+          "description": "Identifier for the resource defined by the provisioning client.",
+          "required": false,
+          "caseExact": true,
+          "mutability": "readWrite",
+          "returned": "default",
+          "uniqueness": "none"
+        },
+        {
+          "name": "active",
+          "type": "boolean",
+          "multiValued": false,
+          "description": "Boolean indicating whether the User account is active.",
+          "required": false,
+          "mutability": "readWrite",
+          "returned": "default",
+          "uniqueness": "none"
+        },
+        {
+          "name": "emails",
+          "type": "complex",
+          "multiValued": true,
+          "description": "Email addresses for the User.",
+          "required": false,
+          "mutability": "readWrite",
+          "returned": "default",
+          "uniqueness": "none",
+          "subAttributes": [
+            {
+              "name": "value",
+              "type": "string",
+              "multiValued": false,
+              "description": "Email address for the User.",
+              "required": false,
+              "caseExact": false,
+              "mutability": "readWrite",
+              "returned": "default",
+              "uniqueness": "none"
+            },
+            {
+              "name": "type",
+              "type": "string",
+              "multiValued": false,
+              "description": "Label indicating the email attribute function, such as work or home.",
+              "required": false,
+              "caseExact": false,
+              "canonicalValues": [
+                "work",
+                "home",
+                "other"
+              ],
+              "mutability": "readWrite",
+              "returned": "default",
+              "uniqueness": "none"
+            },
+            {
+              "name": "primary",
+              "type": "boolean",
+              "multiValued": false,
+              "description": "Boolean indicating the primary email address.",
+              "required": false,
+              "mutability": "readWrite",
+              "returned": "default",
+              "uniqueness": "none"
+            }
+          ]
+        }
+      ],
+      "meta": {
+        "location": "/scim/v2/Schemas/urn:ietf:params:scim:schemas:core:2.0:User",
+        "resourceType": "Schema"
+      }
+    },
+    {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:Schema"
+      ],
+      "id": "urn:ietf:params:scim:schemas:core:2.0:Group",
+      "name": "Group",
+      "description": "Group",
+      "attributes": [
+        {
+          "name": "displayName",
+          "type": "string",
+          "multiValued": false,
+          "description": "A human-readable name for the Group.",
+          "required": true,
+          "caseExact": false,
+          "mutability": "readWrite",
+          "returned": "default",
+          "uniqueness": "server"
+        },
+        {
+          "name": "externalId",
+          "type": "string",
+          "multiValued": false,
+          "description": "Identifier for the resource defined by the provisioning client.",
+          "required": false,
+          "caseExact": true,
+          "mutability": "readWrite",
+          "returned": "default",
+          "uniqueness": "none"
+        },
+        {
+          "name": "members",
+          "type": "complex",
+          "multiValued": true,
+          "description": "A list of members of the Group.",
+          "required": false,
+          "mutability": "readWrite",
+          "returned": "default",
+          "uniqueness": "none",
+          "subAttributes": [
+            {
+              "name": "value",
+              "type": "string",
+              "multiValued": false,
+              "description": "Identifier of the member of this Group.",
+              "required": true,
+              "caseExact": true,
+              "mutability": "immutable",
+              "returned": "default",
+              "uniqueness": "none"
+            },
+            {
+              "name": "$ref",
+              "type": "reference",
+              "referenceTypes": [
+                "User",
+                "Group"
+              ],
+              "multiValued": false,
+              "description": "URI of a SCIM resource representing the Group member.",
+              "required": false,
+              "caseExact": false,
+              "mutability": "immutable",
+              "returned": "default",
+              "uniqueness": "none"
+            },
+            {
+              "name": "display",
+              "type": "string",
+              "multiValued": false,
+              "description": "A human-readable name for the Group member.",
+              "required": false,
+              "caseExact": false,
+              "mutability": "readOnly",
+              "returned": "default",
+              "uniqueness": "none"
+            },
+            {
+              "name": "type",
+              "type": "string",
+              "multiValued": false,
+              "description": "Type of the member resource.",
+              "required": false,
+              "caseExact": false,
+              "canonicalValues": [
+                "User",
+                "Group"
+              ],
+              "mutability": "immutable",
+              "returned": "default",
+              "uniqueness": "none"
+            }
+          ]
+        }
+      ],
+      "meta": {
+        "location": "/scim/v2/Schemas/urn:ietf:params:scim:schemas:core:2.0:Group",
+        "resourceType": "Schema"
+      }
+    },
+    {
+      "schemas": [
+        "urn:ietf:params:scim:schemas:core:2.0:Schema"
+      ],
+      "id": "urn:ietf:params:scim:schemas:extension:agent:2.0:Agent",
+      "name": "Agent",
+      "description": "Guardrails Agent Instance Extension",
+      "attributes": [
+        {
+          "name": "agi_id",
+          "type": "string",
+          "multiValued": false,
+          "description": "Server-assigned agent instance identifier.",
+          "required": true,
+          "caseExact": true,
+          "mutability": "readOnly",
+          "returned": "default",
+          "uniqueness": "server"
+        },
+        {
+          "name": "aid_id",
+          "type": "string",
+          "multiValued": false,
+          "description": "Registered agent identity definition identifier.",
+          "required": false,
+          "caseExact": true,
+          "mutability": "readOnly",
+          "returned": "default",
+          "uniqueness": "none"
+        },
+        {
+          "name": "spiffe_id",
+          "type": "string",
+          "multiValued": false,
+          "description": "SPIFFE workload identity URI for the agent instance.",
+          "required": true,
+          "caseExact": true,
+          "mutability": "readOnly",
+          "returned": "default",
+          "uniqueness": "none"
+        },
+        {
+          "name": "sponsor_id",
+          "type": "string",
+          "multiValued": false,
+          "description": "Human or service sponsor identifier.",
+          "required": false,
+          "caseExact": true,
+          "mutability": "readOnly",
+          "returned": "default",
+          "uniqueness": "none"
+        },
+        {
+          "name": "sponsor_active",
+          "type": "boolean",
+          "multiValued": false,
+          "description": "Whether the bound sponsor is currently active.",
+          "required": true,
+          "mutability": "readOnly",
+          "returned": "default",
+          "uniqueness": "none"
+        },
+        {
+          "name": "device_id",
+          "type": "string",
+          "multiValued": false,
+          "description": "Bound enrolled device identifier for the agent instance.",
+          "required": false,
+          "caseExact": true,
+          "mutability": "readOnly",
+          "returned": "default",
+          "uniqueness": "none"
+        },
+        {
+          "name": "lifecycle",
+          "type": "string",
+          "multiValued": false,
+          "description": "Current agent instance lifecycle state.",
+          "required": true,
+          "caseExact": false,
+          "mutability": "readOnly",
+          "returned": "default",
+          "uniqueness": "none"
+        },
+        {
+          "name": "assurance_level",
+          "type": "string",
+          "multiValued": false,
+          "description": "Per-device attested assurance level.",
+          "required": true,
+          "caseExact": true,
+          "canonicalValues": [
+            "AL0",
+            "AL1",
+            "AL2",
+            "AL3"
+          ],
+          "mutability": "readOnly",
+          "returned": "default",
+          "uniqueness": "none"
+        },
+        {
+          "name": "trust_domain",
+          "type": "string",
+          "multiValued": false,
+          "description": "SPIFFE trust domain for the tenant.",
+          "required": true,
+          "caseExact": false,
+          "mutability": "readOnly",
+          "returned": "default",
+          "uniqueness": "none"
+        }
+      ],
+      "meta": {
+        "location": "/scim/v2/Schemas/urn:ietf:params:scim:schemas:extension:agent:2.0:Agent",
+        "resourceType": "Schema"
+      }
+    }
+  ],
+  "endpoints": [
+    {
+      "path": "/scim/v2/ServiceProviderConfig",
+      "methods": [
+        "GET"
+      ],
+      "resourceType": "ServiceProviderConfig"
+    },
+    {
+      "path": "/scim/v2/ResourceTypes",
+      "methods": [
+        "GET"
+      ],
+      "resourceType": "ResourceType"
+    },
+    {
+      "path": "/scim/v2/ResourceTypes/{id}",
+      "methods": [
+        "GET"
+      ],
+      "resourceType": "ResourceType"
+    },
+    {
+      "path": "/scim/v2/Schemas",
+      "methods": [
+        "GET"
+      ],
+      "resourceType": "Schema"
+    },
+    {
+      "path": "/scim/v2/Schemas/{id}",
+      "methods": [
+        "GET"
+      ],
+      "resourceType": "Schema"
+    },
+    {
+      "path": "/scim/v2/Users",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "resourceType": "User"
+    },
+    {
+      "path": "/scim/v2/Users/{id}",
+      "methods": [
+        "GET",
+        "PUT",
+        "PATCH",
+        "DELETE"
+      ],
+      "resourceType": "User"
+    },
+    {
+      "path": "/scim/v2/Groups",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "resourceType": "Group"
+    },
+    {
+      "path": "/scim/v2/Groups/{id}",
+      "methods": [
+        "GET",
+        "PUT",
+        "PATCH",
+        "DELETE"
+      ],
+      "resourceType": "Group"
+    },
+    {
+      "path": "/scim/v2/Agents",
+      "methods": [
+        "GET"
+      ],
+      "resourceType": "Agent"
+    }
+  ]
+}

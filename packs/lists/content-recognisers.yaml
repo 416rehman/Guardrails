@@ -122,6 +122,24 @@ recognisers:
     regex: '\bGRDR_HONEY_[A-Z0-9_]{4,}'
     capture_group: 0
     post_validator: none
+  - id: grdr_work_token
+    detector_kind: secret
+    rule_kind: grdr_work_token
+    regex: '\bgrdr_wk_[A-Za-z0-9+/=_.-]{3,}'
+    capture_group: 0
+    post_validator: none
+  - id: grdr_phantom_token
+    detector_kind: secret
+    rule_kind: grdr_phantom_token
+    regex: '\bgrdr_ph_[A-Za-z0-9+/=_.-]{3,}'
+    capture_group: 0
+    post_validator: none
+  - id: google_oauth_access_token
+    detector_kind: secret
+    rule_kind: google_oauth_access_token
+    regex: '\bya29\.[A-Za-z0-9_-]{20,}'
+    capture_group: 0
+    post_validator: none
   - id: credit_card_pan
     detector_kind: pii
     rule_kind: credit_card_pan

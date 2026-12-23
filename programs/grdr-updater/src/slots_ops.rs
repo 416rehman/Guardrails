@@ -25,19 +25,25 @@ use crate::slot_store::{
 use crate::slots::SlotActivationManager;
 use crate::verify::VerifiedUpdateArtifact;
 
-/// What a slot transition does to the signed active-slot pointer file.
+/// What a slot transition writes alongside the signed journal.
 #[derive(Clone, Copy)]
 pub(crate) enum PointerUpdate<'a> {
     Keep,
     Write(&'a SlotSnapshot, &'a str),
     Remove,
+    PackFiles {
+        pack_file: &'a Path,
+        pack_bytes: &'a [u8],
+        lkg_file: &'a Path,
+        lkg_bytes: Option<&'a [u8]>,
+    },
 }
 
 impl SlotActivationManager {
-    /// Make `next` the journal, with the pointer change that goes with it.
+    /// Make `next` the journal, with the pointer or pack writes that go with it.
     ///
     /// Every signature is made before any file is written, so a store that cannot sign leaves
-    /// the pointer, the journal and `self.journal` as they were.
+    /// pack files, the pointer, the journal and `self.journal` as they were.
     pub(crate) fn commit_transition(
         &mut self,
         next: SlotJournal,
@@ -47,12 +53,26 @@ impl SlotActivationManager {
             PointerUpdate::Write(active, rel) => {
                 Some(sign_active_slot_pointer(&self.journal_signer, active, rel)?)
             }
-            PointerUpdate::Keep | PointerUpdate::Remove => None,
+            PointerUpdate::Keep | PointerUpdate::Remove | PointerUpdate::PackFiles { .. } => None,
         };
         let journal_bytes = sign_journal(&self.journal_signer, &next)?;
         let pointer_path = self.state_root.join(ACTIVE_SLOT_POINTER_FILE);
         match (pointer, pointer_bytes) {
             (PointerUpdate::Remove, _) => remove_regular_file_if_exists(&pointer_path)?,
+            (
+                PointerUpdate::PackFiles {
+                    pack_file,
+                    pack_bytes,
+                    lkg_file,
+                    lkg_bytes,
+                },
+                _,
+            ) => {
+                if let Some(prev) = lkg_bytes {
+                    atomic_write_bytes(lkg_file, prev)?;
+                }
+                atomic_write_bytes(pack_file, pack_bytes)?;
+            }
             (_, Some(bytes)) => atomic_write_bytes(&pointer_path, &bytes)?,
             (_, None) => {}
         }
@@ -84,6 +104,7 @@ impl SlotActivationManager {
         let pack_file = self.state_root.join(format!("pack_{channel}.json"));
         let lkg_file = self.state_root.join(format!("pack_{channel}.lkg.json"));
 
+        let mut prev_lkg_bytes = None;
         let next_record = if let Some(existing) = self.journal.pack_channels.get(channel) {
             if generation <= existing.active_generation {
                 return Err(UpdaterError::StaleOrRollback {
@@ -103,7 +124,7 @@ impl SlotActivationManager {
                         ),
                     });
                 }
-                atomic_write_bytes(&lkg_file, &prev_bytes)?;
+                prev_lkg_bytes = Some(prev_bytes);
             }
             PackChannelRecord {
                 channel: channel.to_string(),
@@ -126,11 +147,18 @@ impl SlotActivationManager {
             }
         };
 
-        atomic_write_bytes(&pack_file, verified.verified_bytes())?;
-        self.journal
-            .pack_channels
+        let mut next = self.journal.clone();
+        next.pack_channels
             .insert(channel.to_string(), next_record.clone());
-        self.persist()?;
+        self.commit_transition(
+            next,
+            PointerUpdate::PackFiles {
+                pack_file: &pack_file,
+                pack_bytes: verified.verified_bytes(),
+                lkg_file: &lkg_file,
+                lkg_bytes: prev_lkg_bytes.as_deref(),
+            },
+        )?;
         Ok(next_record)
     }
 

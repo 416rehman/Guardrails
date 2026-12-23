@@ -56,12 +56,12 @@ const HR_TPM_ABSENT: [i32; 3] = [
 /// firmware or ownership state changes.
 const HR_TPM_PRECONDITIONS: &[(i32, &str)] = &[
     (0x8028_0001_u32 as i32, "tpm_2_0_owner_auth"),
-    (0x8028_0012_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8028_0012_u32 as i32, "tpm_2_0_srk"),
     (0x8028_0014_u32 as i32, "tpm_2_0_owner_auth"),
     (0x8028_001D_u32 as i32, "tpm_2_0_owner_auth"),
     (0x8028_4013_u32 as i32, "tpm_2_0_owner_auth"),
     (0x8028_4015_u32 as i32, "tpm_2_0_owner_auth"),
-    (0x8028_4016_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8028_4016_u32 as i32, "tpm_2_0_provisioning"),
     (0x8029_0109_u32 as i32, "tpm_2_0_owner_auth"),
     (0x8029_0118_u32 as i32, "tpm_2_0_owner_auth"),
     (0x8029_0124_u32 as i32, "tpm_2_0_owner_auth"),
@@ -83,14 +83,6 @@ const HR_TPM_PRECONDITIONS: &[(i32, &str)] = &[
     (0x8029_041F_u32 as i32, "tpm_2_0_enabled"),
     (HR_NTE_NOT_SUPPORTED, "tpm_2_0_enabled"),
     (HR_NOT_SUPPORTED, "tpm_2_0_enabled"),
-    (0x8028_0011_u32 as i32, "tpm_2_0_memory"),
-    (0x8028_0015_u32 as i32, "tpm_2_0_memory"),
-    (0x8028_005B_u32 as i32, "tpm_2_0_memory"),
-    (0x8028_0063_u32 as i32, "tpm_2_0_memory"),
-    (0x8029_0105_u32 as i32, "tpm_2_0_memory"),
-    (0x8029_020F_u32 as i32, "tpm_2_0_memory"),
-    (0x8029_0210_u32 as i32, "tpm_2_0_memory"),
-    (0x8029_0218_u32 as i32, "tpm_2_0_memory"),
 ];
 
 // Serialize intra-process CNG Platform Crypto Provider calls to avoid TPM handle contention.
@@ -120,7 +112,7 @@ impl DeviceKeyStore for WindowsCngTpmStore {
 
     fn probe_availability(&self) -> Result<(), DeviceKeyError> {
         let _pcp_guard = PCP_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let _prov = open_platform_provider()?;
+        let _prov = open_platform_provider(KeyFileScope::User)?;
         Ok(())
     }
 
@@ -130,7 +122,7 @@ impl DeviceKeyStore for WindowsCngTpmStore {
         scope: KeyFileScope,
     ) -> Result<DeviceKeyDescriptor, DeviceKeyError> {
         let _pcp_guard = PCP_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let prov = open_platform_provider()?;
+        let prov = open_platform_provider(scope)?;
         let key = open_or_create_pcp_key(&prov, label, scope)?;
         describe_pcp_key(&key, scope)
     }
@@ -141,7 +133,7 @@ impl DeviceKeyStore for WindowsCngTpmStore {
         scope: KeyFileScope,
     ) -> Result<Option<DeviceKeyDescriptor>, DeviceKeyError> {
         let _pcp_guard = PCP_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let prov = open_platform_provider()?;
+        let prov = open_platform_provider(scope)?;
         find_existing_pcp_key(&prov, label, scope)?
             .map(|key| describe_pcp_key(&key, scope))
             .transpose()
@@ -155,7 +147,7 @@ impl DeviceKeyStore for WindowsCngTpmStore {
         message: &[u8],
     ) -> Result<Vec<u8>, DeviceKeyError> {
         let _pcp_guard = PCP_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let prov = open_platform_provider()?;
+        let prov = open_platform_provider(scope)?;
         let key = open_existing_pcp_key(&prov, label, scope)?;
         let payload = domain_separated_device_message(domain, message);
         let digest = sha256_digest(&payload);
@@ -554,8 +546,8 @@ mod tests {
         for permanent in [
             0x8028_0001_u32 as i32, // TPM_E_AUTHFAIL
             0x8028_0007_u32 as i32, // TPM_E_DISABLED
+            0x8028_0012_u32 as i32, // TPM_E_NOSRK
             0x8028_0014_u32 as i32, // TPM_E_OWNER_SET
-            0x8028_0015_u32 as i32, // TPM_E_RESOURCES
             0x8028_0085_u32 as i32, // TPM_20_E_HIERARCHY
             0x8028_008E_u32 as i32, // TPM_20_E_AUTH_FAIL
             0x8028_00A2_u32 as i32, // TPM_20_E_BAD_AUTH
@@ -563,6 +555,7 @@ mod tests {
             0x8028_0120_u32 as i32, // TPM_20_E_DISABLED
             0x8028_0125_u32 as i32, // TPM_20_E_AUTH_MISSING
             0x8028_4015_u32 as i32, // TBS_E_OWNERAUTH_NOT_FOUND
+            0x8028_4016_u32 as i32, // TBS_E_PROVISIONING_INCOMPLETE
             0x8029_0408_u32 as i32, // TPM_E_PCP_AUTHENTICATION_FAILED
             HR_NTE_NOT_SUPPORTED,
             HR_NOT_SUPPORTED,
@@ -580,8 +573,24 @@ mod tests {
                 permanent as u32
             );
         }
+        assert!(matches!(
+            tpm_precondition(0x8028_0012_u32 as i32, "NCryptCreatePersistedKey"),
+            Some(DeviceKeyError::PreconditionUnmet { precondition, .. }) if precondition == "tpm_2_0_srk"
+        ));
+        assert!(matches!(
+            tpm_precondition(0x8028_4016_u32 as i32, "NCryptCreatePersistedKey"),
+            Some(DeviceKeyError::PreconditionUnmet { precondition, .. }) if precondition == "tpm_2_0_provisioning"
+        ));
 
         for transient in [
+            0x8028_0011_u32 as i32, // TPM_E_KEYNOTFOUND / slot memory
+            0x8028_0015_u32 as i32, // TPM_E_RESOURCES
+            0x8028_005B_u32 as i32,
+            0x8028_0063_u32 as i32,
+            0x8029_0105_u32 as i32,
+            0x8029_020F_u32 as i32,
+            0x8029_0210_u32 as i32,
+            0x8029_0218_u32 as i32,
             0x8028_0800_u32 as i32, // TPM_E_RETRY
             0x8028_0803_u32 as i32, // TPM_E_DEFEND_LOCK_RUNNING
             0x8028_0902_u32 as i32, // TPM_20_E_OBJECT_MEMORY
@@ -614,7 +623,7 @@ mod tests {
         assert_eq!(q_flags & NCRYPT_PERSIST_FLAG, 0);
         assert_ne!(q_flags & OWNER_SECURITY_INFORMATION, 0);
         assert_ne!(q_flags & DACL_SECURITY_INFORMATION, 0);
-        if let Ok(prov) = open_platform_provider() {
+        if let Ok(prov) = open_platform_provider(KeyFileScope::User) {
             supports_cng_security_descr(&prov).unwrap();
         }
         assert!(classify_security_descr_set_result(0, true, KeyFileScope::Protected).is_ok());

@@ -10,22 +10,27 @@ pub mod capture;
 #[cfg(feature = "cedar")]
 pub mod cedar;
 pub mod codes;
+pub mod cold_store;
 pub mod defaults;
 mod defaults_parse;
 pub mod defaults_types;
+pub mod health;
 pub mod json_scan;
 pub mod limits;
 mod limits_activity;
 mod limits_airgap;
+mod limits_attribution;
 mod limits_checkin;
 mod limits_cli;
 mod limits_connector_wasm;
+mod limits_detect;
 mod limits_docs;
 mod limits_egress;
 mod limits_federation;
 mod limits_filter;
 mod limits_hook;
 mod limits_ipc;
+mod limits_judge;
 mod limits_keys;
 mod limits_latency;
 mod limits_linux_sensor;
@@ -34,11 +39,15 @@ mod limits_mcp;
 mod limits_model;
 mod limits_parse;
 mod limits_proxy_mitm;
+mod limits_release_tuf;
+mod limits_response_scan;
 mod limits_rest;
 mod limits_rpc;
 mod limits_sections;
 mod limits_sections_server;
 mod limits_server;
+mod limits_session;
+mod limits_session_join;
 mod limits_tls;
 mod limits_types;
 mod limits_types_ops;
@@ -49,8 +58,11 @@ mod limits_validate_enrolment;
 mod limits_validate_outbox;
 mod limits_validate_seccheck;
 mod limits_validate_windows;
+mod limits_workspace_baseline;
 pub mod privacy;
 pub mod registry;
+pub mod scim;
+pub mod setup;
 pub mod special_actions;
 pub mod tokens;
 pub mod windows_services;
@@ -71,8 +83,10 @@ pub use tokens::{
     max_deployment_id_bytes,
 };
 pub use windows_services::{
-    ResolvedWindowsService, WINDOWS_SERVICES_MANIFEST_RAW, WindowsAccountKind, WindowsNetworkRule,
-    WindowsServiceModel, WindowsServiceRole, WindowsServiceSidType, WindowsServiceStartType,
+    ResolvedWindowsService, WINDOWS_SERVICES_MANIFEST_RAW, WindowsAccountKind,
+    WindowsChildIntegrity, WindowsChildMitigations, WindowsChildRole, WindowsDaemonChild,
+    WindowsNetworkRule, WindowsServiceModel, WindowsServiceRole, WindowsServiceSidType,
+    WindowsServiceStartType,
 };
 
 pub const DRAFT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -304,8 +318,8 @@ pub fn ocsf_event_schema() -> SchemaDocument {
             SchemaProperty::req("time", JsonType::Integer, false, "Epoch milliseconds"),
             SchemaProperty::req("severity_id", JsonType::Integer, false, "OCSF severity ID"),
             SchemaProperty::req("metadata", JsonType::Object, false, "OCSF metadata object"),
-            SchemaProperty::req("device", JsonType::Object, false, "OCSF device object"),
-            SchemaProperty::req("resources", JsonType::Array, false, "Affected resources"),
+            SchemaProperty::opt("device", JsonType::Object, "OCSF device object"),
+            SchemaProperty::opt("resources", JsonType::Array, "Affected resources"),
         ],
     }
 }

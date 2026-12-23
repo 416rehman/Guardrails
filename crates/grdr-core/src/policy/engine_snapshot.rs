@@ -11,7 +11,7 @@ use grdr_model::{
 };
 use jiff::Timestamp;
 
-use super::engine::{Engine, MAX_TRACKED_SESSIONS};
+use super::engine::Engine;
 use super::engine_bundle::verify_grant_signature_for_bundle;
 use super::engine_snapshot_ext::{
     append_extended_session_bytes, append_written_files_bytes, validate_extended_session_entry,
@@ -19,7 +19,7 @@ use super::engine_snapshot_ext::{
 };
 use super::engine_types::{EngineOutput, EngineSnapshot, VerifiedBundle, push_len};
 use super::{PolicyError, ReceiptDigestInput, compute_receipt_digest};
-use crate::analyze::classify_target;
+use crate::analyze::classify_attempt_with_cwd;
 use crate::session::SessionRuleState;
 
 pub(crate) fn compute_snapshot_mac(snap: &EngineSnapshot, snapshot_key: &[u8; 32]) -> String {
@@ -357,7 +357,7 @@ impl Engine {
             .unwrap_or(0)
             .saturating_add(1);
         if !self.approval_streaks.contains_key(&session_id)
-            && self.approval_streaks.len() >= MAX_TRACKED_SESSIONS
+            && self.approval_streaks.len() >= self.max_tracked_sessions
             && let Some(evict) = self
                 .approval_streaks
                 .keys()
@@ -372,7 +372,7 @@ impl Engine {
         self.session_state_seq = self.session_state_seq.saturating_add(1);
         if next_streak >= APPROVAL_STREAK_LIMIT {
             if !self.frozen_sessions.contains(&session_id)
-                && self.frozen_sessions.len() >= MAX_TRACKED_SESSIONS
+                && self.frozen_sessions.len() >= self.max_tracked_sessions
             {
                 return Err(PolicyError::ValidationFailed {
                     rule_id: "grdr.approval-streak".into(),
@@ -414,21 +414,23 @@ impl Engine {
         parent_session_id: Option<&str>,
         root_session_id: Option<&str>,
         attempt: &ActionAttempt,
+        cwd: Option<&str>,
         content_sha256: Option<&str>,
         verdict: Verdict,
         label_epoch: u64,
         now: Timestamp,
     ) {
-        let analysis = classify_target(attempt.action_class, &attempt.target);
+        let analysis = classify_attempt_with_cwd(attempt, cwd);
         if !self.allocate_session_slot(state_key, now) {
             self.session_state_seq = self.session_state_seq.saturating_add(1);
             return;
         }
         let written_opt = {
+            let tuned_rules = self.session_rules.clone();
             let session_entry = self
                 .sessions
                 .entry(state_key.to_owned())
-                .or_insert_with(|| SessionRuleState::new(state_key.to_owned()));
+                .or_insert_with(|| SessionRuleState::with_rules(state_key, tuned_rules));
             if session_entry.parent_session_id.is_none()
                 && let Some(parent) = parent_session_id
                 && !parent.is_empty()
@@ -446,13 +448,14 @@ impl Engine {
             let extra_before = session_entry.effective_extra_labels();
             let taint_epoch_before = session_entry.taint.taint_epoch;
             let breaker_before = session_entry.breaker_state;
-            let written_opt = session_entry.record_outcome_with_context(
+            let written_opt = session_entry.record_outcome_with_org_policy(
                 attempt,
                 &analysis,
                 verdict,
                 Some(&self.shared_written_files),
                 content_sha256,
                 false,
+                Some(&self.org_content_policy),
             );
             let enforcing_changed = session_entry.effective_labels() != labels_before
                 || session_entry.effective_extra_labels() != extra_before

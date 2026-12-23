@@ -188,18 +188,8 @@ fn resolve_daemon_update_env(
     data_dir: &Path,
     state_dir: &Path,
 ) -> grdr_wire::install_settings::ResolvedUpdateEnvironment {
-    #[cfg(windows)]
-    let reg = grdr_peer_os::win_registry::read_windows_update_authority();
-    #[cfg(not(windows))]
-    let reg = None;
-    let env_auth = std::env::var("GRDR_UPDATE_AUTHORITY").ok();
-    grdr_wire::install_settings::resolve_update_environment(
-        profile,
-        data_dir,
-        Some(state_dir),
-        reg,
-        env_auth.as_deref(),
-    )
+    crate::managed_config::resolve_managed_update_environment(profile, data_dir, state_dir, None)
+        .resolved
 }
 
 fn query_updater_snapshot_raw(

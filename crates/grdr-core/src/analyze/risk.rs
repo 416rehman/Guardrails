@@ -5,11 +5,13 @@
 
 use std::collections::BTreeMap;
 
-use grdr_model::{ActionClass, CommandParseStatus};
+use grdr_model::{ActionClass, CommandParseStatus, SecondaryAction};
 
-use crate::analyze::cmd::{CommandTree, canonicalise_shell_plausible};
+use crate::analyze::arg_roles::default_argument_role_catalog;
+use crate::analyze::cmd::{CommandTree, canonicalise_shell_plausible_with_partial};
 use crate::analyze::cmd_wrappers::unwrap_prefix_command;
 use crate::analyze::content::try_scan_deterministic_content;
+use crate::analyze::effects::{is_network_effect, is_recursive_effect};
 use crate::analyze::net::{
     HostClass, HostClassifierConfig, HostSyntax, IpExposureClass, NormalizedHostUrl,
     UserinfoPresence, classify_url_or_host,
@@ -19,6 +21,7 @@ use crate::analyze::path::{
     ProtectedPathClass, canonicalize_path_lex, canonicalize_windows_path_lex, split_ntfs_ads,
 };
 use crate::analyze::path_rules::try_classify_protected_path;
+use crate::analyze::risk_destructive::{is_destructive_clause, split_unrooted_cmd_switches};
 use crate::analyze::types::{Resolution, ShellLimits};
 
 pub(crate) fn evaluate_exec_target(
@@ -27,15 +30,18 @@ pub(crate) fn evaluate_exec_target(
     legacy_canonical_text: String,
 ) -> (String, CommandParseStatus, Option<CommandTree>) {
     let limits = ShellLimits::from_schema();
-    let shell_res = canonicalise_shell_plausible(target.as_bytes(), &BTreeMap::new(), &limits);
+    let (shell_res, partial_tree) =
+        canonicalise_shell_plausible_with_partial(target.as_bytes(), &BTreeMap::new(), &limits);
     let (shell_status, tree_opt) = match shell_res {
         Resolution::Resolved(tree) => (CommandParseStatus::Resolved, Some(tree)),
-        Resolution::Unresolved(_) => (CommandParseStatus::Unresolved, None),
-        Resolution::Malformed(_) => (CommandParseStatus::Malformed, None),
+        Resolution::Unresolved(_) => (CommandParseStatus::Unresolved, partial_tree),
+        Resolution::Malformed(_) => (CommandParseStatus::Malformed, partial_tree),
     };
     let status = worse_parse_status(legacy_cmd_status, shell_status);
     let canonical = match &tree_opt {
-        Some(tree) if !tree.canonical_lines.is_empty() => {
+        Some(tree)
+            if shell_status == CommandParseStatus::Resolved && !tree.canonical_lines.is_empty() =>
+        {
             tree.canonical_lines.join(" ; ").to_ascii_lowercase()
         }
         _ => legacy_canonical_text,
@@ -120,6 +126,27 @@ pub(crate) fn apply_tree_risk(
     }
 }
 
+/// Risk tags implied by what a command will do, whichever program does it.
+pub(crate) fn apply_effect_risk(
+    actions: &[SecondaryAction],
+    risk_tags: &mut Vec<String>,
+    risk_score: &mut u32,
+) {
+    for action in actions {
+        if is_network_effect(action) {
+            add_risk(risk_tags, risk_score, "external-network", 30);
+            if let Resolution::Resolved(url_norm) =
+                classify_url_or_host(&action.target, &HostClassifierConfig::default())
+            {
+                apply_net_risk(&url_norm, risk_tags, risk_score);
+            }
+        }
+        if is_recursive_effect(action) {
+            add_risk(risk_tags, risk_score, "destructive-action", 45);
+        }
+    }
+}
+
 pub(crate) fn is_posix_only_path(raw: &str, canon: &str) -> bool {
     let trimmed = raw.trim();
     !trimmed.contains('\\')
@@ -146,20 +173,7 @@ fn is_win_drive_prefix(s: &str) -> bool {
 }
 
 fn is_network_bin(bin: &str) -> bool {
-    matches!(
-        bin,
-        "curl"
-            | "wget"
-            | "nc"
-            | "ncat"
-            | "socat"
-            | "scp"
-            | "rsync"
-            | "invoke-webrequest"
-            | "iwr"
-            | "invoke-restmethod"
-            | "irm"
-    )
+    default_argument_role_catalog().is_ok_and(|catalog| catalog.is_network_program(bin))
 }
 
 fn extract_exec_url_candidate<'a>(arg: &'a str, bin: &str) -> Option<&'a str> {
@@ -167,11 +181,18 @@ fn extract_exec_url_candidate<'a>(arg: &'a str, bin: &str) -> Option<&'a str> {
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.contains("://") {
-        let cand = if trimmed.starts_with('-') {
-            trimmed.split_once('=').map(|(_, rhs)| rhs)?
+    let lowered_head = trimmed.get(..6).map(str::to_ascii_lowercase);
+    let url_flag_rhs = if lowered_head.as_deref() == Some("--url=") {
+        trimmed.get(6..).map(str::trim)
+    } else {
+        None
+    };
+    let effective = url_flag_rhs.unwrap_or(trimmed);
+    if effective.contains("://") {
+        let cand = if url_flag_rhs.is_none() && effective.starts_with('-') {
+            effective.split_once('=').map(|(_, rhs)| rhs)?
         } else {
-            trimmed
+            effective
         };
         let low = cand.to_ascii_lowercase();
         if cand.contains("://") && !low.starts_with("file://") {
@@ -180,16 +201,38 @@ fn extract_exec_url_candidate<'a>(arg: &'a str, bin: &str) -> Option<&'a str> {
         return None;
     }
     if is_network_bin(bin)
-        && !trimmed.starts_with('-')
-        && !trimmed.starts_with('/')
-        && !trimmed.starts_with('.')
-        && !trimmed.contains('=')
-        && !trimmed.contains('\\')
-        && (trimmed.contains('.') || trimmed.contains(':'))
+        && !effective.starts_with(['-', '/', '.', '\\'])
+        && is_bare_host_or_ipv4(effective)
     {
-        return Some(trimmed);
+        return Some(effective);
     }
     None
+}
+
+pub(crate) fn is_bare_host_or_ipv4(text: &str) -> bool {
+    if text.starts_with(['/', '.', '~', '$', '@', '+']) {
+        return false;
+    }
+    let before_path = text.split(['/', '?', '#']).next().unwrap_or(text);
+    if before_path.is_empty() || before_path.contains(['\\', '=']) {
+        return false;
+    }
+    let host_port = before_path.rsplit('@').next().unwrap_or(before_path);
+    let authority = if host_port.starts_with('[') {
+        host_port
+            .trim_start_matches('[')
+            .split(']')
+            .next()
+            .unwrap_or(host_port)
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    if authority.is_empty() {
+        return false;
+    }
+    before_path.contains(['.', ':'])
+        || crate::analyze::net_ip::parse_non_canonical_ipv4(authority)
+            .is_some_and(|ip| u32::from(ip) >= u32::from_be_bytes([1, 0, 0, 0]))
 }
 
 pub(crate) fn apply_path_class_risk(path: &str, risk_tags: &mut Vec<String>, risk_score: &mut u32) {
@@ -277,6 +320,13 @@ pub(crate) fn apply_content_risk(
         (Ok(raw_content), Ok(decoded_content)) => {
             if !raw_content.matches.is_empty() || !decoded_content.matches.is_empty() {
                 add_risk(risk_tags, risk_score, "content.secret", 60);
+            }
+            for tag in ["content.truncated", "content.decode_truncated"] {
+                if raw_content.facts.iter().any(|f| f.key == tag)
+                    || decoded_content.facts.iter().any(|f| f.key == tag)
+                {
+                    add_risk(risk_tags, risk_score, tag, 25);
+                }
             }
         }
         _ => {
@@ -378,113 +428,6 @@ pub(crate) fn worse_parse_status(
         }
         _ => CommandParseStatus::Resolved,
     }
-}
-
-fn split_unrooted_cmd_switches(cmd0: &str) -> Option<(&str, &str)> {
-    if cmd0.starts_with('/') {
-        return None;
-    }
-    let tail = cmd0.rsplit('\\').next().unwrap_or(cmd0);
-    let slash_idx = tail.find('/')?;
-    let head = tail.get(..slash_idx)?;
-    let sw = tail.get(slash_idx..)?;
-    if head.eq_ignore_ascii_case("del")
-        || head.eq_ignore_ascii_case("erase")
-        || head.eq_ignore_ascii_case("rd")
-        || head.eq_ignore_ascii_case("rmdir")
-    {
-        Some((head, sw))
-    } else {
-        None
-    }
-}
-
-fn is_destructive_clause(bin: &str, argv: &[String], inline_switches: Option<&str>) -> bool {
-    let mut lower_args: Vec<String> = argv.iter().map(|a| a.to_ascii_lowercase()).collect();
-    if let Some(sw) = inline_switches {
-        lower_args.push(sw.to_ascii_lowercase());
-    }
-    if bin == "rm" {
-        let has_r = lower_args.iter().any(|a| {
-            a == "--recursive" || (a.starts_with('-') && !a.starts_with("--") && a.contains('r'))
-        });
-        let has_f = lower_args.iter().any(|a| {
-            a == "--force" || (a.starts_with('-') && !a.starts_with("--") && a.contains('f'))
-        });
-        return has_r && has_f;
-    }
-    if matches!(bin, "remove-item" | "ri" | "del" | "erase" | "rd" | "rmdir") {
-        let has_ps_r = lower_args
-            .iter()
-            .any(|a| a.starts_with("-r") && "-recurse".starts_with(a.as_str()));
-        let has_ps_fo = lower_args
-            .iter()
-            .any(|a| a.starts_with("-f") && "-force".starts_with(a.as_str()));
-        if has_ps_r && has_ps_fo {
-            return true;
-        }
-        if matches!(bin, "del" | "erase" | "rd" | "rmdir") {
-            let has_switch = |sw: &str| {
-                lower_args.iter().any(|a| {
-                    a.starts_with('/')
-                        && a.split('/').skip(1).all(|seg| {
-                            !seg.is_empty()
-                                && (seg.len() <= 2
-                                    || (seg.starts_with('a')
-                                        && seg.bytes().skip(1).all(|b| {
-                                            matches!(
-                                                b,
-                                                b':' | b'-'
-                                                    | b'r'
-                                                    | b'h'
-                                                    | b's'
-                                                    | b'a'
-                                                    | b'i'
-                                                    | b'l'
-                                                    | b'o'
-                                            )
-                                        })))
-                        })
-                        && a.split('/').skip(1).any(|seg| seg == sw)
-                })
-            };
-            if has_switch("s") && has_switch("q") {
-                return true;
-            }
-        }
-        return false;
-    }
-    if bin == "git" {
-        return is_destructive_git(&lower_args);
-    }
-    bin.starts_with("mkfs.")
-        || (bin == "dd" && lower_args.iter().any(|a| a.starts_with("of=/dev/")))
-}
-
-fn is_destructive_git(lower_args: &[String]) -> bool {
-    let mut i = 1usize;
-    while let Some(arg) = lower_args.get(i) {
-        if matches!(
-            arg.as_str(),
-            "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix"
-        ) {
-            i = i.saturating_add(2);
-            continue;
-        }
-        if arg.starts_with('-') {
-            i = i.saturating_add(1);
-            continue;
-        }
-        let rest = lower_args.get(i.saturating_add(1)..).unwrap_or(&[]);
-        return match arg.as_str() {
-            "reset" => rest.iter().any(|a| a == "--hard"),
-            "push" => rest.iter().any(|a| {
-                a == "--force" || (a.starts_with('-') && !a.starts_with("--") && a.contains('f'))
-            }),
-            _ => false,
-        };
-    }
-    false
 }
 
 fn matches_either(

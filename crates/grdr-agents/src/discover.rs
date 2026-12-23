@@ -15,7 +15,7 @@ use grdr_discover::discover::{
     BehavioralAssessment, BehavioralObservation, Pass1MatchState, ProgramIdentity,
     classify_agentic_loop, evaluate_pass1_routes,
 };
-use grdr_model::{DiscoveredAgent, DiscoveryReport, InstallProfile};
+use grdr_model::{CodedError, DiscoveredAgent, DiscoveryReport, InstallProfile};
 use grdr_ports::LocalFsPort;
 
 use crate::abom::{
@@ -26,14 +26,17 @@ use crate::artifacts::scan_artifacts_for_roots_with_catalogue;
 use crate::blocks_scan::{DetectedBuildingBlock, scan_workspace_building_blocks};
 use crate::catalogue::{AgentCatalogue, BuildingBlockCatalogue};
 use crate::discover_routes::{
-    assurance_for_hook, build_program_identity, empty_report, find_matching_process,
-    scan_manifest_filesystem_routes,
+    absorb_mcp_servers, assurance_for_hook, build_program_identity, empty_report,
+    find_matching_process, scan_manifest_filesystem_routes,
 };
+use crate::inspection_pack::InspectionPack;
 use crate::parse::display_path;
+use crate::resolved_set::ResolvedSet;
 use crate::windows_process_parse::WindowsProcessEntry;
 
-static EMBEDDED_DISCOVERY_CATALOGUE: OnceLock<Option<AgentCatalogue>> = OnceLock::new();
-static EMBEDDED_DISCOVERY_BLOCKS: OnceLock<Option<BuildingBlockCatalogue>> = OnceLock::new();
+static EMBEDDED_DISCOVERY_CATALOGUE: OnceLock<Result<AgentCatalogue, CodedError>> = OnceLock::new();
+static EMBEDDED_DISCOVERY_BLOCKS: OnceLock<Result<BuildingBlockCatalogue, CodedError>> =
+    OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pass1CandidateSummary {
@@ -65,6 +68,7 @@ pub struct FourPassDiscoveryInput<'a> {
     pub fs: &'a dyn LocalFsPort,
     pub catalogue: &'a AgentCatalogue,
     pub blocks: &'a BuildingBlockCatalogue,
+    pub inspection: &'a InspectionPack,
     pub processes: &'a [WindowsProcessEntry],
     pub observations: &'a [BehavioralObservation],
     pub declarations: &'a [AgentDeclaration],
@@ -129,17 +133,35 @@ pub fn discover_from_roots_with_workspace(
     hook_command: &str,
     fs: &dyn LocalFsPort,
 ) -> DiscoveryReport {
-    let Some(catalogue) = EMBEDDED_DISCOVERY_CATALOGUE
-        .get_or_init(|| AgentCatalogue::embedded().ok())
-        .as_ref()
-    else {
-        return empty_report(device_name, profile);
+    let catalogue = match EMBEDDED_DISCOVERY_CATALOGUE.get_or_init(AgentCatalogue::embedded) {
+        Ok(catalogue) => catalogue,
+        Err(err) => {
+            return failed_discovery_report(
+                device_name,
+                profile,
+                format!("Embedded agent catalogue unavailable: {err}"),
+            );
+        }
     };
-    let Some(blocks) = EMBEDDED_DISCOVERY_BLOCKS
-        .get_or_init(|| BuildingBlockCatalogue::embedded().ok())
-        .as_ref()
-    else {
-        return empty_report(device_name, profile);
+    let blocks = match EMBEDDED_DISCOVERY_BLOCKS.get_or_init(BuildingBlockCatalogue::embedded) {
+        Ok(blocks) => blocks,
+        Err(err) => {
+            return failed_discovery_report(
+                device_name,
+                profile,
+                format!("Embedded building-block catalogue unavailable: {err}"),
+            );
+        }
+    };
+    let inspection = match InspectionPack::embedded() {
+        Ok(pack) => pack,
+        Err(err) => {
+            return failed_discovery_report(
+                device_name,
+                profile,
+                format!("Embedded artifact-inspection pack unavailable: {err}"),
+            );
+        }
     };
     discover_four_pass(&FourPassDiscoveryInput {
         device_name,
@@ -151,6 +173,7 @@ pub fn discover_from_roots_with_workspace(
         fs,
         catalogue,
         blocks,
+        inspection,
         processes: &[],
         observations: &[],
         declarations: &[],
@@ -170,13 +193,14 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
         fs,
         catalogue,
         blocks,
+        inspection,
         processes,
         observations,
         declarations,
     } = *input;
     let now = Timestamp::now();
     let mut agents = Vec::new();
-    let mut mcp_servers = Vec::new();
+    let mut mcp_servers = ResolvedSet::default();
     let mut scanned_paths = Vec::new();
     let mut warnings = Vec::new();
     let mut pass1 = Vec::new();
@@ -190,7 +214,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
         let mut matched_routes = Vec::new();
         let mut primary_path: Option<PathBuf> = None;
         let mut hook_installed = false;
-        let mcp_before = mcp_servers.len();
+        let mut declared_mcp = Vec::new();
 
         scan_manifest_filesystem_routes(
             manifest,
@@ -202,7 +226,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
             &mut matched_routes,
             &mut primary_path,
             &mut hook_installed,
-            &mut mcp_servers,
+            &mut declared_mcp,
             &mut scanned_paths,
             &mut warnings,
         );
@@ -212,7 +236,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
             matched_routes.push("process:running".into());
         }
 
-        let mcp_count = mcp_servers.len().saturating_sub(mcp_before);
+        let mcp_count = absorb_mcp_servers(&mut mcp_servers, declared_mcp);
         let match_state = evaluate_pass1_routes(matched_routes.len());
         if matched_routes.is_empty() {
             continue;
@@ -270,6 +294,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
 
     let artifacts = scan_artifacts_for_roots_with_catalogue(
         catalogue,
+        inspection,
         device_name,
         home,
         workspace,
@@ -297,7 +322,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
         arch: env::consts::ARCH.into(),
         install_profile: profile,
         agents,
-        mcp_servers,
+        mcp_servers: mcp_servers.into_entries(),
         artifacts,
         scanned_paths,
         warnings,
@@ -312,6 +337,16 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
         inventory_diff,
         abom,
     }
+}
+
+fn failed_discovery_report(
+    device_name: &str,
+    profile: InstallProfile,
+    warning: String,
+) -> DiscoveryReport {
+    let mut report = empty_report(device_name, profile);
+    report.warnings.push(warning);
+    report
 }
 
 #[cfg(test)]

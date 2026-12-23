@@ -11,8 +11,6 @@ use super::engine::Engine;
 use super::request::RequestBuildOptions;
 use crate::session::SessionRuleState;
 
-const MAX_LINEAGE_WALK_HOPS: usize = 32;
-
 pub(crate) struct ResolvedLineageIds {
     pub(crate) raw_ancestors: Vec<String>,
     pub(crate) scoped_ancestors: Vec<String>,
@@ -69,7 +67,7 @@ impl Engine {
         let mut visited: BTreeSet<String> = BTreeSet::new();
         visited.insert(state_key.to_owned());
         let mut cursor = parent_pair.as_ref().map(|(_, scoped)| scoped.clone());
-        for _ in 0..MAX_LINEAGE_WALK_HOPS {
+        for _ in 0..self.session_join_limits.lineage_walk_max_hops {
             let Some(cur) = cursor.take() else {
                 break;
             };
@@ -134,10 +132,7 @@ impl Engine {
         if !self.allocate_session_slot(session_id, now) {
             return;
         }
-        let child = self
-            .sessions
-            .entry(session_id.to_owned())
-            .or_insert_with(|| SessionRuleState::new(session_id));
+        let child = self.session_entry(session_id.to_owned());
         if child.parent_session_id.is_none()
             && let Some(ref parent) = lineage.immediate_parent_scoped
             && parent != session_id
@@ -174,5 +169,112 @@ fn unscope_session_key<'a>(options: &RequestBuildOptions, key: &'a str) -> &'a s
             .and_then(|rest| rest.strip_prefix(':'))
             .unwrap_or(key),
         _ => key,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use grdr_model::{
+        ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, IdentityMode, InstallProfile,
+    };
+    use grdr_schema::limits::{EMBEDDED_LIMITS_TOML, parse_limits_toml};
+    use jiff::Timestamp;
+
+    use super::*;
+    use crate::policy::{VerifiedBundle, essentials_pack};
+
+    fn test_bundle() -> VerifiedBundle {
+        let packs = vec![essentials_pack()];
+        let hash = VerifiedBundle::compute_bundle_hash(
+            &packs,
+            &[],
+            IdentityMode::Named,
+            InstallProfile::User,
+            false,
+            ApprovalGrade::G3,
+        );
+        VerifiedBundle::new_verified(
+            "bundle-lineage".into(),
+            hash,
+            "1.0.0".into(),
+            packs,
+            Vec::new(),
+            IdentityMode::Named,
+            InstallProfile::User,
+            false,
+            ApprovalGrade::G3,
+            Vec::new(),
+        )
+        .unwrap()
+    }
+
+    fn seed_chain(engine: &mut Engine) {
+        let mut s1 = SessionRuleState::new("s1");
+        s1.parent_session_id = Some("s0".into());
+        let mut s2 = SessionRuleState::new("s2");
+        s2.parent_session_id = Some("s1".into());
+        let mut s3 = SessionRuleState::new("s3");
+        s3.parent_session_id = Some("s2".into());
+        engine
+            .sessions
+            .insert("s0".into(), SessionRuleState::new("s0"));
+        engine.sessions.insert("s1".into(), s1);
+        engine.sessions.insert("s2".into(), s2);
+        engine.sessions.insert("s3".into(), s3);
+    }
+
+    #[test]
+    fn resolve_lineage_ids_respects_parsed_lineage_walk_max_hops() {
+        let now = Timestamp::from_second(1_700_000_000).unwrap();
+        let snap_key = [7u8; 32];
+        let attempt = ActionAttempt {
+            id: "a-walk".into(),
+            session_id: "s4".into(),
+            device_id: "dev-1".into(),
+            device_name: "host".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::FileRead,
+            control_point: ControlPoint::Hook,
+            target: "/tmp/file.txt".into(),
+            summary: "/tmp/file.txt".into(),
+            timestamp: now,
+            ..Default::default()
+        };
+        let options = RequestBuildOptions {
+            parent_session_id: Some("s3".into()),
+            ..RequestBuildOptions::default()
+        };
+
+        let bounded_toml = EMBEDDED_LIMITS_TOML.replacen(
+            "lineage_walk_max_hops = 32",
+            "lineage_walk_max_hops = 2",
+            1,
+        );
+        let bounded_limits = parse_limits_toml(&bounded_toml)
+            .unwrap()
+            .endpoint
+            .session_join;
+        let mut bounded =
+            Engine::load_with_session_join_limits(test_bundle(), snap_key, bounded_limits, now)
+                .unwrap();
+        seed_chain(&mut bounded);
+        let walked_2 = bounded.resolve_lineage_ids("s4", &attempt, &options);
+        assert_eq!(walked_2.raw_ancestors, vec!["s2", "s3"]);
+
+        let wider_toml = EMBEDDED_LIMITS_TOML.replacen(
+            "lineage_walk_max_hops = 32",
+            "lineage_walk_max_hops = 4",
+            1,
+        );
+        let wider_limits = parse_limits_toml(&wider_toml)
+            .unwrap()
+            .endpoint
+            .session_join;
+        let mut wider =
+            Engine::load_with_session_join_limits(test_bundle(), snap_key, wider_limits, now)
+                .unwrap();
+        seed_chain(&mut wider);
+        let walked_4 = wider.resolve_lineage_ids("s4", &attempt, &options);
+        assert_eq!(walked_4.raw_ancestors, vec!["s0", "s1", "s2", "s3"]);
     }
 }

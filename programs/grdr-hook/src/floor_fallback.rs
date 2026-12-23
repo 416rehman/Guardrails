@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use std::io::Read;
 use std::path::Path;
 
-use grdr_fastpath::FastVerdict;
+use grdr_fastpath::{FastActionClass, FastVerdict};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_peer_os::fs_open::{
     OpenNofollowAccess, open_nofollow_dir, open_nofollow_file, verify_open_dir_trust,
@@ -21,11 +21,18 @@ use grdr_wire::floor_bin::{
 };
 use grdr_wire::messages::{WireActionClass, WireVerdict, resolved_decision_target};
 
-use crate::dialect::POST_ACTION_POINT;
-use crate::json_scan::ScannedHookInput;
+use crate::dialect::{POST_ACTION_POINT, ScannedHookInput};
 use crate::offline_spool::system_state_dir;
 
-const MAX_FLOOR_PUB_BYTES: usize = 512;
+pub(crate) const MAX_FLOOR_PUB_BYTES: usize = 512;
+
+/// What a floor table is asked about: the agent, the control point and the resolved target.
+pub(crate) struct FloorQuery<'a> {
+    pub(crate) agent: &'a str,
+    pub(crate) control_point: u32,
+    pub(crate) action_class: FastActionClass,
+    pub(crate) target: Cow<'a, str>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookVerdictOutcome {
@@ -45,6 +52,21 @@ pub struct HookVerdictOutcome {
 
 pub fn evaluate_signed_floor_fallback(
     input: &ScannedHookInput,
+    state_dir: &Path,
+    protected: bool,
+    daemon_err: &str,
+) -> HookVerdictOutcome {
+    let query = FloorQuery {
+        agent: input.dialect.as_agent_str(),
+        control_point: input.control_point,
+        action_class: input.action_class,
+        target: resolve_floor_target(input),
+    };
+    evaluate_floor_query(&query, state_dir, protected, daemon_err)
+}
+
+pub(crate) fn evaluate_floor_query(
+    input: &FloorQuery<'_>,
     state_dir: &Path,
     protected: bool,
     daemon_err: &str,
@@ -117,12 +139,11 @@ pub fn evaluate_signed_floor_fallback(
     } else {
         ""
     };
-    let resolved_target = resolve_floor_target(input);
     let matched = strictest_floor_match(
         &doc.document.rules,
         input.action_class,
-        input.dialect.as_agent_str(),
-        &[resolved_target.as_ref()],
+        input.agent,
+        &[input.target.as_ref()],
         EngineReach::Unavailable,
     );
     if let Some(rule) = matched {
@@ -189,12 +210,12 @@ pub fn evaluate_signed_floor_fallback(
     }
 }
 
-fn validate_floor_dir_trust(state_dir: &Path, protected: bool) -> Result<(), String> {
+pub(crate) fn validate_floor_dir_trust(state_dir: &Path, protected: bool) -> Result<(), String> {
     let dir_file = open_nofollow_dir(state_dir).map_err(|e| e.to_string())?;
     verify_open_dir_trust(&dir_file, state_dir, protected).map_err(|e| e.to_string())
 }
 
-fn read_trusted_bounded_file(
+pub(crate) fn read_trusted_bounded_file(
     path: &Path,
     max_bytes: usize,
     protected: bool,
@@ -273,8 +294,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::dialect::{HookDialect, PRE_ACTION_POINT};
-    use crate::json_scan::scan_hook_json;
+    use crate::dialect::{HookDialect, PRE_ACTION_POINT, scan_hook_json};
 
     static UNIT_TEST_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -552,6 +572,8 @@ mod tests {
             cwd: "/srv/vault".to_owned(),
             payload_sha256: String::new(),
             raw_payload: String::new(),
+            search_rules: Vec::new(),
+            search_hidden: false,
             action_class: FastActionClass::Exec,
             control_point: PRE_ACTION_POINT,
         };
@@ -573,5 +595,56 @@ mod tests {
             evaluate_signed_floor_fallback(&net_with_cwd, &state.0, false, "daemon-down");
         assert_eq!(net_outcome.verdict, WireVerdict::Block);
         assert_eq!(net_outcome.rule_id, "FLOOR-NET-TEST");
+    }
+
+    #[test]
+    fn floor_rows_match_windows_paths_dot_segments_split_and_quoted_flags() {
+        let state = setup_signed_floor(
+            "canonical",
+            vec![
+                floor_rule(
+                    FastActionClass::FileWrite,
+                    FloorMatchKind::Contains,
+                    "FLOOR-CONTROL",
+                    ".claude/settings.json",
+                ),
+                floor_rule(
+                    FastActionClass::Exec,
+                    FloorMatchKind::Contains,
+                    "FLOOR-EXEC-RM",
+                    "rm -rf /",
+                ),
+            ],
+        );
+        let exec = |command: &str| ScannedHookInput {
+            dialect: HookDialect::from_cli_name("claude").expect("claude dialect"),
+            session_id: "s-canonical".to_owned(),
+            event_name: "PreToolUse".to_owned(),
+            tool_name: "Bash".to_owned(),
+            target: "Bash".to_owned(),
+            command_line: command.to_owned(),
+            cwd: "/work".to_owned(),
+            payload_sha256: String::new(),
+            raw_payload: String::new(),
+            search_rules: Vec::new(),
+            search_hidden: false,
+            action_class: FastActionClass::Exec,
+            control_point: PRE_ACTION_POINT,
+        };
+        for command in ["rm -r -f /", "rm '-r' \"-f\" /", "rm   -fr\t/"] {
+            let outcome =
+                evaluate_signed_floor_fallback(&exec(command), &state.0, false, "daemon-down");
+            assert_eq!(outcome.verdict, WireVerdict::Block, "{command}");
+            assert_eq!(outcome.rule_id, "FLOOR-EXEC-RM");
+        }
+        for payload in [
+            br#"{"session_id":"s-c1","tool_name":"Write","cwd":"C:\\work","tool_input":{"file_path":"C:\\work\\.claude\\settings.json"}}"#.as_slice(),
+            br#"{"session_id":"s-c2","tool_name":"Write","cwd":"/work","tool_input":{"file_path":"/work/app/../.claude/./settings.json"}}"#.as_slice(),
+        ] {
+            let input = scan_hook_json(payload, "claude").expect("scan write");
+            let outcome = evaluate_signed_floor_fallback(&input, &state.0, false, "daemon-down");
+            assert_eq!(outcome.verdict, WireVerdict::Block);
+            assert_eq!(outcome.rule_id, "FLOOR-CONTROL");
+        }
     }
 }

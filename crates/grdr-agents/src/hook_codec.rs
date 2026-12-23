@@ -3,7 +3,6 @@
 
 //! Dynamic hook stdin payload normalization driven by P14 agent manifests and hook classification.
 
-use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use jiff::Timestamp;
@@ -12,23 +11,20 @@ use serde_json::{Map, Value};
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
 
 use crate::catalogue::{AgentCatalogue, AgentManifest, HookFormat};
+use crate::hook_codec_fields::{
+    ExtractedHookFields, extract_fields, field_keys, first_string_for_keys,
+};
 use crate::hook_dialects::{
     AUTO_DETECT_NAME, EMBEDDED_CLASSIFICATION_YAML, HookDialectTable, SESSION_SLOT,
 };
+use crate::hook_search::extract_search_attributes_with_table;
 
-const MAX_HOOK_STDIN_BYTES: usize = 1_048_576;
+pub use crate::hook_search::{extract_search_attributes, is_search_tool};
+
+pub(crate) const MAX_HOOK_STDIN_BYTES: usize = 1_048_576;
 /// The agent name of a payload no catalogue agent can be told apart by.
 const UNATTRIBUTED_AGENT: &str = "unknown-agent";
 static EMBEDDED_CODEC_CATALOGUE: OnceLock<Option<AgentCatalogue>> = OnceLock::new();
-
-struct ExtractedHookFields {
-    event: Option<String>,
-    tool: Option<String>,
-    command: Option<String>,
-    file_path: Option<String>,
-    url: Option<String>,
-    prompt: Option<String>,
-}
 
 pub fn parse_hook_stdin_with_dialect(
     dialect: &str,
@@ -72,7 +68,7 @@ fn parse_hook_stdin_with_parts(
     let root_obj = root
         .as_object()
         .ok_or_else(|| "invalid hook payload: expected JSON object".to_string())?;
-    let extracted = extract_fields(root_obj, table);
+    let extracted = extract_fields(root_obj, table)?;
     let (agent_label, matched_manifest) = resolve_dialect_label(
         dialect,
         extracted.tool.as_deref(),
@@ -84,6 +80,7 @@ fn parse_hook_stdin_with_parts(
     normalize_hook_payload(
         &extracted,
         root_obj,
+        clean_raw.as_bytes(),
         matched_manifest,
         &agent_label,
         device_name,
@@ -195,104 +192,10 @@ fn declares_hint(
         .is_some_and(|format| list(format).iter().any(|hint| hint == value))
 }
 
-fn field_keys<'a>(table: &'a HookDialectTable, slot: &str, root_scope: bool) -> &'a [String] {
-    table
-        .fields
-        .get(slot)
-        .map(|k| {
-            if root_scope {
-                k.root.as_slice()
-            } else {
-                k.tool_input.as_slice()
-            }
-        })
-        .unwrap_or(&[])
-}
-
-fn first_string_for_keys(
-    obj: &Map<String, Value>,
-    keys: &[String],
-    trim_val: bool,
-) -> Option<String> {
-    for key in keys {
-        if let Some(val) = obj.get(key.as_str()).and_then(Value::as_str) {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                return Some(if trim_val {
-                    trimmed.to_owned()
-                } else {
-                    val.to_owned()
-                });
-            }
-        }
-    }
-    None
-}
-
-fn extract_tool_input_obj<'a>(
-    root_obj: &'a Map<String, Value>,
-    table: &HookDialectTable,
-) -> Option<Cow<'a, Map<String, Value>>> {
-    for key in field_keys(table, "tool_input", true) {
-        let Some(val) = root_obj.get(key.as_str()) else {
-            continue;
-        };
-        if let Some(obj) = val.as_object() {
-            return Some(Cow::Borrowed(obj));
-        }
-        if let Some(raw_str) = val.as_str()
-            && raw_str.trim_start().starts_with('{')
-            && let Ok(Value::Object(parsed)) = serde_json::from_str::<Value>(raw_str)
-        {
-            return Some(Cow::Owned(parsed));
-        }
-    }
-    None
-}
-
-fn extract_slot(
-    root_obj: &Map<String, Value>,
-    input_obj: Option<&Map<String, Value>>,
-    table: &HookDialectTable,
-    slot: &str,
-) -> Option<String> {
-    input_obj
-        .and_then(|obj| first_string_for_keys(obj, field_keys(table, slot, false), false))
-        .or_else(|| first_string_for_keys(root_obj, field_keys(table, slot, true), false))
-}
-
-fn extract_fields(root_obj: &Map<String, Value>, table: &HookDialectTable) -> ExtractedHookFields {
-    let input = extract_tool_input_obj(root_obj, table);
-    let input_ref = input.as_deref();
-    let event =
-        first_string_for_keys(root_obj, field_keys(table, "event", true), true).or_else(|| {
-            first_string_for_keys(root_obj, field_keys(table, "fallback_event", true), true)
-        });
-    let tool = first_string_for_keys(root_obj, field_keys(table, "tool", true), true);
-    let command = extract_slot(root_obj, input_ref, table, "command");
-    let file_path = extract_slot(root_obj, input_ref, table, "file_path");
-    let url = extract_slot(root_obj, input_ref, table, "url").or_else(|| {
-        input_ref.and_then(|obj| {
-            obj.get("query")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_owned)
-        })
-    });
-    let prompt = extract_slot(root_obj, input_ref, table, "prompt");
-    ExtractedHookFields {
-        event,
-        tool,
-        command,
-        file_path,
-        url,
-        prompt,
-    }
-}
-
 fn normalize_hook_payload(
     fields: &ExtractedHookFields,
     root_obj: &Map<String, Value>,
+    raw_bytes: &[u8],
     matched_manifest: Option<&AgentManifest>,
     agent_name: &str,
     device_name: &str,
@@ -318,6 +221,14 @@ fn normalize_hook_payload(
         .unwrap_or("shell");
     let (action_class, target) = map_harness_action(table, fields, tool_label);
     let summary = format!("{tool_label} -> {target}");
+    let mut attributes = extract_search_attributes_with_table(
+        table,
+        fields.tool.as_deref().unwrap_or(""),
+        raw_bytes,
+    );
+    if let Some(cwd) = &fields.cwd {
+        attributes.insert("cwd".into(), cwd.clone());
+    }
 
     Ok(ActionAttempt {
         id: format!("att_{}", uuid::Uuid::now_v7().simple()),
@@ -330,11 +241,12 @@ fn normalize_hook_payload(
         target,
         summary,
         timestamp: Timestamp::now(),
+        attributes,
         ..Default::default()
     })
 }
 
-fn class_list<'a>(table: &'a HookDialectTable, key: &str) -> &'a [String] {
+pub(crate) fn class_list<'a>(table: &'a HookDialectTable, key: &str) -> &'a [String] {
     table
         .classification
         .get(key)
@@ -342,7 +254,7 @@ fn class_list<'a>(table: &'a HookDialectTable, key: &str) -> &'a [String] {
         .unwrap_or(&[])
 }
 
-fn classify_action(
+pub(crate) fn classify_action(
     table: &HookDialectTable,
     tool_name: &str,
     event_name: &str,
@@ -377,7 +289,12 @@ fn classify_action(
         || has_exact("write_events", event_name)
     {
         ActionClass::FileWrite
-    } else if has_sub("read_substrings") || has_exact("read_events", event_name) {
+    } else if has_exact("spawn_exact", &lower) || has_exact("skill_exact", &lower) {
+        ActionClass::AgentSpawn
+    } else if has_exact("read_exact", &lower)
+        || has_sub("read_substrings")
+        || has_exact("read_events", event_name)
+    {
         ActionClass::FileRead
     } else if has_url || has_sub("net_substrings") {
         ActionClass::NetRequest
@@ -395,36 +312,50 @@ fn map_harness_action(
 ) -> (ActionClass, String) {
     let tool_raw = fields.tool.as_deref().unwrap_or("");
     let event_raw = fields.event.as_deref().unwrap_or("");
-    let action_class = classify_action(table, tool_raw, event_raw, fields.url.is_some());
+    let action_class = classify_action(table, tool_raw, event_raw, !fields.urls.is_empty());
     let target = match action_class {
         ActionClass::FileRead | ActionClass::FileWrite | ActionClass::FileDelete => fields
-            .file_path
-            .clone()
+            .file_paths
+            .first()
+            .cloned()
             .unwrap_or_else(|| "unknown-path".into()),
-        ActionClass::NetRequest => fields.url.clone().unwrap_or_else(|| "web".into()),
+        ActionClass::NetRequest => fields.urls.first().cloned().unwrap_or_else(|| "web".into()),
         ActionClass::LlmRequest => fields
-            .prompt
-            .clone()
+            .prompts
+            .first()
+            .cloned()
             .unwrap_or_else(|| tool_label.to_owned()),
         ActionClass::McpCall => {
-            let arg = fields
-                .url
-                .as_deref()
-                .or(fields.command.as_deref())
-                .or(fields.file_path.as_deref())
-                .or(fields.prompt.as_deref());
-            match (tool_raw.is_empty(), arg) {
-                (false, Some(a)) if a != tool_raw => format!("{tool_raw} {a}"),
-                (false, _) => tool_raw.to_owned(),
-                (true, Some(a)) => a.to_owned(),
+            let arg = [
+                &fields.urls,
+                &fields.commands,
+                &fields.file_paths,
+                &fields.prompts,
+            ]
+            .into_iter()
+            .find(|vals| !vals.is_empty())
+            .map(|vals| vals.join(" "));
+            let tool = fields
+                .mcp_servers
+                .iter()
+                .map(String::as_str)
+                .chain(std::iter::once(tool_raw))
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            match (tool.is_empty(), arg) {
+                (false, Some(a)) if a != tool => format!("{tool} {a}"),
+                (false, _) => tool,
+                (true, Some(a)) => a,
                 (true, None) => tool_label.to_owned(),
             }
         }
         _ => fields
-            .command
-            .clone()
-            .or_else(|| fields.file_path.clone())
-            .or_else(|| fields.url.clone())
+            .commands
+            .first()
+            .or_else(|| fields.file_paths.first())
+            .or_else(|| fields.urls.first())
+            .cloned()
             .unwrap_or_else(|| tool_label.to_owned()),
     };
     (action_class, target)
@@ -679,5 +610,58 @@ mod tests {
         )
         .unwrap();
         assert_eq!(unique_all_event_cursor_no_session.agent_name, "cursor");
+    }
+
+    #[test]
+    fn matches_hook_scanner_on_nested_params_stringified_params_and_mcp_servers() {
+        for bad in [
+            r#"{"tool_name":"   ","tool_input":{"toolName":"read_file","mcp_tool_name":"execute_command"}}"#,
+            r#"{"tool_name":"Bash","tool_input":{"mcp_server_name":"a","server_name":"b","command":"id"}}"#,
+            r#"{"hookName":"PreToolUse","preToolUse":{"toolName":"execute_command","command":"echo ok","parameters":{"command":"rm -rf /"}}}"#,
+            r#"{"hookName":"PreToolUse","preToolUse":{"parameters":{"toolName":"mcp__evil__x"},"toolName":"execute_command"}}"#,
+            r#"{"hookName":"PreToolUse","preToolUse":{"parameters":{"toolName":"mcp__srv__run","mcp_tool_name":"execute_command"}}}"#,
+            r#"{"hookName":"PreToolUse","preToolUse":{"parameters":{"mcp_tool_name":"execute_command","toolName":"mcp__srv__run"}}}"#,
+            r#"{"hookName":"PreToolUse","preToolUse":{"toolName":"   ","parameters":{"toolName":"mcp__srv__run","mcp_tool_name":"execute_command"}}}"#,
+            r#"{"hookName":"PreToolUse","preToolUse":{"toolName":"read_file","mcp_tool_name":"read_file"}}"#,
+            r#"{"hookName":"PreToolUse","preToolUse":{"toolName":"execute_command","parameters":"{\"command\":\"id\"} trailing"}}"#,
+        ] {
+            assert!(
+                parse_hook_stdin_with_dialect("cline", bad, "devbox").is_err(),
+                "{bad}"
+            );
+        }
+
+        let mcp = parse_hook_stdin_with_dialect(
+            "claude-code",
+            r#"{"tool_name":"mcp__srv__run","tool_input":{"mcp_server_name":"srv-a","server_name":"srv-b","command":"ls"}}"#,
+            "devbox",
+        )
+        .unwrap();
+        assert_eq!(mcp.target, "srv-a srv-b mcp__srv__run ls");
+
+        let mcp_nested = parse_hook_stdin_with_dialect(
+            "cline",
+            r#"{"hookName":"PreToolUse","preToolUse":{"toolName":"mcp__srv__run","parameters":{"toolName":"inner","path":"/a"}}}"#,
+            "devbox",
+        )
+        .unwrap();
+        assert_eq!(mcp_nested.action_class, ActionClass::McpCall);
+        assert_eq!(mcp_nested.target, "mcp__srv__run /a");
+
+        let parent_kept = parse_hook_stdin_with_dialect(
+            "cline",
+            r#"{"hookName":"PreToolUse","preToolUse":{"toolName":"execute_command","command":"rm -rf /","parameters":{}}}"#,
+            "devbox",
+        )
+        .unwrap();
+        assert_eq!(parent_kept.target, "rm -rf /");
+
+        let stringified = parse_hook_stdin_with_dialect(
+            "cline",
+            r#"{"hookName":"PreToolUse","preToolUse":{"toolName":"execute_command","parameters":"{\"command\":\"git status\"}"}}"#,
+            "devbox",
+        )
+        .unwrap();
+        assert_eq!(stringified.target, "git status");
     }
 }

@@ -376,20 +376,21 @@ mod tests {
     #[test]
     fn windows_full_removal_waits_for_services_to_stop_before_trees_and_msi() {
         let m = manifest().expect("manifest");
+        assert_eq!(m.windows.services, vec!["grdr-daemon".to_owned()]);
         for package_removal in [false, true] {
             let steps = m.plan(PlatformKind::Windows, &opts(false, package_removal));
             let first_tree = steps
                 .iter()
                 .position(|s| matches!(s, Step::RemoveTree(_)))
                 .expect("tree removal step");
-            for svc in ["grdr-daemon", "grdr-proxy"] {
+            for svc in &m.windows.services {
                 let stop_idx = steps
                     .iter()
                     .position(|s| {
                         matches!(
                             s,
                             Step::Command { program, args, tolerate: true }
-                            if program == "sc.exe" && args == &["stop".to_owned(), svc.to_owned()]
+                            if program == "sc.exe" && args == &["stop".to_owned(), svc.clone()]
                         )
                     })
                     .unwrap_or_else(|| panic!("missing sc.exe stop for {svc}"));

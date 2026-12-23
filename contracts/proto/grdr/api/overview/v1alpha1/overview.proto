@@ -51,6 +51,8 @@ message SetupStep {
   bool done = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Detailed guidance or completion summary.
   string detail = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Route id the step's button opens; empty when the step has no console action.
+  string action = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

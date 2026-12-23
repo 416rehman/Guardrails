@@ -16,6 +16,7 @@ use super::compile_down::{
 use super::compile_down_render::{parse_compile_targets_yaml, render_generic_target};
 use super::compile_down_verify::{render_claude_settings_json, render_codex_requirements_toml};
 use super::compiler::CompiledRuleMeta;
+use super::floor_lowering::with_lowered_patterns;
 use crate::analyze::pack_io::{pack_list_max_bytes, read_pack_child_text};
 
 const EMBEDDED_COMPILE_TARGETS_YAML: &str =
@@ -166,6 +167,8 @@ pub fn compile_down_with_profile(
             if !rule.enabled || rule.mode == Mode::Off {
                 continue;
             }
+            let lowered = with_lowered_patterns(rule);
+            let rule = &*lowered;
             if let Some(reason) = eligibility_gap_for_target(
                 rule,
                 &meta_map,
@@ -278,6 +281,17 @@ mod tests {
     }
 
     fn single_pack(id: &str, rule: PolicyRule) -> PolicyPack {
+        let declared_reads = rule
+            .cedar
+            .as_deref()
+            .map(|src| {
+                let reads = crate::policy::lint::compute_cedar_reads(src);
+                crate::policy::lint::read_field_names(&reads)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
         PolicyPack {
             id: id.into(),
             name: id.into(),
@@ -285,6 +299,7 @@ mod tests {
             version: "1.0.0".into(),
             channel: "custom".into(),
             rules: vec![rule],
+            declared_reads,
             key_id: None,
             signature: None,
         }

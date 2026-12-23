@@ -5,28 +5,31 @@
 //! Child launch preparation (`grdr-engine`, `grdr-uplink`, `grdr-updater`) and CLI arg assembly.
 
 use std::path::{Path, PathBuf};
+#[cfg(any(not(windows), test))]
 use std::process::Command;
 
-use grdr_model::InstallProfile;
-use grdr_peer_os::fs_open::create_private_dir_all;
-use grdr_sandbox_engine::spawn::{ContainedLaunch, prepare_contained_spawn};
-use grdr_sandbox_engine::worker::engine_worker_spec;
-use grdr_store_local::fs_hardening::redact_path_label;
-
+#[cfg(any(not(windows), test))]
 use self::pinned_binary::{VerifiedBinary, verify_binary_ancestors_and_file};
 use crate::DaemonError;
-use crate::supervisor::{RestartSpec, SupervisorError};
+use crate::supervisor::RestartSpec;
+#[cfg(any(not(windows), test))]
+use crate::supervisor::SupervisorError;
+use grdr_model::InstallProfile;
+#[cfg(any(not(windows), test))]
+use grdr_peer_os::fs_open::create_private_dir_all;
+#[cfg(any(not(windows), test))]
+use grdr_sandbox_engine::spawn::{ContainedLaunch, prepare_contained_spawn};
+#[cfg(any(not(windows), test))]
+use grdr_sandbox_engine::worker::engine_worker_spec;
+#[cfg(any(not(windows), test))]
+use grdr_store_local::fs_hardening::redact_path_label;
 
 #[cfg(test)]
 mod containment_tests;
 pub(crate) mod pinned_binary;
 mod slot_supervision;
-mod updater_child;
 
 pub(crate) use self::slot_supervision::{kill_slot, live_link, retire_slot, supervise_children};
-pub(crate) use self::updater_child::{
-    UpdaterSpecConfig, build_updater_spec, reconcile_updater_child,
-};
 
 const SAFE_ENV_ALLOWLIST: &[&str] = &[
     "PATH",
@@ -42,20 +45,9 @@ const SAFE_ENV_ALLOWLIST: &[&str] = &[
     grdr_crypto::FIPS_REQUIRE_VALIDATED_ENV,
 ];
 
-pub(crate) struct UplinkArgSpec<'a> {
-    pub state_dir: &'a Path,
-    pub device_id: &'a str,
-    pub server: Option<&'a str>,
-    pub isolated: bool,
-    pub protected: bool,
-    pub deployment_id: Option<&'a str>,
-    pub pinned_keys: &'a [String],
-    pub spki_pins: &'a [String],
-    pub tls_ca_file: Option<&'a Path>,
-}
-
 /// A child command ready to start, with the checked binary handle it must be started from and,
 /// for the engine, the containment that must be attached to it and outlive it.
+#[cfg(any(not(windows), test))]
 pub(crate) struct PreparedChild {
     pub(crate) command: Command,
     pub(crate) containment: Option<ContainedLaunch>,
@@ -74,6 +66,7 @@ pub(crate) fn minimal_child_env() -> Vec<(String, String)> {
         .collect()
 }
 
+#[cfg(any(not(windows), test))]
 pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, SupervisorError> {
     let binary = verify_binary_ancestors_and_file(&spec.bin_path, spec.protected_profile)
         .map_err(SupervisorError::ChildError)?;
@@ -120,7 +113,7 @@ pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, S
 }
 
 /// The folders of the child's binary and of every helper it starts, each once.
-fn install_dirs(spec: &RestartSpec) -> Vec<PathBuf> {
+pub(crate) fn install_dirs(spec: &RestartSpec) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     for bin in std::iter::once(&spec.bin_path).chain(&spec.helper_bins) {
         if let Some(dir) = bin.parent()
@@ -149,68 +142,6 @@ pub(crate) fn resolve_engine_bin(
     crate::runtime_loops::discover_trusted_worker_for_state_dir("grdr-engine", true, state_dir)
         .map(Some)
         .map_err(DaemonError::EngineMissing)
-}
-
-pub(crate) fn build_engine_args(
-    device_id: &str,
-    infer_bin: Option<&Path>,
-    protected: bool,
-) -> Vec<String> {
-    let mut args = vec![
-        "--device-id".to_string(),
-        device_id.to_string(),
-        "--profile".to_string(),
-        if protected {
-            "protected".to_string()
-        } else {
-            "user".to_string()
-        },
-    ];
-    if let Some(infer) = infer_bin {
-        args.push("--infer-bin".to_string());
-        args.push(infer.display().to_string());
-    }
-    args
-}
-
-pub(crate) fn build_uplink_args(spec: UplinkArgSpec<'_>) -> Vec<String> {
-    let staging = spec.state_dir.join("uplink-staging");
-    let mut args = vec![
-        "daemon-worker".to_string(),
-        "--staging-root".to_string(),
-        staging.display().to_string(),
-        "--device-id".to_string(),
-        spec.device_id.to_string(),
-    ];
-    if spec.isolated {
-        args.push("--isolated".to_string());
-    }
-    if spec.protected {
-        args.push("--protected".to_string());
-    }
-    if let Some(srv) = spec.server {
-        args.push("--server".to_string());
-        args.push(srv.to_string());
-        args.push("--allow".to_string());
-        args.push(srv.to_string());
-    }
-    if let Some(dep) = spec.deployment_id {
-        args.push("--deployment-id".to_string());
-        args.push(dep.to_string());
-        for pk in spec.pinned_keys {
-            args.push("--pinned-key".to_string());
-            args.push(pk.clone());
-        }
-    }
-    for pin in spec.spki_pins {
-        args.push("--spki-pin".to_string());
-        args.push(pin.clone());
-    }
-    if let Some(ca_file) = spec.tls_ca_file {
-        args.push("--tls-ca-file".to_string());
-        args.push(ca_file.display().to_string());
-    }
-    args
 }
 
 #[cfg(test)]

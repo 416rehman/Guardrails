@@ -3,12 +3,12 @@
 
 use grdr_strings::{Locale, MessageKey, lookup, sanitize_untrusted_text};
 
+use crate::sync_project::{SetupFacts, build_setup_steps};
 use crate::{
     ActiveGrantVm, ActivityVm, AgentScanState, AgentStatusVm, AppVm, ClusterVerdict, ControlMode,
     DaemonConnectionState, FirstRunVm, HomeVm, InsightTileVm, InstallProfile, ModeLevel, OsKind,
     PagingStore, PauseState, PendingApprovalVm, Preferences, PrivacyVm, ReviewClusterVm, RuleRowVm,
-    RulesVm, Screen, SessionRowVm, SettingsVm, SetupStepState, SetupStepVm, VelocityDayVm,
-    ViewState,
+    RulesVm, Screen, SessionRowVm, SettingsVm, VelocityDayVm, ViewState,
 };
 
 impl AppVm {
@@ -49,50 +49,17 @@ impl AppVm {
                 recommended_profile: InstallProfile::Protected,
                 selected_profile: InstallProfile::Protected,
                 profile_picked: false,
-                steps: vec![
-                    SetupStepVm {
-                        id: "scan-agents".to_owned(),
-                        label: "Read-only agent scan completed".to_owned(),
-                        detail: "Discovered Claude Code and Cursor".to_owned(),
-                        state: SetupStepState::Done,
+                steps: build_setup_steps(
+                    locale,
+                    &SetupFacts {
+                        reachable: true,
+                        agents_found: 2,
+                        profile: InstallProfile::Protected,
+                        has_receipts: false,
+                        grant_count: 0,
+                        rules_reported: true,
                     },
-                    SetupStepVm {
-                        id: "baseline-pack".to_owned(),
-                        label: "Essentials policy pack staged".to_owned(),
-                        detail: "Control files and bypass switches locked".to_owned(),
-                        state: SetupStepState::Done,
-                    },
-                    SetupStepVm {
-                        id: "local-receipts".to_owned(),
-                        label: "Local Ed25519 receipt signing ready".to_owned(),
-                        detail: "Keys stored locally".to_owned(),
-                        state: SetupStepState::Done,
-                    },
-                    SetupStepVm {
-                        id: "turn-on-protection".to_owned(),
-                        label: "Confirm protection profile".to_owned(),
-                        detail: "Protected is pre-selected with one OS confirmation".to_owned(),
-                        state: SetupStepState::Pending,
-                    },
-                    SetupStepVm {
-                        id: "canary-session".to_owned(),
-                        label: "Prove hook enforcement in next session".to_owned(),
-                        detail: "Upgrades agents to sandboxed protection".to_owned(),
-                        state: SetupStepState::Pending,
-                    },
-                    SetupStepVm {
-                        id: "stepup-grade".to_owned(),
-                        label: "Enable biometric approval".to_owned(),
-                        detail: if cfg!(windows) {
-                            "Windows Hello confirmation ready".to_owned()
-                        } else if cfg!(target_os = "macos") {
-                            "Touch ID confirmation ready".to_owned()
-                        } else {
-                            "OS polkit confirmation ready".to_owned()
-                        },
-                        state: SetupStepState::Pending,
-                    },
-                ],
+                ),
             },
             home: HomeVm {
                 view_state: ViewState::Ready,
@@ -130,6 +97,7 @@ impl AppVm {
                         Locale::EnUs,
                         grdr_model::ApprovalGrade::G1,
                     ),
+                    requested_by: grdr_model::RequesterContainment::Standard,
                 }],
                 agents: vec![
                     AgentStatusVm {

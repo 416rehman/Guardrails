@@ -14,11 +14,15 @@ renders = "none"
 default = []
 fips = ["grdr-crypto/fips"]
 
+[target.'cfg(windows)'.dependencies]
+grdr-sensor-windows = { workspace = true }
+
 [dependencies]
 clap = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-fastpath = { workspace = true }
 grdr-identity = { workspace = true }
+grdr-intel = { workspace = true }
 grdr-os-keystore = { workspace = true }
 grdr-ipc-os = { workspace = true }
 grdr-model = { workspace = true }
@@ -31,6 +35,7 @@ grdr-sandbox-engine = { workspace = true }
 grdr-schema = { workspace = true }
 grdr-sensor-host = { workspace = true }
 grdr-sensor-linux = { workspace = true }
+grdr-session-join = { workspace = true }
 grdr-store-local = { workspace = true }
 grdr-update = { workspace = true }
 grdr-wire = { workspace = true }

@@ -1,23 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
+use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{AuditEntry, CodedError, Device, Finding, PolicyPack, summarize_sessions};
-use grdr_ports::{SingleCtx, TenantCtx, TenantUserRecord};
+use grdr_ports::{OrgId, SingleCtx, TenantCtx, TenantUserRecord};
 
+use super::tuning::{load_kv_json_in, put_kv_json_in};
 use super::{
     EmbeddedStorage, KV_KEY_PACKS_BY_ORG, KV_KEY_RECEIPTS, KV_KEY_RETAINED, KV_KEY_RULE_AUTHORS,
     KV_KEY_RULE_HITS, KV_NAMESPACE_STATE,
 };
+use crate::detect::{OrgDetectState, QuarantinedDetectState};
 use crate::store::StoreData;
 use crate::store::adapters::ServerRelational;
 use crate::store::device_audit::AUDIT_KEY;
+use crate::store::integrity::QUARANTINE;
 use crate::store::users::DirectoryUserRecord;
+
+const KV_NAMESPACE_DETECT_STATE: &str = "detect_state";
+const KV_KEY_DETECT_ORG: &str = "org_state";
 
 pub(in crate::store) fn signed_packs_by_org(
     by_org: &BTreeMap<String, Vec<PolicyPack>>,
@@ -89,6 +95,9 @@ impl EmbeddedStorage {
         }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "approvals")? {
             data.approvals = v;
+        }
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "approval_quorum")? {
+            data.approval_quorum_by_org = v;
         }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "grants")? {
             data.grants = v;
@@ -217,6 +226,12 @@ impl EmbeddedStorage {
             "approvals",
             &data.approvals,
         )?;
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
+            "approval_quorum",
+            &data.approval_quorum_by_org,
+        )?;
         put_kv_json(&self.relational, &self.org_ctx, "grants", &data.grants)?;
         put_kv_json(
             &self.relational,
@@ -259,6 +274,64 @@ impl EmbeddedStorage {
             "detections",
             &data.detections,
         )?;
+        self.persist_org_tuning(data)
+    }
+
+    pub(in crate::store) fn persist_detect_state(
+        &self,
+        org_id: &str,
+        state: &OrgDetectState,
+    ) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
+        let ctx = SingleCtx::new(OrgId::new(org_id)?);
+        put_kv_json_in(
+            &self.relational,
+            &ctx,
+            KV_NAMESPACE_DETECT_STATE,
+            KV_KEY_DETECT_ORG,
+            state,
+        )
+    }
+
+    pub(in crate::store) fn delete_detect_state(&self, org_id: &str) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
+        let ctx = SingleCtx::new(OrgId::new(org_id)?);
+        self.relational
+            .delete_kv(&ctx, KV_NAMESPACE_DETECT_STATE, KV_KEY_DETECT_ORG)
+    }
+
+    pub(in crate::store) fn load_detect_states(
+        &self,
+        org_ids: &BTreeSet<String>,
+    ) -> Result<BTreeMap<String, OrgDetectState>, CodedError> {
+        let mut out = BTreeMap::new();
+        for org_id in org_ids {
+            let ctx = TenantCtx::Single(SingleCtx::new(OrgId::new(org_id)?));
+            if let Some(state) = load_kv_json_in::<OrgDetectState>(
+                &self.relational,
+                &ctx,
+                KV_NAMESPACE_DETECT_STATE,
+                KV_KEY_DETECT_ORG,
+            )? {
+                out.insert(org_id.clone(), state);
+            }
+        }
+        Ok(out)
+    }
+
+    pub(in crate::store) fn quarantine_detect_states(
+        &self,
+        items: &[QuarantinedDetectState],
+    ) -> Result<(), CodedError> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        self.claim_store_writer()?;
+        for item in items {
+            let ctx = SingleCtx::new(OrgId::new(&item.org_id)?);
+            self.relational
+                .put_kv(&ctx, QUARANTINE, &item.digest, &item.encoded)?;
+        }
         Ok(())
     }
 
@@ -339,17 +412,7 @@ fn load_kv_json<T: DeserializeOwned>(
     ctx: &TenantCtx,
     key: &str,
 ) -> Result<Option<T>, CodedError> {
-    let Some(raw) = store.get_kv(ctx, KV_NAMESPACE_STATE, key)? else {
-        return Ok(None);
-    };
-    let parsed = serde_json::from_str(&raw).map_err(|e| {
-        CodedError::new(
-            CODE_STORE_CORRUPT,
-            format!("Corrupt relational KV payload for `{key}`: {e}"),
-            "Inspect relational database state.",
-        )
-    })?;
-    Ok(Some(parsed))
+    load_kv_json_in(store, ctx, KV_NAMESPACE_STATE, key)
 }
 
 fn put_kv_json<T: Serialize + ?Sized>(
@@ -358,12 +421,5 @@ fn put_kv_json<T: Serialize + ?Sized>(
     key: &str,
     value: &T,
 ) -> Result<(), CodedError> {
-    let json = serde_json::to_string(value).map_err(|e| {
-        CodedError::new(
-            CODE_STORE_IO,
-            format!("Failed encoding relational KV payload for `{key}`: {e}"),
-            "Check server state serialization.",
-        )
-    })?;
-    store.put_kv(ctx, KV_NAMESPACE_STATE, key, &json)
+    put_kv_json_in(store, ctx, KV_NAMESPACE_STATE, key, value)
 }

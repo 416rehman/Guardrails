@@ -67,6 +67,20 @@ fn compare_values(actual: &FilterValue, op: CompareOp, expected: &FilterValue) -
             CompareOp::Ne => a != b,
             _ => false,
         },
+        (FilterValue::EnumSet(set), FilterValue::Enum(wanted)) => match op {
+            CompareOp::Eq | CompareOp::Has => set.contains(wanted),
+            CompareOp::Ne => !set.contains(wanted),
+            _ => false,
+        },
+        (FilterValue::EnumSet(set), FilterValue::Present) => !set.is_empty(),
+        (FilterValue::TextSet(set), FilterValue::Text(wanted)) => match op {
+            CompareOp::Eq | CompareOp::Has => {
+                set.iter().any(|item| item.eq_ignore_ascii_case(wanted))
+            }
+            CompareOp::Ne => !set.iter().any(|item| item.eq_ignore_ascii_case(wanted)),
+            _ => false,
+        },
+        (FilterValue::TextSet(set), FilterValue::Present) => !set.is_empty(),
         _ => false,
     }
 }

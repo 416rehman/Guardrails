@@ -62,14 +62,16 @@ pub enum JournalKeyStoreProbe {
     Ready(JournalKeyStore),
     /// This operating system has no hardware key store.
     NotOnThisHost,
-    /// The host lacks what its store needs (a TPM device, an entitlement, a privilege), or the
-    /// store answers with a fault, so a new journal key lives in the key file.
+    /// The host lacks what its store needs (a TPM device, an entitlement, a privilege), so a new
+    /// journal key lives in the key file.
     /// `key_may_remain` is false when no store key can outlive the `keys` folder: the key is
     /// the sealed blob inside it, or the store never offered keys on this host.
     Unusable {
         reason: String,
         key_may_remain: bool,
     },
+    /// The store answered with a fault, so neither the store nor a key file is used.
+    Failed { reason: String },
     /// The store is there but did not answer this time. It may hold the journal key, so the key
     /// file is never used in its place. `key_may_remain` is as for `Unusable`.
     NotAnswering {
@@ -141,8 +143,8 @@ impl std::fmt::Debug for JournalKeyStore {
 }
 
 impl JournalKeyStoreProbe {
-    /// Sort a failed probe into a host that cannot use its store and a store that did not answer.
-    /// A store that answers with a fault is unusable, not retried: it would fail every start.
+    /// Sort a failed probe into a host that cannot use its store, a store fault, and a store that
+    /// did not answer.
     #[must_use]
     pub fn from_store_error(error: &DeviceKeyError) -> Self {
         let reason = store_reason(error);
@@ -152,12 +154,11 @@ impl JournalKeyStoreProbe {
                 backend: DeviceKeyBackendKind::SoftwareFile,
                 ..
             } => Self::NotOnThisHost,
-            DeviceKeyError::PreconditionUnmet { .. } | DeviceKeyError::StoreFailed { .. } => {
-                Self::Unusable {
-                    reason,
-                    key_may_remain,
-                }
-            }
+            DeviceKeyError::PreconditionUnmet { .. } => Self::Unusable {
+                reason,
+                key_may_remain,
+            },
+            DeviceKeyError::StoreFailed { .. } => Self::Failed { reason },
             DeviceKeyError::Unavailable { .. } => Self::NotAnswering {
                 reason,
                 key_may_remain,
@@ -165,7 +166,8 @@ impl JournalKeyStoreProbe {
         }
     }
 
-    /// How the store may be used, or `GRDR-UPDATER-0021` when it did not answer.
+    /// How the store may be used, `GRDR-UPDATER-0014` on a store fault, or `GRDR-UPDATER-0021`
+    /// when it did not answer.
     fn store_use(&self) -> Result<StoreUse<'_>, UpdaterError> {
         match self {
             Self::Ready(store) => Ok(StoreUse::Ready(store)),
@@ -173,6 +175,9 @@ impl JournalKeyStoreProbe {
             Self::Unusable { reason, .. } => Ok(StoreUse::Unusable {
                 reason: reason.clone(),
             }),
+            Self::Failed { reason } => Err(custody_error(format!(
+                "open the journal key store: {reason}"
+            ))),
             Self::NotAnswering { reason, .. } => Err(UpdaterError::JournalKeyStoreUnavailable {
                 detail: format!("open the journal key store: {reason}"),
             }),
@@ -241,8 +246,8 @@ pub fn load_journal_signer(
 /// last, so an interrupted removal never leaves journals behind without the key that sealed them.
 /// The whole `keys` folder goes with the key, so a Linux TPM sealed blob is destroyed even when
 /// the TPM did not answer, and the lock file goes last. A store that cannot be reached is
-/// `Complete` when no key can remain in it: the failure proves the store never held one, or the
-/// install kept its key in the key file, and custody never sits in both.
+/// `Complete` only when the failure proves no key can remain in it; a key file on disk never
+/// proves the store is empty.
 pub fn remove_journal_key(
     profile: InstallProfile,
     state_root: &Path,
@@ -251,10 +256,14 @@ pub fn remove_journal_key(
     let root = plain_path(state_root);
     let keys_dir = root.join(KEY_DIR);
     let location = resolve_journal_key_location(profile, state_root);
-    let mut file_custody = false;
     let lock = if path_exists_nofollow(&root)? {
         ensure_not_symlink(&root)?;
-        file_custody = path_exists_nofollow(&keys_dir)? && path_exists_nofollow(&location.path)?;
+        if path_exists_nofollow(&keys_dir)? {
+            ensure_not_symlink(&keys_dir)?;
+            if std::fs::symlink_metadata(&keys_dir).is_ok_and(|meta| meta.is_dir()) {
+                let _ = path_exists_nofollow(&location.path)?;
+            }
+        }
         let lock = StateLock::acquire(&root)?;
         remove_signed_state(&root, &present_journals(&root)?)?;
         Some(lock)
@@ -286,12 +295,8 @@ pub fn remove_journal_key(
             key_may_remain: false,
             ..
         } => Ok(JournalKeyRemoval::Complete),
-        JournalKeyStoreProbe::Unusable { .. } | JournalKeyStoreProbe::NotAnswering { .. }
-            if file_custody =>
-        {
-            Ok(JournalKeyRemoval::Complete)
-        }
         JournalKeyStoreProbe::Unusable { reason, .. }
+        | JournalKeyStoreProbe::Failed { reason }
         | JournalKeyStoreProbe::NotAnswering { reason, .. } => {
             Ok(JournalKeyRemoval::StoreNotChecked {
                 reason: reason.clone(),
@@ -507,7 +512,12 @@ fn store_reason(error: &DeviceKeyError) -> String {
 /// path the caller passed.
 fn store_label(state_root: &Path) -> String {
     let canonical = resolved_path(&plain_path(state_root));
-    let digest = sha256_hex(canonical.join(KEY_DIR).to_string_lossy().as_bytes());
+    let raw = canonical.join(KEY_DIR).to_string_lossy().into_owned();
+    #[cfg(windows)]
+    let normalized = raw.to_lowercase();
+    #[cfg(not(windows))]
+    let normalized = raw;
+    let digest = sha256_hex(normalized.as_bytes());
     let short: String = digest.chars().take(STORE_LABEL_DIGEST_CHARS).collect();
     format!("{STORE_LABEL_PREFIX}{short}")
 }

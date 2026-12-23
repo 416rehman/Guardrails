@@ -33,7 +33,8 @@ pub use asymmetric::{
 };
 pub use key_file_acl::{
     KeyFileScope, MAX_KEY_FILE_BYTES, read_verified_key_bytes, verify_key_file_permissions,
-    write_private_key_bytes, write_private_key_bytes_no_clobber,
+    write_private_key_bytes, write_private_key_bytes_existing_dir,
+    write_private_key_bytes_no_clobber,
 };
 pub use key_file_acl_rw::{
     PrivateFileCreate, check_private_file_path, create_private_dir, open_private_rw_file,

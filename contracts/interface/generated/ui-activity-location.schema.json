@@ -1,0 +1,269 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "grdr.ui.v1alpha1/ActivityLocation",
+  "title": "ActivityLocation",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "lens",
+    "focus",
+    "detail",
+    "only",
+    "saved_view"
+  ],
+  "properties": {
+    "lens": {
+      "$ref": "#/$defs/Lens"
+    },
+    "focus": {
+      "$ref": "#/$defs/Focus"
+    },
+    "detail": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
+    },
+    "only": {
+      "type": "boolean"
+    },
+    "saved_view": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
+    }
+  },
+  "$defs": {
+    "Scope": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "local"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "organisation"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "const": "provider"
+            }
+          }
+        }
+      ]
+    },
+    "Window": {
+      "description": "Relative windows are at most 15897600 seconds.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "live"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "seconds"
+          ],
+          "properties": {
+            "seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 15897600
+            },
+            "kind": {
+              "const": "relative"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "from_ms",
+            "to_ms"
+          ],
+          "properties": {
+            "from_ms": {
+              "type": "integer"
+            },
+            "to_ms": {
+              "type": "integer"
+            },
+            "kind": {
+              "const": "absolute"
+            }
+          }
+        }
+      ]
+    },
+    "Compare": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "previous"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "from_ms",
+            "to_ms"
+          ],
+          "properties": {
+            "from_ms": {
+              "type": "integer"
+            },
+            "to_ms": {
+              "type": "integer"
+            },
+            "kind": {
+              "const": "baseline"
+            }
+          }
+        }
+      ]
+    },
+    "Lens": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "window",
+        "filter",
+        "group",
+        "compare"
+      ],
+      "properties": {
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "window": {
+          "$ref": "#/$defs/Window"
+        },
+        "filter": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Canonical AIP-160. Empty for no filter."
+        },
+        "group": {
+          "type": "array",
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "verdict",
+              "watch_hit",
+              "agent_name",
+              "action_class",
+              "control_point",
+              "mode_applied",
+              "rule_id",
+              "pack_id",
+              "target_template",
+              "finding_linked",
+              "device_id",
+              "session_id"
+            ]
+          }
+        },
+        "compare": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Compare"
+            }
+          ]
+        }
+      }
+    },
+    "Focus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session",
+        "turn",
+        "event"
+      ],
+      "properties": {
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^ses_[A-Za-z0-9_.:-]*$"
+        },
+        "turn": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "event": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^evt_[A-Za-z0-9_.:-]*$"
+        }
+      }
+    }
+  }
+}

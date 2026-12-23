@@ -3,10 +3,10 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use grdr_agents::{AgentCatalogue, discover_local_agents};
-use grdr_model::{AssuranceLevel, GrantScope, KillSwitchState, Mode, Verdict};
-use grdr_schema::special_actions::{SpecialActionClass, special_action_class};
+use grdr_model::{AssuranceLevel, GrantScope, Mode, Verdict};
 use grdr_store_local::daemon_codecs::decode_receipt_list_json;
 use grdr_strings::MessageKey;
 use grdr_ui_model::{
@@ -17,6 +17,8 @@ use grdr_ui_model::{
     rule_title_in,
 };
 use grdr_ui_model::{detect_locale, say};
+use grdr_wire::data_dirs::state_dir;
+use grdr_wire::host_refusal::read_host_refusal;
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{DaemonHealthSummary, LocalCommandKind, WireEnforcementMode};
 use grdr_wire::peer_auth::Profile;
@@ -54,8 +56,6 @@ struct StatusSnapshotWire {
     rules: Vec<StatusRuleWire>,
     #[serde(default)]
     grants: Vec<StatusGrantWire>,
-    #[serde(default)]
-    kill_switch: Option<KillSwitchState>,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -113,7 +113,7 @@ pub fn poll_daemon_or_offline(
                 install_profile,
                 os_kind,
                 host,
-                err.to_string(),
+                unreachable_reason(&state_dir(profile), &err),
                 offline_agents,
             );
             app.agent_caller = agent_caller;
@@ -127,11 +127,21 @@ pub fn poll_daemon_or_offline(
                     reference: "daemon-offline".to_owned(),
                     is_shown_in_prompt: false,
                     rule_title: say(detect_locale(), MessageKey::UiNoticeServiceUnreachable, &[]),
+                    requested_by: grdr_model::RequesterContainment::Standard,
                 }],
                 daemon_connected: false,
             }
         }
     }
+}
+
+/// Why the daemon does not answer: the refusal it left behind when it declined to run on this
+/// host, else the connection error.
+pub fn unreachable_reason(state_dir: &Path, err: &TrayError) -> String {
+    read_host_refusal(state_dir).map_or_else(
+        || err.to_string(),
+        |refusal| grdr_strings::sanitize_untrusted_text(&refusal.display()),
+    )
 }
 
 fn scan_local_agents(profile: Profile) -> (Vec<LiveAgentInput>, Vec<AgentStatusVm>) {
@@ -277,7 +287,6 @@ fn query_daemon_snapshot(
     let locale = detect_locale();
     let status_doc: StatusSnapshotWire =
         serde_json::from_slice(&status.payload).unwrap_or_default();
-    let status_kill_switch = status_doc.kill_switch.clone();
     let (rules, grants) = project_rules_and_grants(status_doc, install_profile);
     let mut receipts = Vec::with_capacity(raw_receipts.len());
     let mut candidates: Vec<_> = approvals
@@ -290,11 +299,9 @@ fn query_daemon_snapshot(
             reference: approval.request.id.clone(),
             is_shown_in_prompt: false,
             rule_title: approval.request.rule_title.clone(),
+            requested_by: approval.requested_by,
         })
         .collect();
-    let receipt_kill_active = raw_receipts.last().is_some_and(|r| {
-        r.rule_id.as_deref().and_then(special_action_class) == Some(SpecialActionClass::KillSwitch)
-    });
     for r in raw_receipts {
         let verdict_kind = match r.verdict {
             Verdict::Allow => "allow",
@@ -314,6 +321,7 @@ fn query_daemon_snapshot(
                 reference: r.receipt_id.clone(),
                 is_shown_in_prompt: false,
                 rule_title: rule_title_in(locale, &rules, &rule_id),
+                requested_by: grdr_model::RequesterContainment::Standard,
             });
         }
         receipts.push(LiveReceiptInput {
@@ -354,22 +362,18 @@ fn query_daemon_snapshot(
     } else {
         Some(health.degraded_reason.clone())
     };
-    let kill_switch_active = status_kill_switch
-        .as_ref()
-        .map_or(receipt_kill_active, |ks| {
-            !matches!(ks, KillSwitchState::Inactive)
-        });
     let sync = LiveSyncInput {
         install_profile,
         device_os,
         device_name: device_name.to_owned(),
-        daemon_version: None,
+        daemon_version: health.daemon_version.clone(),
         organization_name: health
             .uplink_alive
             .then(|| say(detect_locale(), MessageKey::ManagedOrgUnnamed, &[])),
-        kill_switch_active,
+        kill_switch_active: health.kill_switch_active,
         daemon_degraded_reason: degraded_reason,
-        stale_bundle: None,
+        stale_bundle: health.stale_bundle,
+        active_pack_ids: health.active_pack_ids.clone(),
         spool_backlog: health.spool_bytes,
         receipts_total: health.receipts_total,
         cluster_cap: usize::try_from(limits.desktop_cluster_cap).unwrap_or(usize::MAX),

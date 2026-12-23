@@ -946,6 +946,7 @@ dependencies = [
  "grdr-peer-os",
  "grdr-ports",
  "grdr-schema",
+ "grdr-session-join",
  "jiff 1.1.1",
  "serde",
  "serde_json",
@@ -964,6 +965,7 @@ dependencies = [
  "grdr-model",
  "grdr-ports",
  "grdr-schema",
+ "grdr-session-join",
  "grdr-strings",
  "jiff 1.1.1",
  "serde",
@@ -1016,6 +1018,7 @@ dependencies = [
  "grdr-sandbox-engine",
  "grdr-schema",
  "grdr-schema-lint",
+ "grdr-session-join",
  "grdr-update",
  "jiff 1.1.1",
  "serde",
@@ -1078,6 +1081,7 @@ version = "0.1.0"
 dependencies = [
  "grdr-schema",
  "grdr-wire",
+ "httpdate",
  "idna",
  "ipnet",
  "reqwest",
@@ -1125,6 +1129,7 @@ dependencies = [
  "grdr-conformance",
  "grdr-core",
  "grdr-fastpath",
+ "grdr-hook-capture",
  "grdr-llm-proto",
  "grdr-mcp-proto",
  "grdr-model",
@@ -1137,6 +1142,16 @@ dependencies = [
  "jiff 1.1.1",
  "libfuzzer-sys",
  "serde_json",
+]
+
+[[package]]
+name = "grdr-hook-capture"
+version = "0.1.0"
+dependencies = [
+ "grdr-crypto",
+ "grdr-model",
+ "grdr-schema",
+ "thiserror",
 ]
 
 [[package]]
@@ -1291,6 +1306,8 @@ dependencies = [
  "jiff 1.1.1",
  "serde",
  "serde_json",
+ "toml",
+ "url",
  "zeroize",
 ]
 
@@ -1301,6 +1318,7 @@ dependencies = [
  "prost",
  "serde",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]
@@ -1319,10 +1337,12 @@ dependencies = [
  "grdr-ipc-os",
  "grdr-llm-proto",
  "grdr-mcp-proto",
+ "grdr-messages",
  "grdr-model",
  "grdr-os-clock",
  "grdr-os-service",
  "grdr-peer-os",
+ "grdr-ports",
  "grdr-schema",
  "grdr-strings",
  "grdr-wire",
@@ -1447,10 +1467,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-session-join"
+version = "0.1.0"
+dependencies = [
+ "grdr-crypto",
+ "grdr-discover",
+ "grdr-model",
+ "grdr-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "grdr-strings"
 version = "0.1.0"
 dependencies = [
- "grdr-model",
  "serde",
  "thiserror",
 ]
@@ -1486,10 +1517,12 @@ dependencies = [
  "grdr-proto",
  "grdr-schema",
  "jiff 1.1.1",
+ "libc",
  "prost",
  "serde",
  "serde_json",
  "thiserror",
+ "toml",
  "zeroize",
 ]
 

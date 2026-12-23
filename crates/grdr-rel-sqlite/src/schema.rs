@@ -12,10 +12,11 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
 use grdr_model::CodedError;
 use grdr_ports::{
     DEVICE_LAST_SEEN_INDEX_SQL, DialectMigration, MigrationRecord, MigrationStep,
-    SQLITE_CORE_TABLES_SQL, SQLITE_NO_OP_SQL, SQLITE_OPERATOR_KV_SQL, SQLITE_TOKEN_USE_LEDGER_SQL,
-    STEP_CORE_TABLES, STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX,
-    STEP_OPERATOR_KV, STEP_OPERATOR_KV_REALM, STEP_TOKEN_USE_LEDGER, SchemaApply, SchemaLedger,
-    SchemaReport, SchemaStatus, run_schema,
+    SQLITE_CORE_TABLES_SQL, SQLITE_JUDGE_VERDICT_CACHE_SQL, SQLITE_NO_OP_SQL,
+    SQLITE_OPERATOR_KV_SQL, SQLITE_TOKEN_USE_LEDGER_SQL, STEP_CORE_TABLES,
+    STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX,
+    STEP_JUDGE_VERDICT_CACHE, STEP_OPERATOR_KV, STEP_OPERATOR_KV_REALM, STEP_OPERATOR_KV_ROLE,
+    STEP_TOKEN_USE_LEDGER, SchemaApply, SchemaLedger, SchemaReport, SchemaStatus, run_schema,
 };
 
 use crate::store::SqliteRelationalStore;
@@ -80,6 +81,14 @@ pub const SQLITE_MIGRATIONS: &[DialectMigration] = &[
     DialectMigration {
         step: &STEP_OPERATOR_KV_REALM,
         sql: SQLITE_NO_OP_SQL,
+    },
+    DialectMigration {
+        step: &STEP_OPERATOR_KV_ROLE,
+        sql: SQLITE_NO_OP_SQL,
+    },
+    DialectMigration {
+        step: &STEP_JUDGE_VERDICT_CACHE,
+        sql: SQLITE_JUDGE_VERDICT_CACHE_SQL,
     },
 ];
 

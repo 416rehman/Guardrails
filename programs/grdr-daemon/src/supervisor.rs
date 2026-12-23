@@ -7,83 +7,44 @@
 //! over each child's [`ChildLink`], so a heartbeat check never waits on a request in flight.
 
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
+#[cfg(test)]
+use std::process::Child;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use grdr_ipc_os::proto_io::{DuplexPipe, ProtoIpcStream};
 use grdr_os_service::ladder::{CrashLoopLadder, HealthTransitionEvent};
+#[cfg(not(windows))]
 use grdr_os_service::rss::child_process_rss_bytes;
 use grdr_os_service::supervision::{ChildHeartbeatMonitor, ChildLifecycle};
-use grdr_sandbox_engine::spawn::{ContainedLaunch, ENGINE_SANDBOX_PARTIAL};
-use grdr_wire::frame::{IPC_WIRE_VERSION, embedded_max_frame_bytes};
-use grdr_wire::messages::{ChannelProfileKind, EndpointServiceKind, HeartbeatFrame, HelloFrame};
-use grdr_wire::peer_auth::{
-    AuthenticatedChannel, ClientIdentityPolicy, Evidence, FrameStream, OsPeerClaims, Profile,
-    Refusal, open,
-};
+use grdr_sandbox_engine::spawn::ContainedProcess;
+use grdr_wire::messages::HeartbeatFrame;
+use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream};
 use jiff::Timestamp;
-use thiserror::Error;
 
 use self::bundle_delivery::ResendAction;
 use self::child_link::{ChildLink, LinkBudget, LinkHealth};
+#[cfg(windows)]
+pub use self::child_spec::hard_limit_bytes;
+pub(crate) use self::child_spec::open_child_channel;
+pub use self::child_spec::{ChildRole, MemoryRungs, RestartSpec, SupervisorError};
 use self::link_fault::{CHILD_UNRESPONSIVE, LinkFault};
-use crate::child_loop::{PreparedChild, build_child_command};
 use crate::ladder_codec::{load_ladder_state, persist_ladder_state};
 use crate::uplink_transport::TransportLease;
 
 pub(crate) mod bundle_delivery;
 pub(crate) mod child_link;
+mod child_spec;
 pub(crate) mod link_fault;
 pub(crate) mod link_io;
-
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum SupervisorError {
-    #[error("GRDR-DAEM-0005: supervised child lifecycle error: {0}")]
-    ChildError(String),
-    #[error("GRDR-DAEM-0013: {role} is busy; the request was refused before it was sent")]
-    Overloaded { role: &'static str },
-    #[error("GRDR-DAEM-0014: {role} request channel failed: {reason}")]
-    LinkFailed { role: &'static str, reason: String },
-    #[error("GRDR-DAEM-0016: helper request limits are unavailable: {0}")]
-    LimitsUnavailable(String),
-    #[error(
-        "GRDR-DAEM-0018: the request to {role} is larger than one message may be ({detail}); it is refused whole, never shortened"
-    )]
-    TooLarge { role: &'static str, detail: String },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChildRole {
-    Engine,
-    Uplink,
-    Updater,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MemoryRungs {
-    pub soft_mb: u32,
-    pub restart_mb: u32,
-    pub hard_mb: u32,
-}
-
-#[derive(Clone, Debug)]
-pub struct RestartSpec {
-    pub role: ChildRole,
-    pub bin_path: PathBuf,
-    pub extra_args: Vec<String>,
-    pub work_dir: PathBuf,
-    pub ladder_path: PathBuf,
-    pub protected_profile: bool,
-    /// Programs the child starts itself; a contained child may run them from their folders.
-    pub helper_bins: Vec<PathBuf>,
-    pub(crate) uplink_origin: Option<crate::uplink_transport::UplinkOrigin>,
-}
+mod spawn_child;
 
 pub struct SupervisedChild {
     pub role: ChildRole,
     pub ladder_path: PathBuf,
-    pub child: Child,
+    pub child: ContainedProcess,
+    #[cfg(windows)]
+    _egress_lease: Option<crate::win_egress::ChildEgressLease>,
     link: ChildLink,
     pub monitor: ChildHeartbeatMonitor,
     pub ladder: CrashLoopLadder,
@@ -91,93 +52,12 @@ pub struct SupervisedChild {
     pub last_rss_bytes: u64,
     pub unhealthy_reason: Option<String>,
     pub sandbox_partial_reason: Option<String>,
-    /// The engine's containment, held for as long as the process runs: on Windows dropping it
-    /// closes the job object and stops the process.
-    containment: Option<ContainedLaunch>,
     awaiting_heartbeat: bool,
     /// The policy epoch in the child's newest heartbeat reply.
     acked_epoch: Option<u64>,
     crash_epochs_s: Vec<i64>,
     pub(crate) uplink_origin: Option<crate::uplink_transport::UplinkOrigin>,
     pub(crate) transport_lease: Arc<Mutex<TransportLease>>,
-}
-
-impl ChildRole {
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Engine => "grdr-engine",
-            Self::Uplink => "grdr-uplink",
-            Self::Updater => "grdr-updater",
-        }
-    }
-
-    /// The short name used in health reasons such as `engine-stream-desync`.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Engine => "engine",
-            Self::Uplink => "uplink",
-            Self::Updater => "updater",
-        }
-    }
-
-    #[must_use]
-    pub const fn service_kind(self) -> EndpointServiceKind {
-        match self {
-            Self::Engine => EndpointServiceKind::ProviderEngine,
-            Self::Uplink => EndpointServiceKind::ProviderUplink,
-            Self::Updater => EndpointServiceKind::ProviderUpdater,
-        }
-    }
-}
-
-impl MemoryRungs {
-    #[must_use]
-    pub fn for_role(role: ChildRole) -> Self {
-        let soft_mb = match grdr_wire::limits::embedded_limits() {
-            Ok(cfg) => match role {
-                ChildRole::Engine => cfg.engine_memory_mb,
-                ChildRole::Uplink => cfg.uplink_memory_mb,
-                ChildRole::Updater => cfg.updater_memory_mb,
-            },
-            Err(_) => 32,
-        };
-        let hard_mb = soft_mb
-            .saturating_mul(15)
-            .saturating_add(9)
-            .saturating_div(10)
-            .max(16);
-        let restart_mb = if role == ChildRole::Engine {
-            soft_mb
-                .saturating_mul(13)
-                .saturating_add(9)
-                .saturating_div(10)
-                .max(16)
-        } else {
-            hard_mb
-        };
-        Self {
-            soft_mb,
-            restart_mb,
-            hard_mb,
-        }
-    }
-
-    #[must_use]
-    pub const fn soft_bytes(self) -> u64 {
-        (self.soft_mb as u64).saturating_mul(1024 * 1024)
-    }
-
-    #[must_use]
-    pub const fn restart_bytes(self) -> u64 {
-        (self.restart_mb as u64).saturating_mul(1024 * 1024)
-    }
-
-    #[must_use]
-    pub const fn hard_bytes(self) -> u64 {
-        (self.hard_mb as u64).saturating_mul(1024 * 1024)
-    }
 }
 
 impl Drop for SupervisedChild {
@@ -188,28 +68,12 @@ impl Drop for SupervisedChild {
 
 impl SupervisedChild {
     pub fn spawn(spec: &RestartSpec, now: Timestamp) -> Result<Self, SupervisorError> {
-        let PreparedChild {
-            mut command,
-            containment,
-            binary,
-        } = build_child_command(spec)?;
-        command.stdin(Stdio::piped()).stdout(Stdio::piped());
-        let mut child = binary
-            .spawn(&mut command)
-            .map_err(|err| SupervisorError::ChildError(format!("{}: {err}", spec.role.name())))?;
-        drop(binary);
-        if let Some(launch) = &containment
-            && let Err(err) = launch.attach(&child)
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(SupervisorError::ChildError(format!(
-                "{}: sandbox attach failed: {err}",
-                spec.role.name()
-            )));
-        }
-        let pipes = child.stdout.take().zip(child.stdin.take());
-        let Some((child_stdout, child_stdin)) = pipes else {
+        let spawned = spawn_child::spawn_platform_child(spec)?;
+        let mut child = spawned.process;
+        let sandbox_partial_reason = spawned.sandbox_partial_reason;
+        #[cfg(windows)]
+        let egress_lease = spawned.egress_lease;
+        let Some((child_stdout, child_stdin)) = child.stdout.take().zip(child.stdin.take()) else {
             let _ = child.kill();
             let _ = child.wait();
             return Err(SupervisorError::ChildError(
@@ -247,19 +111,39 @@ impl SupervisedChild {
                 "configure child stream timeouts: {err}"
             )));
         }
-        let mut supervised = Self::from_channel(spec, child, channel, budget, now)?;
-        supervised.sandbox_partial_reason = containment
-            .as_ref()
-            .and_then(|launch| launch.sandbox_report.partial_reason.as_deref())
-            .map(|reason| format!("{ENGINE_SANDBOX_PARTIAL}: {reason}"));
-        supervised.containment = containment;
+        let mut supervised = Self::from_contained_channel(spec, child, channel, budget, now)?;
+        supervised.sandbox_partial_reason = sandbox_partial_reason;
+        #[cfg(windows)]
+        {
+            supervised._egress_lease = egress_lease;
+        }
         Ok(supervised)
     }
 
     /// Supervises `child`, whose requests travel over the already opened `channel`.
+    #[cfg(test)]
     pub(crate) fn from_channel<S>(
         spec: &RestartSpec,
-        mut child: Child,
+        child: Child,
+        channel: AuthenticatedChannel<S>,
+        budget: LinkBudget,
+        now: Timestamp,
+    ) -> Result<Self, SupervisorError>
+    where
+        S: FrameStream + Send + 'static,
+    {
+        Self::from_contained_channel(
+            spec,
+            ContainedProcess::from_std_child(child),
+            channel,
+            budget,
+            now,
+        )
+    }
+
+    fn from_contained_channel<S>(
+        spec: &RestartSpec,
+        mut child: ContainedProcess,
         channel: AuthenticatedChannel<S>,
         budget: LinkBudget,
         now: Timestamp,
@@ -282,6 +166,8 @@ impl SupervisedChild {
             role: spec.role,
             ladder_path: spec.ladder_path.clone(),
             child,
+            #[cfg(windows)]
+            _egress_lease: None,
             link,
             monitor,
             ladder,
@@ -289,7 +175,6 @@ impl SupervisedChild {
             last_rss_bytes: 0,
             unhealthy_reason: None,
             sandbox_partial_reason: None,
-            containment: None,
             awaiting_heartbeat: false,
             acked_epoch: None,
             crash_epochs_s,
@@ -345,7 +230,15 @@ impl SupervisedChild {
         if !alive {
             return false;
         }
-        self.last_rss_bytes = match child_process_rss_bytes(&mut self.child) {
+        #[cfg(windows)]
+        let kernel_rss =
+            grdr_os_service::rss::process_handle_rss_bytes(self.child.process_handle());
+        #[cfg(not(windows))]
+        let kernel_rss = self
+            .child
+            .as_std_child_mut()
+            .and_then(child_process_rss_bytes);
+        self.last_rss_bytes = match kernel_rss {
             Some(kernel_bytes) => kernel_bytes.max(reported_rss.unwrap_or(0)),
             None => reported_rss.unwrap_or(self.last_rss_bytes),
         };
@@ -461,47 +354,4 @@ impl SupervisedChild {
         }
         true
     }
-}
-
-pub(crate) fn open_child_channel<S: FrameStream>(
-    role: ChildRole,
-    stream: S,
-) -> Result<AuthenticatedChannel<S>, SupervisorError> {
-    let max_bytes = embedded_max_frame_bytes()
-        .map_err(|e| SupervisorError::ChildError(format!("embedded limits failed: {e}")))?;
-    let mut nonce = [0u8; 32];
-    grdr_wire::fill_random_bytes(&mut nonce)
-        .map_err(|err| SupervisorError::ChildError(format!("child nonce RNG: {err}")))?;
-    open(
-        stream,
-        &OsPeerClaims::Inherited,
-        0,
-        &ClientIdentityPolicy {
-            profile: Profile::Inherited,
-            allowed_server_uids: vec![],
-            expected_windows_sids: vec![],
-            minimum_integrity_rid: 0,
-            require_start_time_before_connect: false,
-            require_kernel_peer_token: false,
-        },
-        HelloFrame {
-            protocol_version: IPC_WIRE_VERSION,
-            service: role.service_kind() as i32,
-            profile: ChannelProfileKind::Inherited as i32,
-            client_nonce: nonce.to_vec(),
-            pid: std::process::id(),
-            capabilities: vec![role.name().to_string()],
-        },
-        max_bytes,
-    )
-    .map(|(channel, _ready)| channel)
-    .map_err(|err| {
-        let summary = match &err {
-            Refusal::ProtocolRejected(Evidence::FrameError { detail }) => {
-                crate::p8_scrub::scrub_p8_text(detail)
-            }
-            _ => err.to_string(),
-        };
-        SupervisorError::ChildError(format!("handshake with {} failed: {summary}", role.name()))
-    })
 }

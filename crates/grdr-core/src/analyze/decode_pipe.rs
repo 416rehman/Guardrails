@@ -4,6 +4,7 @@
 //! Pipeline, `FromBase64String`, and PowerShell `-EncodedCommand` extraction helpers.
 
 use crate::analyze::cmd_wrappers::unwrap_prefix_command;
+use crate::analyze::decode_pipe_filters::trace_upstream_pipe_payload;
 use crate::analyze::types::ShellDialect;
 
 const PS_VALUE_FLAG_PREFIXES: &[(&str, usize)] = &[
@@ -253,9 +254,7 @@ pub(crate) fn detect_base64_decode_payloads(
         }
         if allow_herestring && let Some(arg) = extract_herestring_arg(clause) {
             found.push(arg);
-        } else if let Some(prev) = idx.checked_sub(1).and_then(|p| clauses.get(p))
-            && let Some(arg) = extract_upstream_data_arg(prev)
-        {
+        } else if let Some(arg) = trace_upstream_pipe_payload(clauses, idx) {
             found.push(arg);
         }
     }
@@ -273,13 +272,34 @@ pub(crate) fn detect_hex_decode_payloads(
         }
         if allow_herestring && let Some(arg) = extract_herestring_arg(clause) {
             found.push(arg);
-        } else if let Some(prev) = idx.checked_sub(1).and_then(|p| clauses.get(p))
-            && let Some(arg) = extract_upstream_data_arg(prev)
-        {
+        } else if let Some(arg) = trace_upstream_pipe_payload(clauses, idx) {
             found.push(arg);
         }
     }
     found
+}
+
+pub(crate) fn matches_ps_switch_prefix(tok: &str, full_low: &str, min_len: usize) -> bool {
+    let flag_part = tok
+        .find([':', '='])
+        .and_then(|sep| tok.get(..sep))
+        .unwrap_or(tok);
+    if !flag_part.starts_with(['-', '\u{2013}', '\u{2014}', '\u{2212}', '/']) {
+        return false;
+    }
+    let stripped = flag_part
+        .trim_start_matches(['-', '\u{2013}', '\u{2014}', '\u{2212}', '/'])
+        .to_ascii_lowercase();
+    stripped.len() >= min_len && full_low.starts_with(&stripped)
+}
+
+pub(super) fn pipe_bin_name(raw: &str) -> String {
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(raw)
+        .to_ascii_lowercase();
+    base.strip_suffix(".exe").unwrap_or(&base).to_owned()
 }
 
 fn is_base64_decode_clause(clause: &[String]) -> bool {
@@ -287,8 +307,8 @@ fn is_base64_decode_clause(clause: &[String]) -> bool {
     let Some(first) = clause.first() else {
         return false;
     };
-    let bin = first.rsplit(['/', '\\']).next().unwrap_or(first);
-    if bin.eq_ignore_ascii_case("base64") {
+    let bin = pipe_bin_name(first);
+    if bin == "base64" {
         return clause.iter().skip(1).any(|a| {
             a == "-d"
                 || a == "--decode"
@@ -296,12 +316,16 @@ fn is_base64_decode_clause(clause: &[String]) -> bool {
                 || (a.starts_with('-') && !a.starts_with("--") && a.contains('d'))
         });
     }
-    if bin.eq_ignore_ascii_case("openssl") {
+    if bin == "openssl" {
         let has_mode = clause
             .iter()
             .skip(1)
             .any(|a| a == "enc" || a == "base64" || a == "-base64" || a == "-a");
-        let has_decode = clause.iter().skip(1).any(|a| a == "-d" || a == "--decode");
+        let has_decode = clause.iter().skip(1).any(|a| {
+            a == "-d"
+                || a == "--decode"
+                || (a.starts_with('-') && !a.starts_with("--") && a.contains('d'))
+        });
         return has_mode && has_decode;
     }
     false
@@ -312,8 +336,8 @@ fn is_xxd_reverse_clause(clause: &[String]) -> bool {
     let Some(first) = clause.first() else {
         return false;
     };
-    let bin = first.rsplit(['/', '\\']).next().unwrap_or(first);
-    if !bin.eq_ignore_ascii_case("xxd") {
+    let bin = pipe_bin_name(first);
+    if bin != "xxd" {
         return false;
     }
     clause.iter().skip(1).any(|a| {
@@ -339,14 +363,9 @@ fn extract_herestring_arg(clause: &[String]) -> Option<String> {
     None
 }
 
-fn extract_upstream_data_arg(clause: &[String]) -> Option<String> {
+pub(super) fn extract_upstream_data_arg(clause: &[String]) -> Option<String> {
     let clause = unwrap_clause_slice(clause);
-    let bin = clause
-        .first()?
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let bin = pipe_bin_name(clause.first()?);
     let args = clause.get(1..)?;
     match bin.as_str() {
         "echo" => {

@@ -22,6 +22,11 @@ from archive_tools import (
     stage_release_dist as stage_release_dist,
     verify_rebuilder_pairs as verify_rebuilder_pairs,
 )
+from asset_kind_tools import (
+    binaries_target_component as binaries_target_component,
+    validate_binaries_targets as validate_binaries_targets,
+)
+from chart_tools import stamp_chart_digests as stamp_chart_digests
 from component_tools import (
     REPO_SLUG_RE as REPO_SLUG_RE,
     ROOT as ROOT,
@@ -56,6 +61,9 @@ from config_tools import (
     parse_semver as parse_semver,
     tier1_agents as tier1_agents,
 )
+from dist_tools import dist_source_origin as dist_source_origin
+import msix_build
+import msix_tools
 from manifest_tools import (
     build_release_manifest as build_release_manifest,
     build_support_matrix as build_support_matrix,
@@ -93,6 +101,7 @@ from template_tools import (
     _sh_single_quote as _sh_single_quote,
     _sh_write_file_body as _sh_write_file_body,
     homebrew_tap_github_repo as homebrew_tap_github_repo,
+    render_default_install_config as render_default_install_config,
     render_homebrew_formula as render_homebrew_formula,
     render_user_install as render_user_install,
 )
@@ -140,6 +149,10 @@ def _build_parser() -> argparse.ArgumentParser:
     rm.add_argument("--artefacts-json", type=Path, required=True)
     rm.add_argument("--out-manifest", type=Path, required=True)
     rm.add_argument("--out-upgrade-path", type=Path, required=True)
+    rm.add_argument("--component-digest", action="append", default=[], metavar="COMPONENT=SHA256")
+
+    sc = sub.add_parser("stamp-chart-digests")
+    sc.add_argument("--manifest", type=Path, required=True)
 
     ca = sub.add_parser("collect-artefacts")
     ca.add_argument("--dist-dir", type=Path, required=True)
@@ -198,6 +211,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     vr = sub.add_parser("verify-rebuilder")
     vr.add_argument("--version", required=True)
+    vr.add_argument("--source-date-epoch", type=int, required=True)
     vr.add_argument("--pair", action="append", required=True)
     vr.add_argument("--out", type=Path, required=True)
 
@@ -223,6 +237,10 @@ def _build_parser() -> argparse.ArgumentParser:
     ru.add_argument("--brand", type=Path)
     ru.add_argument("--dist", type=Path)
 
+    rdc = sub.add_parser("render-default-install-config")
+    rdc.add_argument("--dist", type=Path, default=DEFAULT_DIST_TOML)
+    rdc.add_argument("--out", type=Path)
+
     fp = sub.add_parser("check-fuzz-parity")
     fp.add_argument("--targets", type=Path, default=ROOT / "security" / "fuzz-targets.toml")
     fp.add_argument("--build-script", type=Path, default=ROOT / ".clusterfuzzlite" / "build.sh")
@@ -234,6 +252,12 @@ def _build_parser() -> argparse.ArgumentParser:
     cg = sub.add_parser("check-grype-report")
     cg.add_argument("--report", type=Path, required=True)
 
+    dv = sub.add_parser("dist-value", help="print one string of dist.toml, named by its dotted key")
+    dv.add_argument("--key", required=True)
+
+    dso = sub.add_parser("dist-source-origin", help="print the highest-priority [[updates.sources]] URI for a role")
+    dso.add_argument("--role", required=True)
+
     hf = sub.add_parser("homebrew-formula")
     hf.add_argument("--manifest", type=Path, required=True)
     hf.add_argument("--out", type=Path, required=True)
@@ -241,6 +265,8 @@ def _build_parser() -> argparse.ArgumentParser:
     hf.add_argument("--brand", type=Path, default=DEFAULT_BRAND_TOML)
     hf.add_argument("--template", type=Path, default=DEFAULT_HOMEBREW_TEMPLATE)
     hf.add_argument("--json", action="store_true")
+    msix_tools.add_parsers(sub)
+    msix_build.add_parsers(sub)
     return parser
 
 
@@ -261,7 +287,23 @@ def _cmd_support_matrix(args: argparse.Namespace) -> int:
 
 def _cmd_build_manifest(args: argparse.Namespace) -> int:
     artefacts = json.loads(args.artefacts_json.read_text("utf-8"))
-    manifest = build_release_manifest(args.version, args.commit, args.channel, artefacts)
+    component_digests: dict[str, str] = {}
+    for raw in args.component_digest:
+        if "=" not in raw:
+            raise ValueError(f"--component-digest must be COMPONENT=SHA256, got {raw!r}")
+        comp, digest = raw.split("=", 1)
+        if not comp or comp != comp.strip():
+            raise ValueError(f"--component-digest component name must not be empty or whitespace-padded: {comp!r}")
+        if comp in component_digests:
+            raise ValueError(f"duplicate --component-digest for component {comp!r}")
+        component_digests[comp] = digest
+    manifest = build_release_manifest(
+        args.version,
+        args.commit,
+        args.channel,
+        artefacts,
+        component_digests=component_digests or None,
+    )
     args.out_manifest.parent.mkdir(parents=True, exist_ok=True)
     args.out_manifest.write_text(json.dumps(manifest, indent=2) + "\n", "utf-8")
     upgrade_path = build_upgrade_path_doc(args.version, manifest)
@@ -302,6 +344,18 @@ def _cmd_homebrew_formula(args: argparse.Namespace) -> int:
     return 0
 
 
+def dist_value(dotted_key: str) -> str:
+    """The string at `dotted_key` of dist.toml, so a workflow never spells an origin or a path."""
+    node: object = tomllib.loads(DEFAULT_DIST_TOML.read_text("utf-8"))
+    for part in dotted_key.split("."):
+        if not isinstance(node, dict) or part not in node:
+            raise ValueError(f"dist.toml has no `{dotted_key}`")
+        node = node[part]
+    if not isinstance(node, str) or not node:
+        raise ValueError(f"dist.toml `{dotted_key}` is not a non-empty string")
+    return node
+
+
 def _dispatch(args: argparse.Namespace) -> int:
     if args.cmd == "check-config":
         summary = check_release_configs()
@@ -315,6 +369,10 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
     if args.cmd == "build-manifest":
         return _cmd_build_manifest(args)
+    if args.cmd == "stamp-chart-digests":
+        stamped = stamp_chart_digests(args.manifest)
+        print(f"stamp-chart-digests PASS ({len(stamped)} charts)")
+        return 0
     if args.cmd == "collect-artefacts":
         items = collect_release_artefacts(args.dist_dir, args.version, args.repo, args.out)
         print(f"collect-artefacts PASS ({len(items)} artefacts -> {args.out})")
@@ -396,7 +454,9 @@ def _dispatch(args: argparse.Namespace) -> int:
             if len(parts) != 3 or parts[1] not in ("true", "false"):
                 raise ValueError(f"invalid --pair {raw!r}; expected <triple>:<true|false>:<dir>")
             parsed_pairs.append((parts[0], parts[1] == "true", Path(parts[2])))
-        verify_rebuilder_pairs(args.version, parsed_pairs, out_file=args.out)
+        verify_rebuilder_pairs(
+            args.version, parsed_pairs, source_date_epoch=args.source_date_epoch, out_file=args.out
+        )
         print(f"verify-rebuilder PASS ({len(parsed_pairs)} targets -> {args.out})")
         return 0
     if args.cmd == "stage-release-dist":
@@ -435,6 +495,18 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
     if args.cmd == "homebrew-formula":
         return _cmd_homebrew_formula(args)
+    if args.cmd == "render-msix-manifest":
+        return msix_tools.run_render_msix_manifest(args)
+    if args.cmd == "render-install-notes":
+        return msix_tools.run_render_install_notes(args)
+    if args.cmd == "build-msix-bundle":
+        return msix_build.run_build_msix_bundle(args)
+    if args.cmd == "dist-value":
+        print(dist_value(args.key))
+        return 0
+    if args.cmd == "dist-source-origin":
+        print(dist_source_origin(tomllib.loads(DEFAULT_DIST_TOML.read_text("utf-8")), args.role))
+        return 0
     if args.cmd == "render-user-install":
         script_out, unit_out = render_user_install(
             args.manifest,
@@ -443,6 +515,13 @@ def _dispatch(args: argparse.Namespace) -> int:
             dist_path=args.dist,
         )
         print(f"render-user-install PASS ({script_out}, {unit_out})")
+        return 0
+    if args.cmd == "render-default-install-config":
+        rendered = render_default_install_config(dist_path=args.dist, out_path=args.out)
+        if args.out is None:
+            sys.stdout.write(rendered)
+        else:
+            print(f"render-default-install-config PASS ({args.out})")
         return 0
     return 2
 
