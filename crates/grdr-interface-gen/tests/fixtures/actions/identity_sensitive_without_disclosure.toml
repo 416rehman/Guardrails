@@ -1,0 +1,10 @@
+# expect: identity-sensitive kind
+# target: actions
+[[action]]
+id = "x.user"
+title = "actions.filter.focus.title"
+icon = "action.filter"
+area = "console"
+subject = { kind = "user", cardinality = "one" }
+effect = { kind = "client", verb = "toggle-theme" }
+placements = ["row"]

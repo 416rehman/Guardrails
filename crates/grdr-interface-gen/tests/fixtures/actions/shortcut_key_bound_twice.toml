@@ -1,0 +1,7 @@
+# expect: duplicate shortcut
+# target: shortcuts
+[[shortcut]]
+action = "theme.toggle"
+scope = "global"
+keys = "Ctrl+K"
+desc = "actions.theme.toggle.title"

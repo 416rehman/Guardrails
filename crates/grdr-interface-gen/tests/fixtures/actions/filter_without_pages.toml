@@ -1,0 +1,8 @@
+# expect: names the pages it applies to
+# target: actions
+[[action]]
+id = "x.filter"
+title = "actions.filter.focus.title"
+icon = "action.filter"
+area = "console"
+effect = { kind = "filter", op = "add", field = "verdict", value = "block" }

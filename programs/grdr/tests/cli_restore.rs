@@ -234,6 +234,9 @@ fn restore_leaves_post_freeze_edits_and_uncaptured_files_with_nonzero_exit() -> 
     let uncaptured = Sandbox::seeded()?;
     let ustore = uncaptured.store()?;
     let usnap = ustore.create("sess-uncap", &uncaptured.workspace(), 100)?;
+    let copies_clean = ustore
+        .copy_strategy(&usnap.snapshot_id)?
+        .copies_clean_files();
     uncaptured.write("c.txt", "shell edit without capture")?;
     ustore.freeze(&usnap.snapshot_id)?;
     let ustate = uncaptured.state_dir();
@@ -250,18 +253,25 @@ fn restore_leaves_post_freeze_edits_and_uncaptured_files_with_nonzero_exit() -> 
         "person",
     )?;
     let ustdout = String::from_utf8_lossy(&uout.stdout);
-    assert_eq!(uout.status.code(), Some(1), "{ustdout}");
-    assert_eq!(uncaptured.read("c.txt")?, "shell edit without capture");
-    assert!(
-        ustdout.contains("c.txt (no prior copy was saved)"),
-        "{ustdout}"
-    );
     let ureceipt: RestoreReceipt =
         serde_json::from_str(&fs::read_to_string(extract_receipt_path(&ustdout)?)?)?;
-    assert_eq!(
-        ureceipt.not_restorable.first().map(|entry| entry.reason),
-        Some(NotRestorableReason::NoPriorContent)
-    );
+    if copies_clean {
+        assert_eq!(uout.status.code(), Some(0), "{ustdout}");
+        assert_eq!(uncaptured.read("c.txt")?, "charlie");
+        assert!(ustdout.contains("c.txt (rewritten)"), "{ustdout}");
+        assert!(ureceipt.is_complete());
+    } else {
+        assert_eq!(uout.status.code(), Some(1), "{ustdout}");
+        assert_eq!(uncaptured.read("c.txt")?, "shell edit without capture");
+        assert!(
+            ustdout.contains("c.txt (no prior copy was saved)"),
+            "{ustdout}"
+        );
+        assert_eq!(
+            ureceipt.not_restorable.first().map(|entry| entry.reason),
+            Some(NotRestorableReason::NoPriorContent)
+        );
+    }
     Ok(())
 }
 

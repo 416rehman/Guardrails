@@ -1,0 +1,7 @@
+# expect: is not a language token
+# target: shortcuts
+[[shortcut]]
+action = "theme.toggle"
+scope = "global"
+keys = "Alt+Z"
+desc = "Switch theme"

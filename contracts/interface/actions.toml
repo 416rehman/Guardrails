@@ -1,0 +1,349 @@
+# Guardrails ADR action registry (design/27 sections 15.4 and 15.6, WEB-81). One row per
+# action, shared by the command palette, page and row menus and shortcuts, so an action has
+# one name, icon and safeguard everywhere. grdr-interface-gen validates it and generates the
+# typed registry for the web console and grdr-ui-model.
+#
+# A row never states permission, confirmation class, audit class or requirement: an `rpc`
+# effect takes them from its method's options, a `navigate` or `filter` effect from its target
+# route, and a `flow` from its final method. Every palette route of routes.toml has a
+# generated `nav.<route id>` row and every entity a generated `open.<kind>` row, so neither
+# is written here. A key-only action has no placements and appears only in shortcuts.toml.
+
+schema = "grdr.actions.v1alpha1"
+
+# Multi-step flows an action opens. Each names its screen (a flow route or a registered
+# pattern) and the method that finally applies it.
+[[flow]]
+id = "kill-switch"
+route = "respond.kill_switch.new"
+method = "grdr.api.response.v1alpha1.ResponseService/SetKillSwitch"
+
+[[flow]]
+id = "mode-change"
+pattern = "mode-control"
+method = "grdr.api.policy.v1alpha1.PolicyService/UpdateRuleMode"
+
+[[flow]]
+id = "approval-card"
+pattern = "approval-card"
+method = "grdr.api.response.v1alpha1.ResponseService/DecideApproval"
+
+# Shell actions.
+[[action]]
+id = "command-palette.open"
+title = "actions.palette.open.title"
+keywords = "actions.palette.open.keywords"
+icon = "action.search"
+area = "console"
+effect = { kind = "client", verb = "open-palette" }
+placements = ["palette"]
+
+[[action]]
+id = "sidebar.toggle"
+title = "actions.sidebar.toggle.title"
+keywords = "actions.sidebar.toggle.keywords"
+icon = "action.sidebar"
+area = "console"
+effect = { kind = "client", verb = "toggle-sidebar" }
+placements = ["palette"]
+
+[[action]]
+id = "theme.toggle"
+title = "actions.theme.toggle.title"
+keywords = "actions.theme.toggle.keywords"
+icon = "action.theme"
+area = "console"
+effect = { kind = "client", verb = "toggle-theme" }
+placements = ["palette"]
+
+[[action]]
+id = "shortcuts.show"
+title = "actions.shortcuts.show.title"
+keywords = "actions.shortcuts.show.keywords"
+icon = "action.help"
+area = "console"
+effect = { kind = "client", verb = "show-shortcuts" }
+placements = ["palette"]
+
+[[action]]
+id = "filter.focus"
+title = "actions.filter.focus.title"
+icon = "action.filter"
+area = "console"
+effect = { kind = "client", verb = "focus-filter" }
+
+# Pivots and filters.
+[[action]]
+id = "events.search"
+title = "actions.events.search.title"
+keywords = "actions.events.search.keywords"
+icon = "nav.events"
+area = "console"
+params = [{ name = "q", type = "text:actions.events.search.prompt" }]
+effect = { kind = "navigate", route = "activity.events", query = "{param.q}", keep = ["range"] }
+placements = ["palette"]
+
+[[action]]
+id = "sessions.show_for_device"
+title = "actions.sessions.show_for_device.title"
+keywords = "actions.sessions.show_for_device.keywords"
+icon = "nav.sessions"
+area = "console"
+subject = { kind = "device", cardinality = "one" }
+effect = { kind = "navigate", route = "activity.sessions", query = "device = \"{subject.id}\"", keep = ["range"] }
+placements = ["palette", "more", "row"]
+
+[[action]]
+id = "events.show_for_rule"
+title = "actions.events.show_for_rule.title"
+keywords = "actions.events.show_for_rule.keywords"
+icon = "nav.events"
+area = "console"
+subject = { kind = "rule", cardinality = "one" }
+effect = { kind = "navigate", route = "activity.events", query = "rule = \"{subject.id}\"", keep = ["range"] }
+placements = ["palette", "more", "row"]
+
+[[action]]
+id = "filter.verdict_block"
+title = "actions.filter.verdict_block.title"
+keywords = "actions.filter.verdict_block.keywords"
+icon = "action.filter"
+area = "console"
+when = { routes = ["activity.events", "activity.sessions"] }
+effect = { kind = "filter", op = "add", field = "verdict", value = "block" }
+placements = ["palette"]
+
+[[action]]
+id = "filter.exclude_agent"
+title = "actions.filter.exclude_agent.title"
+keywords = "actions.filter.exclude_agent.keywords"
+icon = "action.filter"
+area = "console"
+subject = { kind = "agent", cardinality = "one" }
+when = { routes = ["activity.events", "activity.sessions"] }
+effect = { kind = "filter", op = "exclude", field = "agent", value = "{subject.id}" }
+placements = ["context-menu", "row"]
+
+# Findings: a plain click with Undo.
+[[action]]
+id = "findings.acknowledge"
+title = "actions.findings.acknowledge.title"
+keywords = "actions.findings.acknowledge.keywords"
+icon = "action.review"
+area = "console"
+subject = { kind = "finding", cardinality = "many" }
+effect = { kind = "rpc", method = "grdr.api.response.v1alpha1.ResponseService/UpdateFinding", values = { id = "{subject.id}", lifecycle = "acknowledged" } }
+inverse = "findings.reopen"
+placements = ["palette", "more", "row"]
+
+[[action]]
+id = "findings.reopen"
+title = "actions.findings.reopen.title"
+keywords = "actions.findings.reopen.keywords"
+icon = "action.undo"
+area = "console"
+subject = { kind = "finding", cardinality = "many" }
+effect = { kind = "rpc", method = "grdr.api.response.v1alpha1.ResponseService/UpdateFinding", values = { id = "{subject.id}", lifecycle = "open" } }
+inverse = "findings.acknowledge"
+placements = ["more", "row"]
+
+# High-stakes actions always open a flow that renders the method's own confirmation.
+[[action]]
+id = "system.kill-switch"
+title = "actions.kill_switch.title"
+keywords = "actions.kill_switch.keywords"
+icon = "nav.kill_switch"
+area = "console"
+effect = { kind = "flow", flow = "kill-switch" }
+placements = ["palette"]
+
+[[action]]
+id = "rule.raise_mode"
+title = "actions.rule.raise_mode.title"
+keywords = "actions.rule.raise_mode.keywords"
+icon = "mode.ask"
+area = "console"
+subject = { kind = "rule", cardinality = "one" }
+when = { state = { field = "mode", enum = "Mode", values = ["watch"] } }
+params = [{ name = "mode", type = "enum:Mode" }]
+effect = { kind = "flow", flow = "mode-change" }
+placements = ["palette", "more", "row"]
+
+[[action]]
+id = "approval.review"
+title = "actions.approval.review.title"
+keywords = "actions.approval.review.keywords"
+icon = "nav.approvals"
+area = "console"
+subject = { kind = "approval", cardinality = "one" }
+effect = { kind = "flow", flow = "approval-card" }
+placements = ["palette", "more", "row"]
+
+# Key-only actions: lists, overlays and the Activity workspace.
+[[action]]
+id = "drawer.close"
+title = "actions.drawer.close.title"
+icon = "action.close"
+area = "console"
+effect = { kind = "client", verb = "close-drawer" }
+
+[[action]]
+id = "approval.deny"
+title = "actions.approval.deny.title"
+icon = "verdict.deny"
+area = "console"
+effect = { kind = "client", verb = "deny-approval" }
+
+[[action]]
+id = "approval.activate"
+title = "actions.approval.activate.title"
+icon = "action.generic"
+area = "console"
+effect = { kind = "client", verb = "activate-approval" }
+
+[[action]]
+id = "list.next"
+title = "actions.list.next.title"
+icon = "action.generic"
+area = "console"
+effect = { kind = "client", verb = "list-next" }
+
+[[action]]
+id = "list.previous"
+title = "actions.list.previous.title"
+icon = "action.generic"
+area = "console"
+effect = { kind = "client", verb = "list-previous" }
+
+[[action]]
+id = "list.preview"
+title = "actions.list.preview.title"
+icon = "action.generic"
+area = "console"
+effect = { kind = "client", verb = "list-preview" }
+
+[[action]]
+id = "list.open"
+title = "actions.list.open.title"
+icon = "action.generic"
+area = "console"
+effect = { kind = "client", verb = "list-open" }
+
+[[action]]
+id = "selection.actions"
+title = "actions.selection.actions.title"
+icon = "action.generic"
+area = "console"
+effect = { kind = "client", verb = "open-selection-actions" }
+
+[[action]]
+id = "activity.picker.toggle"
+title = "actions.activity.picker.toggle.title"
+icon = "action.generic"
+area = "console"
+when = { routes = ["activity.events", "activity.sessions"] }
+effect = { kind = "client", verb = "toggle-picker" }
+
+[[action]]
+id = "activity.live.toggle"
+title = "actions.activity.live.toggle.title"
+icon = "action.generic"
+area = "console"
+when = { routes = ["activity.events", "activity.sessions"] }
+effect = { kind = "client", verb = "toggle-live" }
+
+[[action]]
+id = "activity.flagged.next"
+title = "actions.activity.flagged.next.title"
+icon = "action.generic"
+area = "console"
+when = { routes = ["activity.events", "activity.sessions"] }
+effect = { kind = "client", verb = "next-flagged" }
+
+[[action]]
+id = "activity.flagged.previous"
+title = "actions.activity.flagged.previous.title"
+icon = "action.generic"
+area = "console"
+when = { routes = ["activity.events", "activity.sessions"] }
+effect = { kind = "client", verb = "previous-flagged" }
+
+[[action]]
+id = "activity.turn.next"
+title = "actions.activity.turn.next.title"
+icon = "action.generic"
+area = "console"
+when = { routes = ["activity.sessions"] }
+effect = { kind = "client", verb = "next-turn" }
+
+[[action]]
+id = "activity.turn.previous"
+title = "actions.activity.turn.previous.title"
+icon = "action.generic"
+area = "console"
+when = { routes = ["activity.sessions"] }
+effect = { kind = "client", verb = "previous-turn" }
+
+[[action]]
+id = "activity.match.next"
+title = "actions.activity.match.next.title"
+icon = "action.generic"
+area = "console"
+when = { routes = ["activity.sessions"] }
+effect = { kind = "client", verb = "next-match" }
+
+[[action]]
+id = "activity.match.previous"
+title = "actions.activity.match.previous.title"
+icon = "action.generic"
+area = "console"
+when = { routes = ["activity.sessions"] }
+effect = { kind = "client", verb = "previous-match" }
+
+[[action]]
+id = "activity.value.filter"
+title = "actions.activity.value.filter.title"
+icon = "action.filter"
+area = "console"
+when = { routes = ["activity.events", "activity.sessions"] }
+effect = { kind = "client", verb = "filter-to-value" }
+
+[[action]]
+id = "activity.value.exclude"
+title = "actions.activity.value.exclude.title"
+icon = "action.filter"
+area = "console"
+when = { routes = ["activity.events", "activity.sessions"] }
+effect = { kind = "client", verb = "exclude-value" }
+
+[[action]]
+id = "activity.row.select"
+title = "actions.activity.row.select.title"
+icon = "action.generic"
+area = "console"
+when = { routes = ["activity.events", "activity.sessions"] }
+effect = { kind = "client", verb = "toggle-selection" }
+
+[[action]]
+id = "activity.session.open"
+title = "actions.activity.session.open.title"
+icon = "nav.sessions"
+area = "console"
+when = { routes = ["activity.events", "activity.sessions"] }
+effect = { kind = "client", verb = "open-session" }
+
+[[action]]
+id = "activity.inspector.toggle"
+title = "actions.activity.inspector.toggle.title"
+icon = "action.generic"
+area = "console"
+when = { routes = ["activity.events", "activity.sessions"] }
+effect = { kind = "client", verb = "toggle-inspector" }
+
+[[action]]
+id = "activity.zoom.out"
+title = "actions.activity.zoom.out.title"
+icon = "action.generic"
+area = "console"
+when = { routes = ["activity.events", "activity.sessions"] }
+effect = { kind = "client", verb = "zoom-out" }
