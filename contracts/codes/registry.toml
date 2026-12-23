@@ -130,6 +130,7 @@ GRDR-BRK-0004 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.
 GRDR-BRK-0005 = { owner = "grdr-broker", file = "crates/grdr-broker/src/providers.rs" }
 GRDR-BRK-0006 = { owner = "grdr-broker", file = "crates/grdr-broker/src/providers.rs" }
 GRDR-BRK-0007 = { owner = "grdr-broker", file = "crates/grdr-broker/src/fanout.rs" }
+GRDR-BRK-0008 = { owner = "grdr-broker", file = "crates/grdr-broker/src/providers_sig.rs" }
 GRDR-BROWSER-0001 = { owner = "grdr-model", file = "crates/grdr-model/src/browser.rs" }
 GRDR-BUS-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/bus.rs" }
 GRDR-BUS-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/bus.rs" }
@@ -217,7 +218,9 @@ GRDR-DAEM-0020 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/main.
 GRDR-DAEM-0021 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/peer_transport.rs" }
 GRDR-DAEM-0022 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/decision.rs" }
 GRDR-DAEM-0023 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/browser_host.rs" }
+GRDR-DAEM-0024 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/inventory_scan.rs" }
 GRDR-DAEM-0025 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/cli_args.rs" }
+GRDR-DAEM-0026 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/catalogue_packs.rs" }
 GRDR-DAEM-0028 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/fleet_root.rs" }
 GRDR-DEC-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DEC-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
@@ -293,6 +296,7 @@ GRDR-ENGINE-0006 = { owner = "grdr-engine", file = "programs/grdr-engine/src/mai
 GRDR-ENGINE-0007 = { owner = "grdr-engine", file = "programs/grdr-engine/src/infer_client.rs" }
 GRDR-ENGINE-0008 = { owner = "grdr-engine", file = "programs/grdr-engine/src/reply_fit.rs" }
 GRDR-ENGINE-0009 = { owner = "grdr-engine", file = "programs/grdr-engine/src/types.rs" }
+GRDR-ENGINE-0010 = { owner = "grdr-engine", file = "programs/grdr-engine/src/types.rs" }
 GRDR-EXT-0001 = { owner = "browser-ext", file = "platform/browser-ext/src/wasm-host.ts" }
 GRDR-EXT-0002 = { owner = "browser-ext", file = "platform/browser-ext/src/wasm-host.ts" }
 GRDR-EXT-0003 = { owner = "browser-ext", file = "platform/browser-ext/src/wasm-host.ts" }
@@ -357,6 +361,7 @@ GRDR-FS-0001 = { owner = "grdr", file = "programs/grdr/src/fs_safe.rs" }
 GRDR-FS-0002 = { owner = "grdr", file = "programs/grdr/src/fs_safe.rs" }
 GRDR-FS-0003 = { owner = "grdr", file = "programs/grdr/src/fs_safe.rs" }
 GRDR-FS-0004 = { owner = "grdr", file = "programs/grdr/src/fs_safe.rs" }
+GRDR-FS-0005 = { owner = "grdr", file = "programs/grdr/src/fs_safe.rs" }
 GRDR-GEN-0001 = { owner = "grdr-interface-gen", file = "crates/grdr-interface-gen/src/model.rs" }
 GRDR-GEN-0002 = { owner = "grdr-interface-gen", file = "crates/grdr-interface-gen/src/model.rs" }
 GRDR-GEN-0003 = { owner = "grdr-interface-gen", file = "crates/grdr-interface-gen/src/model.rs" }
@@ -516,6 +521,7 @@ GRDR-LSTORE-0029 = { owner = "grdr-store-local", file = "crates/grdr-store-local
 GRDR-LSTORE-0030 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
 GRDR-LSTORE-0031 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
 GRDR-LSTORE-0032 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0033 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
 GRDR-MACSENS-0001 = { owner = "grdr-sensor-macos", file = "crates/grdr-sensor-macos/src/lib.rs" }
 GRDR-MACSENS-0002 = { owner = "grdr-sensor-macos", file = "crates/grdr-sensor-macos/src/lib.rs" }
 GRDR-MACSENS-0003 = { owner = "grdr-sensor-macos", file = "crates/grdr-sensor-macos/src/lib.rs" }
@@ -565,6 +571,8 @@ GRDR-NATS-0004 = { owner = "grdr-bus-nats", file = "crates/grdr-bus-nats/src/con
 GRDR-OPERATOR-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/store/operator_realm_ledger_ops.rs" }
 GRDR-OPERATOR-0002 = { owner = "grdr-server", file = "programs/grdr-server/src/store/surfaces_operator_ops.rs" }
 GRDR-OPERATOR-0003 = { owner = "grdr-server", file = "programs/grdr-server/src/store/support_access_audit.rs" }
+GRDR-OPERATOR-0004 = { owner = "grdr-server", file = "programs/grdr-server/src/store/surfaces_operator_rollout.rs" }
+GRDR-OPERATOR-0005 = { owner = "grdr-server", file = "programs/grdr-server/src/store/operator_realm.rs" }
 GRDR-OUTBOX-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/outbox_secrets.rs" }
 GRDR-PEER-0001 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lib.rs" }
 GRDR-PEER-0002 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lib.rs" }
@@ -581,6 +589,7 @@ GRDR-PG-0003 = { owner = "grdr-rel-postgres", file = "crates/grdr-rel-postgres/s
 GRDR-PG-0004 = { owner = "grdr-rel-postgres", file = "crates/grdr-rel-postgres/src/config.rs" }
 GRDR-PG-0005 = { owner = "grdr-rel-postgres", file = "crates/grdr-rel-postgres/src/config.rs" }
 GRDR-PG-0006 = { owner = "grdr-rel-postgres", file = "crates/grdr-rel-postgres/src/config.rs" }
+GRDR-PG-0007 = { owner = "grdr-rel-postgres", file = "crates/grdr-rel-postgres/src/config.rs" }
 GRDR-POL-0001 = { owner = "grdr-core", file = "crates/grdr-core/src/policy.rs" }
 GRDR-POL-0002 = { owner = "grdr-core", file = "crates/grdr-core/src/policy.rs" }
 GRDR-POL-0003 = { owner = "grdr-core", file = "crates/grdr-core/src/policy.rs" }

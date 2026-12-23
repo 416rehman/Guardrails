@@ -6,6 +6,7 @@ use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
 use crate::limits_attribution::{ATTRIBUTION_KEYS, ATTRIBUTION_SECTION};
 use crate::limits_connector_wasm::{CONNECTOR_WASM_KEYS, CONNECTOR_WASM_SECTION};
 use crate::limits_detect::{DETECT_TUNING_KEYS, DETECT_TUNING_SECTION};
+use crate::limits_discovery::{DISCOVERY_KEYS, DISCOVERY_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
 use crate::limits_filter::{FILTER_KEYS, FILTER_SECTION};
 use crate::limits_mcp::{MCP_KEYS, MCP_SECTION};
@@ -120,6 +121,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "helper_exec_wait_ms",
         ],
     ),
+    (DISCOVERY_SECTION, DISCOVERY_KEYS),
     (PROXY_MITM_SECTION, PROXY_MITM_KEYS),
     (MCP_SECTION, MCP_KEYS),
     (
