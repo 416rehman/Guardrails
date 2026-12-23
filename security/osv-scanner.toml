@@ -25,14 +25,14 @@ reason = "Informational unmaintained notice for chrono-tz; transitive dep of arr
 name = "domutils"
 version = "3.2.2"
 ecosystem = "npm"
-effectiveUntil = 2027-03-01
+effectiveUntil = 2027-02-01
 vulnerability.ignore = true
-reason = "Dev and build tooling only (web-ext lint via cheerio 1.2.0, docs website build); never shipped; cheerio has no release on domutils 4 yet."
+reason = "Dev and build tooling only (browser-ext web-ext lint via addons-linter > cheerio 1.2.0, Docusaurus website build); never shipped; no cheerio release on domutils 4 yet; remove per #1470."
 
 [[PackageOverrides]]
 name = "domutils"
 version = "2.8.0"
 ecosystem = "npm"
-effectiveUntil = 2027-03-01
+effectiveUntil = 2027-02-01
 vulnerability.ignore = true
-reason = "Docs website build tooling only; never shipped; no upstream release on domutils 4 yet."
+reason = "Docusaurus website build tooling only; never shipped; website/ is deleted by #914; remove per #1470."
