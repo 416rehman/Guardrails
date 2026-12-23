@@ -93,6 +93,7 @@ function createContext(opts, env) {
     tools: () => (tools ??= loadGeneratorTools(repoRoot)),
     repoRoot, ghRepo, env, opts, gh, buildRoot, queueStateDir,
     droppedFile: join(stateDir, "dropped.json"),
+    cancelledRunsFile: join(stateDir, "cancelled-runs.json"),
     trainFile: (id) => join(stateDir, "trains", `${id}.json`),
     workDir: join(buildRoot, "merge-train"),
     ghJson: async (args) => JSON.parse(await gh(args)),
@@ -204,24 +205,42 @@ async function cancelActiveRuns(ctx, sha) {
   return cancelled;
 }
 
-// Re-runs the member runs a train cancelled, for members it neither merged nor dropped.
-async function releaseMembers(ctx, members, cancelledRuns) {
-  for (const member of members) {
-    for (const run of cancelledRuns[member.pr] ?? []) {
+// cancelled-runs.json maps a pull request to the runs of its own that a train cancelled and nothing
+// has re-run yet. It is written before the train can close, so a run cut short by a throw or a
+// restart still has them for the next cycle to re-run.
+function recordCancelledRuns(ctx, pr, runs) {
+  if (runs.length === 0) return;
+  const record = readJson(ctx.cancelledRunsFile, {});
+  writeJson(ctx.cancelledRunsFile, { ...record, [pr]: [...(record[pr] ?? []), ...runs] });
+}
+
+// For a member a train verified or dropped: its cancelled runs stay cancelled.
+function forgetCancelledRuns(ctx, prs) {
+  const record = readJson(ctx.cancelledRunsFile, {});
+  for (const pr of prs) delete record[pr];
+  writeJson(ctx.cancelledRunsFile, record);
+}
+
+// Re-runs the member runs a train cancelled, for members it neither verified nor dropped. A dry
+// run writes nothing to GitHub.
+async function releaseMembers(ctx, prs) {
+  if (ctx.opts.dryRun || prs.length === 0) return;
+  const record = readJson(ctx.cancelledRunsFile, {});
+  for (const pr of prs) {
+    for (const run of record[pr] ?? []) {
       try {
         await ctx.gh(["run", "rerun", String(run)]);
       } catch (err) {
-        ctx.log("rerun-failed", { pr: member.pr, run, detail: errorDetail(err) });
+        ctx.log("rerun-failed", { pr, run, detail: errorDetail(err) });
       }
     }
   }
+  forgetCancelledRuns(ctx, prs);
 }
 
-function pickRuns(cancelledRuns, members) {
-  return Object.fromEntries(members.filter((m) => cancelledRuns[m.pr]).map((m) => [m.pr, cancelledRuns[m.pr]]));
-}
+const prsOf = (members) => members.map((member) => member.pr);
 
-async function openTrain(ctx, built, inheritedRuns) {
+export async function openTrain(ctx, built) {
   await ctx.gh(["label", "create", TRAIN_LABEL, "--force", "--description", "Merge train pull request; never merged itself"]);
   const body = trainBody({ id: built.id, baseSha: built.baseSha, members: built.included });
   const title = `chore(dev): merge train ${built.id}`;
@@ -229,13 +248,10 @@ async function openTrain(ctx, built, inheritedRuns) {
   const url = out.trim().split(/\s+/).pop() ?? "";
   const number = Number(PR_URL_RE.exec(url)?.[1]);
   if (!Number.isSafeInteger(number)) throw new Error(`GRDR-DEV-0052 gh pr create returned no pull request URL: ${out.slice(0, DETAIL_CHARS)}`);
-  const cancelledRuns = { ...inheritedRuns };
   if (!ctx.opts.keepMemberRuns) {
-    for (const member of built.included) {
-      cancelledRuns[member.pr] = [...(cancelledRuns[member.pr] ?? []), ...(await cancelActiveRuns(ctx, member.sha))];
-    }
+    for (const member of built.included) recordCancelledRuns(ctx, member.pr, await cancelActiveRuns(ctx, member.sha));
   }
-  const train = { id: built.id, number, url, branch: built.branch, headSha: built.headSha, baseSha: built.baseSha, members: built.included, cancelledRuns, openedAt: Date.now() };
+  const train = { id: built.id, number, url, branch: built.branch, headSha: built.headSha, baseSha: built.baseSha, members: built.included, openedAt: Date.now() };
   writeJson(ctx.trainFile(train.id), train);
   ctx.log("train-opened", { train: number, id: train.id, members: train.members, skipped: built.skipped });
   return train;
@@ -366,7 +382,8 @@ export async function driveTrain(ctx, train) {
     const results = await verifyMembers(ctx, train);
     const lines = results.map((r) => `- #${r.pr}: ${r.result}`).join("\n");
     await closeTrain(ctx, train, `Merge train passed; the merge queue merges each verified member. Members:\n\n${lines}`);
-    await releaseMembers(ctx, train.members.filter((m) => results.some((r) => r.pr === m.pr && r.rerun)), train.cancelledRuns);
+    await releaseMembers(ctx, prsOf(results.filter((r) => r.rerun)));
+    forgetCancelledRuns(ctx, prsOf(results.filter((r) => !r.rerun)));
     ctx.log("train-done", { train: train.number, results });
     return;
   }
@@ -374,7 +391,7 @@ export async function driveTrain(ctx, train) {
   if (verdict.state === "red" || verdict.state === "timeout") await revokeMembers(ctx, train);
   if (verdict.state !== "red") {
     await closeTrain(ctx, train, `Merge train stopped (${verdict.state}); its members go back to their own checks.`);
-    await releaseMembers(ctx, train.members, train.cancelledRuns);
+    await releaseMembers(ctx, prsOf(train.members));
     return;
   }
   const single = train.members.length === 1;
@@ -382,28 +399,29 @@ export async function driveTrain(ctx, train) {
   await closeTrain(ctx, train, `Merge train failed:\n\n${failureLines(verdict.failing)}\n\n${next}`);
   if (single) {
     await dropMember(ctx, train, train.members[0], verdict.failing);
+    forgetCancelledRuns(ctx, prsOf(train.members));
     return;
   }
   for (const half of splitHalves(train.members)) {
-    await runTrain(ctx, await currentMembers(ctx, half), half.length, pickRuns(train.cancelledRuns, half));
+    await runTrain(ctx, await currentMembers(ctx, half), half.length);
   }
 }
 
 // No train, bisect halves included, is built while merge-queue.mjs records main as red: it would
 // fail on main's fault and drop members that are not at fault.
-export async function runTrain(ctx, ordered, size, inheritedRuns = {}) {
+export async function runTrain(ctx, ordered, size) {
   if (ordered.length === 0) return;
   const incident = readIncident(ctx.queueStateDir);
   if (incident) {
-    ctx.log("main-red", { run: incident.url, fixIssue: incident.issue ?? null, waiting: ordered.map((m) => m.pr) });
-    await releaseMembers(ctx, ordered, inheritedRuns);
+    ctx.log("main-red", { run: incident.url, fixIssue: incident.issue ?? null, waiting: prsOf(ordered) });
+    await releaseMembers(ctx, prsOf(ordered));
     return;
   }
   const built = await buildTrain(ctx, ordered, size);
   ctx.log("train-built", { base: built.baseSha, included: built.included, skipped: built.skipped, dryRun: ctx.opts.dryRun });
-  await releaseMembers(ctx, built.skipped, inheritedRuns);
+  await releaseMembers(ctx, prsOf(built.skipped));
   if (built.included.length === 0 || ctx.opts.dryRun) return;
-  await driveTrain(ctx, await openTrain(ctx, built, pickRuns(inheritedRuns, built.included)));
+  await driveTrain(ctx, await openTrain(ctx, built));
 }
 
 // A train left open by an earlier run is driven to the end before a new one starts. A dry run
@@ -420,7 +438,7 @@ async function resumeOpenTrains(ctx) {
       continue;
     }
     const saved = readJson(ctx.trainFile(parsed.id), {});
-    const train = { ...parsed, number: pr.number, url: pr.url, branch: pr.headRefName, headSha: pr.headRefOid, cancelledRuns: saved.cancelledRuns ?? {}, openedAt: saved.openedAt ?? Date.now() };
+    const train = { ...parsed, number: pr.number, url: pr.url, branch: pr.headRefName, headSha: pr.headRefOid, openedAt: saved.openedAt ?? Date.now() };
     ctx.log("train-resumed", { train: pr.number, id: parsed.id });
     if (ctx.opts.dryRun) for (const member of train.members) riding.add(member.pr);
     else await driveTrain(ctx, train);
@@ -428,8 +446,11 @@ async function resumeOpenTrains(ctx) {
   return riding;
 }
 
-async function runCycle(ctx) {
+// Once every open train is driven to its end, a recorded cancelled run belongs to no train: the
+// run that cancelled it stopped before releasing it.
+export async function runCycle(ctx) {
   const riding = await resumeOpenTrains(ctx);
+  await releaseMembers(ctx, Object.keys(readJson(ctx.cancelledRunsFile, {})).map(Number));
   const listed = await ctx.ghJson(["pr", "list", "--state", "open", "--base", BASE_BRANCH, "--limit", OPEN_PR_LIST_LIMIT, "--json", PR_FIELDS]);
   const prs = listed.filter((pr) => !riding.has(pr.number));
   const dropped = readJson(ctx.droppedFile, {});

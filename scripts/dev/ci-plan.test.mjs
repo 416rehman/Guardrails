@@ -23,13 +23,17 @@ import { globSpecToMatcher } from "../../.claude/hooks/security-audit-glob.mjs";
 import { parseSimpleToml } from "../toml-parse.mjs";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-// A relative import: `import ... from "./x.mjs"`, `export ... from "./x.mjs"`, `import "./x.mjs"`, or
-// `import("./x.mjs")` and `require("./x.mjs")` of one string literal.
-const RELATIVE_IMPORT_RE =
-  /^(?:import|export)\s+(?:[\w$*{},\s]+?\s+from\s+)?["'](\.\.?\/[^"']+)["']|(?<![\w$.])(?:import|require)\(\s*["'](\.\.?\/[^"']+)["']\s*\)/gm;
-// A module load whose target the walk cannot read: `import()`, `require()` or `createRequire()` of
-// anything but one string literal.
-const COMPUTED_LOAD_RE = /(?<![\w$.])(?:import|require|createRequire)\s*\((?!\s*["'][^"'\n]*["']\s*\))/g;
+// The specifier of `import ... from "x"`, `export ... from "x"`, `import "x"`, or of `import("x")` and
+// `require("x")` with one string literal.
+const IMPORT_SPEC_RE =
+  /^[ \t]*(?:import|export)\s+(?:[\w$*{},\s]+?\s+from\s+)?["']([^"']+)["']|(?<![\w$.])(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)/gm;
+// `import()` or `require()` of anything but one string literal: a target the walk cannot read.
+const COMPUTED_LOAD_RE = /(?<![\w$.])(?:import|require)\s*\((?!\s*["'][^"'\n]*["']\s*\))/g;
+// The module loader, under any name: it loads files the walk cannot see.
+const MODULE_LOADER_RE = /createRequire|node:module|getBuiltinModule/g;
+const RELATIVE_SPEC_RE = /^\.\.?\//;
+const BUILTIN_SPEC_RE = /^node:[a-z_]+(?:\/[a-z_]+)*$/;
+const PACKAGE_SPEC_RE = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*(?:\/[\w.-]+)*$/i;
 
 const JOBS = loadCiJobs(
   JSON.stringify({
@@ -463,10 +467,23 @@ test("every workflow job that plans the lane runs only trust-core code before it
   for (const name of planned) assert.deepEqual(lanePlanningProblems(readFileSync(join(WORKFLOWS_DIR, name), "utf8")), [], name);
 });
 
+// A package or built-in resolves outside the repository; anything else that is not relative (an
+// absolute path, a file: or data: URL, a path through ..) could reach any file.
+function isExternalSpec(spec) {
+  const throughParent = spec.split("/").some((segment) => segment === "." || segment === "..");
+  return !throughParent && spec !== "module" && (BUILTIN_SPEC_RE.test(spec) || PACKAGE_SPEC_RE.test(spec));
+}
+
+// `specs` are the relative imports to follow; `refused` are loads the walk cannot follow.
 function relativeImports(text) {
+  const all = Array.from(text.matchAll(IMPORT_SPEC_RE), ([, staticSpec, callSpec]) => staticSpec ?? callSpec);
   return {
-    specs: Array.from(text.matchAll(RELATIVE_IMPORT_RE), ([, staticSpec, callSpec]) => staticSpec ?? callSpec),
-    computed: Array.from(text.matchAll(COMPUTED_LOAD_RE), ([call]) => call),
+    specs: all.filter((spec) => RELATIVE_SPEC_RE.test(spec)),
+    refused: [
+      ...all.filter((spec) => !RELATIVE_SPEC_RE.test(spec) && !isExternalSpec(spec)),
+      ...Array.from(text.matchAll(COMPUTED_LOAD_RE), ([call]) => call),
+      ...Array.from(text.matchAll(MODULE_LOADER_RE), ([name]) => name),
+    ],
   };
 }
 
@@ -478,8 +495,8 @@ function importsOutsideTrustCore(roots, isTrustCore) {
   const walk = (rel) => {
     if (seen.has(rel)) return;
     seen.add(rel);
-    const { specs, computed } = relativeImports(readFileSync(join(REPO_ROOT, rel), "utf8"));
-    for (const call of computed) outside.push(`${rel} loads a computed path: ${call}`);
+    const { specs, refused } = relativeImports(readFileSync(join(REPO_ROOT, rel), "utf8"));
+    for (const load of refused) outside.push(`${rel} loads what the walk cannot follow: ${load}`);
     for (const spec of specs) {
       const target = posix.normalize(posix.join(posix.dirname(rel), spec));
       if (!isTrustCore(target)) outside.push(`${rel} imports ${target}`);
@@ -496,13 +513,31 @@ test("the import walk follows every literal import form and refuses a load it ca
     'export { b } from "../b.mjs";': "../b.mjs",
     'import "./c.mjs";': "./c.mjs",
     'const d = await import( "./d.mjs" );': "./d.mjs",
+    'const d = await import ("../worktree.mjs");': "../worktree.mjs",
     "const e = require('./e.cjs');": "./e.cjs",
+    "const e = require\n  ('./e.cjs');": "./e.cjs",
+    'import {\n  f,\n} from "./f.mjs";': "./f.mjs",
   };
-  for (const [text, spec] of Object.entries(followed)) assert.deepEqual(relativeImports(text), { specs: [spec], computed: [] }, text);
-  for (const text of ["await import(name);", "await import(`./${name}.mjs`);", "const req = createRequire(import.meta.url);", "require(name);"]) {
-    assert.equal(relativeImports(text).computed.length, 1, text);
-  }
-  assert.deepEqual(relativeImports('import { x } from "node:fs";\nconst url = import.meta.url;'), { specs: [], computed: [] });
+  for (const [text, spec] of Object.entries(followed)) assert.deepEqual(relativeImports(text), { specs: [spec], refused: [] }, text);
+  const refused = [
+    "await import(name);",
+    "await import(`./${name}.mjs`);",
+    "require(name);",
+    "const req = createRequire(import.meta.url);",
+    'import { createRequire as load } from "node:module";',
+    "const load = m.createRequire(import.meta.url);",
+    'import * as m from "module";',
+    'const m = process.getBuiltinModule("node:module");',
+    'import x from "/abs/x.mjs";',
+    'import x from "C:/abs/x.mjs";',
+    'import x from "file:///abs/x.mjs";',
+    'const x = await import("file:./x.mjs");',
+    'import x from "data:text/javascript,export default 1";',
+    'import x from "pkg/../../x.mjs";',
+  ];
+  for (const text of refused) assert.ok(relativeImports(text).refused.length > 0, text);
+  const external = 'import { x } from "node:fs";\nimport y from "@scope/pkg/sub";\nimport z from "fs";\nconst url = import.meta.url;';
+  assert.deepEqual(relativeImports(external), { specs: [], refused: [] });
 });
 
 test("every file a trust-core dev script imports, directly or not, is trust core too", () => {

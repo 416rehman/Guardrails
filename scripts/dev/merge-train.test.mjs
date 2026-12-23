@@ -7,9 +7,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { mergeGate } from "./merge-queue.mjs";
-import { driveTrain, readOptions, runTrain, trainStatusArgs } from "./merge-train.mjs";
+import { driveTrain, openTrain, readOptions, runCycle, runTrain, trainStatusArgs } from "./merge-train.mjs";
 
 const HEAD = "a".repeat(40);
+const OTHER = "b".repeat(40);
+const TRAIN_HEAD = "f".repeat(40);
 const MERGER = { login: "queue-owner", type: "User" };
 const T1 = { number: 7, url: "https://github.example/o/r/pull/7" };
 const T2 = { number: 8, url: "https://github.example/o/r/pull/8" };
@@ -21,28 +23,41 @@ function postedStatus(args, creator) {
   return { context: field("context"), state: field("state"), creator };
 }
 
-// A train context whose GitHub answers come from `train` (the train pull request's view) and
-// `members` (each member's view by number); every gh write is recorded in `calls`.
-function trainContext(t, { train, members, timeoutMs = 60_000 }) {
+// A train context on a fake GitHub: `train` is the train pull request's view, `members` each
+// member's view by number (an Error is thrown), `activeRuns` each head's active runs. Every gh
+// write is recorded in `calls` and every log event in `events`.
+function trainContext(t, { train, members = {}, activeRuns = {}, cancelledRuns = {}, timeoutMs = 60_000 }) {
   const stateDir = mkdtempSync(join(tmpdir(), "grdr-merge-train-"));
   t.after(() => rmSync(stateDir, { recursive: true, force: true }));
   const calls = [];
+  const events = [];
   const ghJson = async (args) => {
-    if (args[0] === "run") return [];
-    if (args[2] !== String(train.number)) return members[args[2]];
-    return args[4] === "state" ? { state: "CLOSED" } : train;
+    if (args[0] === "run") return activeRuns[args[3]] ?? [];
+    if (args[1] === "list") return [];
+    if (args[2] === String(train.number)) return args[4] === "state" ? { state: "CLOSED" } : train;
+    if (members[args[2]] instanceof Error) throw members[args[2]];
+    return members[args[2]];
   };
   const ctx = {
     ghRepo: "o/r",
-    opts: { timeoutMs, pollMs: 1, repoChecks: [] },
+    opts: { timeoutMs, pollMs: 1, repoChecks: [], dryRun: false },
     queueStateDir: stateDir,
     droppedFile: join(stateDir, "dropped.json"),
-    gh: async (args) => calls.push(args),
+    cancelledRunsFile: join(stateDir, "cancelled-runs.json"),
+    trainFile: (id) => join(stateDir, `${id}.json`),
+    gh: async (args) => {
+      calls.push(args);
+      return args[0] === "pr" && args[1] === "create" ? `${train.url}\n` : "";
+    },
     ghJson,
-    log: () => {},
+    log: (event, data) => events.push({ event, ...data }),
   };
-  return { ctx, calls };
+  writeFileSync(ctx.cancelledRunsFile, JSON.stringify(cancelledRuns));
+  return { ctx, calls, events, cancelledRuns: () => JSON.parse(readFileSync(ctx.cancelledRunsFile, "utf8")) };
 }
+
+const RED_TRAIN = { ...T2, state: "OPEN", headRefOid: TRAIN_HEAD, statusCheckRollup: [{ workflowName: "verify", name: "tests", status: "COMPLETED", conclusion: "FAILURE" }] };
+const reruns = (calls) => calls.filter((args) => args[0] === "run" && args[1] === "rerun").map((args) => args[2]);
 
 const statusPosts = (calls) => calls.filter((args) => args[0] === "api" && args[2] === "POST").map((args) => [args[3], args[5]]);
 
@@ -117,36 +132,48 @@ test("a head one train verified and a later train failed is not merged", () => {
   assert.equal(gate("FAILURE", [revoked, verified]).action, "wait");
 });
 
-test("a red single-member train drops the member and marks its tested head failed", async (t) => {
-  const red = { state: "OPEN", headRefOid: "f".repeat(40), statusCheckRollup: [{ workflowName: "verify", name: "tests", status: "COMPLETED", conclusion: "FAILURE" }] };
+test("a red single-member train drops the member, marks its tested head failed and keeps its runs cancelled", async (t) => {
   const memberView = { state: "OPEN", isDraft: false, headRefOid: HEAD, headRefName: "feat/x" };
-  const { ctx, calls } = trainContext(t, { train: { ...T2, ...red }, members: { 5: memberView } });
-  await driveTrain(ctx, { ...T2, branch: "chore/merge-train-abc", headSha: red.headRefOid, members: [{ pr: 5, sha: HEAD }], cancelledRuns: {}, openedAt: Date.now() });
+  const { ctx, calls, cancelledRuns } = trainContext(t, { train: RED_TRAIN, members: { 5: memberView }, cancelledRuns: { 5: [77] } });
+  await driveTrain(ctx, { ...T2, branch: "chore/merge-train-abc", headSha: TRAIN_HEAD, members: [{ pr: 5, sha: HEAD }], openedAt: Date.now() });
   assert.deepEqual(statusPosts(calls), [[`repos/o/r/statuses/${HEAD}`, "state=failure"]]);
   assert.deepEqual(JSON.parse(readFileSync(ctx.droppedFile, "utf8")), { 5: HEAD });
+  assert.deepEqual(reruns(calls), []);
+  assert.deepEqual(cancelledRuns(), {});
 });
 
 test("a timed-out train marks every member's tested head failed and re-runs their cancelled runs", async (t) => {
-  const pending = { state: "OPEN", headRefOid: "f".repeat(40), statusCheckRollup: [{ workflowName: "verify", name: "tests", status: "IN_PROGRESS", conclusion: "" }] };
-  const other = "b".repeat(40);
-  const { ctx, calls } = trainContext(t, { train: { ...T2, ...pending }, members: {}, timeoutMs: 1 });
-  const members = [{ pr: 5, sha: HEAD }, { pr: 6, sha: other }];
-  await driveTrain(ctx, { ...T2, branch: "chore/merge-train-abc", headSha: pending.headRefOid, members, cancelledRuns: { 6: [77] }, openedAt: 0 });
-  assert.deepEqual(statusPosts(calls), [[`repos/o/r/statuses/${HEAD}`, "state=failure"], [`repos/o/r/statuses/${other}`, "state=failure"]]);
-  assert.ok(calls.some((args) => args.join(" ") === "run rerun 77"));
+  const pending = { ...T2, state: "OPEN", headRefOid: TRAIN_HEAD, statusCheckRollup: [{ workflowName: "verify", name: "tests", status: "IN_PROGRESS", conclusion: "" }] };
+  const { ctx, calls, cancelledRuns } = trainContext(t, { train: pending, cancelledRuns: { 6: [77] }, timeoutMs: 1 });
+  const members = [{ pr: 5, sha: HEAD }, { pr: 6, sha: OTHER }];
+  await driveTrain(ctx, { ...T2, branch: "chore/merge-train-abc", headSha: TRAIN_HEAD, members, openedAt: 0 });
+  assert.deepEqual(statusPosts(calls), [[`repos/o/r/statuses/${HEAD}`, "state=failure"], [`repos/o/r/statuses/${OTHER}`, "state=failure"]]);
+  assert.deepEqual(reruns(calls), ["77"]);
+  assert.deepEqual(cancelledRuns(), {});
+});
+
+test("a train cut short after it closed leaves its cancelled runs for the next cycle to re-run", async (t) => {
+  const activeRuns = { [HEAD]: [{ databaseId: 77, status: "in_progress" }] };
+  const { ctx, calls, cancelledRuns } = trainContext(t, { train: RED_TRAIN, members: { 5: new Error("interrupted") }, activeRuns });
+  const built = { id: "abc", branch: "chore/merge-train-abc", baseSha: "c".repeat(40), headSha: TRAIN_HEAD, included: [{ pr: 5, sha: HEAD }, { pr: 6, sha: OTHER }], skipped: [] };
+  const train = await openTrain(ctx, built);
+  assert.deepEqual(cancelledRuns(), { 5: [77] });
+  await assert.rejects(driveTrain(ctx, train), /interrupted/);
+  assert.ok(calls.some((args) => args.slice(0, 3).join(" ") === "pr comment 8"), "the train closed before the bisect stopped");
+  assert.deepEqual(reruns(calls), []);
+  await runCycle(ctx);
+  assert.deepEqual(reruns(calls), ["77"]);
+  assert.deepEqual(cancelledRuns(), {});
 });
 
 test("runTrain builds no train while the merge queue records main as red, and releases the members", async (t) => {
-  const stateDir = mkdtempSync(join(tmpdir(), "grdr-merge-train-"));
-  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
-  writeFileSync(join(stateDir, "main-red.json"), INCIDENT);
-  const calls = [];
-  const events = [];
-  const ctx = { queueStateDir: stateDir, gh: async (args) => calls.push(args), log: (event, data) => events.push({ event, ...data }) };
-  await runTrain(ctx, [{ pr: 5, sha: HEAD }, { pr: 6, sha: HEAD }], 6, { 5: [77] });
+  const { ctx, calls, events, cancelledRuns } = trainContext(t, { train: RED_TRAIN, cancelledRuns: { 5: [77] } });
+  writeFileSync(join(ctx.queueStateDir, "main-red.json"), INCIDENT);
+  await runTrain(ctx, [{ pr: 5, sha: HEAD }, { pr: 6, sha: HEAD }], 6);
   assert.deepEqual(calls, [["run", "rerun", "77"]]);
   assert.deepEqual(events, [{ event: "main-red", run: "https://github.example/o/r/actions/runs/10", fixIssue: 1600, waiting: [5, 6] }]);
-  assert.equal(readFileSync(join(stateDir, "main-red.json"), "utf8"), INCIDENT, "main health is left as it was");
+  assert.deepEqual(cancelledRuns(), {});
+  assert.equal(readFileSync(join(ctx.queueStateDir, "main-red.json"), "utf8"), INCIDENT, "main health is left as it was");
 });
 
 test("merge-train, fresh or resumed, never merges a pull request nor writes main-health state", () => {
