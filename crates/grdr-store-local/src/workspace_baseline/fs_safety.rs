@@ -11,7 +11,9 @@ use std::path::{Component, Path};
 use super::blobs::io_error;
 use super::error::BaselineError;
 use super::paths::strip_root_prefix;
-use crate::fs_hardening::{ensure_ancestors_safe, is_symlink_or_reparse, redact_path_label};
+use crate::fs_hardening::{
+    FsCheckError, ensure_ancestors_safe_checked, is_symlink_or_reparse, redact_path_label,
+};
 
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -80,20 +82,26 @@ pub(crate) fn file_identity(meta: &fs::Metadata) -> FileIdentity {
 /// Checks that `root` and every ancestor above it are real directories (allowing macOS OS root
 /// aliases such as `/var` and `/tmp` only as strict ancestors above `root`).
 pub(crate) fn verify_root_dir(root: &Path) -> Result<fs::Metadata, BaselineError> {
-    ensure_ancestors_safe(root).map_err(BaselineError::Root)?;
+    ensure_ancestors_safe_checked(root).map_err(|err| match err {
+        FsCheckError::UnsafePath(detail) => BaselineError::UnsafePath(detail),
+        FsCheckError::Io(detail) => BaselineError::Root(detail),
+    })?;
     let meta = fs::symlink_metadata(root).map_err(|err| io_error("inspect root", root, &err))?;
     if is_symlink_or_reparse(&meta) || !meta.is_dir() {
-        return Err(BaselineError::Root(redact_path_label(root)));
+        return Err(BaselineError::UnsafePath(redact_path_label(root)));
     }
     Ok(meta)
 }
 
 /// Checks that `path` is a real non-symlink directory (allowing OS root aliases above it).
 pub(crate) fn verify_dir_nofollow(path: &Path) -> Result<fs::Metadata, BaselineError> {
-    ensure_ancestors_safe(path).map_err(BaselineError::Io)?;
+    ensure_ancestors_safe_checked(path).map_err(|err| match err {
+        FsCheckError::UnsafePath(detail) => BaselineError::UnsafePath(detail),
+        FsCheckError::Io(detail) => BaselineError::Io(detail),
+    })?;
     let meta = fs::symlink_metadata(path).map_err(|err| io_error("inspect dir", path, &err))?;
     if is_symlink_or_reparse(&meta) || !meta.is_dir() {
-        return Err(BaselineError::Record(format!(
+        return Err(BaselineError::UnsafePath(format!(
             "not a regular directory: {}",
             redact_path_label(path)
         )));
@@ -214,7 +222,7 @@ fn open_regular_lock_file(lock_path: &Path, create: bool) -> Result<Option<File>
     let pre_meta = match fs::symlink_metadata(lock_path) {
         Ok(meta) => {
             if is_symlink_or_reparse(&meta) || !meta.is_file() {
-                return Err(BaselineError::Io(format!(
+                return Err(BaselineError::UnsafePath(format!(
                     "refusing non-regular lock file {}",
                     redact_path_label(lock_path)
                 )));
@@ -247,7 +255,7 @@ fn open_regular_lock_file(lock_path: &Path, create: bool) -> Result<Option<File>
         .metadata()
         .map_err(|err| io_error("stat lock", lock_path, &err))?;
     if is_symlink_or_reparse(&fd_meta) || !fd_meta.is_file() {
-        return Err(BaselineError::Io(format!(
+        return Err(BaselineError::UnsafePath(format!(
             "opened non-regular lock file {}",
             redact_path_label(lock_path)
         )));
@@ -255,7 +263,7 @@ fn open_regular_lock_file(lock_path: &Path, create: bool) -> Result<Option<File>
     if let Some(pre) = pre_meta
         && pre != file_identity(&fd_meta)
     {
-        return Err(BaselineError::Io(format!(
+        return Err(BaselineError::UnsafePath(format!(
             "lock file swapped during open at {}",
             redact_path_label(lock_path)
         )));

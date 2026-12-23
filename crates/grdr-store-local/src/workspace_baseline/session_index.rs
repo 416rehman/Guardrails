@@ -183,7 +183,7 @@ impl WorkspaceBaselineStore {
                 Err(err) => return Err(io_error("inspect", &path, &err)),
             };
             if is_symlink_or_reparse(&meta) || !meta.is_file() {
-                return Err(BaselineError::Record(
+                return Err(BaselineError::UnsafePath(
                     "blob entry is not a regular file".to_owned(),
                 ));
             }
