@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+kind = "grpc_plugin"
+transport = "grpc_plugin"
+codec = "plugin_envelope"
+streams = ["finding", "decision", "approval", "audit"]
+settings = ["plugin"]
+required_settings = ["plugin"]
+
+[auth]
+schemes = ["none"]

@@ -46,7 +46,15 @@ pub(crate) const ALLOWED_SETTING_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     ("privacy", &["profile", "identity_mode", "otlp_enabled"]),
-    ("network", &["mode", "updates_enabled", "update_authority"]),
+    (
+        "network",
+        &[
+            "mode",
+            "updates_enabled",
+            "update_authority",
+            "entra_authority_url",
+        ],
+    ),
     (
         "baseline",
         &[

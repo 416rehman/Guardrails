@@ -52,6 +52,8 @@ mod unix_peer_hold;
 mod unix_peer_ids;
 #[cfg(unix)]
 pub mod unix_proc;
+#[cfg(unix)]
+pub mod unix_socket_dir;
 #[cfg(windows)]
 pub mod win_account_domain;
 #[cfg(windows)]

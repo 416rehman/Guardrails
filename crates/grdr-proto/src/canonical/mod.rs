@@ -9,6 +9,7 @@ pub mod fleet_ops;
 pub mod governance;
 pub mod governance_rpc;
 mod local_rpc;
+pub mod plugin;
 mod serde_time;
 pub mod telemetry;
 pub mod telemetry_action;

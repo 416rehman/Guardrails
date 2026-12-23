@@ -18,6 +18,7 @@ mod connect_installers;
 pub(crate) use connect_installers::InstallerCatalog;
 mod connect_mdm;
 pub(crate) mod connect_mdm_scripts;
+mod connect_plugin;
 mod connector_ingest;
 mod decision_state;
 mod dry_run;

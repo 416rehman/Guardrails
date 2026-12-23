@@ -20,7 +20,7 @@ use super::dispatch::{
     OutboxDestinationSpec, OutboxDrainSummary, StoredJobEnvelope, StoredOutboxJob,
     journal_complete_delivery, journal_fail_delivery,
 };
-use super::engine::egress_policy_for;
+use super::engine::egress_policy_for_hosts;
 use super::enqueue::delivery_key;
 use super::settlement::LOCAL_FAILURE_STATUS;
 use super::tuning::{seconds_to_ms, tuning};
@@ -131,7 +131,7 @@ impl OutboxWorker {
                 .transpose()
                 .map_err(|_| invalid_delivery_settings())?
                 .unwrap_or_default();
-            egress_policy_for(&settings)?.with_host_constraints(dest.host_constraints.clone())
+            egress_policy_for_hosts(&settings, &dest.host_constraints)?
         } else {
             self.lock_engine()?.egress_policy(org_id, dest)?
         };
@@ -230,6 +230,23 @@ impl OutboxWorker {
             .await
             {
                 return outcome;
+            }
+            if dest
+                .sink_kind
+                .manifest()
+                .is_ok_and(|m| m.transport == super::sink_manifest::Transport::GrpcPlugin)
+            {
+                return super::plugin::dispatch_grpc_plugin(
+                    &self.plugin_hosts,
+                    org_id,
+                    dest,
+                    org_secrets,
+                    &egress,
+                    &job.dispatch,
+                    now,
+                )
+                .await
+                .map(OutboxSend::Outcome);
             }
             dispatch_to_destination(
                 &self.signing_key,

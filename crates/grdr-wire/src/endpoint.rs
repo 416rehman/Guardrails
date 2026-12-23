@@ -14,6 +14,21 @@ const LINUX_SUN_PATH_LIMIT: usize = 108;
 const MACOS_SUN_PATH_LIMIT: usize = 104;
 const WINDOWS_PIPE_PREFIX: &str = r"\\.\pipe\";
 const MAX_PIPE_LEAF_LEN: usize = 128;
+pub const FORBIDDEN_TEMP_PREFIXES: &[&str] = &[
+    "/tmp",
+    "/var/tmp",
+    "/private/tmp",
+    "/private/var/tmp",
+    "/dev/shm",
+];
+const NAMED_ENDPOINT_SERVICES: [EndpointServiceKind; 6] = [
+    EndpointServiceKind::Decide,
+    EndpointServiceKind::Local,
+    EndpointServiceKind::ProviderEngine,
+    EndpointServiceKind::ProviderUplink,
+    EndpointServiceKind::ProviderUpdater,
+    EndpointServiceKind::SensorIngest,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlatformKind {
@@ -217,15 +232,6 @@ const fn service_endpoint_slug(service: EndpointServiceKind) -> &'static str {
     }
 }
 
-const NAMED_ENDPOINT_SERVICES: [EndpointServiceKind; 6] = [
-    EndpointServiceKind::Decide,
-    EndpointServiceKind::Local,
-    EndpointServiceKind::ProviderEngine,
-    EndpointServiceKind::ProviderUplink,
-    EndpointServiceKind::ProviderUpdater,
-    EndpointServiceKind::SensorIngest,
-];
-
 /// The service whose socket file name is `<slug>.sock`; `None` for an unknown slug.
 pub fn endpoint_service_from_slug(slug: &str) -> Option<EndpointServiceKind> {
     NAMED_ENDPOINT_SERVICES
@@ -292,6 +298,50 @@ pub fn validate_windows_pipe_name(pipe_name: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
+#[must_use]
+pub fn is_under_forbidden_temp_prefix(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('/') {
+        let segments = trimmed.split('/').filter(|s| !s.is_empty());
+        return FORBIDDEN_TEMP_PREFIXES.iter().any(|&prefix| {
+            let mut actual = segments.clone();
+            let mut matched_any = false;
+            for expected in prefix.split('/').filter(|s| !s.is_empty()) {
+                let Some(seg) = actual.next() else {
+                    return false;
+                };
+                if !seg.eq_ignore_ascii_case(expected) {
+                    return false;
+                }
+                matched_any = true;
+            }
+            matched_any
+        });
+    }
+    let normalized = trimmed
+        .strip_prefix(r"\\?\")
+        .or_else(|| trimmed.strip_prefix(r"//?/"))
+        .unwrap_or(trimmed);
+    let parts: Vec<&str> = normalized
+        .split(['\\', '/'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() >= 3
+        && parts
+            .get(1)
+            .is_some_and(|s| s.eq_ignore_ascii_case("windows"))
+        && parts.get(2).is_some_and(|s| s.eq_ignore_ascii_case("temp"))
+    {
+        return true;
+    }
+    parts.windows(3).any(|win| {
+        win.first()
+            .is_some_and(|s| s.eq_ignore_ascii_case("appdata"))
+            && win.get(1).is_some_and(|s| s.eq_ignore_ascii_case("local"))
+            && win.get(2).is_some_and(|s| s.eq_ignore_ascii_case("temp"))
+    })
+}
+
 pub fn validate_unix_endpoint_path(path: &Path, platform: PlatformKind) -> Result<(), Refusal> {
     let raw = path.to_string_lossy();
     if raw.trim().is_empty()
@@ -321,18 +371,12 @@ pub fn validate_unix_endpoint_path(path: &Path, platform: PlatformKind) -> Resul
             detail: "unix endpoint path contains empty or traversal segments".to_string(),
         }));
     }
-    for prefix in ["/tmp", "/var/tmp", "/private/tmp", "/dev/shm"] {
-        if raw == prefix
-            || raw
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.starts_with('/'))
-        {
-            return Err(Refusal::UnsafeEndpointPath(Evidence::PathUnsafe {
-                path: raw.into_owned(),
-                detail: "world-writable temporary prefix is prohibited for endpoint sockets"
-                    .to_string(),
-            }));
-        }
+    if is_under_forbidden_temp_prefix(&raw) {
+        return Err(Refusal::UnsafeEndpointPath(Evidence::PathUnsafe {
+            path: raw.into_owned(),
+            detail: "world-writable temporary prefix is prohibited for endpoint sockets"
+                .to_string(),
+        }));
     }
     let max_len = match platform {
         PlatformKind::MacOs => MACOS_SUN_PATH_LIMIT,

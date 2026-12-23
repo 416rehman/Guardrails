@@ -52,6 +52,8 @@ mod eval_rules;
 #[cfg(feature = "runtime")]
 mod huffman;
 #[cfg(feature = "runtime")]
+pub mod id_mint;
+#[cfg(feature = "runtime")]
 pub mod identity;
 #[cfg(feature = "runtime")]
 pub mod install_profile;
@@ -128,6 +130,8 @@ pub use connect::*;
 #[cfg(feature = "runtime")]
 pub use domain::*;
 pub use error::*;
+#[cfg(feature = "runtime")]
+pub use id_mint::{mint_prefixed_id, mint_uuid_v7_from_entropy};
 #[cfg(feature = "runtime")]
 pub use identity::*;
 #[cfg(feature = "runtime")]

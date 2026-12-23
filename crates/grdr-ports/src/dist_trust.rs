@@ -84,6 +84,22 @@ pub fn is_valid_macos_signing_id_prefix(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+/// Checks whether a macOS signing identifier matches the pinned reverse-DNS prefix.
+#[must_use]
+pub fn matches_macos_signing_id_prefix(signing_id: &str, prefix: &str) -> bool {
+    if !is_valid_macos_signing_id_prefix(prefix) || signing_id.is_empty() {
+        return false;
+    }
+    if prefix.ends_with('.') {
+        signing_id.starts_with(prefix) && signing_id.len() > prefix.len()
+    } else {
+        signing_id == prefix
+            || signing_id
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('.'))
+    }
+}
+
 fn validate_windows_subjects(values: &[String]) -> Result<(), CodedError> {
     for subject in values {
         if subject.trim().is_empty() || subject.chars().any(char::is_control) {

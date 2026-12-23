@@ -579,6 +579,7 @@ fn every_built_in_kind_is_declared_and_valid() {
         "object_storage",
         "notification",
         "smtp_smart_host",
+        "grpc_plugin",
     ] {
         let manifest = sink_manifest(kind).expect(kind);
         manifest.validate().expect(kind);
@@ -598,6 +599,7 @@ fn setting_names_match_their_wire_names() {
         SettingName::RoutingKeySecret,
         SettingName::Signing,
         SettingName::Config,
+        SettingName::Plugin,
     ] {
         assert_eq!(json!(name), json!(name.to_string()));
     }

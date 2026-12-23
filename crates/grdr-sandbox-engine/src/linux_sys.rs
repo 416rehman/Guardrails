@@ -234,6 +234,10 @@ fn run_child_pre_exec(
         }
     }
     if privileges == ChildPrivilegeStep::DropCapabilities {
+        // SAFETY: PR_SET_DUMPABLE takes scalar zero arguments to block same-UID ptrace/proc reads.
+        if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
         drop_all_capabilities()?;
     }
     if let Some(abi) = landlock_abi

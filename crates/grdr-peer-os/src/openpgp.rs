@@ -460,7 +460,7 @@ fn compute_v4_signature_digest(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use grdr_crypto::SigningKeypair;
 
@@ -477,7 +477,7 @@ mod tests {
         out
     }
 
-    fn build_v4_pubkey_packet(kp: &SigningKeypair) -> Vec<u8> {
+    pub(crate) fn build_v4_pubkey_packet(kp: &SigningKeypair) -> Vec<u8> {
         let mut body = vec![4, 0x67, 0x00, 0x00, 0x00, PUB_ALGO_EDDSA_LEGACY];
         body.push(ED25519_CURVE_OID.len() as u8);
         body.extend_from_slice(&ED25519_CURVE_OID);
@@ -489,7 +489,7 @@ mod tests {
         build_new_packet(TAG_PUBLIC_KEY, &body)
     }
 
-    fn build_v4_detached_sig_packet(kp: &SigningKeypair, payload: &[u8]) -> Vec<u8> {
+    pub(crate) fn build_v4_detached_sig_packet(kp: &SigningKeypair, payload: &[u8]) -> Vec<u8> {
         let subpackets = [2u8, 2, 0x67, 0x00, 0x00, 0x00];
         let parsed = ParsedV4Signature {
             sig_type: SIG_TYPE_BINARY,

@@ -14,7 +14,7 @@ use super::sink_manifest::{SinkManifest, SinkManifestFile};
 const SINK_MANIFESTS_FILE_ENV: &str = "GRDR_OUTBOX_SINK_MANIFESTS_FILE";
 
 /// The sink kinds the server ships, one manifest file each.
-const BUILTIN_MANIFESTS: [&str; 13] = [
+const BUILTIN_MANIFESTS: [&str; 14] = [
     include_str!("../sinks/webhook_ed25519.toml"),
     include_str!("../sinks/webhook_hmac.toml"),
     include_str!("../sinks/splunk_hec.toml"),
@@ -28,6 +28,7 @@ const BUILTIN_MANIFESTS: [&str; 13] = [
     include_str!("../sinks/object_storage.toml"),
     include_str!("../sinks/notification.toml"),
     include_str!("../sinks/smtp_smart_host.toml"),
+    include_str!("../sinks/grpc_plugin.toml"),
 ];
 
 type Manifests = BTreeMap<String, Arc<SinkManifest>>;

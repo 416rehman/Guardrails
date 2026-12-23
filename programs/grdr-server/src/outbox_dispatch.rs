@@ -7,6 +7,7 @@ use grdr_crypto::sha256_hex;
 use grdr_export::codecs::StreamExportEnvelope;
 use grdr_integrations::grc::GrcPushEnvelope;
 use grdr_integrations::mailer::MailMessage;
+use grdr_integrations::manifest::ConnectorHealth;
 use grdr_integrations::notifications::{ChatButtonPolicy, NotificationAlert, QuietHoursPolicy};
 use grdr_integrations::outbox::{CircuitState, OutboxLimits, OutboxQueue};
 use grdr_model::CodedError;
@@ -46,15 +47,15 @@ impl OutboxDestinationSpec {
         sha256_hex(route.to_string().as_bytes())
     }
 
-    /// Refuses a destination its sink kind, secret references or feed subscription cannot
-    /// serve, before it is stored or delivered to.
+    /// Refuses a destination its sink kind, secret references, feed subscription or plugin
+    /// settings cannot serve, before it is stored or delivered to.
     pub fn validate(&self) -> Result<(), CodedError> {
         let manifest = self.sink_kind.validate()?;
         validate_secret_refs(self)?;
-        self.feed.validate(&manifest)
+        self.feed.validate(&manifest)?;
+        super::plugin_validate::validate_grpc_plugin_spec(self)
     }
 }
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "dispatch_kind",
@@ -151,6 +152,8 @@ pub struct DestinationRuntimeSnapshot {
     pub last_delivery_at: Option<Timestamp>,
     pub dead_letter_count: usize,
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_health: Option<ConnectorHealth>,
 }
 
 impl OutboxDispatchPayload {
@@ -212,6 +215,7 @@ pub fn empty_snapshot(dest_id: &str) -> DestinationRuntimeSnapshot {
         last_delivery_at: None,
         dead_letter_count: 0,
         last_error: None,
+        plugin_health: None,
     }
 }
 

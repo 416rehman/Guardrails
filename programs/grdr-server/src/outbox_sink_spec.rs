@@ -11,6 +11,7 @@ use grdr_model::CodedError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::plugin_creds::GrpcPluginSpec;
 use super::sink_auth::SinkAuth;
 use super::sink_manifest::SinkManifest;
 use super::sink_registry::sink_manifest;
@@ -28,6 +29,7 @@ pub enum SettingName {
     RoutingKeySecret,
     Signing,
     Config,
+    Plugin,
 }
 
 /// Every setting is independent of the others: a manifest picks the ones its kind takes.
@@ -50,6 +52,8 @@ pub struct SinkSettings {
     pub signing: Option<NotificationSigningKeys>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<SmtpSmartHostConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<GrpcPluginSpec>,
 }
 
 /// What a destination names for its sink: a kind declared in a manifest, how to authenticate,
@@ -76,7 +80,7 @@ struct RawSinkSpec {
 }
 
 impl SettingName {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Index,
         Self::UseAck,
         Self::Port,
@@ -85,6 +89,7 @@ impl SettingName {
         Self::RoutingKeySecret,
         Self::Signing,
         Self::Config,
+        Self::Plugin,
     ];
 
     fn as_str(self) -> &'static str {
@@ -97,6 +102,7 @@ impl SettingName {
             Self::RoutingKeySecret => "routing_key_secret",
             Self::Signing => "signing",
             Self::Config => "config",
+            Self::Plugin => "plugin",
         }
     }
 }
@@ -118,6 +124,7 @@ impl SinkSettings {
             SettingName::RoutingKeySecret => self.routing_key_secret.is_some(),
             SettingName::Signing => self.signing.is_some(),
             SettingName::Config => self.config.is_some(),
+            SettingName::Plugin => self.plugin.is_some(),
         }
     }
 
@@ -178,13 +185,23 @@ impl SinkSpec {
                     | SmtpAuthMode::Login { secret_ref, .. } => Some(secret_ref),
                     SmtpAuthMode::None => None,
                 });
-        self.auth
+        let mut refs: Vec<&SecretRef> = self
+            .auth
             .secret_refs()
             .into_iter()
             .chain(self.settings.routing_key_secret.iter())
             .chain(signing)
             .chain(smtp)
-            .collect()
+            .collect();
+        if let Some(flow) = self
+            .settings
+            .plugin
+            .as_ref()
+            .and_then(|plugin| plugin.credential_flow.as_deref())
+        {
+            flow.push_secret_refs(&mut refs);
+        }
+        refs
     }
 
     /// Where and how deliveries go, without the secrets that sign them. Signing keys can rotate
@@ -308,6 +325,16 @@ impl SinkSpec {
                 region: region.to_owned(),
             },
             ..Self::of("object_storage")
+        }
+    }
+
+    pub(crate) fn grpc_plugin(plugin: GrpcPluginSpec) -> Self {
+        Self {
+            settings: SinkSettings {
+                plugin: Some(plugin),
+                ..SinkSettings::default()
+            },
+            ..Self::of("grpc_plugin")
         }
     }
 }

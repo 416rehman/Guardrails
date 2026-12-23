@@ -9,7 +9,7 @@ mod tasks;
 
 use std::process::ExitCode;
 
-use crate::cli_args::Args;
+use crate::server_args::Args;
 
 pub(crate) async fn run(args: Args) -> ExitCode {
     match boot::prepare(args).await {

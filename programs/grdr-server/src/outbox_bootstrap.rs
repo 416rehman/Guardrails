@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -22,6 +23,7 @@ use super::dispatch::OutboxDestinationSpec;
 use super::egress::DESTINATIONS_FILE_ACTOR;
 use super::engine::{OutboxEngineState, egress_policy_for};
 use super::env_grants::EnvSecretGrants;
+use super::plugin_validate::normalize_plugin_ipc_endpoint;
 use super::secrets::open_openbao;
 use super::sink_registry::load_declared_sinks;
 use super::store::{OutboxStore, SharedMetadata};
@@ -382,12 +384,32 @@ pub(crate) fn parse_declared_outbox(text: &str) -> Result<DeclaredOutbox, CodedE
             Ok((resolve_org_id(&o.organisation_id)?, o.egress))
         })
         .collect::<Result<_, CodedError>>()?;
+    let mut seen_endpoints: BTreeMap<String, (OrgId, String)> = BTreeMap::new();
     let destinations = declared
         .destinations
         .into_iter()
         .map(|d| {
+            let org = resolve_org_id(&d.organisation_id)?;
             d.destination.validate()?;
-            Ok((resolve_org_id(&d.organisation_id)?, d.destination))
+            if let Some(plugin) = &d.destination.sink_kind.settings.plugin {
+                let norm = normalize_plugin_ipc_endpoint(&plugin.ipc_endpoint);
+                if let Some((other_org, other_dest)) = seen_endpoints.get(&norm)
+                    && (other_org != &org || other_dest != &d.destination.destination_id)
+                {
+                    return Err(CodedError::new(
+                        CODE_INVALID_INPUT,
+                        format!(
+                            "Duplicate gRPC plugin ipc_endpoint `{}` shared with `{}/{}`.",
+                            plugin.ipc_endpoint,
+                            other_org.as_str(),
+                            other_dest
+                        ),
+                        "Assign a distinct ipc_endpoint to each organisation and destination.",
+                    ));
+                }
+                seen_endpoints.insert(norm, (org.clone(), d.destination.destination_id.clone()));
+            }
+            Ok((org, d.destination))
         })
         .collect::<Result<_, CodedError>>()?;
     Ok(DeclaredOutbox {

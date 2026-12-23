@@ -220,9 +220,8 @@ fn chat_callbacks_reject_empty_secret_self_approval_mismatch_and_replay() {
     );
 }
 
-#[test]
-fn plugin_credentials_and_bundle_metadata_are_validated() {
-    let signing_key = SigningKeypair::generate().expect("key");
+#[tokio::test]
+async fn plugin_credentials_and_bundle_metadata_are_validated() {
     let reg = PluginRegistration {
         plugin_id: "p1".to_owned(),
         unix_socket_path: "/run/p1.sock".to_owned(),
@@ -231,10 +230,18 @@ fn plugin_credentials_and_bundle_metadata_are_validated() {
         credential_kind: PluginCredentialKind::OAuthAccessToken,
         allowed_egress_hosts: vec![],
     };
-    assert!(
-        mint_short_lived_plugin_credential(&reg, "root", &signing_key, 120, Timestamp::UNIX_EPOCH)
-            .is_err()
-    );
+    let root = PluginRootCredential::OAuthClientCredentials {
+        token_endpoint: "https://idp.example.com/oauth/token".to_owned(),
+        client_id: "cid".to_owned(),
+        client_secret: zeroize::Zeroizing::new("root-secret".to_owned()),
+        scope: None,
+    };
+    let policy = strict_policy();
+    let exchange_err =
+        exchange_short_lived_plugin_credential(&reg, &root, 120, &policy, Timestamp::UNIX_EPOCH)
+            .await
+            .unwrap_err();
+    assert!(exchange_err.to_string().contains("GRDR-INTEG-0002"));
 
     let bundle = TenantIntegrationBundle {
         organisation_id: "org-1".to_owned(),

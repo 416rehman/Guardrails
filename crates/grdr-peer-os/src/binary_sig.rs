@@ -8,20 +8,23 @@
 //! - Linux: OpenPGP detached Ed25519 signature verification against pinned keyring bytes
 
 use std::fs;
-use std::io::Read as _;
-use std::path::Path;
+use std::io::{Read as _, Seek as _, SeekFrom};
+use std::path::{Path, PathBuf};
 
-pub use grdr_ports::dist::{DistTrust, load_embedded_dist_manifest};
-use grdr_ports::dist::{
-    is_valid_apple_team_id, is_valid_macos_signing_id_prefix, is_valid_sha256_lower_hex,
+pub use grdr_ports::dist::{
+    DistTrust, is_valid_apple_team_id, is_valid_macos_signing_id_prefix, is_valid_sha256_lower_hex,
+    load_embedded_dist_manifest, matches_macos_signing_id_prefix,
 };
 
 use crate::PeerError;
-use crate::fs_open::{OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file};
+use crate::fs_open::{OpenNofollowAccess, check_no_ancestor_symlinks};
+use crate::fs_open_trust::{open_trusted_nofollow_file, verify_parent_dir_trust};
 use crate::openpgp::verify_detached_openpgp;
 
 const MAX_BINARY_SIG_FILE_BYTES: usize = 64 * 1024;
+pub const MAX_OPENPGP_KEYRING_BYTES: usize = 64 * 1024;
 const MAX_SIGNED_BINARY_BYTES: usize = 64 * 1024 * 1024;
+const PLUGIN_PGP_KEYRING_ENV: &str = "GRDR_PLUGIN_PGP_KEYRING";
 
 /// Explicit per-OS publisher pin required for native binary signature verification (`D-22`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,21 +58,72 @@ pub fn verify_platform_binary_signature(
     detached_sig_path: Option<&Path>,
     pin: &BinarySignaturePin<'_>,
 ) -> Result<BinarySignatureOutcome, PeerError> {
+    verify_platform_binary_signature_pinned(binary_path, None, detached_sig_path, pin)
+}
+
+/// Verify a staged binary, reusing an already-open `FILE_SHARE_READ` handle on platforms whose
+/// native verifier accepts one (Windows Authenticode, Linux OpenPGP).
+pub fn verify_platform_binary_signature_pinned(
+    binary_path: &Path,
+    pinned_file: Option<&fs::File>,
+    detached_sig_path: Option<&Path>,
+    pin: &BinarySignaturePin<'_>,
+) -> Result<BinarySignatureOutcome, PeerError> {
     check_no_ancestor_symlinks(binary_path)?;
+    verify_parent_dir_trust(binary_path, false)?;
     #[cfg(windows)]
     {
         let _ = detached_sig_path;
-        crate::binary_sig_os::verify_windows_authenticode_cache_only(binary_path, pin)
+        crate::binary_sig_os::verify_windows_authenticode_cache_only(binary_path, pinned_file, pin)
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = detached_sig_path;
+        let _ = (pinned_file, detached_sig_path);
         crate::binary_sig_os::verify_macos_sec_static_code(binary_path, pin)
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
+        let _ = pinned_file;
         verify_linux_openpgp_binary(binary_path, detached_sig_path, pin.linux_pgp_keyring)
     }
+}
+
+/// Verify an already-opened pinned binary handle against detached OpenPGP signature bytes and keyring.
+pub fn verify_linux_openpgp_binary_pinned(
+    binary_file: &mut fs::File,
+    binary_path: &Path,
+    detached_sig_bytes: Option<&[u8]>,
+    pgp_keyring: Option<&[u8]>,
+) -> Result<BinarySignatureOutcome, PeerError> {
+    let Some(keyring) = pgp_keyring.filter(|k| !k.is_empty()) else {
+        return Ok(BinarySignatureOutcome::UntrustedChain(
+            "OpenPGP verification keyring not supplied".into(),
+        ));
+    };
+    binary_file
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| PeerError::Unverifiable(format!("seek `{}`: {e}", binary_path.display())))?;
+    let payload = read_bounded_from_reader(binary_file, binary_path, MAX_SIGNED_BINARY_BYTES)?;
+    binary_file
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| PeerError::Unverifiable(format!("rewind `{}`: {e}", binary_path.display())))?;
+    let owned_sig;
+    let sig_bytes = match detached_sig_bytes {
+        Some(bytes) => bytes,
+        None => match read_trusted_openpgp_sig(binary_path)? {
+            Some(bytes) => {
+                owned_sig = bytes;
+                &owned_sig
+            }
+            None => {
+                return Ok(BinarySignatureOutcome::MissingSignature(format!(
+                    "missing detached OpenPGP signature for {}",
+                    binary_path.display()
+                )));
+            }
+        },
+    };
+    Ok(verify_openpgp_payload(&payload, sig_bytes, keyring))
 }
 
 /// Verify a Linux ELF binary against an OpenPGP detached signature and non-empty keyring.
@@ -83,43 +137,124 @@ pub fn verify_linux_openpgp_binary(
             "OpenPGP verification keyring not supplied".into(),
         ));
     };
-    let payload = read_bounded_nofollow(binary_path, MAX_SIGNED_BINARY_BYTES)?;
-    let sig_path = match detached_sig_path {
-        Some(p) => p.to_path_buf(),
-        None => {
-            let asc = binary_path.with_extension(append_ext(binary_path, "asc"));
-            let sig = binary_path.with_extension(append_ext(binary_path, "sig"));
-            if fs::symlink_metadata(&sig).is_ok() {
-                sig
-            } else if fs::symlink_metadata(&asc).is_ok() {
-                asc
-            } else {
+    let payload = read_bounded_trusted_nofollow(binary_path, MAX_SIGNED_BINARY_BYTES)?;
+    let sig_bytes = match detached_sig_path {
+        Some(p) => match read_bounded_trusted_nofollow(p, MAX_BINARY_SIG_FILE_BYTES) {
+            Ok(b) => b,
+            Err(PeerError::PathNotFound(_)) => {
+                return Ok(BinarySignatureOutcome::MissingSignature(format!(
+                    "unreadable OpenPGP signature `{}`",
+                    p.display()
+                )));
+            }
+            Err(err) => return Err(err),
+        },
+        None => match read_trusted_openpgp_sig(binary_path)? {
+            Some(b) => b,
+            None => {
                 return Ok(BinarySignatureOutcome::MissingSignature(format!(
                     "missing detached OpenPGP signature for {}",
                     binary_path.display()
                 )));
             }
-        }
+        },
     };
-    let sig_bytes = match read_bounded_nofollow(&sig_path, MAX_BINARY_SIG_FILE_BYTES) {
-        Ok(b) => b,
-        Err(_) => {
-            return Ok(BinarySignatureOutcome::MissingSignature(format!(
-                "unreadable OpenPGP signature `{}`",
-                sig_path.display()
-            )));
-        }
-    };
-    match verify_detached_openpgp(&payload, &sig_bytes, keyring) {
+    Ok(verify_openpgp_payload(&payload, &sig_bytes, keyring))
+}
+
+fn verify_openpgp_payload(
+    payload: &[u8],
+    sig_bytes: &[u8],
+    keyring: &[u8],
+) -> BinarySignatureOutcome {
+    match verify_detached_openpgp(payload, sig_bytes, keyring) {
         Ok(key) => {
-            let fp: String = key.iter().take(8).map(|b| format!("{b:02x}")).collect();
-            Ok(BinarySignatureOutcome::Verified {
+            let fp: String = key.iter().map(|b| format!("{b:02x}")).collect();
+            BinarySignatureOutcome::Verified {
                 platform: "linux-openpgp".into(),
-                signer: format!("ed25519:{fp}"),
-            })
+                signer: format!("openpgp:{fp}"),
+            }
         }
-        Err(err) => Ok(BinarySignatureOutcome::InvalidSignature(err.to_string())),
+        Err(err) => BinarySignatureOutcome::InvalidSignature(err.to_string()),
     }
+}
+
+/// Resolve and verify an OpenPGP keyring from explicit config, `GRDR_PLUGIN_PGP_KEYRING`, or colocated `.pgp`/`.gpg`.
+pub fn resolve_trusted_openpgp_keyring(
+    binary_path: &Path,
+    explicit_keyring_path: Option<&Path>,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, PeerError> {
+    if let Some(explicit) = explicit_keyring_path {
+        return read_bounded_trusted_nofollow(explicit, max_bytes).map(Some);
+    }
+    if let Some(raw_env) = std::env::var_os(PLUGIN_PGP_KEYRING_ENV) {
+        let trimmed = raw_env.to_string_lossy();
+        let trimmed = trimmed.trim();
+        if !trimmed.is_empty() {
+            validate_env_keyring_path(trimmed)?;
+            return read_bounded_trusted_nofollow(Path::new(trimmed), max_bytes).map(Some);
+        }
+    }
+    for suffix in ["pgp", "gpg"] {
+        let candidate = binary_path.with_extension(append_ext(binary_path, suffix));
+        match read_bounded_trusted_nofollow(&candidate, max_bytes) {
+            Ok(bytes) => return Ok(Some(bytes)),
+            Err(PeerError::PathNotFound(_)) => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(None)
+}
+
+fn validate_env_keyring_path(trimmed: &str) -> Result<(), PeerError> {
+    let path = Path::new(trimmed);
+    if trimmed.chars().any(|c| c == '\0' || c.is_control())
+        || !path.is_absolute()
+        || path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::CurDir | std::path::Component::ParentDir
+            )
+        })
+        || grdr_wire::endpoint::is_under_forbidden_temp_prefix(trimmed)
+    {
+        return Err(PeerError::PathUnsafe(format!(
+            "{PLUGIN_PGP_KEYRING_ENV} must be a clean absolute path outside shared temporary directories"
+        )));
+    }
+    Ok(())
+}
+
+/// Locate a trust-verified colocated detached OpenPGP signature (`<binary>.sig` or `<binary>.asc`).
+pub fn resolve_trusted_openpgp_sig(binary_path: &Path) -> Result<Option<PathBuf>, PeerError> {
+    for suffix in ["sig", "asc"] {
+        let candidate = binary_path.with_extension(append_ext(binary_path, suffix));
+        match open_trusted_nofollow_file(&candidate, OpenNofollowAccess::ReadOnly, 0o600, false) {
+            Ok(_file) => return Ok(Some(candidate)),
+            Err(PeerError::PathNotFound(_)) => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(None)
+}
+
+/// Read a trust-verified colocated detached OpenPGP signature (`<binary>.sig` or `<binary>.asc`) from one open handle.
+pub fn read_trusted_openpgp_sig(binary_path: &Path) -> Result<Option<Vec<u8>>, PeerError> {
+    for suffix in ["sig", "asc"] {
+        let candidate = binary_path.with_extension(append_ext(binary_path, suffix));
+        match read_bounded_trusted_nofollow(&candidate, MAX_BINARY_SIG_FILE_BYTES) {
+            Ok(bytes) => return Ok(Some(bytes)),
+            Err(PeerError::PathNotFound(_)) => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(None)
+}
+
+fn read_bounded_trusted_nofollow(path: &Path, max_bytes: usize) -> Result<Vec<u8>, PeerError> {
+    let mut file = open_trusted_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600, false)?;
+    read_bounded_from_reader(&mut file, path, max_bytes)
 }
 
 /// Pure-Rust validator checking Windows leaf Authenticode certificate claims against pinned allowlists.
@@ -187,22 +322,6 @@ pub fn build_macos_requirement_dsl(
     ))
 }
 
-/// Checks whether a macOS signing identifier matches the pinned reverse-DNS prefix.
-#[must_use]
-pub fn matches_macos_signing_id_prefix(signing_id: &str, prefix: &str) -> bool {
-    if !is_valid_macos_signing_id_prefix(prefix) || signing_id.is_empty() {
-        return false;
-    }
-    if prefix.ends_with('.') {
-        signing_id.starts_with(prefix) && signing_id.len() > prefix.len()
-    } else {
-        signing_id == prefix
-            || signing_id
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.starts_with('.'))
-    }
-}
-
 /// Validate required Windows Authenticode pin syntax without invoking Win32 APIs.
 pub fn validate_windows_authenticode_pin(pin: &BinarySignaturePin<'_>) -> Result<(), String> {
     if pin.windows_sha256_thumbprints.is_empty() {
@@ -247,11 +366,15 @@ fn append_ext(path: &Path, suffix: &str) -> String {
     }
 }
 
-fn read_bounded_nofollow(path: &Path, max_bytes: usize) -> Result<Vec<u8>, PeerError> {
-    let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600)?;
+fn read_bounded_from_reader(
+    reader: &mut impl std::io::Read,
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Vec<u8>, PeerError> {
     let cap = max_bytes.saturating_add(1);
     let mut out = Vec::new();
-    file.take(u64::try_from(cap).unwrap_or(u64::MAX))
+    reader
+        .take(u64::try_from(cap).unwrap_or(u64::MAX))
         .read_to_end(&mut out)
         .map_err(|e| PeerError::Unverifiable(format!("read `{}`: {e}", path.display())))?;
     if out.len() > max_bytes {
@@ -267,6 +390,31 @@ fn read_bounded_nofollow(path: &Path, max_bytes: usize) -> Result<Vec<u8>, PeerE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fs_open::{
+        create_private_dir_all, open_nofollow_dir, open_nofollow_file, verify_open_dir_trust,
+    };
+
+    fn private_base_dir() -> PathBuf {
+        #[cfg(unix)]
+        let keys = ["XDG_RUNTIME_DIR", "HOME"];
+        #[cfg(windows)]
+        let keys = ["LOCALAPPDATA", "USERPROFILE"];
+        #[cfg(any(unix, windows))]
+        for key in keys {
+            if let Some(val) = std::env::var_os(key) {
+                let candidate = PathBuf::from(val);
+                if candidate.is_absolute()
+                    && check_no_ancestor_symlinks(&candidate).is_ok()
+                    && open_nofollow_dir(&candidate)
+                        .and_then(|dir| verify_open_dir_trust(&dir, &candidate, false))
+                        .is_ok()
+                {
+                    return candidate;
+                }
+            }
+        }
+        std::env::temp_dir()
+    }
 
     const SAMPLE_THUMBPRINT_A: &str =
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -275,8 +423,9 @@ mod tests {
 
     #[test]
     fn empty_or_malformed_pin_fails_closed_before_accepting_binary() {
-        let dir = std::env::temp_dir().join(format!("grdr-binsig-{}", std::process::id()));
-        let _ = fs::create_dir_all(&dir);
+        let dir = private_base_dir().join(format!("grdr-binsig-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        create_private_dir_all(&dir).unwrap();
         let file_path = dir.join("unsigned-sample.bin");
         fs::write(&file_path, b"not-a-signed-binary").unwrap();
 
@@ -298,8 +447,10 @@ mod tests {
             assert!(matches!(bad_out, BinarySignatureOutcome::UntrustedChain(_)));
 
             if let Ok(current_exe) = std::env::current_exe() {
+                let exe_copy = dir.join("sample-exe.exe");
+                fs::copy(&current_exe, &exe_copy).unwrap();
                 let unpinned_exe = verify_platform_binary_signature(
-                    &current_exe,
+                    &exe_copy,
                     None,
                     &BinarySignaturePin::default(),
                 )
@@ -313,8 +464,7 @@ mod tests {
                     windows_sha256_thumbprints: &[SAMPLE_THUMBPRINT_A],
                     ..BinarySignaturePin::default()
                 };
-                let exe_out =
-                    verify_platform_binary_signature(&current_exe, None, &pinned).unwrap();
+                let exe_out = verify_platform_binary_signature(&exe_copy, None, &pinned).unwrap();
                 assert!(
                     matches!(exe_out, BinarySignatureOutcome::MissingSignature(_)),
                     "expected unsigned PE binary with valid pin to report MissingSignature, got {exe_out:?}"
@@ -339,6 +489,136 @@ mod tests {
             BinarySignatureOutcome::MissingSignature(_)
         ));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn linux_openpgp_returns_full_pubkey_identity_and_resolves_trusted_keyring() {
+        use grdr_crypto::SigningKeypair;
+        use std::io::Write as _;
+
+        let dir = private_base_dir().join(format!("grdr-binsig-openpgp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        create_private_dir_all(&dir).unwrap();
+        let bin_path = dir.join("plugin.bin");
+        let sig_path = dir.join("plugin.bin.sig");
+        let pgp_path = dir.join("plugin.bin.pgp");
+        let payload = b"guardrails-plugin-image";
+        fs::write(&bin_path, payload).unwrap();
+
+        let kp = SigningKeypair::generate().unwrap();
+        let keyring_bytes = crate::openpgp::tests::build_v4_pubkey_packet(&kp);
+        let sig_bytes = crate::openpgp::tests::build_v4_detached_sig_packet(&kp, payload);
+
+        for (path, bytes) in [(&sig_path, &sig_bytes), (&pgp_path, &keyring_bytes)] {
+            let mut f =
+                open_nofollow_file(path, OpenNofollowAccess::TruncateCreate, 0o600).unwrap();
+            f.write_all(bytes).unwrap();
+            #[cfg(windows)]
+            {
+                use std::os::windows::io::AsHandle as _;
+                crate::win_peer::restrict_windows_file_handle_dacl(f.as_handle()).unwrap();
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                f.set_permissions(fs::Permissions::from_mode(0o600))
+                    .unwrap();
+            }
+        }
+
+        let resolved_keyring =
+            resolve_trusted_openpgp_keyring(&bin_path, None, MAX_OPENPGP_KEYRING_BYTES)
+                .unwrap()
+                .expect("colocated .pgp keyring resolved");
+        let resolved_sig = resolve_trusted_openpgp_sig(&bin_path)
+            .unwrap()
+            .expect("colocated .sig resolved");
+        let out =
+            verify_linux_openpgp_binary(&bin_path, Some(&resolved_sig), Some(&resolved_keyring))
+                .unwrap();
+        let expected_hex: String = kp
+            .public_key_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            out,
+            BinarySignatureOutcome::Verified {
+                platform: "linux-openpgp".into(),
+                signer: format!("openpgp:{expected_hex}"),
+            }
+        );
+
+        let wrong_kp = SigningKeypair::generate().unwrap();
+        let wrong_ring = crate::openpgp::tests::build_v4_pubkey_packet(&wrong_kp);
+        let wrong_out =
+            verify_linux_openpgp_binary(&bin_path, Some(&resolved_sig), Some(&wrong_ring)).unwrap();
+        assert!(matches!(
+            wrong_out,
+            BinarySignatureOutcome::InvalidSignature(_)
+        ));
+
+        let mut pinned_bin =
+            open_trusted_nofollow_file(&bin_path, OpenNofollowAccess::ExecuteImage, 0, false)
+                .unwrap();
+        let pinned_out = verify_linux_openpgp_binary_pinned(
+            &mut pinned_bin,
+            &bin_path,
+            None,
+            Some(&resolved_keyring),
+        )
+        .unwrap();
+        assert!(pinned_out.is_verified());
+        assert_eq!(pinned_bin.stream_position().unwrap(), 0);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
+            assert!(
+                verify_platform_binary_signature(&bin_path, None, &BinarySignaturePin::default())
+                    .is_err()
+            );
+            assert!(resolve_trusted_openpgp_sig(&bin_path).is_err());
+            assert!(
+                resolve_trusted_openpgp_keyring(
+                    &bin_path,
+                    Some(&pgp_path),
+                    MAX_OPENPGP_KEYRING_BYTES
+                )
+                .is_err()
+            );
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_authenticode_enforces_pinned_thumbprint_and_rejects_unpinned_or_wrong_pin() {
+        let candidates = [
+            r"C:\Program Files\Git\cmd\git.exe",
+            r"C:\Program Files\nodejs\node.exe",
+        ];
+        let Some(sample) = candidates.iter().map(Path::new).find(|p| p.is_file()) else {
+            return;
+        };
+        let empty_out =
+            verify_platform_binary_signature(sample, None, &BinarySignaturePin::default()).unwrap();
+        assert!(matches!(
+            empty_out,
+            BinarySignatureOutcome::UntrustedChain(_)
+        ));
+
+        let wrong_pin = BinarySignaturePin {
+            windows_sha256_thumbprints: &[SAMPLE_THUMBPRINT_B],
+            ..BinarySignaturePin::default()
+        };
+        let wrong_out = verify_platform_binary_signature(sample, None, &wrong_pin).unwrap();
+        assert!(matches!(
+            wrong_out,
+            BinarySignatureOutcome::UntrustedChain(_)
+        ));
     }
 
     #[test]

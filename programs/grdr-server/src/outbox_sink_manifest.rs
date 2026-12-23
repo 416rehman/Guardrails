@@ -49,6 +49,7 @@ pub enum Transport {
     Syslog,
     Notification,
     SmtpSmartHost,
+    GrpcPlugin,
 }
 
 /// How records are shaped into the body a receiver reads. Each codec belongs to one transport.
@@ -65,6 +66,7 @@ pub enum Codec {
     SyslogCef,
     SyslogLeef,
     ObjectNdjsonZstd,
+    PluginEnvelope,
 }
 
 /// A receiver that confirms a batch after it accepted it, so delivery stays open until it does.
@@ -151,6 +153,7 @@ impl Codec {
             | Self::SentinelLogs => Transport::HttpPost,
             Self::SyslogCef | Self::SyslogLeef => Transport::Syslog,
             Self::ObjectNdjsonZstd => Transport::S3Put,
+            Self::PluginEnvelope => Transport::GrpcPlugin,
         }
     }
 }
@@ -171,7 +174,9 @@ impl Transport {
                 AuthKind::Oauth2ClientCredentials,
             ],
             Self::S3Put => &[AuthKind::AwsSigv4],
-            Self::Syslog | Self::Notification | Self::SmtpSmartHost => &[AuthKind::None],
+            Self::Syslog | Self::Notification | Self::SmtpSmartHost | Self::GrpcPlugin => {
+                &[AuthKind::None]
+            }
         }
     }
 }

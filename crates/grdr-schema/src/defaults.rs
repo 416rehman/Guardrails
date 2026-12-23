@@ -118,6 +118,7 @@ fn build_config(sections: &DefaultsSections) -> Result<DefaultsConfig, DefaultsE
             mode: req_string(sections, "network", "mode")?,
             updates_enabled: req_bool(sections, "network", "updates_enabled")?,
             update_authority: req_string(sections, "network", "update_authority")?,
+            entra_authority_url: req_string(sections, "network", "entra_authority_url")?,
         },
         baseline: BaselineDefaults {
             pack_mode: req_string(sections, "baseline", "pack_mode")?,
@@ -246,6 +247,10 @@ fn validate_defaults_config(cfg: &DefaultsConfig) -> Result<(), DefaultsError> {
         &cfg.network.update_authority,
         &["self", "managed", "image"],
     )?;
+    ensure_https_origin(
+        "network.entra_authority_url",
+        &cfg.network.entra_authority_url,
+    )?;
     ensure_non_empty("baseline.pack_mode", &cfg.baseline.pack_mode)?;
     ensure_enum(
         "baseline.detect_mode",
@@ -368,6 +373,28 @@ fn ensure_non_empty(key: &str, val: &str) -> Result<(), DefaultsError> {
     }
 }
 
+fn ensure_https_origin(key: &str, val: &str) -> Result<(), DefaultsError> {
+    let trimmed = val.trim();
+    let Some(rest) = trimmed.strip_prefix("https://") else {
+        return Err(DefaultsError::InvalidValue {
+            key: key.to_owned(),
+            reason: "must use https:// scheme".into(),
+        });
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    if host.is_empty()
+        || trimmed
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err(DefaultsError::InvalidValue {
+            key: key.to_owned(),
+            reason: "must contain a valid HTTPS origin without whitespace or control chars".into(),
+        });
+    }
+    Ok(())
+}
+
 fn req_raw<'a>(
     sections: &'a DefaultsSections,
     section: &str,
@@ -429,6 +456,10 @@ mod tests {
             ValueSource::Shipped
         );
         assert_eq!(resolved.config.options.retention_presets.len(), 7);
+        assert_eq!(
+            resolved.config.network.entra_authority_url,
+            "https://login.microsoftonline.com"
+        );
     }
 
     #[test]
@@ -544,6 +575,16 @@ mod tests {
         assert!(matches!(
             resolve_defaults(EMBEDDED_DEFAULTS_TOML, &[unknown_key_layer]),
             Err(DefaultsError::Parse { .. })
+        ));
+        let bad_entra = DefaultsLayerInput {
+            kind: DefaultLayerKind::Organisation,
+            label: "bad-entra.toml",
+            src: "[network]\nentra_authority_url = \"http://insecure.example.test\"\n",
+            allow_install_extras: false,
+        };
+        assert!(matches!(
+            resolve_defaults(EMBEDDED_DEFAULTS_TOML, &[bad_entra]),
+            Err(DefaultsError::InvalidValue { .. })
         ));
     }
 

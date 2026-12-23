@@ -185,6 +185,7 @@ impl OutboxStore {
         let json = serde_json::to_string(spec).map_err(sql_err)?;
         self.bind_organisation(org_id)?;
         let conn = self.lock()?;
+        super::plugin_validate::check_sqlite_unique_plugin_endpoint(&conn, org_id, spec)?;
         conn.execute(
             "INSERT INTO outbox_destination (organisation_id, destination_id, spec_json)
              VALUES (?1, ?2, ?3)

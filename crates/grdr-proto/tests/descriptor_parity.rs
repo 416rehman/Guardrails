@@ -14,7 +14,7 @@ use grdr_proto::canonical::{
     },
     decide, decision, entity, event, export, feed, finding, fleet,
     governance::assurance,
-    identity, ingest, inventory, local, operator, provider,
+    identity, ingest, inventory, local, operator, plugin, provider,
 };
 use grdr_proto::common::{
     AuditClass, ConfigOption, ConfigSchemaOptions, ConfirmClass, ErrorDetail, ErrorInfo,
@@ -989,6 +989,74 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
         (
             "grdr.operator.v1alpha1.ApproveServerCertificateSwitchResponse",
             operator_rpc::ApproveServerCertificateSwitchResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.plugin.v1alpha1.ConfigEntry",
+            plugin::ConfigEntry::KNOWN_TAGS,
+        ),
+        (
+            "grdr.plugin.v1alpha1.DescribeRequest",
+            plugin::DescribeRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.plugin.v1alpha1.DescribeResponse",
+            plugin::DescribeResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.plugin.v1alpha1.ConfigureRequest",
+            plugin::ConfigureRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.plugin.v1alpha1.ConfigureResponse",
+            plugin::ConfigureResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.plugin.v1alpha1.CredentialRequest",
+            plugin::CredentialRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.plugin.v1alpha1.CredentialResponse",
+            plugin::CredentialResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.plugin.v1alpha1.DeliveryItem",
+            plugin::DeliveryItem::KNOWN_TAGS,
+        ),
+        (
+            "grdr.plugin.v1alpha1.DeliverRequest",
+            plugin::DeliverRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.plugin.v1alpha1.DeliverResponse",
+            plugin::DeliverResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.plugin.v1alpha1.PollRequest",
+            plugin::PollRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.plugin.v1alpha1.PolledEvent",
+            plugin::PolledEvent::KNOWN_TAGS,
+        ),
+        (
+            "grdr.plugin.v1alpha1.PollResponse",
+            plugin::PollResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.plugin.v1alpha1.ActRequest",
+            plugin::ActRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.plugin.v1alpha1.ActResponse",
+            plugin::ActResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.plugin.v1alpha1.HealthRequest",
+            plugin::HealthRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.plugin.v1alpha1.HealthResponse",
+            plugin::HealthResponse::KNOWN_TAGS,
         ),
         (
             "grdr.common.v1alpha1.ConfigOption",

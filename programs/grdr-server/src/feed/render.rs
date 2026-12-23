@@ -122,11 +122,13 @@ fn render_batch(
         ))
     })?;
     let payload = match codec {
-        Codec::StandardWebhook | Codec::SplunkHec | Codec::OtlpJson | Codec::OtlpProtobuf => {
-            OutboxDispatchPayload::ExportEnvelopes {
-                envelopes: envelopes(organisation, batch)?,
-            }
-        }
+        Codec::StandardWebhook
+        | Codec::SplunkHec
+        | Codec::OtlpJson
+        | Codec::OtlpProtobuf
+        | Codec::PluginEnvelope => OutboxDispatchPayload::ExportEnvelopes {
+            envelopes: envelopes(organisation, batch)?,
+        },
         Codec::ElasticBulk => {
             let index = settings.index.as_deref().ok_or_else(|| {
                 invalid(format!(

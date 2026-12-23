@@ -33,6 +33,7 @@ otlp_enabled = true
 mode = "standard"
 updates_enabled = true
 update_authority = "self"
+entra_authority_url = "https://login.microsoftonline.com"
 
 [baseline]
 pack_mode = "essentials-enforce"

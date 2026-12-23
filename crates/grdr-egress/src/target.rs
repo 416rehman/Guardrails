@@ -212,6 +212,11 @@ fn check_host(host: &Host<&str>, policy: &EgressPolicy) -> Result<String, Egress
         }
         Host::Domain(domain) => check_domain(domain, policy)?,
     };
+    if policy.host_constraints_blocked() {
+        return Err(EgressError::Denied(
+            "host constraint intersection left no permitted hosts".to_owned(),
+        ));
+    }
     if !policy.host_constraints().is_empty()
         && !policy
             .host_constraints()

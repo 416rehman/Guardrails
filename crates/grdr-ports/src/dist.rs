@@ -17,6 +17,7 @@ pub use crate::dist_closure::{
 use crate::dist_trust::validate_trust;
 pub use crate::dist_trust::{
     is_valid_apple_team_id, is_valid_macos_signing_id_prefix, is_valid_sha256_lower_hex,
+    matches_macos_signing_id_prefix,
 };
 
 pub const CODE_CFG_PROFILE_CLOSURE: &str = "GRDR-CFG-0007";

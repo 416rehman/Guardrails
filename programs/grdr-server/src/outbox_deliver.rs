@@ -233,6 +233,9 @@ pub async fn dispatch_to_destination(
         Transport::SmtpSmartHost => {
             deliver_mail(&manifest, dest, suppressions, org_secrets, dispatch, egress).await
         }
+        Transport::GrpcPlugin => Err(DispatchError::Permanent(
+            "grpc_plugin destinations must be delivered through the plugin supervisor".to_owned(),
+        )),
     }
 }
 

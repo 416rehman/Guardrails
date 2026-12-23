@@ -11,7 +11,9 @@ use grdr_wire::endpoint::{PathExpectation, check_directory_path};
 use grdr_wire::peer_auth::Profile;
 
 use crate::PeerError;
-use crate::fs_open::{OpenNofollowAccess, open_nofollow_file};
+use crate::fs_open::{
+    OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_dir, open_nofollow_file,
+};
 
 #[cfg(any(target_os = "macos", test))]
 const DARWIN_ADMIN_GROUP_GID: u32 = 80;
@@ -152,6 +154,74 @@ pub fn open_private_key_file(path: &Path) -> Result<File, PeerError> {
     let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0)?;
     verify_open_boot_file_trust(&file, true)?;
     Ok(file)
+}
+
+/// Verify `path`'s parent directory is symlink-free and trusted for the requested profile.
+pub fn verify_parent_dir_trust(path: &Path, protected: bool) -> Result<(), PeerError> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| {
+            PeerError::PathUnsafe(format!("path `{}` has no parent directory", path.display()))
+        })?;
+    check_no_ancestor_symlinks(parent)?;
+    let dir = open_nofollow_dir(parent)?;
+    verify_open_dir_trust(&dir, parent, protected)
+}
+
+/// Verify ancestor symlinks, parent-directory trust, open `path` with nofollow, and verify file trust.
+pub fn open_trusted_nofollow_file(
+    path: &Path,
+    access: OpenNofollowAccess,
+    unix_mode: u32,
+    protected: bool,
+) -> Result<File, PeerError> {
+    check_no_ancestor_symlinks(path)?;
+    verify_parent_dir_trust(path, protected)?;
+    let file = open_nofollow_file(path, access, unix_mode)?;
+    verify_open_file_trust(&file, protected)?;
+    Ok(file)
+}
+
+/// Verify two open file handles refer to the same underlying filesystem object.
+pub fn verify_same_open_file_identity(pinned: &File, current: &File) -> Result<(), PeerError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let a = pinned
+            .metadata()
+            .map_err(|e| PeerError::PathUnsafe(format!("stat pinned handle: {e}")))?;
+        let b = current
+            .metadata()
+            .map_err(|e| PeerError::PathUnsafe(format!("stat current handle: {e}")))?;
+        if a.dev() != b.dev() || a.ino() != b.ino() {
+            return Err(PeerError::PathUnsafe(
+                "file identity changed after initial verification".to_string(),
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        let a = crate::fs_open_win::windows_handle_identity(pinned)?;
+        let b = crate::fs_open_win::windows_handle_identity(current)?;
+        if a.volume_serial != b.volume_serial
+            || a.file_index_high != b.file_index_high
+            || a.file_index_low != b.file_index_low
+        {
+            return Err(PeerError::PathUnsafe(
+                "file identity changed after initial verification".to_string(),
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (pinned, current);
+        Err(PeerError::Unverifiable(
+            "unsupported platform for open file identity comparison".to_string(),
+        ))
+    }
 }
 
 /// Returns true only when `dir` and all of its ancestors pass non-symlink, admin/OS-protected trust.
