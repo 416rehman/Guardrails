@@ -21,7 +21,10 @@ Contributors who change wording, add a screen or add a language. Customers can r
 | `lens.toml` | The Activity Lens grammar: the relative ranges that keep their own spelling, the range a link leaves out for each scope, the typed id prefixes of a Focus and how close a mistyped filter field must be to be suggested |
 | `setup.toml` | The setup checklist of each persona (organisation, developer device): each step's id, title and detail tokens, the stored fact that completes it and the route its button opens. The server and the desktop view-model read it, so both show the same step ids |
 | `permissions.toml` | The permissions a route can require, by realm (console or operator) |
-| `shortcuts.toml`, `notifications.toml` | Keyboard shortcuts and notification templates |
+| `actions.toml` | The action registry (`grdr.actions.v1alpha1`): one row per action with its title and keywords tokens, icon, subject, `when` matchers, parameters, effect (`navigate`, `filter`, `rpc`, `flow` or `client`), inverse, placements and disclosure, and the `[[flow]]` rows high-stakes actions open. Permission, confirmation, audit class and requirement are never written: they come from the method or the target route. Every palette route and every entity also gets a generated `nav.<id>` or `open.<kind>` action |
+| `entities.toml` | The entity registry: one row per kind of object (id prefix, resource pattern, icon, kind name and summary tokens, detail route, page the shell opens it on) |
+| `shortcuts.toml` | Keyboard shortcuts: keys per OS and scope, each bound to an action id, with a language token as the description |
+| `notifications.toml` | Notification templates |
 | `cli.toml` | The command-line grammar and exit codes |
 | `patterns.toml` | The reusable interface parts (mode control, approval card, view-state frame and others) with their states |
 | `generated/` | Output written by [`grdr-interface-gen`](../../crates/grdr-interface-gen/). Do not edit by hand |

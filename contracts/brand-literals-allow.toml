@@ -604,8 +604,8 @@ count = 1
 path = "programs/grdr/src/hook.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
-values = ["Guardrails", "Guardrails ADR"]
-count = 5
+values = ["Guardrails ADR"]
+count = 2
 
 [[allow]]
 path = "programs/grdr/src/main.rs"

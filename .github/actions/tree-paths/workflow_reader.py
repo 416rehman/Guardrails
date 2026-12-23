@@ -1,14 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
 """The workflow test is WorkflowTest in test_pinned_toolchain.py, with its reader workflow_reader.py and its rules
 pin_rules.py. It reads the working-tree copies of the files in WORKFLOWS and ACTION_FILES, and PIN_ACTION_FILE, and
 each of its rules is a text match. For a workflow or action in a form GitHub runs, whose working-tree copy is the
 committed file byte for byte, it fails when, and claims to fail only when:
-1. a job in a file in WORKFLOWS has an actions/checkout step, and the two steps after its first checkout are not
-   the pin step and the write step;
-2. a file in WORKFLOWS or ACTION_DEFINITIONS holds a layout, a character or a key the reader does not read, or
+1. a job in a file in WORKFLOWS has an actions/checkout step, and the step after its first checkout is not the
+   pin step, or the step after the pin is not the write step while the pin installs the toolchain or a run step
+   of the job names a rustup proxy (a pin with install "false" may go without the write step);
+2. a job in a file in WORKFLOWS has a step of a container action that does not take the pin in the form
+   CONTAINER_PINS in pin_rules.py gives its class in ACTIONS, or that takes the written channel as step env in a
+   job without the write step;
+3. a file in WORKFLOWS or ACTION_DEFINITIONS holds a layout, a character or a key the reader does not read, or
    PIN_ACTION_FILE, read as text with CR and CRLF taken as line breaks, holds one;
-3. a file in WORKFLOWS or ACTION_DEFINITIONS holds a step, job, action or runs key outside the key sets in
+4. a file in WORKFLOWS or ACTION_DEFINITIONS holds a step, job, action or runs key outside the key sets in
    pin_rules.py, or a job's first checkout takes an input outside CHECKOUT_INPUTS;
-4. a file it reads holds a form that a fixture of the test expects it to refuse, in the place that fixture holds
+5. a file it reads holds a form that a fixture of the test expects it to refuse, in the place that fixture holds
    it, outside the declared allowlists.
 The fixtures are the list. The test claims nothing about a form no fixture expects it to refuse, even one of the
 same kind as a fixture's. It claims nothing about a committed file whose working-tree copy differs from it. It is

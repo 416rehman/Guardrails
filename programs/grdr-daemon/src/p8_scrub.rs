@@ -113,8 +113,9 @@ fn scrub_json_value(value: &mut serde_json::Value) {
 }
 
 fn scrub_p8_text_capped(raw: &str, max_len: usize) -> String {
-    let mut out = String::with_capacity(raw.len().min(max_len));
-    for word in raw.split_whitespace() {
+    let collapsed = collapse_user_path_spans(raw);
+    let mut out = String::with_capacity(collapsed.len().min(max_len));
+    for word in collapsed.split_whitespace() {
         if !out.is_empty() {
             out.push(' ');
         }
@@ -122,6 +123,37 @@ fn scrub_p8_text_capped(raw: &str, max_len: usize) -> String {
         if out.len() >= max_len {
             break;
         }
+    }
+    out
+}
+
+fn collapse_user_path_spans(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    let markers = ["/users/", "\\users\\", "/home/", ":/users/"];
+    let mut out = String::with_capacity(raw.len());
+    let mut cursor = 0usize;
+    while cursor < raw.len() {
+        let slice_lower = lower.get(cursor..).unwrap_or("");
+        let next_hit = markers
+            .iter()
+            .filter_map(|m| slice_lower.find(m).map(|idx| cursor.saturating_add(idx)))
+            .min();
+        let Some(hit) = next_hit else {
+            out.push_str(raw.get(cursor..).unwrap_or(""));
+            break;
+        };
+        let prefix = raw.get(cursor..hit).unwrap_or("");
+        let token_start = prefix
+            .rfind(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ',' | ';' | '='))
+            .map(|idx| cursor.saturating_add(idx.saturating_add(1)))
+            .unwrap_or(cursor);
+        out.push_str(raw.get(cursor..token_start).unwrap_or(""));
+        out.push_str("<redacted-path>");
+        let tail = raw.get(hit..).unwrap_or("");
+        let end_rel = tail
+            .find(['\n', '\r', '"', '\'', '`', ';', '|', '&'])
+            .unwrap_or(tail.len());
+        cursor = hit.saturating_add(end_rel);
     }
     out
 }
@@ -227,6 +259,10 @@ mod tests {
         assert!(!scrubbed_str.contains("ghp_"), "{scrubbed_str}");
         assert!(!scrubbed_str.contains("/Users/bob"), "{scrubbed_str}");
         assert!(scrubbed_str.contains("<redacted-userinfo>@evil.test/hook?<redacted-query>"));
+        let spaced = scrub_p8_text(r"open C:\Users\John Doe\.claude\skills\lint");
+        assert!(!spaced.contains("John"), "{spaced}");
+        assert!(!spaced.contains("Doe"), "{spaced}");
+        assert!(spaced.contains("<redacted-path>"), "{spaced}");
     }
 
     #[test]

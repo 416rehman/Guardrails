@@ -8,9 +8,11 @@ import { test } from "node:test";
 import {
   buildDeleteBranchArgs,
   buildMergePrArgs,
+  checkOutcome,
   classifyPrAction,
   DEFAULT_GH_TIMEOUT_MS,
   isReleasePr,
+  isTrainPr,
   runGh,
   shouldIncludeOpenPr,
 } from "./merge-queue.mjs";
@@ -452,4 +454,66 @@ test("isReleasePr, classifyPrAction, and shouldIncludeOpenPr exclude release-ple
     false,
   );
   assert.equal(shouldIncludeOpenPr({ number: 1139, isDraft: false, headRefName: "fix/1130-tuf", labels: [] }), true);
+});
+
+test("checkOutcome tells pending, passed, skipped, cancelled and failed checks apart", () => {
+  assert.equal(checkOutcome({ status: "QUEUED", conclusion: "" }), "pending");
+  assert.equal(checkOutcome({ status: "IN_PROGRESS" }), "pending");
+  assert.equal(checkOutcome({ context: "ext", state: "EXPECTED" }), "pending");
+  assert.equal(checkOutcome({ status: "COMPLETED", conclusion: "SUCCESS" }), "passed");
+  assert.equal(checkOutcome({ status: "COMPLETED", conclusion: "SKIPPED" }), "skipped");
+  assert.equal(checkOutcome({ status: "COMPLETED", conclusion: "NEUTRAL" }), "skipped");
+  assert.equal(checkOutcome({ status: "COMPLETED", conclusion: "CANCELLED" }), "cancelled");
+  assert.equal(checkOutcome({ status: "COMPLETED", conclusion: "FAILURE" }), "failed");
+  assert.equal(checkOutcome({ status: "COMPLETED", conclusion: "STARTUP_FAILURE" }), "failed");
+  assert.equal(checkOutcome({ context: "ext", state: "ERROR" }), "failed");
+});
+
+test("classifyPrAction waits on a cancelled latest run instead of queueing a fix", () => {
+  const decision = classifyPrAction({
+    state: "OPEN",
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    statusCheckRollup: [
+      { workflowName: "verify", name: "tests", status: "COMPLETED", conclusion: "CANCELLED" },
+      { workflowName: "verify", name: "lint", status: "COMPLETED", conclusion: "SUCCESS" },
+    ],
+  });
+  assert.deepEqual(decision, { action: "wait", pending: ["tests"] });
+});
+
+test("classifyPrAction ignores cancelled jobs of a run a newer run of its workflow replaced", () => {
+  const run = (id) => `https://github.com/o/r/actions/runs/${id}/job/1`;
+  const rollup = (newer) => [
+    { workflowName: "verify", name: "tools (${{ matrix.os }})", status: "COMPLETED", conclusion: "CANCELLED", detailsUrl: run(100) },
+    { workflowName: "verify", name: "cargo-deny", status: "COMPLETED", conclusion: "CANCELLED", detailsUrl: run(100) },
+    ...newer,
+  ];
+  const base = { state: "OPEN", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN" };
+  const green = [
+    { workflowName: "verify", name: "tools (ubuntu)", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: run(200) },
+    { workflowName: "verify", name: "cargo-deny", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: run(200) },
+  ];
+  assert.deepEqual(classifyPrAction({ ...base, statusCheckRollup: rollup(green) }), { action: "merge", reason: "green" });
+  // Only a newer run of the same workflow replaces a cancel; another workflow's run does not.
+  const otherWorkflow = [{ workflowName: "scan", name: "semgrep", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: run(300) }];
+  assert.equal(classifyPrAction({ ...base, statusCheckRollup: rollup(otherWorkflow) }).action, "wait");
+  // A failure in the older run is never dropped.
+  const failedOld = [
+    { workflowName: "verify", name: "fmt", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: run(100) },
+    ...green,
+  ];
+  assert.equal(classifyPrAction({ ...base, statusCheckRollup: rollup(failedOld) }).action, "queue-fix");
+});
+
+test("merge train pull requests are never discovered or merged by the queue", () => {
+  const train = { number: 2000, state: "OPEN", isDraft: false, headRefName: "chore/merge-train-0123456789ab", labels: [] };
+  const labelled = { number: 2001, state: "OPEN", isDraft: false, headRefName: "chore/other", labels: [{ name: "merge-train" }] };
+  for (const snap of [train, labelled]) {
+    assert.equal(isTrainPr(snap), true);
+    assert.equal(shouldIncludeOpenPr(snap), false);
+    assert.deepEqual(classifyPrAction({ ...snap, mergeable: "MERGEABLE", statusCheckRollup: [] }), { action: "skip", reason: "merge-train" });
+  }
+  assert.equal(isTrainPr({ headRefName: "chore/merge-trainer", labels: [] }), false);
 });

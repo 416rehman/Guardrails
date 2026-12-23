@@ -3092,9 +3092,27 @@ verification = ["cargo test -p grdr-peer-os"]
 
 [[entry]]
 crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/local_fs_stream.rs"
+symbol = "query_windows_reparse_tag"
+lines = "43-98"
+invariant = "Opens a null-terminated UTF-16 path with FILE_FLAG_OPEN_REPARSE_POINT and FILE_FLAG_BACKUP_SEMANTICS for FILE_READ_ATTRIBUTES only, reads FILE_ATTRIBUTE_TAG_INFO into a stack struct sized via size_of, and closes the HANDLE once before returning."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_registry.rs"
+symbol = "windows_system_drive"
+lines = "169-189"
+invariant = "Calls GetSystemWindowsDirectoryW into a 260-unit stack UTF-16 buffer bounded by len and slices only written units after checking written > 0 and written < buf.len()."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_registry.rs"
 symbol = "read_hklm_values"
-lines = "103-159"
+lines = "193-250"
 invariant = "Passes a null-terminated UTF-16 subkey and one null-terminated UTF-16 value name per read to RegOpenKeyExW and RegQueryValueExW into a stack 256-byte buffer bounded by buf_len while RegKeyGuard owns hkey; only the buf_len bytes the call reports are decoded."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]

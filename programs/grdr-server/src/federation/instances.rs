@@ -101,14 +101,15 @@ pub async fn register_instance(
         None => None,
     };
 
-    let mut rt = st.runtime.write().await;
     if let Some(dev_id) = bound_device_id.as_deref()
-        && !rt
-            .tenant(&ctx.tenant_id)
-            .is_some_and(|tenant| tenant.enrolled_devices.contains_key(dev_id))
+        && !st
+            .app
+            .is_device_enrolled_in(&ctx.tenant_id, dev_id)
+            .map_err(|err| super::runtime::api_internal(&err.message))?
     {
         return Err(api_denied("device_id is not enrolled in this tenant"));
     }
+    let mut rt = st.runtime.write().await;
     let issuer_url = rt.issuer_url.clone();
     let mut retired_resighted = false;
     let (rec, aliased_spiffe_id) = {

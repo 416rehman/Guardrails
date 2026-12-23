@@ -385,6 +385,13 @@ max_devices_default = 10000
 token_ttl_hours = 24
 verify_rate_per_min_per_ip = 20
 device_request_nonces = 1024
+# Most devices one RetireDevice call retires; the call retires all of them or none.
+retire_batch_max = 500
+# Longest a fleet.stale_after_days or fleet.retire_after_stale_days default may be, in days.
+stale_after_days_max = 365
+retire_after_stale_days_max = 365
+# How often each replica retires devices that stayed stale for fleet.retire_after_stale_days.
+silent_sweep_interval_secs = 3600
 # Maximum characters in a deployment identifier written or accepted by the server.
 deployment_id_max_chars = 128
 
@@ -900,6 +907,15 @@ max_host_len = 253
 behavior_window_s = 600
 behavior_max_processes = 32
 behavior_max_events_per_process = 24
+# Per-artifact discovery and Merkle hashing bounds (docs/design/05 section 6, DI-31).
+artifact_max_bytes = 10485760
+artifact_max_files = 2000
+artifact_read_chunk_bytes = 65536
+artifact_max_skill_depth = 4
+artifact_max_dir_entries = 4096
+artifact_manifest_max_bytes = 1048576
+artifact_max_referenced_files = 256
+artifact_max_workspace_cache_entries = 128
 
 [endpoint.proxy_mitm]
 body_read_deadline_s = 60
@@ -1083,6 +1099,10 @@ file_max_bytes = 33554432
 files_max = 262144
 snapshot_max_bytes = 1073741824
 manifest_max_bytes = 134217728
+device_max_bytes = 5368709120
+max_sessions = 10
+finished_retention_hours = 72
+staging_max_age_secs = 3600
 
 # The project TUF metadata a release signs and publishes (docs/design/22-transport-fleet-and-updates.md
 # sections 6.1 and 6.4).

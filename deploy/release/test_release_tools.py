@@ -1880,6 +1880,44 @@ class ReleaseToolsTests(unittest.TestCase):
                     rt._cmd_build_manifest(args)
 
 
+class NodeSignatureCheckTests(unittest.TestCase):
+    def _without_cryptography(self):
+        return unittest.mock.patch.dict(sys.modules, {
+            "cryptography": None,
+            "cryptography.exceptions": None,
+            "cryptography.hazmat.primitives.asymmetric.ed25519": None,
+        })
+
+    def test_node_path_uses_one_process_and_one_result_per_signature(self) -> None:
+        if not shutil.which("node"):
+            self.skipTest("node not installed")
+        real_tuf = json.loads((rt.ROOT / "deploy" / "release" / "tuf" / "1.root.json").read_text("utf-8"))
+        signed = real_tuf["signed"]
+        msg = tt._canonical_root_signed_message(signed)
+        items = []
+        for sig in real_tuf["signatures"]:
+            pub = base64.b64decode(signed["keys"][sig["keyid"]]["public_key_b64"])
+            items.append((pub, msg, base64.b64decode(sig["sig"])))
+        bad_pub, bad_msg, bad_sig = items[0]
+        items.append((bad_pub, bad_msg + b"x", bad_sig))
+        real = tt.subprocess.run
+        with self._without_cryptography(), unittest.mock.patch.object(tt.subprocess, "run", wraps=real) as run:
+            results = tt._verify_ed25519_signatures(items)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.kwargs["timeout"], tt.NODE_VERIFY_TIMEOUT_SECONDS)
+        self.assertGreaterEqual(tt.NODE_VERIFY_TIMEOUT_SECONDS, 120)
+        self.assertEqual(results[-1], False)
+        self.assertTrue(all(results[:-1]))
+
+    def test_node_timeout_names_what_timed_out(self) -> None:
+        if not shutil.which("node"):
+            self.skipTest("node not installed")
+        expired = tt.subprocess.TimeoutExpired(cmd="node", timeout=1)
+        with self._without_cryptography(), unittest.mock.patch.object(tt.subprocess, "run", side_effect=expired):
+            with self.assertRaisesRegex(RuntimeError, "Node.js Ed25519 verification did not finish"):
+                tt._verify_ed25519_signatures([(b"\0" * 32, b"m", b"\0" * 64)])
+
+
 class MsixToolsTests(unittest.TestCase):
     PUBLISHER = "CN=Test Publisher"
     PROGRAMS = ("grdr", "grdr-hook", "grdr-daemon", "grdr-tray", "grdr-engine", "grdr-updater", "grdr-run")
