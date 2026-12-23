@@ -1,0 +1,9 @@
+# expect: more than 3
+# target: actions
+[[action]]
+id = "x.many"
+title = "actions.filter.focus.title"
+icon = "action.filter"
+area = "console"
+params = [{ name = "a", type = "duration" }, { name = "b", type = "duration" }, { name = "c", type = "duration" }, { name = "d", type = "duration" }]
+effect = { kind = "client", verb = "toggle-theme" }

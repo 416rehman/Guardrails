@@ -98,6 +98,96 @@ fn policy_from_values(read: impl Fn(&str) -> Option<RegistryValue>) -> WindowsPo
     }
 }
 
+/// Validates an OS-sourced `ProgramData` directory candidate without trusting env vars.
+#[must_use]
+pub fn validate_program_data_candidate(raw: &str) -> Option<std::path::PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('%')
+        || trimmed.contains("..")
+        || trimmed.chars().any(|c| c == '\0' || c.is_control())
+    {
+        return None;
+    }
+    let path = std::path::PathBuf::from(trimmed);
+    let is_win_drive_abs = {
+        let bytes = trimmed.as_bytes();
+        bytes.len() >= 3
+            && bytes.first().is_some_and(u8::is_ascii_alphabetic)
+            && bytes.get(1) == Some(&b':')
+            && matches!(bytes.get(2), Some(b'\\' | b'/'))
+    };
+    if !is_win_drive_abs || !grdr_ports::is_local_non_network_path(&path) {
+        return None;
+    }
+    Some(path)
+}
+
+/// Resolves the OS-authoritative Windows `ProgramData` directory from `HKLM` (never from the
+/// mutable `ProgramData` environment variable). Returns `None` off Windows or if validation fails.
+#[must_use]
+pub fn os_program_data_dir() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        use grdr_ports::{LocalFsPort, RegularEntryKind};
+        let raw = read_hklm_values(
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList",
+            &["ProgramData"],
+        )
+        .into_iter()
+        .next()
+        .flatten();
+        let sys_drive = windows_system_drive();
+        let candidate = match raw {
+            Some(RegistryValue::Text(text)) => {
+                let expanded = if let (Some(rest), Some(drive)) = (
+                    text.strip_prefix("%SystemDrive%\\")
+                        .or_else(|| text.strip_prefix("%SystemDrive%/")),
+                    sys_drive.as_deref(),
+                ) {
+                    format!("{drive}\\{rest}")
+                } else {
+                    text
+                };
+                validate_program_data_candidate(&expanded)
+            }
+            _ => sys_drive.as_deref().and_then(|drive| {
+                validate_program_data_candidate(&format!("{drive}\\ProgramData"))
+            }),
+        }?;
+        match crate::local_fs::OsLocalFs.inspect_nofollow(&candidate) {
+            Ok(RegularEntryKind::Dir) => Some(candidate),
+            _ => None,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "Reads OS-authoritative Windows directory via GetSystemWindowsDirectoryW"
+)]
+fn windows_system_drive() -> Option<String> {
+    use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+    let mut buf = [0u16; 260];
+    let len = u32::try_from(buf.len()).unwrap_or(260);
+    // SAFETY: `buf` is writable for `len` UTF-16 code units.
+    let written = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), len) };
+    if written == 0 || usize::try_from(written).unwrap_or(usize::MAX) >= buf.len() {
+        return None;
+    }
+    let slice = buf.get(..usize::try_from(written).ok()?)?;
+    let text = String::from_utf16_lossy(slice);
+    let drive = text.get(..2)?;
+    let bytes = drive.as_bytes();
+    (bytes.first().is_some_and(u8::is_ascii_alphabetic) && bytes.get(1) == Some(&b':'))
+        .then(|| drive.to_owned())
+}
+
 /// One entry per name, in order: the value, or `None` when the key or the value is absent or of
 /// an unsupported type.
 #[cfg(windows)]
@@ -109,7 +199,8 @@ fn read_hklm_values(subkey_path: &str, names: &[&str]) -> Vec<Option<RegistryVal
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::Registry::{
-        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_SZ, RegOpenKeyExW, RegQueryValueExW,
+        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_SZ, RegOpenKeyExW,
+        RegQueryValueExW,
     };
 
     let subkey: Vec<u16> = subkey_path
@@ -148,7 +239,7 @@ fn read_hklm_values(subkey_path: &str, names: &[&str]) -> Vec<Option<RegistryVal
             let used = usize::try_from(buf_len).unwrap_or(0).min(buf.len());
             let bytes = buf.get(..used).unwrap_or(&[]);
             match kind {
-                REG_SZ => Some(RegistryValue::Text(decode_utf16_text(bytes))),
+                REG_SZ | REG_EXPAND_SZ => Some(RegistryValue::Text(decode_utf16_text(bytes))),
                 REG_DWORD => bytes
                     .first_chunk::<4>()
                     .map(|word| RegistryValue::Number(u32::from_le_bytes(*word))),
@@ -181,6 +272,18 @@ pub(crate) fn parse_authority_value(raw: &str) -> Option<UpdateAuthority> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validate_program_data_rejects_unc_env_and_traversal() {
+        assert_eq!(
+            validate_program_data_candidate(r"C:\ProgramData"),
+            Some(std::path::PathBuf::from(r"C:\ProgramData"))
+        );
+        assert!(validate_program_data_candidate(r"\\server\share\ProgramData").is_none());
+        assert!(validate_program_data_candidate(r"%ProgramData%\Guardrails").is_none());
+        assert!(validate_program_data_candidate(r"C:\ProgramData\..\Windows").is_none());
+        assert!(validate_program_data_candidate("ProgramData").is_none());
+    }
 
     #[test]
     fn parses_registry_authority_and_ignores_unexpanded_msi_tokens() {
