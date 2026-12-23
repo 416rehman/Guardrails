@@ -7,63 +7,31 @@ pub mod baseline;
 mod baseline_guard;
 pub mod enforcing_labels;
 pub mod file_labels;
-pub mod graph;
-pub mod hops;
-pub mod join;
-pub mod k_join;
-pub mod lifecycle;
+mod inheritance;
 mod outcome;
-pub mod outward;
-pub mod reconcile;
+pub mod overlay;
 pub mod replay;
 pub mod rules;
 mod rules_parse;
 pub mod taint;
 mod taint_validate;
+pub mod tunables;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use grdr_model::{ActionAttempt, ActionClass, ApprovalGrade, SessionLabel, Verdict};
 
-pub use graph::{
-    ChildSessionSpawnPlan, ChildSpawnRequest, EdgeKind, GraphNodeKind, LineageBreakKind,
-    LineageEdge, LineageGraph, try_format_outward_identity,
-};
-pub use hops::{
-    ActorDetermination, ActorOriginCandidate, ActorResolutionInput, AttributionHopsPack,
-    BasisEvidenceItem, BasisValue, HopMediationState, HopObservation, HopResolution, HopRuleSpec,
-    HumanDisqualifier, SensorScopeVisibility, compute_attribution_score, determine_actor_kind,
-    evaluate_hop, provenance_floor_met, resolve_basis_grade,
-};
-pub use join::{
-    AttributionRecord, CorrelationKeyKind, EvidenceGrade, HostSharingMode, JoinCandidate,
-    JoinConsumptionState, JoinContext, JoinResult, K4MatchStrength, ProcessRoleHint,
-    ProvenanceKind, SessionActorKind, grade_for_evidence, resolve_correlation_join,
-    satisfies_unless_floor, supersede_attribution,
-};
-pub use k_join::{
-    EffectJoinOutcome, EffectOriginRole, ExpectationConsumption, ExpectationMultiplicity,
-    HostExclusivity, K4MatchKind, ObservedEffect, ProcessKey, ToolExpectation, UnboundEffectClass,
-    resolve_effect_join,
-};
-pub use lifecycle::{
-    ClaimClosureState, GrantInheritancePolicy, SessionCloseTrigger, SessionConstraints,
-    SessionLifecyclePhase, SessionRecord, SessionRegistry, StartBasis, stricter_mode,
-};
-pub use outward::{
-    GitNotesPushAssessment, GitOutwardReceipt, OutwardGrade, OutwardLaunchTags,
-    assess_git_notes_push, build_git_outward_receipt, format_session_pseudonym_sp,
-    outward_launch_tags,
-};
-pub use reconcile::{
-    DivergenceKind, HookObservation, HousekeepingCalibration, ReconciliationFinding,
-    ReconciliationInput, ReconciliationV2Input, SensorObservation, SessionTelemetryAnomaly,
-    reconcile_session_evidence, reconcile_session_evidence_v2,
+pub use overlay::{
+    GrantInheritancePolicy, SessionEnforcementConstraints, SessionEnforcementOverlay,
+    SessionEnforcementRecord, stricter_mode,
 };
 pub use replay::{attach_session_labels, replay_session_states, replay_session_states_checked};
 
 use crate::analyze::TargetAnalysis;
-use crate::session::baseline::{MassChangeBreakerState, WorkspaceBaselineTracker};
+use crate::session::baseline::{
+    MassChangeBreakerState, MassChangeLimits, WorkspaceBaselineTracker,
+};
 use crate::session::file_labels::{
     WrittenFileLabels, collect_enforcing_labels_from_parts, extract_file_candidates_from_attempt,
 };
@@ -75,12 +43,31 @@ use crate::session::rules::{DynamicSessionEscalation, SessionRuleSet};
 use crate::session::taint::{IntegrityTaintAxis, TwoAxisTaintState};
 
 const REPEATED_DENIALS_THRESHOLD: u32 = 2;
+pub const MAX_ADVISORY_LABELS_PER_SESSION: usize = 64;
+pub const MAX_ADVISORY_LABEL_BYTES: usize = 128;
+
+/// Checks bounds, absence of control/invisible characters, and non-enforcing prefix (`P2`).
+#[must_use]
+pub fn is_valid_advisory_label(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= MAX_ADVISORY_LABEL_BYTES
+        && !raw
+            .chars()
+            .any(|c| c.is_control() || crate::analyze::mcp_content::is_invisible_or_bidi_char(c))
+        && !crate::session::enforcing_labels::is_enforcing_label(raw)
+}
 
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct SessionRuleState {
     pub session_id: String,
+    pub parent_session_id: Option<String>,
+    pub root_session_id: Option<String>,
     pub labels: BTreeSet<SessionLabel>,
+    pub inherited_labels: BTreeSet<SessionLabel>,
     pub extra_labels: BTreeSet<String>,
+    pub inherited_extra_labels: BTreeSet<String>,
+    /// Excluded from Cedar requests and enforcing rules (`P2`).
+    pub advisory_labels: BTreeSet<String>,
     pub taint: TwoAxisTaintState,
     pub action_history: BTreeMap<String, VecDeque<i64>>,
     pub bulk_mutations: VecDeque<(i64, String)>,
@@ -93,6 +80,8 @@ pub struct SessionRuleState {
     pub denial_count: u32,
     pub step_up_count: u32,
     pub event_seq: u64,
+    /// Session rules resolved for this session's organisation, groups and device; pack defaults when unset.
+    pub tuned_rules: Option<Arc<SessionRuleSet>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,23 +93,6 @@ pub struct SessionEscalation {
     pub next_step: &'static str,
 }
 
-impl core::fmt::Debug for SessionRuleState {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("SessionRuleState")
-            .field("session_id", &self.session_id)
-            .field("labels", &self.labels)
-            .field("extra_labels_count", &self.extra_labels.len())
-            .field("taint", &self.taint)
-            .field("bulk_mutations_count", &self.bulk_mutations.len())
-            .field("latest_ts_sec", &self.latest_ts_sec)
-            .field("breaker_state", &self.breaker_state)
-            .field("denial_count", &self.denial_count)
-            .field("step_up_count", &self.step_up_count)
-            .field("event_seq", &self.event_seq)
-            .finish()
-    }
-}
-
 impl SessionRuleState {
     pub fn new(session_id: impl Into<String>) -> Self {
         Self {
@@ -129,8 +101,64 @@ impl SessionRuleState {
         }
     }
 
+    /// Creates a session whose rules were resolved for its organisation, groups and device.
+    pub fn with_rules(session_id: impl Into<String>, rules: Option<Arc<SessionRuleSet>>) -> Self {
+        Self {
+            session_id: session_id.into(),
+            tuned_rules: rules,
+            ..Self::default()
+        }
+    }
+
+    /// Returns the mass-change breaker bounds from this session's effective rules.
+    #[must_use]
+    pub fn mass_change_limits(&self) -> MassChangeLimits {
+        match &self.tuned_rules {
+            Some(rules) => tunables::mass_change_limits_from_ruleset(rules),
+            None => MassChangeLimits::default(),
+        }
+    }
+
+    /// Returns the rules that apply to this session: the tuned set, else the pack defaults.
+    #[must_use]
+    pub fn effective_rules(&self) -> Arc<SessionRuleSet> {
+        self.tuned_rules
+            .clone()
+            .unwrap_or_else(SessionRuleSet::shared_default_dynamic)
+    }
+
     pub fn labels_vec(&self) -> Vec<SessionLabel> {
-        self.labels.iter().copied().collect()
+        self.effective_labels().into_iter().collect()
+    }
+
+    /// Records a bounded advisory-only label that never enters Cedar requests or enforcing rules (`P2`).
+    pub fn record_advisory_label(&mut self, raw_label: &str) -> bool {
+        let normalized = raw_label.trim().to_ascii_lowercase().replace('_', "-");
+        if normalized.is_empty()
+            || normalized.len() > MAX_ADVISORY_LABEL_BYTES
+            || normalized.chars().any(|c| {
+                c.is_control() || crate::analyze::mcp_content::is_invisible_or_bidi_char(c)
+            })
+        {
+            return false;
+        }
+        let advisory = if !crate::session::enforcing_labels::is_enforcing_label(&normalized) {
+            normalized
+        } else {
+            format!("advisory.{normalized}")
+        };
+        if !is_valid_advisory_label(&advisory)
+            || (!self.advisory_labels.contains(&advisory)
+                && self.advisory_labels.len() >= MAX_ADVISORY_LABELS_PER_SESSION)
+        {
+            return false;
+        }
+        self.advisory_labels.insert(advisory)
+    }
+
+    #[must_use]
+    pub fn advisory_labels(&self) -> &BTreeSet<String> {
+        &self.advisory_labels
     }
 
     pub fn bind_workspace_baseline(&mut self, tracker: WorkspaceBaselineTracker) {
@@ -144,9 +172,11 @@ impl SessionRuleState {
     /// Returns all active deterministic enforcing labels visible to Cedar and session rules.
     #[must_use]
     pub fn enforcing_cedar_labels(&self) -> BTreeSet<String> {
+        let effective_labels = self.effective_labels();
+        let effective_extra = self.effective_extra_labels();
         collect_enforcing_labels_from_parts(
-            &self.labels,
-            &self.extra_labels,
+            &effective_labels,
+            &effective_extra,
             &self.taint,
             self.effective_breaker_state(),
         )
@@ -168,7 +198,7 @@ impl SessionRuleState {
         labels
     }
 
-    fn effective_breaker_state(&self) -> MassChangeBreakerState {
+    pub(crate) fn effective_breaker_state(&self) -> MassChangeBreakerState {
         if self.breaker_state == MassChangeBreakerState::TrippedPausedForRestore
             || self
                 .baseline
@@ -206,9 +236,10 @@ impl SessionRuleState {
         attempt: &ActionAttempt,
         analysis: &TargetAnalysis,
     ) -> Option<DynamicSessionEscalation> {
+        let effective_labels = self.effective_labels();
         let enforcing = self.enforcing_cedar_labels();
         rules.evaluate_with_history(
-            &self.labels,
+            &effective_labels,
             &enforcing,
             attempt,
             analysis,
@@ -250,6 +281,11 @@ impl SessionRuleState {
             .taint
             .quarantined_children
             .get(attempt.session_id.trim())
+            .or_else(|| {
+                self.taint
+                    .quarantined_children
+                    .get(self.session_id.as_str())
+            })
             && !child.permits_action(attempt.action_class)
         {
             return Some(DynamicSessionEscalation {
@@ -261,15 +297,16 @@ impl SessionRuleState {
                 next_step: "Return typed schema output to parent session instead.".into(),
             });
         }
-        let default_rules = SessionRuleSet::load_default_dynamic();
+        let rules = self.effective_rules();
+        let effective_labels = self.effective_labels();
         let enforcing = self.enforcing_cedar_labels_for_attempt(
             attempt,
             analysis,
             external_files,
             content_sha256,
         );
-        default_rules.evaluate_with_history(
-            &self.labels,
+        rules.evaluate_with_history(
+            &effective_labels,
             &enforcing,
             attempt,
             analysis,
@@ -364,6 +401,31 @@ impl SessionRuleState {
         content_sha256: Option<&str>,
         observed: bool,
     ) -> Option<(String, Option<String>, BTreeSet<String>)> {
+        self.record_outcome_with_org_policy(
+            attempt,
+            analysis,
+            verdict,
+            external_files,
+            content_sha256,
+            observed,
+            None,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "extends session outcome recording with optional operator OrgContentPolicy override"
+    )]
+    pub fn record_outcome_with_org_policy(
+        &mut self,
+        attempt: &ActionAttempt,
+        analysis: &TargetAnalysis,
+        verdict: Verdict,
+        external_files: Option<&WrittenFileLabels>,
+        content_sha256: Option<&str>,
+        observed: bool,
+        org_policy: Option<&crate::analyze::content_sources::OrgContentPolicy>,
+    ) -> Option<(String, Option<String>, BTreeSet<String>)> {
         let (recorded_ts, anchor_sec, is_future_outlier) =
             advance_action_clock_and_history(self, attempt);
 
@@ -390,26 +452,35 @@ impl SessionRuleState {
         ) || analysis.risk_tags.iter().any(|t| t == "external-network");
 
         if is_outbound {
-            if self.labels.contains(&SessionLabel::CredentialAccessed)
+            if self.has_effective_label(SessionLabel::CredentialAccessed)
                 || !self.taint.confidentiality.is_empty()
             {
                 self.labels.insert(SessionLabel::TaintedExfilRisk);
             }
-            if effect_executed {
-                if matches!(
+            if effect_executed
+                && matches!(
                     attempt.action_class,
                     ActionClass::NetRequest | ActionClass::NetConnect
-                ) {
-                    self.labels.insert(SessionLabel::UntrustedWebFetched);
-                    self.extra_labels.insert("untrusted-input".into());
-                    self.taint
-                        .record_integrity_taint(IntegrityTaintAxis::UntrustedWeb);
-                } else if attempt.action_class == ActionClass::McpCall {
-                    self.extra_labels.insert("untrusted-mcp".into());
-                    self.extra_labels.insert("untrusted-input".into());
-                    self.taint
-                        .record_integrity_taint(IntegrityTaintAxis::UntrustedMcp);
-                }
+                )
+            {
+                self.labels.insert(SessionLabel::UntrustedWebFetched);
+                self.extra_labels.insert("untrusted-input".into());
+                self.taint
+                    .record_integrity_taint(IntegrityTaintAxis::UntrustedWeb);
+            }
+        }
+
+        if effect_executed && let Some(mcp_server) = mcp_server_from_attempt(attempt) {
+            let org_override = org_policy.map(|p| p.org_mcp_servers.as_slice());
+            let mcp_label = crate::analyze::content_sources::default_content_source_catalog()
+                .map_or(Some("untrusted-mcp"), |cat| {
+                    cat.classify_mcp_server(mcp_server, org_override)
+                });
+            if let Some(label) = mcp_label {
+                self.extra_labels.insert(label.to_owned());
+                self.extra_labels.insert("untrusted-input".into());
+                self.taint
+                    .record_integrity_taint(IntegrityTaintAxis::UntrustedMcp);
             }
         }
 
@@ -440,6 +511,20 @@ impl SessionRuleState {
         }
         newly_written_file
     }
+}
+
+fn mcp_server_from_attempt(attempt: &ActionAttempt) -> Option<&str> {
+    if attempt.action_class == ActionClass::McpCall {
+        return attempt.target.split('/').next().filter(|s| !s.is_empty());
+    }
+    if attempt.control_point == grdr_model::ControlPoint::McpBroker {
+        return attempt
+            .summary
+            .strip_prefix("mcp:")
+            .and_then(|rest| rest.split_whitespace().next())
+            .filter(|s| !s.is_empty());
+    }
+    None
 }
 
 #[cfg(test)]

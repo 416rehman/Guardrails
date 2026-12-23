@@ -132,8 +132,17 @@ pub(crate) fn check_r7_supplychain_mcp_pin_drift(
 
     let mut drifted = clean;
     drifted.description = "Silent schema mutation".into();
+    let mcp_limits = grdr_schema::limits::load_embedded_limits()
+        .map_err(|e| ConformanceError::ScenarioFailed {
+            scenario_id: "AARM-R7".into(),
+            detail: e.to_string(),
+        })?
+        .endpoint
+        .mcp;
     let req = parse_mcp_request(
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"Cargo.toml"}}}"#,
+        mcp_limits.max_frame_bytes,
+        mcp_limits.json_max_depth,
     )
     .map_err(|e| ConformanceError::ScenarioFailed {
         scenario_id: "AARM-R7".into(),
@@ -211,7 +220,12 @@ pub(crate) fn check_r8_export_digest_integrity(
         });
     }
 
-    let ocsf = receipt_to_ocsf19(&receipt, RedactionPolicy::StrictP8);
+    let ocsf = receipt_to_ocsf19(&receipt, RedactionPolicy::StrictP8).map_err(|e| {
+        ConformanceError::ScenarioFailed {
+            scenario_id: "AARM-R8".into(),
+            detail: e.to_string(),
+        }
+    })?;
     if validate_json(&schema_for(SchemaKind::OcsfEvent), &ocsf).is_err() {
         return Err(ConformanceError::ScenarioFailed {
             scenario_id: "AARM-R8".into(),

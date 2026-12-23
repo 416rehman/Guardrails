@@ -8,23 +8,21 @@ const SUPPORT_SVC: &str = "grdr.api.tenancy.v1alpha1.SupportAccessService";
 const OPERATOR_SVC: &str = "grdr.operator.v1alpha1.OperatorService";
 
 macro_rules! support_rpc {
-    ($svc:expr, $name:literal, $path:literal, $idem:expr, $scope:literal, $audit:expr, $rate:expr, $confirm:expr $(, alt_scope = $alt:literal)?) => {
+    ($svc:expr, $name:literal, $path:literal, $idem:expr, $permission:literal, $audit:expr, $rate:expr, $confirm:expr) => {
         MethodDescriptor {
             service: $svc,
             method: $name,
             path: $path,
             idempotency: $idem,
-            scope: $scope,
-            alt_scope: support_rpc!(@alt $($alt)?),
+            permission: $permission,
             audit: $audit,
             rate_class: $rate,
             confirm: $confirm,
             mcp_exposed: false,
+            no_store: false,
             collection: None,
         }
     };
-    (@alt) => { None };
-    (@alt $alt:literal) => { Some($alt) };
 }
 
 /// Support access RPCs on both planes (design/21 section 8).
@@ -34,7 +32,7 @@ pub const SUPPORT_ACCESS_METHODS: &[MethodDescriptor] = &[
         "ListSupportAccess",
         "/grdr.api.tenancy.v1alpha1.SupportAccessService/ListSupportAccess",
         IdempotencyLevel::NoSideEffects,
-        "support:read",
+        "support_access.read",
         AuditClass::Read,
         RateClass::Standard,
         ConfirmClass::None
@@ -44,7 +42,7 @@ pub const SUPPORT_ACCESS_METHODS: &[MethodDescriptor] = &[
         "ListActiveSupportAccess",
         "/grdr.api.tenancy.v1alpha1.SupportAccessService/ListActiveSupportAccess",
         IdempotencyLevel::NoSideEffects,
-        "overview:read",
+        "overview.read",
         AuditClass::Read,
         RateClass::Standard,
         ConfirmClass::None
@@ -54,7 +52,7 @@ pub const SUPPORT_ACCESS_METHODS: &[MethodDescriptor] = &[
         "ApproveSupportAccess",
         "/grdr.api.tenancy.v1alpha1.SupportAccessService/ApproveSupportAccess",
         IdempotencyLevel::Unknown,
-        "support:approve",
+        "support.approve",
         AuditClass::CriticalMutation,
         RateClass::Critical,
         ConfirmClass::Consequence
@@ -64,7 +62,7 @@ pub const SUPPORT_ACCESS_METHODS: &[MethodDescriptor] = &[
         "DenySupportAccess",
         "/grdr.api.tenancy.v1alpha1.SupportAccessService/DenySupportAccess",
         IdempotencyLevel::Unknown,
-        "support:approve",
+        "support.approve",
         AuditClass::Mutation,
         RateClass::Interactive,
         ConfirmClass::Consequence
@@ -74,7 +72,7 @@ pub const SUPPORT_ACCESS_METHODS: &[MethodDescriptor] = &[
         "RevokeSupportAccess",
         "/grdr.api.tenancy.v1alpha1.SupportAccessService/RevokeSupportAccess",
         IdempotencyLevel::Unknown,
-        "support:approve",
+        "support.approve",
         AuditClass::Mutation,
         RateClass::Interactive,
         ConfirmClass::Consequence
@@ -84,7 +82,7 @@ pub const SUPPORT_ACCESS_METHODS: &[MethodDescriptor] = &[
         "UpdateSupportAccessSettings",
         "/grdr.api.tenancy.v1alpha1.SupportAccessService/UpdateSupportAccessSettings",
         IdempotencyLevel::Unknown,
-        "support:approve",
+        "support.approve",
         AuditClass::CriticalMutation,
         RateClass::Critical,
         ConfirmClass::Consequence
@@ -94,7 +92,7 @@ pub const SUPPORT_ACCESS_METHODS: &[MethodDescriptor] = &[
         "RequestSupportAccess",
         "/grdr.operator.v1alpha1.OperatorService/RequestSupportAccess",
         IdempotencyLevel::Unknown,
-        "operator:support",
+        "support_access.request",
         AuditClass::Mutation,
         RateClass::Interactive,
         ConfirmClass::Consequence
@@ -104,7 +102,7 @@ pub const SUPPORT_ACCESS_METHODS: &[MethodDescriptor] = &[
         "ApproveBreakGlass",
         "/grdr.operator.v1alpha1.OperatorService/ApproveBreakGlass",
         IdempotencyLevel::Unknown,
-        "operator:break_glass",
+        "break_glass.approve",
         AuditClass::CriticalMutation,
         RateClass::Critical,
         ConfirmClass::Consequence
@@ -114,7 +112,7 @@ pub const SUPPORT_ACCESS_METHODS: &[MethodDescriptor] = &[
         "EndSupportAccess",
         "/grdr.operator.v1alpha1.OperatorService/EndSupportAccess",
         IdempotencyLevel::Unknown,
-        "operator:support",
+        "support_access.request",
         AuditClass::Mutation,
         RateClass::Interactive,
         ConfirmClass::Consequence
@@ -124,7 +122,7 @@ pub const SUPPORT_ACCESS_METHODS: &[MethodDescriptor] = &[
         "RevokeBreakGlass",
         "/grdr.operator.v1alpha1.OperatorService/RevokeBreakGlass",
         IdempotencyLevel::Unknown,
-        "operator:break_glass",
+        "break_glass.revoke",
         AuditClass::CriticalMutation,
         RateClass::Critical,
         ConfirmClass::Consequence
@@ -134,18 +132,17 @@ pub const SUPPORT_ACCESS_METHODS: &[MethodDescriptor] = &[
         "ListSupportGrants",
         "/grdr.operator.v1alpha1.OperatorService/ListSupportGrants",
         IdempotencyLevel::NoSideEffects,
-        "operator:support",
+        "support_grants.read",
         AuditClass::Read,
         RateClass::Standard,
-        ConfirmClass::None,
-        alt_scope = "operator:break_glass"
+        ConfirmClass::None
     ),
     support_rpc!(
         OPERATOR_SVC,
         "GetOrganisationOverview",
         "/grdr.operator.v1alpha1.OperatorService/GetOrganisationOverview",
         IdempotencyLevel::NoSideEffects,
-        "operator:support",
+        "support_access.meta.read",
         AuditClass::SensitiveRead,
         RateClass::Standard,
         ConfirmClass::None
@@ -155,7 +152,7 @@ pub const SUPPORT_ACCESS_METHODS: &[MethodDescriptor] = &[
         "ListOrganisationAuditEvents",
         "/grdr.operator.v1alpha1.OperatorService/ListOrganisationAuditEvents",
         IdempotencyLevel::NoSideEffects,
-        "operator:support",
+        "support_access.meta.read",
         AuditClass::SensitiveRead,
         RateClass::Standard,
         ConfirmClass::None

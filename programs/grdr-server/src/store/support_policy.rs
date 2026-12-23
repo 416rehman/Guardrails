@@ -23,7 +23,8 @@ use grdr_schema::cedar::{
 use jiff::Timestamp;
 use serde_json::json;
 
-use crate::auth::AuthContext;
+use crate::access::{RoleSource, held_permissions};
+use crate::auth::{AuthContext, PrincipalKind};
 use crate::bff::BOOTSTRAP_PRINCIPAL_ID;
 use crate::connect_error::ApiError;
 
@@ -70,6 +71,14 @@ pub(crate) struct Caller {
     pub factor: SecondFactor,
 }
 
+/// The organisation and optional support grant targeted by an operator action.
+#[derive(Clone, Copy)]
+pub(crate) struct SupportTarget<'a> {
+    pub org_id: &'a str,
+    pub grant: Option<&'a SupportGrantRecord>,
+    pub break_glass_allowed: bool,
+}
+
 impl SupportAction {
     fn as_str(self) -> &'static str {
         match self {
@@ -110,10 +119,11 @@ impl Caller {
         }
     }
 
-    fn console_principal_type(self) -> &'static str {
-        match self.kind {
-            CallerKind::Person => "Grdr::Console::User",
-            CallerKind::Service => "Grdr::Console::ServiceAccount",
+    fn console_principal_type(self, auth_kind: PrincipalKind) -> &'static str {
+        match (self.kind, auth_kind) {
+            (CallerKind::Person, PrincipalKind::Person) => "Grdr::Console::Account",
+            (_, PrincipalKind::AgentSession) => "Grdr::Console::AgentSession",
+            _ => "Grdr::Console::ServiceAccount",
         }
     }
 
@@ -126,23 +136,23 @@ impl Caller {
     }
 }
 
-/// Decides one support action. `target_org` is the organisation whose records the request
-/// reaches; `grant` is the grant it acts on, if any.
+/// Decides one support action for `target`.
 pub(crate) fn authorize(
+    roles: &dyn RoleSource,
     auth: &AuthContext,
     caller: Caller,
     action: SupportAction,
-    target_org: &str,
-    grant: Option<&SupportGrantRecord>,
-    break_glass_allowed: bool,
+    target: SupportTarget<'_>,
     now: Timestamp,
 ) -> Result<(), ApiError> {
     let policy = POLICY.as_ref().ok_or_else(unavailable)?;
     let (second_factor, proof_age) = caller.factor();
+    let target_org = target.org_id;
+    let grant = target.grant;
     let grant_org = grant.map_or(target_org, |g| g.org_id.as_str());
+    let permissions: Vec<_> = held_permissions(roles, auth).into_iter().collect();
     let context = Context::from_json_value(
         json!({
-            "token_scopes": auth.scopes,
             "person_proof_age_s": proof_age,
             "second_factor": second_factor,
             "bootstrap": auth.principal_id.eq_ignore_ascii_case(BOOTSTRAP_PRINCIPAL_ID),
@@ -152,7 +162,7 @@ pub(crate) fn authorize(
             "grant_active": grant.is_some_and(|g| g.live_approval(now).is_some()),
             "grant_holder": grant.map_or("", |g| g.requested_by.as_str()),
             "grant_approver": grant.and_then(SupportGrantRecord::approver).unwrap_or_default(),
-            "break_glass_allowed": break_glass_allowed,
+            "break_glass_allowed": target.break_glass_allowed,
             "target_org": target_org,
             "requester": grant.map_or(String::new(), |g| g.requested_by.to_ascii_lowercase()),
             "approver": auth.principal_id.to_ascii_lowercase(),
@@ -160,6 +170,28 @@ pub(crate) fn authorize(
         None,
     )
     .map_err(|_| unavailable())?;
+    let role_uid = json!({ "type": "Grdr::Operator::Role", "id": "caller-effective" });
+    let perm_uids: Vec<_> = permissions
+        .iter()
+        .map(|p| json!({ "type": "Grdr::Operator::Permission", "id": p }))
+        .collect();
+    let mut entity_list: Vec<_> = perm_uids
+        .iter()
+        .map(|uid| json!({ "uid": uid, "attrs": {}, "parents": [] }))
+        .collect();
+    entity_list.push(json!({ "uid": role_uid, "attrs": {}, "parents": perm_uids }));
+    entity_list.push(json!({
+        "uid": { "type": caller.principal_type(), "id": auth.principal_id },
+        "attrs": { "subject": auth.principal_id },
+        "parents": [role_uid],
+    }));
+    entity_list.push(json!({
+        "uid": { "type": "Grdr::Operator::Organisation", "id": grant_org },
+        "attrs": {},
+        "parents": [],
+    }));
+    let entities =
+        Entities::from_json_value(json!(entity_list), None).map_err(|_| unavailable())?;
     let request = Request::new(
         uid(caller.principal_type(), &auth.principal_id)?,
         uid("Grdr::Operator::Action", action.as_str())?,
@@ -169,7 +201,7 @@ pub(crate) fn authorize(
     )
     .map_err(|_| unavailable())?;
     match Authorizer::new()
-        .is_authorized(&request, policy, &Entities::empty())
+        .is_authorized(&request, policy, &entities)
         .decision()
     {
         Decision::Allow => Ok(()),
@@ -186,40 +218,52 @@ pub(crate) fn authorize(
     }
 }
 
-/// The organisation roles a console account holds. Until role bindings (D-55) land, the owner
-/// is the account that holds every console permission.
-fn console_roles(auth: &AuthContext) -> Vec<&'static str> {
-    if auth.scopes.iter().any(|scope| scope == "*") {
-        vec!["owner"]
-    } else {
-        Vec::new()
-    }
-}
-
 /// Decides whether the caller may approve support access to, or allow operator break-glass for,
 /// their own organisation.
 pub(crate) fn authorize_owner_approval(auth: &AuthContext, caller: Caller) -> Result<(), ApiError> {
     let policy = CONSOLE_POLICY.as_ref().ok_or_else(unavailable)?;
+    let principal_type = caller.console_principal_type(auth.kind);
     let context = Context::from_json_value(
         json!({
-            "roles": console_roles(auth),
-            "token_scopes": auth.scopes,
             "person_proof_age_s": caller.factor().1,
-            "lineage": [],
         }),
         None,
     )
     .map_err(|_| unavailable())?;
+    let role_uids: Vec<_> = auth
+        .roles
+        .iter()
+        .map(|role| json!({ "type": "Grdr::Console::Role", "id": role }))
+        .collect();
+    let mut entity_list: Vec<_> = role_uids
+        .iter()
+        .map(|uid| json!({ "uid": uid, "attrs": {}, "parents": [] }))
+        .collect();
+    entity_list.push(json!({
+        "uid": { "type": principal_type, "id": auth.principal_id },
+        "attrs": { "subject": auth.principal_id },
+        "parents": role_uids,
+    }));
+    entity_list.push(json!({
+        "uid": { "type": "Grdr::Console::Organisation", "id": auth.tenant_id },
+        "attrs": {},
+        "parents": [],
+    }));
+    let entities =
+        Entities::from_json_value(json!(entity_list), None).map_err(|_| unavailable())?;
     let request = Request::new(
-        uid(caller.console_principal_type(), &auth.principal_id)?,
-        uid("Grdr::Console::Action", "support.approve")?,
+        uid(principal_type, &auth.principal_id)?,
+        uid(
+            "Grdr::Console::Action",
+            crate::access::perm::SUPPORT_APPROVE,
+        )?,
         uid("Grdr::Console::Organisation", &auth.tenant_id)?,
         context,
         None,
     )
     .map_err(|_| unavailable())?;
     match Authorizer::new()
-        .is_authorized(&request, policy, &Entities::empty())
+        .is_authorized(&request, policy, &entities)
         .decision()
     {
         Decision::Allow => Ok(()),
@@ -248,13 +292,17 @@ mod tests {
     use super::*;
     use crate::auth::{AuthPlane, ConfirmAssertion};
     use crate::store::support_access::{Approval, GrantKind, GrantLifecycle};
+    use crate::store::{AppState, StorageBackend};
 
-    fn auth(id: &str, scopes: &[&str]) -> AuthContext {
+    fn auth(id: &str, roles: &[&str]) -> AuthContext {
         AuthContext {
             principal_id: id.into(),
             tenant_id: crate::bff::OPERATOR_TENANT.into(),
             plane: AuthPlane::Operator,
-            scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+            kind: PrincipalKind::Person,
+            roles: roles.iter().map(|r| (*r).to_owned()).collect(),
+            token_scopes: None,
+            sponsor: None,
             confirmation: ConfirmAssertion::None,
         }
     }
@@ -296,16 +344,20 @@ mod tests {
 
     #[test]
     fn reads_need_an_active_grant_for_that_organisation_held_by_the_caller() {
+        let app = AppState::init(StorageBackend::Memory, false).unwrap();
         let now = Timestamp::now();
-        let alice = auth("opr_alice", &["operator:support"]);
+        let alice = auth("opr_alice", &["support-staff"]);
         let read = |who: &AuthContext, g: &SupportGrantRecord| {
             authorize(
+                &app,
                 who,
                 PERSON,
                 SupportAction::Read,
-                "org-default",
-                Some(g),
-                true,
+                SupportTarget {
+                    org_id: "org-default",
+                    grant: Some(g),
+                    break_glass_allowed: true,
+                },
                 now,
             )
         };
@@ -323,20 +375,24 @@ mod tests {
 
     #[test]
     fn break_glass_needs_a_distinct_person_with_a_fresh_passkey() {
+        let app = AppState::init(StorageBackend::Memory, false).unwrap();
         let now = Timestamp::now();
         let pending = grant(GrantKind::BreakGlass, "org-default", false);
         let approve = |who: &AuthContext, caller: Caller| {
             authorize(
+                &app,
                 who,
                 caller,
                 SupportAction::ApproveBreakGlass,
-                "org-default",
-                Some(&pending),
-                true,
+                SupportTarget {
+                    org_id: "org-default",
+                    grant: Some(&pending),
+                    break_glass_allowed: true,
+                },
                 now,
             )
         };
-        let bob = auth("opr_bob", &["operator:break_glass"]);
+        let bob = auth("opr_bob", &["security-oncall"]);
         assert!(approve(&bob, PERSON).is_ok());
         assert!(
             approve(&auth("OPR_ALICE", &[]), PERSON).is_err(),
@@ -365,18 +421,21 @@ mod tests {
 
     #[test]
     fn only_an_owner_person_with_a_fresh_passkey_approves_for_the_organisation() {
-        let console = |id: &str, scopes: &[&str]| AuthContext {
+        let console = |id: &str, roles: &[&str]| AuthContext {
             principal_id: id.into(),
             tenant_id: "org-default".into(),
             plane: AuthPlane::Console,
-            scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+            kind: PrincipalKind::Person,
+            roles: roles.iter().map(|r| (*r).to_owned()).collect(),
+            token_scopes: None,
+            sponsor: None,
             confirmation: ConfirmAssertion::StepUpVerified,
         };
-        let owner = console("acc_owner", &["*"]);
+        let owner = console("acc_owner", &["owner"]);
         assert!(authorize_owner_approval(&owner, PERSON).is_ok());
         assert!(
-            authorize_owner_approval(&console("acc_admin", &["support:approve"]), PERSON).is_err(),
-            "the approve scope alone is not the owner role"
+            authorize_owner_approval(&console("acc_admin", &["policy-approver"]), PERSON).is_err(),
+            "non-owner role does not approve"
         );
         let service = Caller {
             kind: CallerKind::Service,
@@ -393,32 +452,39 @@ mod tests {
 
     #[test]
     fn break_glass_can_be_ended_by_its_approver_or_on_call() {
+        let app = AppState::init(StorageBackend::Memory, false).unwrap();
         let now = Timestamp::now();
         let open = grant(GrantKind::BreakGlass, "org-default", true);
         let end = |who: &AuthContext| {
             authorize(
+                &app,
                 who,
                 PERSON,
                 SupportAction::End,
-                "org-default",
-                Some(&open),
-                true,
+                SupportTarget {
+                    org_id: "org-default",
+                    grant: Some(&open),
+                    break_glass_allowed: true,
+                },
                 now,
             )
         };
-        assert!(end(&auth("opr_alice", &["operator:support"])).is_ok());
-        assert!(end(&auth("opr_bob", &["operator:support"])).is_ok());
-        assert!(end(&auth("opr_carol", &["operator:break_glass"])).is_ok());
-        assert!(end(&auth("opr_carol", &["operator:support"])).is_err());
+        assert!(end(&auth("opr_alice", &["support-staff"])).is_ok());
+        assert!(end(&auth("opr_bob", &["support-staff"])).is_ok());
+        assert!(end(&auth("opr_carol", &["security-oncall"])).is_ok());
+        assert!(end(&auth("opr_carol", &["support-staff"])).is_err());
         let support = grant(GrantKind::Support, "org-default", true);
         assert!(
             authorize(
-                &auth("opr_carol", &["operator:break_glass"]),
+                &app,
+                &auth("opr_carol", &["security-oncall"]),
                 PERSON,
                 SupportAction::End,
-                "org-default",
-                Some(&support),
-                true,
+                SupportTarget {
+                    org_id: "org-default",
+                    grant: Some(&support),
+                    break_glass_allowed: true,
+                },
                 now
             )
             .is_err()
@@ -427,57 +493,70 @@ mod tests {
 
     #[test]
     fn turning_break_glass_off_forbids_break_glass_reads_and_approvals_in_cedar() {
+        let app = AppState::init(StorageBackend::Memory, false).unwrap();
         let now = Timestamp::now();
-        let alice = auth("opr_alice", &["operator:support"]);
-        let bob = auth("opr_bob", &["operator:break_glass"]);
+        let alice = auth("opr_alice", &["support-staff"]);
+        let bob = auth("opr_bob", &["security-oncall"]);
         let open_glass = grant(GrantKind::BreakGlass, "org-default", true);
         let pending_glass = grant(GrantKind::BreakGlass, "org-default", false);
         let open_support = grant(GrantKind::Support, "org-default", true);
 
         assert!(
             authorize(
+                &app,
                 &alice,
                 PERSON,
                 SupportAction::Read,
-                "org-default",
-                Some(&open_glass),
-                false,
+                SupportTarget {
+                    org_id: "org-default",
+                    grant: Some(&open_glass),
+                    break_glass_allowed: false,
+                },
                 now,
             )
             .is_err()
         );
         assert!(
             authorize(
+                &app,
                 &bob,
                 PERSON,
                 SupportAction::ApproveBreakGlass,
-                "org-default",
-                Some(&pending_glass),
-                false,
+                SupportTarget {
+                    org_id: "org-default",
+                    grant: Some(&pending_glass),
+                    break_glass_allowed: false,
+                },
                 now,
             )
             .is_err()
         );
         assert!(
             authorize(
+                &app,
                 &alice,
                 PERSON,
                 SupportAction::Read,
-                "org-default",
-                Some(&open_support),
-                false,
+                SupportTarget {
+                    org_id: "org-default",
+                    grant: Some(&open_support),
+                    break_glass_allowed: false,
+                },
                 now,
             )
             .is_ok()
         );
         assert!(
             authorize(
+                &app,
                 &alice,
                 PERSON,
                 SupportAction::End,
-                "org-default",
-                Some(&open_glass),
-                false,
+                SupportTarget {
+                    org_id: "org-default",
+                    grant: Some(&open_glass),
+                    break_glass_allowed: false,
+                },
                 now,
             )
             .is_ok()

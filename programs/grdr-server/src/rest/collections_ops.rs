@@ -32,10 +32,10 @@ pub async fn list_findings(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("response:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
-    let rows = state.inner.read().await.findings.clone();
+    let rows = state.findings_for(&auth.tenant_id).await;
     match page_collection_ctx(
         &state,
         &auth,
@@ -72,10 +72,10 @@ pub async fn list_incidents(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("response:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
-    let rows = state.incidents().await;
+    let rows = state.incidents_for(&auth.tenant_id).await;
     match page_collection_ctx(
         &state,
         &auth,
@@ -108,10 +108,10 @@ pub async fn list_approvals(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("response:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
-    let rows = state.list_approvals().await;
+    let rows = state.list_approvals_for(&auth.tenant_id).await;
     match page_collection_ctx(
         &state,
         &auth,
@@ -148,13 +148,13 @@ pub async fn list_audit_events(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("audit:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     state.prune_support_retention().await;
     let rows = {
         let data = state.inner.read().await;
-        match state.audit_snapshot(&data) {
+        match state.audit_snapshot_for(&data, &auth.tenant_id) {
             Ok(rows) => rows,
             Err(err) => return api_error_json_response(&err.into()),
         }
@@ -191,10 +191,10 @@ pub async fn list_users(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("users:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
-    let rows = state.users().await;
+    let rows = state.users_for(&auth.tenant_id).await;
     match page_collection_ctx(
         &state,
         &auth,

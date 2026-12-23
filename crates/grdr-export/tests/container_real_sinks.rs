@@ -196,6 +196,8 @@ fn sample_receipt(receipt_id: &str, target: &str) -> DecisionReceipt {
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
     }
 }
 

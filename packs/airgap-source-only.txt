@@ -1,5 +1,6 @@
 # Source directories in this checkout that do not require a release signature.
 agents
+artifact-inspection
 base
 building-blocks
 catalogue

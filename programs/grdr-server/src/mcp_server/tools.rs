@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_model::QueryRequest;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
 use grdr_model::proto_conv::user_to_proto;
 use grdr_proto::common::ErrorClass;
@@ -9,148 +8,27 @@ use serde_json::{Value, json};
 
 use crate::auth::AuthContext;
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
+use crate::rpc::activity_reads::tenant_ctx;
 use crate::store::AppState;
 
 use super::super::gitops::GitopsStore;
+use super::catalogue::{MCP_TOOLS, SCOPE_MCP_PROPOSE, ToolDefinition};
 use super::policy_parse::{ProposalBounds, parse_policy_change_request};
 use super::proposals::McpProposalStore;
 use super::read_dispatch::{
-    coverage_filtered, execute_allowlisted_read_method, search_inventory_filtered,
+    audited_tool_read, coverage_filtered, dispatch_get_session, dispatch_list_sessions,
+    dispatch_sample_query, execute_allowlisted_read_method, search_inventory_filtered,
 };
 use super::secrecy::{
     ensure_mcp_caller_allowed, is_self_lineage, redact_policy_secrets, sanitize_finding_for_mcp,
-    sanitize_incident_for_mcp, sanitize_json_tree_untrusted, sanitize_session_detail_for_mcp,
-    sanitize_session_summary_for_mcp, self_lineage_err, validate_mcp_read_method,
+    sanitize_incident_for_mcp, sanitize_json_tree_untrusted, self_lineage_err,
+    validate_mcp_read_method,
 };
 
-pub const SCOPE_MCP_READ: &str = "mcp:read";
-pub const SCOPE_MCP_PROPOSE: &str = "mcp:propose";
-pub const SCOPE_MCP_API_READ: &str = "mcp:api-read";
-
-#[derive(Debug, Clone, Copy)]
-pub struct ToolDefinition {
-    pub name: &'static str,
-    pub required_scope: &'static str,
-    pub description: &'static str,
-}
-
-pub const MCP_TOOLS: &[ToolDefinition] = &[
-    ToolDefinition {
-        name: "describe_schema",
-        required_scope: SCOPE_MCP_READ,
-        description: "Describe queryable telemetry entities and hidden privacy fields",
-    },
-    ToolDefinition {
-        name: "describe_entities",
-        required_scope: SCOPE_MCP_READ,
-        description: "Summarize entities visible under current privacy settings",
-    },
-    ToolDefinition {
-        name: "user_intent",
-        required_scope: SCOPE_MCP_READ,
-        description: "Explain identity mode and correlation guidance",
-    },
-    ToolDefinition {
-        name: "sample",
-        required_scope: SCOPE_MCP_READ,
-        description: "Sample bounded rows from a queryable entity",
-    },
-    ToolDefinition {
-        name: "search_findings",
-        required_scope: SCOPE_MCP_READ,
-        description: "Search findings without exposing Cedar policy rules",
-    },
-    ToolDefinition {
-        name: "get_finding",
-        required_scope: SCOPE_MCP_READ,
-        description: "Fetch finding detail with untrusted text envelopes",
-    },
-    ToolDefinition {
-        name: "get_incident",
-        required_scope: SCOPE_MCP_READ,
-        description: "Fetch correlated incident detail",
-    },
-    ToolDefinition {
-        name: "list_users",
-        required_scope: SCOPE_MCP_READ,
-        description: "List tenant users subject to org privacy mode",
-    },
-    ToolDefinition {
-        name: "get_user_activity",
-        required_scope: SCOPE_MCP_READ,
-        description: "Summarize recent user sessions and activity counts",
-    },
-    ToolDefinition {
-        name: "get_user_risk",
-        required_scope: SCOPE_MCP_READ,
-        description: "Inspect user risk signal summary",
-    },
-    ToolDefinition {
-        name: "list_sessions",
-        required_scope: SCOPE_MCP_READ,
-        description: "List recent agent sessions",
-    },
-    ToolDefinition {
-        name: "get_session_timeline",
-        required_scope: SCOPE_MCP_READ,
-        description: "Fetch ordered attempt timeline for a session",
-    },
-    ToolDefinition {
-        name: "get_session_trace",
-        required_scope: SCOPE_MCP_READ,
-        description: "Fetch decision receipt trace for a session",
-    },
-    ToolDefinition {
-        name: "get_session_tree",
-        required_scope: SCOPE_MCP_READ,
-        description: "Inspect turns and child-session tree",
-    },
-    ToolDefinition {
-        name: "search_inventory",
-        required_scope: SCOPE_MCP_READ,
-        description: "Search discovered devices, agents, MCP servers, and artifacts",
-    },
-    ToolDefinition {
-        name: "get_coverage",
-        required_scope: SCOPE_MCP_READ,
-        description: "Inspect control-plane coverage metrics",
-    },
-    ToolDefinition {
-        name: "run_saved_hunt",
-        required_scope: SCOPE_MCP_READ,
-        description: "Execute a named read-only hunting query",
-    },
-    ToolDefinition {
-        name: "propose_policy_change",
-        required_scope: SCOPE_MCP_PROPOSE,
-        description: "Propose a candidate PolicyChange (draft/awaiting human approval only)",
-    },
-    ToolDefinition {
-        name: "propose_suppression",
-        required_scope: SCOPE_MCP_PROPOSE,
-        description: "Propose a finding suppression for human review",
-    },
-    ToolDefinition {
-        name: "propose_triage_decision",
-        required_scope: SCOPE_MCP_PROPOSE,
-        description: "Propose a finding triage decision for human review",
-    },
-    ToolDefinition {
-        name: "get_proposal",
-        required_scope: SCOPE_MCP_PROPOSE,
-        description: "Fetch status of caller-owned MCP proposals or candidate PolicyChanges",
-    },
-    ToolDefinition {
-        name: "call_read_method",
-        required_scope: SCOPE_MCP_API_READ,
-        description: "Invoke a descriptor-allowlisted read-only non-policy Connect method",
-    },
-];
-
-pub fn list_tools_json(auth: &AuthContext) -> Vec<Value> {
+pub fn list_tools_json(state: &AppState, auth: &AuthContext) -> Vec<Value> {
     MCP_TOOLS
         .iter()
-        .filter(|t| has_scope(auth, t.required_scope))
+        .filter(|t| has_scope(auth, t.required_scope) && sponsor_permits(state, auth, t).is_ok())
         .map(|t| {
             json!({
                 "name": t.name,
@@ -216,48 +94,31 @@ pub async fn execute_tool(
             metadata: std::collections::BTreeMap::new(),
         }));
     }
+    sponsor_permits(state, auth, def)?;
 
     let mut out = match tool_name {
-        "describe_schema" => json!({ "entities": state.query_schema(false).await }),
-        "describe_entities" => json!({ "entities": state.query_entities(false).await }),
-        "user_intent" => json!({ "descriptor": state.query_user_intent(false).await }),
+        "describe_schema" => {
+            let _tenant = tenant_ctx(auth)?;
+            json!({ "entities": state.query_schema(&auth.tenant_id, false).await })
+        }
+        "describe_entities" => {
+            let _tenant = tenant_ctx(auth)?;
+            json!({ "entities": state.query_entities(&auth.tenant_id, false).await })
+        }
+        "user_intent" => {
+            let _tenant = tenant_ctx(auth)?;
+            json!({ "descriptor": state.query_user_intent(&auth.tenant_id, false).await })
+        }
         "sample" => {
-            let entity = str_arg(&args, "entity")?;
-            let columns = args
-                .get("columns")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(ToOwned::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let limit = args
-                .get("limit")
-                .and_then(Value::as_u64)
-                .and_then(|v| u32::try_from(v).ok());
-            let filter_text = args
-                .get("filter_text")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            let mut res = state
-                .query_sample(
-                    QueryRequest {
-                        entity,
-                        columns,
-                        limit,
-                        filter_text,
-                    },
-                    false,
-                )
-                .await?;
-            res.rows
-                .retain(|row| !sample_row_is_self_lineage(auth, row));
-            sanitize_json_tree_untrusted(
-                serde_json::to_value(res).unwrap_or_default(),
-                "query.sample",
+            let value = dispatch_sample_query(state, auth, &args).await?;
+            audited_tool_read(
+                state,
+                auth,
+                "/grdr.api.activity.v1alpha1.SessionService/SampleQuery",
+                &args,
+                value,
             )
+            .await?
         }
         "search_findings" => {
             let q = args
@@ -265,9 +126,9 @@ pub async fn execute_tool(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            let guard = state.inner.read().await;
-            let items: Vec<Value> = guard
-                .findings
+            let items: Vec<Value> = state
+                .findings_for(&auth.tenant_id)
+                .await
                 .iter()
                 .filter(|f| !is_self_lineage(auth, Some(&f.session_id), Some(&f.agent_name)))
                 .filter(|f| {
@@ -282,12 +143,11 @@ pub async fn execute_tool(
         }
         "get_finding" => {
             let id = str_arg(&args, "id")?;
-            let guard = state.inner.read().await;
-            let found = guard
-                .findings
-                .iter()
+            let found = state
+                .findings_for(&auth.tenant_id)
+                .await
+                .into_iter()
                 .find(|f| f.id == id)
-                .cloned()
                 .ok_or_else(|| {
                     ApiError::invalid_argument(
                         CODE_NOT_FOUND,
@@ -304,7 +164,7 @@ pub async fn execute_tool(
         "get_incident" => {
             let id = str_arg(&args, "id")?;
             let found = state
-                .incidents()
+                .incidents_for(&auth.tenant_id)
                 .await
                 .into_iter()
                 .find(|i| i.id == id)
@@ -322,12 +182,17 @@ pub async fn execute_tool(
             json!({ "incident": sanitize_incident_for_mcp(&found) })
         }
         "list_users" => {
-            let users: Vec<_> = state.users().await.iter().map(user_to_proto).collect();
+            let users: Vec<_> = state
+                .users_for(&auth.tenant_id)
+                .await
+                .iter()
+                .map(user_to_proto)
+                .collect();
             sanitize_json_tree_untrusted(json!({ "users": users }), "directory.user")
         }
         "get_user_activity" | "get_user_risk" => {
             let id = str_arg(&args, "id")?;
-            let detail = state.user_detail(&id).await?;
+            let detail = state.user_detail_for(&auth.tenant_id, &id).await?;
             let visible_sessions = detail
                 .sessions
                 .iter()
@@ -349,35 +214,34 @@ pub async fn execute_tool(
             )
         }
         "list_sessions" => {
-            let sessions: Vec<Value> = state
-                .sessions()
-                .await
-                .into_iter()
-                .filter(|s| !is_self_lineage(auth, Some(&s.id), Some(&s.agent_name)))
-                .take(state.limits.server.rest.mcp_read_page_max)
-                .map(|s| sanitize_session_summary_for_mcp(&s))
-                .collect();
-            json!({ "sessions": sessions })
+            let value = dispatch_list_sessions(state, auth).await?;
+            audited_tool_read(
+                state,
+                auth,
+                "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
+                &args,
+                value,
+            )
+            .await?
         }
         "get_session_timeline" | "get_session_trace" | "get_session_tree" => {
-            let id = str_arg(&args, "session_id").or_else(|_| str_arg(&args, "id"))?;
-            let detail = state.session_detail(&id).await?;
-            if is_self_lineage(
+            let value = dispatch_get_session(state, auth, &args).await?;
+            audited_tool_read(
+                state,
                 auth,
-                Some(&detail.session.id),
-                Some(&detail.session.agent_name),
-            ) {
-                return Err(self_lineage_err());
-            }
-            sanitize_session_detail_for_mcp(&detail, auth)
+                "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+                &args,
+                value,
+            )
+            .await?
         }
-        "search_inventory" => search_inventory_filtered(state, auth).await,
-        "get_coverage" => coverage_filtered(state, auth).await,
+        "search_inventory" => search_inventory_filtered(state, auth).await?,
+        "get_coverage" => coverage_filtered(state, auth).await?,
         "run_saved_hunt" => {
             let hunt = str_arg(&args, "hunt_id")?;
-            let guard = state.inner.read().await;
-            let findings: Vec<Value> = guard
-                .findings
+            let findings: Vec<Value> = state
+                .findings_for(&auth.tenant_id)
+                .await
                 .iter()
                 .filter(|f| !is_self_lineage(auth, Some(&f.session_id), Some(&f.agent_name)))
                 .take(state.limits.server.rest.mcp_hunt_match_max)
@@ -435,21 +299,25 @@ pub async fn execute_tool(
     Ok(out)
 }
 
-fn sample_row_is_self_lineage(
+/// Refuses a tool the sponsor's roles do not grant. The tool's scope already bounds the token, so
+/// the decision is over the sponsor's roles alone, still as an agent session.
+fn sponsor_permits(
+    state: &AppState,
     auth: &AuthContext,
-    row: &std::collections::BTreeMap<String, grdr_model::QueryCellValue>,
-) -> bool {
-    let text_cell = |key: &str| match row.get(key) {
-        Some(grdr_model::QueryCellValue::Text(s)) => Some(s.as_str()),
-        _ => None,
+    def: &ToolDefinition,
+) -> Result<(), ApiError> {
+    let Some(permission) = def.permission else {
+        return Ok(());
     };
-    let sess = text_cell("session_id").or_else(|| text_cell("sessionId"));
-    let agent = text_cell("agent_name").or_else(|| text_cell("agentName"));
-    is_self_lineage(auth, sess, agent)
+    let sponsor = AuthContext {
+        token_scopes: None,
+        ..auth.clone()
+    };
+    crate::access::require(state, &sponsor, permission)
 }
 
 pub fn has_scope(auth: &AuthContext, required: &str) -> bool {
-    auth.allows_scope(required) || auth.allows_scope("*")
+    auth.has_token_scope(required)
 }
 
 pub(crate) fn str_arg(args: &Value, key: &str) -> Result<String, ApiError> {

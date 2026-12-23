@@ -17,7 +17,6 @@ use grdr_llm_proto::providers::{
 };
 use grdr_llm_proto::schema::ProviderSchemaRegistry;
 use grdr_llm_proto::strict_json::{MAX_JSON_DEPTH, parse_strict_json_bytes};
-use grdr_model::eval::ObligationKind;
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint, ProvenanceSource, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_strings::sanitize_untrusted_text;
@@ -214,7 +213,7 @@ pub(crate) async fn evaluate_and_prepare_mitm_request<C: ProxyDecisionClient + '
     }
     attempt.summary = format!("tls.revocation={} {}", revocation.as_str(), attempt.summary);
 
-    let receipt = state.decision_client.decide(&attempt).await?;
+    let receipt = state.decide_action(&attempt).await?;
     let (final_verdict, sig_override) =
         resolve_sigv4_verdict(sigv4_present.as_ref(), receipt.verdict);
     if let Some(rule) = sig_override {
@@ -225,11 +224,9 @@ pub(crate) async fn evaluate_and_prepare_mitm_request<C: ProxyDecisionClient + '
     if final_verdict == Verdict::Allow
         && (receipt.rule_id.as_deref() == Some("obligation.snapshot")
             || receipt.reason.contains("obligation:snapshot"))
-        && let Err((rule_code, detail)) = state
-            .controls
-            .lock()
-            .await
-            .enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], Verdict::Allow)
+        && let Err((rule_code, detail)) =
+            crate::egress_controls::enforce_snapshot_for_state(state, &live_reg.session_id, &[])
+                .await
     {
         return Err(ProxyError::PolicyDenied(format!("{rule_code}: {detail}")));
     }
@@ -312,7 +309,10 @@ pub(crate) fn verify_sigv4_immutability(
         ]);
     }
     modified.push("grdr-session".into());
-    for candidate in ["host", "accept-encoding", "content-length"] {
+    for candidate in ["host", "accept-encoding", "content-length"]
+        .into_iter()
+        .chain(meta.signed_headers.iter().map(String::as_str))
+    {
         let in_vals: Vec<&[u8]> = inbound
             .get_all(candidate)
             .iter()
@@ -394,7 +394,7 @@ pub(crate) async fn run_content_and_taint_checks<C: ProxyDecisionClient + 'stati
             provenance: ProvenanceSource::Mediated,
             ..Default::default()
         };
-        let ui_receipt = state.decision_client.decide(&ui_attempt).await?;
+        let ui_receipt = state.decide_action(&ui_attempt).await?;
         if ui_receipt.verdict != Verdict::Allow {
             return Err(ProxyError::PolicyDenied(format!(
                 "GRDR-PROXY-0003: clipboard-write ui.act denied ({:?})",
@@ -482,6 +482,59 @@ mod tests {
         );
     }
 
+    #[test]
+    fn verify_sigv4_immutability_rejects_stripped_signed_header_and_allows_unconfigured_intact() {
+        let auth = "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261207/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-expected-bucket-owner, Signature=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let sigv4 = parse_sigv4_request("/bucket/obj", &[("authorization".into(), auth.into())])
+            .unwrap()
+            .unwrap();
+        let mut inbound = HeaderMap::new();
+        inbound.insert(
+            "host",
+            HeaderValue::from_static("s3.us-east-1.amazonaws.com"),
+        );
+        inbound.insert(
+            "x-amz-expected-bucket-owner",
+            HeaderValue::from_static("111122223333"),
+        );
+
+        // Unconfigured route preserves signed x-amz-expected-bucket-owner cleanly.
+        let mut unconfigured_out = copy_safe_outbound_headers(&inbound);
+        unconfigured_out.insert(
+            "host",
+            HeaderValue::from_static("s3.us-east-1.amazonaws.com"),
+        );
+        verify_sigv4_immutability(
+            Some(&sigv4),
+            &inbound,
+            &unconfigured_out,
+            None,
+            false,
+            false,
+        )
+        .expect("unconfigured route must leave signed AWS SDK header intact");
+
+        // Conflicting AWS policy strips signed x-amz-expected-bucket-owner, so N1.4 rejects.
+        let mut policy = crate::TenantHeaderPolicy::default();
+        policy.insert("x-amz-account-id", "999988887777").unwrap();
+        let mut conflict_out = copy_safe_outbound_headers(&inbound);
+        conflict_out.insert(
+            "host",
+            HeaderValue::from_static("s3.us-east-1.amazonaws.com"),
+        );
+        policy.apply_overwrite(&mut conflict_out).unwrap();
+        let err = verify_sigv4_immutability(
+            Some(&sigv4),
+            &inbound,
+            &conflict_out,
+            Some(&policy),
+            false,
+            false,
+        )
+        .expect_err("stripping signed AWS header on conflict must fail N1.4 check");
+        assert!(err.to_string().contains("x-amz-expected-bucket-owner"));
+    }
+
     const DECOY: &str = "grdr-decoy/Zm9v+YmFy==.tail";
 
     async fn decoy_check(body: &[u8]) -> Result<(), ProxyError> {
@@ -514,6 +567,7 @@ mod tests {
             lifecycle: grdr_identity::AgentLifecycle::Active,
             expected_phantom_tokens: Default::default(),
             routes: Default::default(),
+            session_owner: None,
         };
         let now = Timestamp::now();
         run_content_and_taint_checks(

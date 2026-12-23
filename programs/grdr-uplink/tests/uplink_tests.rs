@@ -726,6 +726,7 @@ fn run_rfc9421_and_response_key_cert_tests() -> TestResult {
         FleetTrustAnchor {
             deployment_id: "dep-alpha".to_string(),
             fleet_public_keys: fleet_keys,
+            deployment_root: grdr_uplink::deployment_root::DeploymentRootPin::Unpinned,
         },
         now_s,
         0,
@@ -1045,7 +1046,7 @@ fn pins_with_an_explicit_proxy_refuse_a_target_that_is_the_proxy_host() {
         let plan = ValidatedDialPlan {
             host: target.to_owned(),
             port,
-            selected_ip: target_ip,
+            selected_ip: Some(target_ip),
             selected_proxy_ip: Some(target_ip),
             proxy,
             rung: TransportRung::ExplicitProxyHttp11,

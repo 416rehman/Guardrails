@@ -24,8 +24,7 @@ Run any crate's tests with `cargo test -p <crate> --locked`. The crate map and t
 | Crate | What it is |
 | --- | --- |
 | [`grdr-core`](grdr-core/) | The decision engine |
-| [`grdr-fastpath`](grdr-fastpath/), [`grdr-fastpath-ffi`](grdr-fastpath-ffi/) | The small offline checker and its C-compatible function |
-| [`grdr-ffi`](grdr-ffi/), [`grdr-wasm`](grdr-wasm/) | Decisions as JSON in and out, for other languages and for WebAssembly |
+| [`grdr-fastpath`](grdr-fastpath/) | The small offline checker |
 | [`grdr-policy-ref`](grdr-policy-ref/) | A second implementation used to cross-check the engine |
 | [`grdr-intel`](grdr-intel/) | Threat-intelligence feeds and offline lookup |
 | [`grdr-review`](grdr-review/) | Model-assisted review helpers |
@@ -36,6 +35,8 @@ Run any crate's tests with `cargo test -p <crate> --locked`. The crate map and t
 
 | Crate | What it is |
 | --- | --- |
+| [`grdr-discover`](grdr-discover/) | Identifies AI agents, scores behavioural loops and parses YAML manifests |
+| [`grdr-session-join`](grdr-session-join/) | Correlates sessions, process keys, hooks, lineage depth, and outward pseudonyms without policy rules |
 | [`grdr-agents`](grdr-agents/) | Finds agents and installs hooks |
 | [`grdr-identity`](grdr-identity/) | Agent identity, brokered credentials and secret storage |
 | [`grdr-sandbox-engine`](grdr-sandbox-engine/) | Runs commands with containment |
@@ -62,5 +63,6 @@ Run any crate's tests with `cargo test -p <crate> --locked`. The crate map and t
 | --- | --- |
 | [`grdr-ports-testkit`](grdr-ports-testkit/) | In-memory back ends and shared tests for adapters |
 | [`grdr-conformance`](grdr-conformance/) | Cross-crate behaviour checks |
+| [`grdr-bench`](grdr-bench/) | Capacity benchmarks of the server: lake, bus and one cell |
 | [`grdr-schema-lint`](grdr-schema-lint/) | Checks the contract files |
 | [`grdr-interface-gen`](grdr-interface-gen/) | Generates text, token and route code from the interface files |

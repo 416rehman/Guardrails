@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
-
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub use crate::api_sessions::{summarize_session_turns, summarize_sessions};
 use crate::artifacts::ArtifactEntry;
 use crate::domain::{
     ActionClass, ApprovalGrade, AssuranceLevel, AssuranceRecord, ControlPoint, FindingLifecycle,
     GrantScope, InstallProfile, KillScope, KillSwitchState, Mode, SessionLabel, Verdict,
 };
+use crate::error::{CODE_INVALID_INPUT, CodedError};
 use crate::identity::UserProfile;
+use crate::inventory_delta::InventoryDelta;
 use crate::key_purpose::KeyPurpose;
 use crate::policy::{ActionAttempt, CompiledFloorTable, DecisionReceipt, PolicyPack, RuleMatch};
 
@@ -22,6 +23,8 @@ pub struct McpServerEntry {
     pub transport: String,
     pub command: String,
     pub source_agent: String,
+    #[serde(default)]
+    pub source_agents: Vec<String>,
     pub config_path: String,
     pub pinned: bool,
 }
@@ -78,6 +81,15 @@ pub struct Device {
     pub public_key: Option<TrustedKeyInfo>,
     #[serde(default)]
     pub last_refusal: Option<CheckinRefusal>,
+}
+
+/// The server's word on one machine's enrolment, carried in every signed check-in reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceEnrolment {
+    pub org_id: String,
+    pub admission: crate::enrolment::DeviceAdmission,
+    pub readers: Vec<String>,
+    pub locked_rules: Vec<String>,
 }
 
 /// The last check-in reply a device refused, with the code that says why.
@@ -153,6 +165,7 @@ pub struct SetupStep {
     pub label: String,
     pub done: bool,
     pub detail: String,
+    pub action: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,6 +235,13 @@ pub struct DeviceCheckinRequest {
     /// `None` only from endpoints that predate the report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_tls: Option<ServerTlsReport>,
+    /// The machine is leaving: the server records it and its reply releases the machine.
+    #[serde(default)]
+    pub leaving: bool,
+    /// Present when `agents`, `mcp_servers` and `artifacts` hold only what changed since the
+    /// inventory the server last held for this device. Absent: they are the whole inventory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory_delta: Option<InventoryDelta>,
 }
 
 /// The server certificate keys an endpoint accepts.
@@ -265,6 +285,11 @@ pub struct DeviceCheckinResponse {
     /// SHA-256 hashes of the serving server certificate key, then the next one while it waits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tls_pins: Vec<String>,
+    #[serde(default)]
+    pub enrolment: Option<DeviceEnrolment>,
+    /// Signed organisation threat-intelligence packs distributed at check-in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub org_intel_packs: Vec<crate::org_intel::SignedOrgIntelPack>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -378,29 +403,62 @@ impl StorageMode {
     }
 }
 
+fn non_blank(value: Option<String>) -> Option<String> {
+    value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
 impl DecideInput {
+    /// Builds the attempt of a real control point, which must name its session and device: a
+    /// record that belongs to no device cannot be attributed. A missing device name shows the
+    /// device identifier. The `dry_` session prefix is reserved for dry-run evaluations.
     pub fn into_attempt(
         self,
-        default_session: &str,
-        default_device_id: &str,
-        default_device_name: &str,
+        default_summary: &str,
+        now: Timestamp,
+    ) -> Result<ActionAttempt, CodedError> {
+        let (Some(session_id), Some(device_id)) = (
+            non_blank(self.session_id.clone()),
+            non_blank(self.device_id.clone()),
+        ) else {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "An action attempt needs its session and device.",
+                "Send the session_id and device_id of the control point that saw the action.",
+            ));
+        };
+        if session_id.starts_with("dry_") {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "The dry_ session prefix is reserved for dry-run evaluations.",
+                "Send the real session_id of the control point that saw the action.",
+            ));
+        }
+        let device_name = non_blank(self.device_name.clone()).unwrap_or_else(|| device_id.clone());
+        Ok(self.build_attempt(session_id, device_id, device_name, default_summary, now))
+    }
+
+    /// Builds the attempt of a dry run: no device is needed, and a session that is not named gets
+    /// a fresh identifier so no stored session state is read.
+    pub fn into_dry_run_attempt(self, default_summary: &str, now: Timestamp) -> ActionAttempt {
+        let session_id = non_blank(self.session_id.clone())
+            .unwrap_or_else(|| format!("dry_{}", Uuid::now_v7().simple()));
+        let device_id = non_blank(self.device_id.clone()).unwrap_or_default();
+        self.build_attempt(session_id, device_id, String::new(), default_summary, now)
+    }
+
+    fn build_attempt(
+        self,
+        session_id: String,
+        device_id: String,
+        device_name: String,
         default_summary: &str,
         now: Timestamp,
     ) -> ActionAttempt {
         ActionAttempt {
             id: format!("att_{}", Uuid::now_v7().simple()),
-            session_id: self
-                .session_id
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| default_session.into()),
-            device_id: self
-                .device_id
-                .filter(|d| !d.trim().is_empty())
-                .unwrap_or_else(|| default_device_id.into()),
-            device_name: self
-                .device_name
-                .filter(|n| !n.trim().is_empty())
-                .unwrap_or_else(|| default_device_name.into()),
+            session_id,
+            device_id,
+            device_name,
             agent_name: if self.agent_name.trim().is_empty() {
                 "claude-code".into()
             } else {
@@ -423,125 +481,6 @@ impl DecideInput {
             ..Default::default()
         }
     }
-}
-
-pub fn summarize_sessions(
-    attempts: &[ActionAttempt],
-    receipts: &[DecisionReceipt],
-) -> Vec<SessionSummary> {
-    let mut map: BTreeMap<String, SessionSummary> = BTreeMap::new();
-    let mut turns_by_session: BTreeMap<String, std::collections::BTreeSet<u32>> = BTreeMap::new();
-
-    for attempt in attempts {
-        let entry = map
-            .entry(attempt.session_id.clone())
-            .or_insert_with(|| SessionSummary {
-                id: attempt.session_id.clone(),
-                device_id: attempt.device_id.clone(),
-                device_name: attempt.device_name.clone(),
-                agent_name: attempt.agent_name.clone(),
-                user_id: attempt.user_id.clone(),
-                user_display: attempt.user_display.clone(),
-                turn_count: 1,
-                parent_session_id: None,
-                started_at: attempt.timestamp,
-                last_activity: attempt.timestamp,
-                total_actions: 0,
-                blocked_count: 0,
-                step_up_count: 0,
-                watch_hits: 0,
-                assurance_level: AssuranceLevel::Al2Guided,
-                labels: Vec::new(),
-            });
-        if entry.user_id.is_none() && attempt.user_id.is_some() {
-            entry.user_id = attempt.user_id.clone();
-            entry.user_display = attempt.user_display.clone();
-        }
-        turns_by_session
-            .entry(attempt.session_id.clone())
-            .or_default()
-            .insert(attempt.turn_index.max(1));
-        if attempt.timestamp < entry.started_at {
-            entry.started_at = attempt.timestamp;
-        }
-        if attempt.timestamp > entry.last_activity {
-            entry.last_activity = attempt.timestamp;
-        }
-        entry.total_actions = entry.total_actions.saturating_add(1);
-    }
-
-    for (session_id, turns) in turns_by_session {
-        if let Some(entry) = map.get_mut(&session_id) {
-            entry.turn_count = turns.len().max(1);
-        }
-    }
-
-    for receipt in receipts {
-        if let Some(entry) = map.get_mut(&receipt.session_id) {
-            match receipt.verdict {
-                Verdict::Deny => entry.blocked_count = entry.blocked_count.saturating_add(1),
-                Verdict::StepUp => entry.step_up_count = entry.step_up_count.saturating_add(1),
-                Verdict::Allow if receipt.mode_applied == Some(Mode::Watch) => {
-                    entry.watch_hits = entry.watch_hits.saturating_add(1);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    let mut sessions: Vec<SessionSummary> = map.into_values().collect();
-    sessions.sort_by_key(|session| std::cmp::Reverse(session.last_activity));
-    sessions
-}
-
-pub fn summarize_session_turns(
-    attempts: &[ActionAttempt],
-    receipts: &[DecisionReceipt],
-) -> Vec<TurnSummary> {
-    let verdict_by_attempt: BTreeMap<&str, Verdict> = receipts
-        .iter()
-        .map(|r| (r.attempt_id.as_str(), r.verdict))
-        .collect();
-    let mut turns: BTreeMap<u32, TurnSummary> = BTreeMap::new();
-
-    for attempt in attempts {
-        let turn_num = attempt.turn_index.max(1);
-        let verdict = verdict_by_attempt.get(attempt.id.as_str()).copied();
-        let is_blocked = verdict == Some(Verdict::Deny);
-        let is_asked = verdict == Some(Verdict::StepUp);
-        let is_handoff = attempt.span_kind == crate::policy::SpanKind::SubagentSpawn;
-
-        let summary = turns.entry(turn_num).or_insert_with(|| TurnSummary {
-            turn_index: turn_num,
-            trace_id: format!("trc_{}_{}", attempt.session_id, turn_num),
-            span_count: 0,
-            duration_ms: 0,
-            blocked_count: 0,
-            asked_count: 0,
-            has_compaction: false,
-            has_subagent_handoff: false,
-            started_at: attempt.timestamp,
-        });
-        summary.span_count = summary.span_count.saturating_add(1);
-        summary.duration_ms = summary.duration_ms.saturating_add(attempt.duration_ms);
-        if is_blocked {
-            summary.blocked_count = summary.blocked_count.saturating_add(1);
-        }
-        if is_asked {
-            summary.asked_count = summary.asked_count.saturating_add(1);
-        }
-        if attempt.compaction || attempt.span_kind == crate::policy::SpanKind::Compaction {
-            summary.has_compaction = true;
-        }
-        if is_handoff {
-            summary.has_subagent_handoff = true;
-        }
-        if attempt.timestamp < summary.started_at {
-            summary.started_at = attempt.timestamp;
-        }
-    }
-
-    turns.into_values().collect()
 }
 
 pub fn slugify_id(raw: &str, max_len: usize, fallback: &str) -> String {

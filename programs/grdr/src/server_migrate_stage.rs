@@ -31,9 +31,16 @@ pub(super) struct StagedDir {
     sensitive: bool,
 }
 
-/// The object-store and state directories, committed together or not at all.
+/// Where the lake's objects are staged: a directory renamed into place with the state, or a
+/// bucket the migration writes to directly.
+enum StagedLake {
+    Directory(StagedDir),
+    Bucket,
+}
+
+/// The lake and state directories, committed together or not at all.
 pub(super) struct StagedPair {
-    pub(super) objects: StagedDir,
+    lake: StagedLake,
     pub(super) state: StagedDir,
 }
 
@@ -47,13 +54,9 @@ impl StagedDir {
             target: target.to_path_buf(),
             sensitive,
         };
-        let stamp = serde_json::to_vec(&Stamp {
-            source_fingerprint: fingerprint.to_string(),
-        })
-        .map_err(|e| io_err(format!("Failed encoding the migration stamp: {e}")))?;
-        if let Err(err) = fs::write(staged.staging.join(STAMP_FILE), stamp) {
+        if let Err(err) = write_stamp(&staged.staging, fingerprint) {
             staged.discard();
-            return Err(io_err(format!("Failed writing the migration stamp: {err}")));
+            return Err(err);
         }
         Ok(staged)
     }
@@ -111,30 +114,53 @@ impl StagedDir {
 }
 
 impl StagedPair {
+    /// `lake_dir` is `None` when the lake is a bucket.
     pub(super) fn create(
-        objects: &Path,
+        lake_dir: Option<&Path>,
         state: &Path,
         fingerprint: &str,
     ) -> Result<Self, CodedError> {
-        let objects = StagedDir::create(objects, fingerprint, false)?;
+        let lake = match lake_dir {
+            Some(dir) => StagedLake::Directory(StagedDir::create(dir, fingerprint, false)?),
+            None => StagedLake::Bucket,
+        };
         match StagedDir::create(state, fingerprint, true) {
-            Ok(state) => Ok(Self { objects, state }),
+            Ok(state) => Ok(Self { lake, state }),
             Err(err) => {
-                objects.discard();
+                if let StagedLake::Directory(objects) = &lake {
+                    objects.discard();
+                }
                 Err(err)
             }
         }
     }
 
+    /// The directory the lake's objects are copied into; `None` when they go to a bucket.
+    pub(super) fn lake_staging(&self) -> Option<&Path> {
+        match &self.lake {
+            StagedLake::Directory(objects) => Some(objects.staging.as_path()),
+            StagedLake::Bucket => None,
+        }
+    }
+
     pub(super) fn discard(&self) {
-        self.objects.discard();
+        if let StagedLake::Directory(objects) = &self.lake {
+            objects.discard();
+        }
         self.state.discard();
     }
 
-    /// Puts both directories in place. On failure neither target changed and both staging
-    /// directories are gone.
+    /// Puts the directories in place. On failure neither target changed and every staging
+    /// directory is gone.
     pub(super) fn commit(self) -> Result<(), CodedError> {
-        let objects_aside = match self.objects.commit() {
+        let StagedLake::Directory(objects) = &self.lake else {
+            let aside = self.state.commit().inspect_err(|_| self.state.discard())?;
+            if let Some(old) = aside {
+                remove_tree(&old, true);
+            }
+            return Ok(());
+        };
+        let objects_aside = match objects.commit() {
             Ok(aside) => aside,
             Err(err) => {
                 self.discard();
@@ -144,7 +170,7 @@ impl StagedPair {
         let state_aside = match self.state.commit() {
             Ok(aside) => aside,
             Err(err) => {
-                if let Err(undo) = self.objects.roll_back(objects_aside.as_deref()) {
+                if let Err(undo) = objects.roll_back(objects_aside.as_deref()) {
                     self.state.discard();
                     return Err(io_err(format!(
                         "{} Undoing the object-store move also failed: {}",
@@ -207,9 +233,69 @@ pub(super) fn target_dir_state(
     }
 }
 
+/// Creates `target` if missing and writes or checks the stamp for `fingerprint`. Returns `true`
+/// when this call created `target`.
+pub(super) fn prepare_stamped_target(target: &Path, fingerprint: &str) -> Result<bool, CodedError> {
+    let created = match fs::symlink_metadata(target) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            return Err(io_err(format!(
+                "Target `{}` is a symlink or not a directory.",
+                target.display()
+            )));
+        }
+        Ok(_) => false,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            fs_safe::ensure_safe_dir_all(target, true)
+                .map_err(|e| io_err(format!("Failed creating `{}`: {e}", target.display())))?;
+            true
+        }
+        Err(err) => {
+            return Err(io_err(format!(
+                "Failed inspecting `{}`: {err}",
+                target.display()
+            )));
+        }
+    };
+    match read_stamp(target) {
+        Some(existing) if existing == fingerprint => Ok(created),
+        Some(_) => Err(io_err(format!(
+            "Target `{}` belongs to another migration.",
+            target.display()
+        ))),
+        None => {
+            if !created {
+                let mut entries = fs::read_dir(target)
+                    .map_err(|e| io_err(format!("Failed reading `{}`: {e}", target.display())))?;
+                if entries.next().is_some() {
+                    return Err(io_err(format!(
+                        "Target `{}` is not empty and carries no matching migration stamp.",
+                        target.display()
+                    )));
+                }
+            }
+            if let Err(err) = write_stamp(target, fingerprint) {
+                if created {
+                    remove_tree(target, false);
+                }
+                return Err(err);
+            }
+            Ok(created)
+        }
+    }
+}
+
 /// Removes the stamp once the migration is complete; a leftover stamp is harmless.
 pub(super) fn clear_stamp(dir: &Path) {
     let _ = fs::remove_file(dir.join(STAMP_FILE));
+}
+
+fn write_stamp(dir: &Path, fingerprint: &str) -> Result<(), CodedError> {
+    let stamp = serde_json::to_vec(&Stamp {
+        source_fingerprint: fingerprint.to_string(),
+    })
+    .map_err(|e| io_err(format!("Failed encoding the migration stamp: {e}")))?;
+    fs::write(dir.join(STAMP_FILE), stamp)
+        .map_err(|e| io_err(format!("Failed writing the migration stamp: {e}")))
 }
 
 fn read_stamp(dir: &Path) -> Option<String> {

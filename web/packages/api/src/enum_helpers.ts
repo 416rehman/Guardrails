@@ -28,6 +28,24 @@ export function enumWireValue<TProto extends string, TWire extends string>(
   return findEnumEntry(table, raw)?.wireName ?? fallback;
 }
 
+/** Resolves a proto name or wire name, or `undefined` when the table has no such value. */
+export function parseEnumWireValue<TProto extends string, TWire extends string>(
+  table: ProtoEnumValueTable<TProto, TWire>,
+  raw: string,
+): TWire | undefined {
+  return findEnumEntry(table, raw)?.wireName;
+}
+
+/** Like `enumWireValue`, for a fallback that is not a member of the enum, such as "unchecked". */
+export function enumWireValueOr<TProto extends string, TWire extends string, TFallback>(
+  table: ProtoEnumValueTable<TProto, TWire>,
+  raw: unknown,
+  fallback: TFallback,
+): TWire | TFallback {
+  if (typeof raw !== "string") return fallback;
+  return findEnumEntry(table, raw)?.wireName ?? fallback;
+}
+
 /** Maps a short wire value or proto name to the proto name returned by list endpoints. */
 export function enumProtoValue<TProto extends string, TWire extends string>(
   table: ProtoEnumValueTable<TProto, TWire>,

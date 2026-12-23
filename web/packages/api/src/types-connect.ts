@@ -1,4 +1,8 @@
-import type { Mode, Verdict } from "./types";
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+import type { InstallProfile, Mode, Verdict } from "./types";
+import type { ConfigOption } from "./types-surfaces";
 
 export type ConfirmationClass = "none" | "consequence" | "typed" | "propose" | "quorum";
 
@@ -8,7 +12,7 @@ export interface DeploymentKey {
   id: string;
   label: string;
   token_preview: string;
-  install_profile: string;
+  install_profile: InstallProfile;
   wave: string;
   max_uses: number;
   used_count: number;
@@ -16,6 +20,19 @@ export interface DeploymentKey {
   created_at: string;
   expires_at: string;
   created_by: string;
+  /** New machines wait in the admission queue until an administrator approves them. */
+  requires_approval: boolean;
+  /** Who reads the activity of machines that join with this key, shown to the person joining. */
+  readers: string[];
+}
+
+/** A machine that joined with a key that requires approval and waits for it. */
+export interface DeviceAdmission {
+  device_id: string;
+  hostname: string;
+  deployment_key_id: string;
+  deployment_key_label: string;
+  os: string;
 }
 
 export interface CreateDeploymentKeyResponse {
@@ -88,6 +105,11 @@ export interface ConnectConfigResponse {
   deployment_keys: DeploymentKey[];
   otlp: OtlpFanoutConfig;
   integrations: IntegrationEntry[];
+  deployment_key_profile_options?: ConfigOption[];
+  default_key_profile?: string;
+  default_key_wave?: string;
+  default_key_max_uses?: number;
+  default_key_ttl_days?: number;
 }
 
 export type BrowserDlpClass = "file_upload" | "paste_secret" | "source_code" | "customer_pii";

@@ -110,6 +110,12 @@ fn verify_own_signer(req: &SignDraftRequest<'_>) -> Result<(), UpdateError> {
             own.environment, req.environment
         )));
     }
+    if own.custody != req.custody {
+        return Err(UpdateError::UnauthorizedRoot(format!(
+            "`{role}` contributed a key held as `{}`, but this signer holds it as `{}`",
+            own.custody, req.custody
+        )));
+    }
     if own.key_id != req.keypair.key_id() || own.public_key_b64 != req.keypair.public_key_b64() {
         return Err(UpdateError::UnauthorizedRoot(format!(
             "the key held for `{role}` is not the key `{role}` contributed"
@@ -130,7 +136,11 @@ fn verify_own_signer(req: &SignDraftRequest<'_>) -> Result<(), UpdateError> {
 }
 
 fn verify_root_shape(draft: &RootDraft) -> Result<(), UpdateError> {
-    if draft.root.keys.len() != draft.contributions.len() {
+    let expected_keys = draft
+        .contributions
+        .len()
+        .saturating_add(draft.online_keys.len());
+    if draft.root.keys.len() != expected_keys {
         return Err(UpdateError::MixAndMatchDetected(
             "draft root key count does not match its contributions".into(),
         ));
@@ -149,6 +159,7 @@ fn verify_root_shape(draft: &RootDraft) -> Result<(), UpdateError> {
             )));
         }
     }
+    crate::ceremony_online::verify_draft_online_keys(draft)?;
     if draft.root.root_kind == TufRootKind::Project {
         check_project_root_separation(&draft.root)?;
         let expected_roles = project_roles(&draft.contributions)?;

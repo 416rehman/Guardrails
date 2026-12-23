@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ActionClass, ControlPoint};
 
+const TARGET_FINGERPRINT_PREFIX: &str = "sha256:";
+
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
@@ -36,6 +38,29 @@ pub enum ProvenanceSource {
     #[default]
     #[serde(other)]
     Unverified,
+}
+
+/// The Kubernetes identity of a container-origin action. The node
+/// that observed it is the device; the pod is a workload on that device, never a device itself.
+/// `pod_uid` identifies the pod; `pod` is its name, which repeats across restarts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Workload {
+    pub cluster: String,
+    #[serde(default)]
+    pub cluster_uid: String,
+    pub node: String,
+    pub namespace: String,
+    pub pod: String,
+    #[serde(default)]
+    pub pod_uid: String,
+    pub container_name: String,
+    pub container_id: String,
+    pub image_digest: String,
+    pub runtime_class: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spiffe_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +104,8 @@ pub struct ActionAttempt {
     pub skill_used: Option<String>,
     #[serde(default)]
     pub compaction: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload: Option<Box<Workload>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub attributes: BTreeMap<String, String>,
 }
@@ -139,6 +166,7 @@ impl Default for ActionAttempt {
             secondary_actions: Vec::new(),
             skill_used: None,
             compaction: false,
+            workload: None,
             attributes: BTreeMap::new(),
         }
     }
@@ -147,7 +175,15 @@ impl Default for ActionAttempt {
 #[must_use]
 pub fn receipt_target_fingerprint(target: &str) -> String {
     let hex = sha256_hex(format!("grdr.target.v1\0{target}").as_bytes());
-    format!("sha256:{hex}")
+    format!("{TARGET_FINGERPRINT_PREFIX}{hex}")
+}
+
+/// True when a receipt carries the fingerprint of its target rather than the target.
+#[must_use]
+pub fn is_target_fingerprint(target: &str) -> bool {
+    target
+        .strip_prefix(TARGET_FINGERPRINT_PREFIX)
+        .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn default_turn_index() -> u32 {

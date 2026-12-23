@@ -12,9 +12,9 @@ use grdr_update::{
     AdmissionDecision, CeremonyContribution, CohortTelemetrySnapshot, DraftSignature,
     DualSignedPayload, FailClosedPqBackend, FipsMode, FipsSelfTestState, FreshnessVouchRequest,
     HaltReason, HandshakeContractOffer, HandshakePolicy, HandshakeResolution, HostOsProfile,
-    KatOutcome, LatencyDdSketch, ML_DSA_65_PUBKEY_BYTES, ML_DSA_65_SIG_BYTES, MirrorExportKind,
-    OperatorResumeStatement, PROJECT_ROOT_KEYS, PackKind, PqPolicyActivation, PqPublicKeyRecord,
-    PqSignatureEntry, PqVerifierBackend, ProjectCustodian, ReleasePublishStatus,
+    KatOutcome, KeyCustody, LatencyDdSketch, ML_DSA_65_PUBKEY_BYTES, ML_DSA_65_SIG_BYTES,
+    MirrorExportKind, OperatorResumeStatement, PROJECT_ROOT_KEYS, PackKind, PqPolicyActivation,
+    PqPublicKeyRecord, PqSignatureEntry, PqVerifierBackend, ProjectCustodian, ReleasePublishStatus,
     ResumeAuthorization, RollbackTargetKind, RolloutCoordinator, RolloutGatePolicy, RolloutPhase,
     RolloutScope, RootCeremonyBundle, RootDraft, RootKeyRole, RootMetadata, SignDraftRequest,
     SignatureAlgorithm, SignerClass, SnapshotMetadata, SnapshotTargetRef, TargetDescriptor,
@@ -306,7 +306,7 @@ fn deployment_root(
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let draft = draft_deployment_root(ceremony_id, &contributions, threshold, expires, now)?;
+    let draft = draft_deployment_root(ceremony_id, &contributions, &[], threshold, expires, now)?;
     let expires_days =
         u32::try_from((expires.as_second() - now.as_second()).max(1) / 86_400).unwrap_or(1);
     let signatures = custodians
@@ -321,6 +321,7 @@ fn deployment_root(
                 .sha256()?;
             let digests = BTreeMap::from([(role.clone(), digest)]);
             Ok::<_, Box<dyn Error>>(sign_draft(&SignDraftRequest {
+                custody: KeyCustody::File,
                 draft: &draft,
                 expected: &draft,
                 role: &role,
@@ -412,6 +413,7 @@ fn sign_as(
 ) -> Result<DraftSignature, Box<dyn Error>> {
     let digests = env_digests(draft, env, keys)?;
     Ok(sign_draft(&SignDraftRequest {
+        custody: KeyCustody::File,
         draft,
         expected: draft,
         role,
@@ -448,6 +450,7 @@ fn check_sign_time_and_keys(
     )?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &future_draft,
             expected: &future_draft,
             role: "release-signer-root",
@@ -467,6 +470,7 @@ fn check_sign_time_and_keys(
         draft_project_root("ceremony-2026", contributions, stale_expires, stale_created)?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &stale_draft,
             expected: &stale_draft,
             role: "release-signer-root",
@@ -484,6 +488,7 @@ fn check_sign_time_and_keys(
     let over_draft = draft_project_root("ceremony-2026", contributions, over_request, now)?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &over_draft,
             expected: &over_draft,
             role: "release-signer-root",
@@ -507,6 +512,7 @@ fn check_sign_time_and_keys(
     )?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &within_skew_draft,
             expected: &within_skew_draft,
             role: "release-signer-root",
@@ -530,6 +536,7 @@ fn check_sign_time_and_keys(
     )?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &lagged_draft,
             expected: &lagged_draft,
             role: "release-signer-root",
@@ -551,6 +558,7 @@ fn check_sign_time_and_keys(
     )?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &max_days_draft,
             expected: &max_days_draft,
             role: "release-signer-root",
@@ -582,6 +590,7 @@ fn check_sign_time_and_keys(
         draft_project_root("ceremony-2026", &sub_contributions, draft.root.expires, now)?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &sub_draft,
             expected: &sub_draft,
             role: "release-signer-root",
@@ -599,6 +608,7 @@ fn check_sign_time_and_keys(
     partial_digests.remove("release-signer-content");
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft,
             expected: draft,
             role: "release-signer-root",
@@ -688,6 +698,7 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
     let rebuilder_digests = env_digests(&draft, "rebuilder", &keys)?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &draft,
             expected: &draft,
             role: "release-signer-root",
@@ -710,6 +721,7 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
     )?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &draft,
             expected: &draft,
             role: "rebuilder-root",
@@ -729,6 +741,7 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
     check(
         matches!(
             sign_draft(&SignDraftRequest {
+                custody: KeyCustody::File,
                 draft: &weakened,
                 expected: &draft,
                 role: "release-signer-root",
@@ -745,6 +758,7 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
     let longer = draft_project_root("ceremony-2026", &contributions, ts(1_790_000_000), now)?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &longer,
             expected: &draft,
             role: "release-signer-root",
@@ -801,7 +815,7 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
     ];
     check(
         matches!(
-            draft_deployment_root("dep-same", &same_dep_env, 2, expires, now),
+            draft_deployment_root("dep-same", &same_dep_env, &[], 2, expires, now),
             Err(UpdateError::UnauthorizedRoot(_))
         ),
         "deployment custodians sharing one environment must be rejected for threshold >= 2",
@@ -809,7 +823,7 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
     let excessive_expires = ts(now.as_second() + 731 * 86_400);
     let sample_dep = same_dep_env.get(..1).ok_or("missing deployment sample")?;
     check(
-        draft_deployment_root("dep-too-long", sample_dep, 1, excessive_expires, now).is_err(),
+        draft_deployment_root("dep-too-long", sample_dep, &[], 1, excessive_expires, now).is_err(),
         "deployment draft exceeding max_root_expires_days must be rejected",
     )?;
     let dep = deployment_root("dep-cer", &[&dep_k1, &dep_k2], 2, expires, now)?;
@@ -869,6 +883,7 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
                 length: u64::try_from(targets_bytes.len())?,
             },
         )]),
+        published_unix_s: None,
     };
 
     check(
@@ -1025,6 +1040,7 @@ fn run_fips_pq_test() -> Result<(), Box<dyn Error>> {
                 },
             ),
         ]),
+        consistent_snapshot: None,
     };
     let targets = TargetsMetadata {
         role: TufRole::Targets,
@@ -1142,7 +1158,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
     ];
     check(
         matches!(
-            draft_deployment_root("dep-2of3", &skewed, 2, expires, now),
+            draft_deployment_root("dep-2of3", &skewed, &[], 2, expires, now),
             Err(UpdateError::UnauthorizedRoot(_))
         ),
         "2-of-3 with single normalized environment holding >= threshold must be rejected",
@@ -1365,6 +1381,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
                     length: plan_len,
                 },
             )]),
+            published_unix_s: None,
         },
         &[snapshot_key],
     )?;
@@ -1386,6 +1403,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
                     length: plan_len,
                 },
             )]),
+            published_unix_s: None,
         },
         &[snapshot_key],
     )?;
@@ -1408,6 +1426,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
             version: 4,
             expires,
             meta: BTreeMap::new(),
+            published_unix_s: None,
         },
         &[snapshot_key],
     )?;
@@ -1479,6 +1498,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
                     length: u64::try_from(tgt_airgap_raw.len())?,
                 },
             )]),
+            published_unix_s: None,
         },
         &[snapshot_key],
     )?;

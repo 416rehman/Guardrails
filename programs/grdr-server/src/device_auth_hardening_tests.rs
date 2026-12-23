@@ -68,7 +68,9 @@ fn forged_body_for_path(path: &str, victim: &TestEndpoint) -> Value {
 
 #[tokio::test]
 async fn spoofed_device_proofs_charge_unauth_limiter_and_never_throttle_victim() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, security_with_proxy());
     let victim = TestEndpoint::named(&state, "victim");
     victim.enrol(&app, &state, "victim-host").await;
@@ -186,7 +188,9 @@ async fn spoofed_device_proofs_charge_unauth_limiter_and_never_throttle_victim()
 
 #[tokio::test]
 async fn invalid_enrol_preauth_charges_unauth_limiter_and_protects_victim() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, security_with_proxy());
     let victim = TestEndpoint::named(&state, "enrol-victim");
     victim.enrol(&app, &state, "victim-enrol").await;
@@ -197,7 +201,7 @@ async fn invalid_enrol_preauth_charges_unauth_limiter_and_protects_victim() {
         .rest
         .rate_limit_default_per_min
         .saturating_add(state.limits.server.rest.rate_limit_burst) as usize;
-    let valid_token = deployment_key(&state, 5).await.plaintext_token;
+    let valid_token = deployment_key(&state, 5).await.plaintext_token.clone();
     let spoofed = TestEndpoint::with_key(
         &state,
         SigningKeypair::generate().unwrap(),
@@ -243,7 +247,9 @@ async fn invalid_enrol_preauth_charges_unauth_limiter_and_protects_victim() {
 
 #[tokio::test]
 async fn xff_walks_right_to_left_without_letting_malformed_prefix_throttle_proxy() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, security_with_proxy());
     let unauth_limit = state
         .limits
@@ -298,9 +304,11 @@ async fn xff_walks_right_to_left_without_letting_malformed_prefix_throttle_proxy
 
 #[tokio::test]
 async fn valid_enrol_token_with_missing_or_mismatched_key_never_claims_nonce_or_device_audit() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, security_with_proxy());
-    let valid_token = deployment_key(&state, 5).await.plaintext_token;
+    let valid_token = deployment_key(&state, 5).await.plaintext_token.clone();
     let candidate = TestEndpoint::named(&state, "h2-unenrolled");
     let wrong_key = SigningKeypair::generate().unwrap();
 
@@ -367,7 +375,7 @@ async fn valid_enrol_token_with_missing_or_mismatched_key_never_claims_nonce_or_
     assert!(guard.audit.iter().all(|entry| entry.actor != "device"));
     assert!(
         state
-            .deployment_keys()
+            .deployment_keys(crate::auth::DEFAULT_TENANT)
             .unwrap()
             .iter()
             .all(|key| key.used_count == 0)
@@ -410,9 +418,11 @@ fn verify_signed_reply_headers(
 
 #[tokio::test]
 async fn unenrolled_signed_checkin_returns_signed_404_that_verifies_for_enrolment() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, security_with_proxy());
-    let valid_token = deployment_key(&state, 5).await.plaintext_token;
+    let valid_token = deployment_key(&state, 5).await.plaintext_token.clone();
     let candidate = TestEndpoint::named(&state, "signed-404-candidate");
 
     let mut fleet_public_keys = BTreeMap::new();
@@ -422,6 +432,7 @@ async fn unenrolled_signed_checkin_returns_signed_404_that_verifies_for_enrolmen
     let anchor = FleetTrustAnchor {
         deployment_id: state.fleet_replies.deployment_id().to_owned(),
         fleet_public_keys,
+        deployment_root: grdr_uplink::deployment_root::DeploymentRootPin::Unpinned,
     };
     let now_s = Timestamp::now().as_second();
     let mut verifier = ResponseVerifier::new(anchor, now_s, 1_000);
@@ -524,9 +535,12 @@ async fn unenrolled_signed_checkin_returns_signed_404_that_verifies_for_enrolmen
     let rep_key = replacement
         .key
         .public_info_for(&grdr_model::KeyPurpose::DEVICE_REPORTED);
-    state.revoke_endpoint(&candidate.id).await.unwrap();
     state
-        .allow_endpoint_reenrolment(&candidate.id, &rep_key)
+        .revoke_endpoint(crate::auth::DEFAULT_TENANT, &candidate.id)
+        .await
+        .unwrap();
+    state
+        .allow_endpoint_reenrolment(crate::auth::DEFAULT_TENANT, &candidate.id, &rep_key)
         .await
         .unwrap();
     let rep_report = replacement.report("candidate-host-2");

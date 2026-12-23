@@ -43,7 +43,13 @@ const { createWindowBridgeTransport, extractBodyMetadata, extractFileExtensions,
 const { bootstrapContentBridge } = await import(
   pathToFileURL(resolve(DIST_ROOT, "lib/content-bridge.mjs")).href
 );
-const { ExtensionRuntimeController, parseManagedConfig, registerRuntimeMessageListener } = await import(
+const {
+  ExtensionRuntimeController,
+  parseManagedConfig,
+  registerAlarmListener,
+  registerRuntimeMessageListener,
+  startExtension,
+} = await import(
   pathToFileURL(resolve(DIST_ROOT, "lib/service-worker.mjs")).href
 );
 const { matchesDestinationHost, unwrapSnapshotResponse, verdictLabel } = await import(
@@ -159,6 +165,7 @@ test("chrome, edge, and firefox MV3 manifests stay explicit without <all_urls> a
     const manifest = JSON.parse(readFileSync(resolve(base, "manifest.json"), "utf8"));
     assert.equal(manifest.manifest_version, 3);
     assert.equal(manifest.version, PACKAGE_VERSION);
+    assert.ok(manifest.permissions.includes("alarms"));
     assert.equal(manifest.host_permissions.includes("<all_urls>"), false);
     assert.ok(manifest.host_permissions.includes("https://chatgpt.com/*"));
     assert.ok(manifest.host_permissions.includes("https://claude.ai/*"));
@@ -175,7 +182,7 @@ test("chrome, edge, and firefox MV3 manifests stay explicit without <all_urls> a
     assert.ok(matches.includes("https://gemini.google.com/*"));
     assert.ok(existsSync(resolve(base, "wasm/grdr_browser_wasm.wasm")));
     assert.ok(existsSync(resolve(base, "ui/tokens.css")));
-    assert.ok(existsSync(resolve(base, "ui/assets/guardrails-mark.png")));
+    assert.ok(existsSync(resolve(base, "ui/assets/brand-mark.png")));
     assert.ok(existsSync(resolve(base, "_locales/en/messages.json")));
     assert.ok(existsSync(resolve(base, "_locales/ar/messages.json")));
 
@@ -702,12 +709,13 @@ test("build writes MDM templates and customer rendering escapes XML values", () 
     }
     const renderedCustom = renderBrowserMdmArtifact(fmt, {
       mirrorOrigin: "https://mirror.example.test:8443",
-      chromeExtensionId: "ext_<b>",
+      chromeExtensionId: "abcdefghijklmnopabcdefghijklmnop",
+      edgeExtensionId: "bbcdefghijklmnopabcdefghijklmnop",
       firefoxExtensionId: "ff_<b>@corp",
       orgId: "org_<test>",
       tenantRestrictions: { anthropic: ["org-test"] },
     });
-    if (rel.endsWith(".xml") || rel.endsWith(".adml") || rel.endsWith(".mobileconfig")) {
+    if (rel.endsWith(".adml") || rel.endsWith(".mobileconfig")) {
       assert.equal(renderedCustom.includes("<b>"), false);
       assert.ok(renderedCustom.includes("&lt;b&gt;"));
     }
@@ -738,8 +746,14 @@ test("MDM CLI requires customer settings and validates tenant input by provider"
     assert.match(failed.stderr, /GRDR-EXT-0913/);
   }
 
+  const chromeIdArgs = ["--chrome-id", "abcdefghijklmnopabcdefghijklmnop"];
+  const missingId = run(...orgArgs, "--tenant", "anthropic=org-a");
+  assert.equal(missingId.status, 1);
+  assert.match(missingId.stderr, /GRDR-EXT-0914/);
+
   const flagRendered = run(
     ...orgArgs,
+    ...chromeIdArgs,
     "--tenant",
     "anthropic=org-a",
     "--tenant",
@@ -772,15 +786,15 @@ test("MDM CLI requires customer settings and validates tenant input by provider"
 
   const tenantRestrictions = { openai_chatgpt: ["workspace-test"], google_workspace: ["work.example"] };
   writeFileSync(file, JSON.stringify(tenantRestrictions));
-  const rendered = run(...orgArgs, "--tenant-file", file);
+  const rendered = run(...orgArgs, ...chromeIdArgs, "--tenant-file", file);
   assert.equal(rendered.status, 0, rendered.stderr);
   const [policy] = Object.values(JSON.parse(rendered.stdout).policies.ManagedStorage);
   assert.equal(policy.organizationId, "test-organisation");
   assert.equal(policy.serverOrigin, "https://mirror.example.test");
   assert.deepEqual(policy.tenantRestrictions, tenantRestrictions);
 
-  const template = JSON.parse(readFileSync(resolve(DIST_ROOT, "mdm/chrome-enterprise.json"), "utf8"));
-  const [placeholderPolicy] = Object.values(template.policies.ManagedStorage);
+  const template = JSON.parse(readFileSync(resolve(DIST_ROOT, "mdm/firefox-policies.json"), "utf8"));
+  const [placeholderPolicy] = Object.values(template.policies["3rdparty"].Extensions);
   const schema = JSON.parse(readFileSync(resolve(EXT_ROOT, "manifests/managed_schema.json"), "utf8"));
   for (const key of ["organizationId", "serverOrigin"]) {
     assert.equal(placeholderPolicy[key], null);
@@ -789,12 +803,17 @@ test("MDM CLI requires customer settings and validates tenant input by provider"
 });
 
 test("MDM update manifest and install URLs carry the package version", () => {
-  const updateXml = readFileSync(resolve(DIST_ROOT, "mdm/chrome-update-manifest.xml"), "utf8");
+  const updateXml = renderBrowserMdmArtifact("chrome_update_xml", {
+    mirrorOrigin: "https://mirror.example.test",
+    chromeExtensionId: "abcdefghijklmnopabcdefghijklmnop",
+  });
   assert.ok(updateXml.includes(`version="${PACKAGE_VERSION}"`));
   assert.ok(updateXml.includes(`guardrails-chrome-${PACKAGE_VERSION}.crx`));
   const firefox = JSON.parse(readFileSync(resolve(DIST_ROOT, "mdm/firefox-policies.json"), "utf8"));
   const [entry] = Object.values(firefox.policies.ExtensionSettings);
   assert.ok(entry.install_url.endsWith(`guardrails-firefox-${PACKAGE_VERSION}.xpi`));
+  const [managed] = Object.values(firefox.policies["3rdparty"].Extensions);
+  assert.equal(Object.hasOwn(managed, "failClosedOnDegraded"), false);
 });
 
 test("Wasm ABI enforces Watch/Off failsafe floor locks, mask bounds, UTF-8, NUL rejection, and dotfiles", async () => {
@@ -1126,6 +1145,7 @@ test("Native protocol framing bounds, timeout degradation, DNR CRLF guard, MDM v
   );
   const edgeRendered = JSON.parse(renderBrowserMdmArtifact("edge_enterprise", {
     mirrorOrigin: "https://mirror.example.test",
+    edgeExtensionId: "bbcdefghijklmnopabcdefghijklmnop",
     orgId: "org-test",
     tenantRestrictions: { anthropic: ["org-test"] },
   }));
@@ -1596,4 +1616,527 @@ test("Structured linear DLP matchers cover all catalog detectors with word-bound
   assert.equal(scan(["x", "AKIA", "IOSFODNN7EXAMPLE"].join("")).length, 0);
   assert.equal(scan(["AKIA", "IOSFODNN7EXAMPLE", "9"].join("")).length, 0);
   assert.equal(scan("000-45-6789 666-45-6789 912-45-6789 123-00-6789 123-45-0000").length, 0);
+});
+
+test("Event outbox queues events while host is down, caps size, persists in storage.local, and flushes oldest-first on reconnect", async () => {
+  const localStore = new Map();
+  const sessionStore = new Map();
+  const createdAlarms = [];
+  const clearedAlarms = [];
+  let alarmListener = null;
+  let hostOnline = false;
+  const deliveredEvents = [];
+  let acceptEvents = false;
+
+  const fakeApi = {
+    runtime: {
+      id: "self-outbox-test",
+      getManifest: () => ({ version: PACKAGE_VERSION }),
+      connectNative: () => {
+        if (!hostOnline) return null;
+        let msgListener = null;
+        return {
+          postMessage(msg) {
+            if (msg.type === "hello") {
+              queueMicrotask(() =>
+                msgListener?.({
+                  type: "hello",
+                  protocol_version: 1,
+                  host_version: "0.5.0",
+                  device_id: "dev-outbox-1",
+                  policy_revision: "rev-10",
+                  policy_epoch: 10,
+                  floor_digest: "a".repeat(64),
+                  policy_digest: "b".repeat(64),
+                  floor_signer_key_id: "k1",
+                  floor_signature_b64: "sig",
+                  fail_closed_on_degraded: true,
+                  ui_locale: "en",
+                }),
+              );
+            } else if (msg.type === "event") {
+              if (acceptEvents) deliveredEvents.push(msg);
+              queueMicrotask(() =>
+                msgListener?.({ type: "event_ack", event_id: msg.event_id, accepted: acceptEvents }),
+              );
+            }
+          },
+          onMessage: { addListener: (fn) => (msgListener = fn) },
+          onDisconnect: { addListener: () => {} },
+        };
+      },
+      onMessage: { addListener: () => {} },
+    },
+    alarms: {
+      create(name, info) {
+        createdAlarms.push({ name, info });
+      },
+      clear(name) {
+        clearedAlarms.push(name);
+        return true;
+      },
+      onAlarm: {
+        addListener: (fn) => {
+          alarmListener = fn;
+        },
+      },
+    },
+    storage: {
+      managed: { get: async () => ({}) },
+      session: {
+        get: async (keys) => {
+          const out = {};
+          for (const k of keys) out[k] = sessionStore.get(k);
+          return out;
+        },
+        set: async (vals) => {
+          for (const [k, v] of Object.entries(vals)) sessionStore.set(k, v);
+        },
+      },
+      local: {
+        get: async (keys) => {
+          const out = {};
+          const list = Array.isArray(keys) ? keys : [keys];
+          for (const k of list) out[k] = localStore.get(k);
+          return out;
+        },
+        set: async (vals) => {
+          for (const [k, v] of Object.entries(vals)) localStore.set(k, v);
+        },
+      },
+    },
+  };
+
+  const wasmBytes = readFileSync(resolve(DIST_ROOT, "chrome/wasm/grdr_browser_wasm.wasm"));
+  const controller1 = new ExtensionRuntimeController(fakeApi, {
+    maxOutboxEntries: 4,
+    reconnectBaseDelayMs: 1000,
+    reconnectMaxDelayMs: 8000,
+  });
+  await controller1.initialize(wasmBytes);
+  assert.equal(controller1.getSnapshot().nativeStatus.kind, "degraded");
+  assert.ok(createdAlarms.some((a) => a.name === "grdr.native.reconnect"));
+
+  for (let i = 1; i <= 6; i += 1) {
+    await controller1.enqueueOrSendEvent({
+      type: "event",
+      kind: "upload",
+      hostname: `host-${i}.example`,
+      transport: "fetch",
+      secret_rule_ids: [],
+      file_extensions: [".env"],
+    });
+  }
+  assert.equal(controller1.getOutboxLength(), 4);
+  assert.equal(controller1.getDroppedEvents(), 2);
+  const persisted = localStore.get("eventOutbox");
+  assert.equal(persisted.length, 4);
+  assert.deepEqual(
+    persisted.map((e) => e.event.hostname),
+    ["host-1.example", "host-2.example", "host-3.example", "host-4.example"],
+  );
+
+  const controller2 = new ExtensionRuntimeController(fakeApi, {
+    maxOutboxEntries: 4,
+    reconnectBaseDelayMs: 1000,
+    reconnectMaxDelayMs: 8000,
+  });
+  registerAlarmListener(fakeApi, controller2);
+  await controller2.initialize(wasmBytes);
+  assert.equal(controller2.getOutboxLength(), 4);
+
+  hostOnline = true;
+  assert.ok(alarmListener);
+  alarmListener({ name: "grdr.native.reconnect" });
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(controller2.getSnapshot().nativeStatus.kind, "degraded");
+  assert.deepEqual(localStore.get("eventOutbox"), persisted);
+
+  acceptEvents = true;
+  alarmListener({ name: "grdr.native.reconnect" });
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(controller2.getSnapshot().nativeStatus.kind, "connected");
+  assert.ok(clearedAlarms.includes("grdr.native.reconnect"));
+  assert.equal(controller2.getOutboxLength(), 0);
+  assert.equal(localStore.get("eventOutbox").length, 0);
+  assert.deepEqual(deliveredEvents.map((event) => event.event_id), persisted.map((entry) => entry.id));
+  assert.deepEqual(
+    deliveredEvents.map((e) => e.hostname),
+    ["host-1.example", "host-2.example", "host-3.example", "host-4.example"],
+  );
+});
+
+test("Timed-out decide does not degrade next request and chrome.alarms backoff reconnects cleanly", async () => {
+  const localStore = new Map();
+  const createdAlarms = [];
+  let alarmListener = null;
+  let disconnectListener = null;
+  let connectCount = 0;
+
+  const fakeApi = {
+    runtime: {
+      id: "self-timeout-test",
+      getManifest: () => ({ version: PACKAGE_VERSION }),
+      connectNative: () => {
+        connectCount += 1;
+        let msgListener = null;
+        return {
+          postMessage(msg) {
+            if (msg.type === "hello") {
+              queueMicrotask(() =>
+                msgListener?.({
+                  type: "hello",
+                  protocol_version: 1,
+                  host_version: "0.5.0",
+                  device_id: "dev-timeout-1",
+                  policy_revision: "rev-20",
+                  policy_epoch: 20,
+                  floor_digest: "c".repeat(64),
+                  policy_digest: "d".repeat(64),
+                  floor_signer_key_id: "k2",
+                  floor_signature_b64: "sig2",
+                  fail_closed_on_degraded: true,
+                  ui_locale: "en",
+                }),
+              );
+            } else if (msg.type === "event") {
+              queueMicrotask(() =>
+                msgListener?.({ type: "event_ack", event_id: msg.event_id, accepted: true }),
+              );
+            } else if (msg.type === "decide") {
+              // First request deliberately stalls past decideBudgetMs; second replies immediately.
+              if (msg.request_id === "req-ok-after-timeout") {
+                queueMicrotask(() =>
+                  msgListener?.({
+                    type: "verdict",
+                    request_id: msg.request_id,
+                    verdict: "allow",
+                    rule_id: "org.browser.allow",
+                    reason: "Allowed after prior timeout",
+                  }),
+                );
+              }
+            }
+          },
+          onMessage: { addListener: (fn) => (msgListener = fn) },
+          onDisconnect: { addListener: (fn) => (disconnectListener = fn) },
+        };
+      },
+      onMessage: { addListener: () => {} },
+    },
+    alarms: {
+      create(name, info) {
+        createdAlarms.push({ name, info });
+      },
+      clear: () => true,
+      onAlarm: { addListener: (fn) => (alarmListener = fn) },
+    },
+    storage: {
+      managed: { get: async () => ({}) },
+      session: { get: async () => ({}), set: async () => {} },
+      local: {
+        get: async (keys) => {
+          const out = {};
+          const list = Array.isArray(keys) ? keys : [keys];
+          for (const k of list) out[k] = localStore.get(k);
+          return out;
+        },
+        set: async (vals) => {
+          for (const [k, v] of Object.entries(vals)) localStore.set(k, v);
+        },
+      },
+    },
+  };
+
+  const wasmBytes = readFileSync(resolve(DIST_ROOT, "chrome/wasm/grdr_browser_wasm.wasm"));
+  const controller = new ExtensionRuntimeController(fakeApi, {
+    decideBudgetMs: 25,
+    reconnectBaseDelayMs: 2000,
+    reconnectMaxDelayMs: 16000,
+  });
+  registerAlarmListener(fakeApi, controller);
+  await controller.initialize(wasmBytes);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(controller.getSnapshot().nativeStatus.kind, "connected");
+
+  const first = await controller.inspectAction({
+    requestId: "req-will-timeout",
+    tabId: 1,
+    url: "https://chatgpt.com/backend-api/conversation",
+    hostname: "chatgpt.com",
+    method: "POST",
+    transport: "fetch",
+    actionClass: "llm_request",
+    hasFileUpload: true,
+    fileNames: ["notes.txt"],
+    fileExtensions: [".txt"],
+    bodyPreview: "hello",
+  });
+  assert.equal(first.hostDegraded, true);
+  assert.equal(first.source, "wasm_floor");
+  assert.equal(controller.getSnapshot().nativeStatus.kind, "connected");
+
+  const second = await controller.inspectAction({
+    requestId: "req-ok-after-timeout",
+    tabId: 1,
+    url: "https://chatgpt.com/backend-api/conversation",
+    hostname: "chatgpt.com",
+    method: "POST",
+    transport: "fetch",
+    actionClass: "llm_request",
+    hasFileUpload: false,
+    fileNames: [],
+    fileExtensions: [],
+    bodyPreview: "hello again",
+  });
+  assert.equal(second.hostDegraded, false);
+  assert.equal(second.source, "native_host");
+  assert.equal(second.verdict, "allow");
+  assert.equal(second.ruleId, "org.browser.allow");
+
+  disconnectListener?.();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(controller.getSnapshot().nativeStatus.kind, "degraded");
+  assert.ok(createdAlarms.some((a) => a.name === "grdr.native.reconnect"));
+  const countBeforeAlarm = connectCount;
+  alarmListener?.({ name: "grdr.native.reconnect" });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(connectCount, countBeforeAlarm + 1);
+  assert.equal(controller.getSnapshot().nativeStatus.kind, "connected");
+});
+
+test("Native hello syncs daemon identity, policy digest, and org-policy failClosedOnDegraded default", async () => {
+  const localStore = new Map();
+  let orgFailClosed = false;
+  let hostReachable = true;
+  let managedSetting = {};
+
+  const fakeApi = {
+    runtime: {
+      id: "self-policy-sync",
+      getManifest: () => ({ version: PACKAGE_VERSION }),
+      connectNative: () => {
+        if (!hostReachable) return null;
+        let msgListener = null;
+        return {
+          postMessage(msg) {
+            if (msg.type === "hello") {
+              queueMicrotask(() =>
+                msgListener?.({
+                  type: "hello",
+                  protocol_version: 1,
+                  host_version: "0.5.0",
+                  device_id: "dev-policy-sync-1",
+                  policy_revision: orgFailClosed ? "rev-block" : "rev-watch",
+                  policy_epoch: orgFailClosed ? 12 : 11,
+                  floor_digest: "e".repeat(64),
+                  policy_digest: orgFailClosed ? "f".repeat(64) : "0".repeat(64),
+                  floor_signer_key_id: "k-org",
+                  floor_signature_b64: "sig-org",
+                  fail_closed_on_degraded: orgFailClosed,
+                  ui_locale: "en",
+                }),
+              );
+            } else if (msg.type === "event") {
+              queueMicrotask(() =>
+                msgListener?.({ type: "event_ack", event_id: msg.event_id, accepted: true }),
+              );
+            }
+          },
+          onMessage: { addListener: (fn) => (msgListener = fn) },
+          onDisconnect: { addListener: () => {} },
+        };
+      },
+      onMessage: { addListener: () => {} },
+    },
+    alarms: { create: () => {}, clear: () => true },
+    storage: {
+      managed: { get: async () => managedSetting },
+      session: { get: async () => ({}), set: async () => {} },
+      local: {
+        get: async (keys) => {
+          const out = {};
+          const list = Array.isArray(keys) ? keys : [keys];
+          for (const k of list) out[k] = localStore.get(k);
+          return out;
+        },
+        set: async (vals) => {
+          for (const [k, v] of Object.entries(vals)) localStore.set(k, v);
+        },
+      },
+    },
+  };
+
+  const wasmBytes = readFileSync(resolve(DIST_ROOT, "chrome/wasm/grdr_browser_wasm.wasm"));
+  const controller = new ExtensionRuntimeController(fakeApi);
+  await controller.initialize(wasmBytes);
+  await new Promise((r) => setTimeout(r, 20));
+  const snap1 = controller.getSnapshot();
+  assert.equal(snap1.nativeStatus.kind, "connected");
+  assert.equal(snap1.nativeStatus.deviceId, "dev-policy-sync-1");
+  assert.equal(snap1.nativeStatus.policyRevision, "rev-watch");
+  assert.equal(snap1.nativeStatus.policyDigest, "0".repeat(64));
+  assert.equal(snap1.managedConfig.failClosedOnDegraded, false);
+  assert.equal(snap1.managedConfig.failClosedSource, "organisation-policy");
+  assert.equal(localStore.get("syncedOrgPolicy")?.failClosedOnDegraded, false);
+
+  orgFailClosed = true;
+  controller.reconnectNativeHost();
+  await new Promise((r) => setTimeout(r, 20));
+  const snap2 = controller.getSnapshot();
+  assert.equal(snap2.nativeStatus.policyRevision, "rev-block");
+  assert.equal(snap2.managedConfig.failClosedOnDegraded, true);
+  assert.equal(localStore.get("syncedOrgPolicy")?.failClosedOnDegraded, true);
+
+  // A restarted worker keeps the last policy the host reported while the host is unreachable.
+  hostReachable = false;
+  const restarted = new ExtensionRuntimeController(fakeApi);
+  await restarted.initialize(wasmBytes);
+  const snap3 = restarted.getSnapshot();
+  assert.equal(snap3.nativeStatus.kind, "degraded");
+  assert.equal(snap3.managedConfig.failClosedOnDegraded, true);
+  assert.equal(snap3.managedConfig.failClosedSource, "organisation-policy");
+
+  // A managed setting is the administrator's explicit choice and is never overridden.
+  managedSetting = { failClosedOnDegraded: false };
+  hostReachable = true;
+  const pinned = new ExtensionRuntimeController(fakeApi);
+  await pinned.initialize(wasmBytes);
+  await new Promise((r) => setTimeout(r, 20));
+  const snap4 = pinned.getSnapshot();
+  assert.equal(snap4.nativeStatus.kind, "connected");
+  assert.equal(snap4.managedConfig.failClosedOnDegraded, false);
+  assert.equal(snap4.managedConfig.failClosedSource, "managed");
+
+  // Unverified hello ack must not downgrade failClosedOnDegraded from true -> false.
+  managedSetting = {};
+  orgFailClosed = false;
+  const downgradeAttempt = new ExtensionRuntimeController(fakeApi);
+  await downgradeAttempt.initialize(wasmBytes);
+  await new Promise((r) => setTimeout(r, 20));
+  const snap5 = downgradeAttempt.getSnapshot();
+  assert.equal(snap5.managedConfig.failClosedOnDegraded, true);
+  assert.equal(localStore.get("syncedOrgPolicy")?.failClosedOnDegraded, true);
+});
+
+test("NativeHostBridge rejects mismatched hello protocol version and bare verdicts before hello", () => {
+  for (const inbound of [
+    { type: "hello", protocol_version: 2, host_version: "0.9.0" },
+    { type: "verdict", request_id: "r1", verdict: "allow", rule_id: "r", reason: "ok" },
+  ]) {
+    let listener = null;
+    const bridge = new NativeHostBridge();
+    bridge.connect(
+      () => ({
+        postMessage() {},
+        onMessage: { addListener: (fn) => (listener = fn) },
+        onDisconnect: { addListener() {} },
+        disconnect() {},
+      }),
+      PACKAGE_VERSION,
+      "chrome",
+      {
+        kind: "unconfigured",
+        organizationDomain: "",
+        profileScope: "all",
+        failClosedOnDegraded: false,
+        failClosedSource: "default",
+        blockAnonymousSessions: false,
+        tenantRestrictions: {},
+        appModes: {},
+      },
+    );
+    assert.equal(bridge.getStatus().kind, "connecting");
+    listener?.(inbound);
+    assert.equal(bridge.getStatus().kind, "degraded");
+    assert.equal(bridge.getStatus().reason, "protocol_error");
+  }
+});
+
+test("startExtension holds snapshot and coverage responses until preload and overlapping reloads settle", async (t) => {
+  const wasmBytes = readFileSync(resolve(DIST_ROOT, "chrome/wasm/grdr_browser_wasm.wasm"));
+  t.mock.method(globalThis, "fetch", async () => new Response(wasmBytes));
+
+  const createHarness = (initialEmail, localValues = {}) => {
+    let email = initialEmail;
+    let messageListener = null;
+    let signInChangedListener = null;
+    const localStore = new Map(Object.entries(localValues));
+    const sessionStore = new Map();
+    const wait = (ms) => new Promise((resolveTimer) => setTimeout(resolveTimer, ms));
+    const api = {
+      runtime: {
+        id: "self-init-race",
+        getURL: (path) => `chrome-extension://self-init-race/${path}`,
+        getManifest: () => ({ version: PACKAGE_VERSION }),
+        onMessage: { addListener: (fn) => (messageListener = fn) },
+      },
+      identity: {
+        getProfileUserInfo: async () => {
+          await wait(10);
+          return { email };
+        },
+        onSignInChanged: { addListener: (fn) => (signInChangedListener = fn) },
+      },
+      storage: {
+        managed: {
+          get: async () => ({
+            profileScope: "work-only",
+            organizationDomain: "work.example",
+          }),
+        },
+        local: {
+          get: async (keys) => {
+            await wait(25);
+            const list = Array.isArray(keys) ? keys : [keys];
+            return Object.fromEntries(list.map((key) => [key, localStore.get(key)]));
+          },
+          set: async (values) => {
+            for (const [key, value] of Object.entries(values)) localStore.set(key, value);
+          },
+        },
+        session: {
+          get: async (keys) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            return Object.fromEntries(list.map((key) => [key, sessionStore.get(key)]));
+          },
+          set: async (values) => {
+            for (const [key, value] of Object.entries(values)) sessionStore.set(key, value);
+          },
+        },
+      },
+    };
+    startExtension(api);
+    const getSnapshot = () =>
+      new Promise((resolveResponse) => {
+        messageListener(
+          { type: "ext:get_snapshot" },
+          { id: "self-init-race", url: "chrome-extension://self-init-race/ui/options.html" },
+          resolveResponse,
+        );
+      });
+    return {
+      getSnapshot,
+      setEmailAndNotify(nextEmail) {
+        email = nextEmail;
+        signInChangedListener();
+      },
+    };
+  };
+
+  const excluded = createHarness("personal@work.example.other.example");
+  assert.deepEqual(await excluded.getSnapshot(), { coverage: "excluded" });
+
+  const active = createHarness("personal@other.example", {
+    syncedOrgPolicy: { failClosedOnDegraded: true, updatedAtMs: 1 },
+  });
+  const pendingRead = active.getSnapshot();
+  await new Promise((resolveTimer) => setTimeout(resolveTimer, 5));
+  active.setEmailAndNotify("employee@work.example");
+  const snap = await pendingRead;
+  assert.equal(snap.coverage, "active");
+  assert.equal(snap.managedConfig.failClosedOnDegraded, true);
+  assert.equal(snap.managedConfig.failClosedSource, "organisation-policy");
 });

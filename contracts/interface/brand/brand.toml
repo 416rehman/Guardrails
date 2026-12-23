@@ -2,6 +2,7 @@
 # Class A: protocol and binary namespace (must stay constant across white-label builds).
 # Class B: domain-bound identities (value when on_domain = true inherits under identity.domain).
 # Class C: replaceable display strings, tokens, links, and logos.
+# Where source, releases and packages are fetched from is distribution config (deploy/release/dist.toml).
 schema = "grdr.brand.v1alpha1"
 
 [identity]
@@ -12,19 +13,9 @@ publisher = "Loonaro"
 domain = "guardrailshq.com"
 description = "Open-source agent detection and response platform"
 
-[repository]
-github_owner = "416rehman"
-github_repo = "Guardrails"
-full = "416rehman/Guardrails"
-content_repo = "416rehman/Guardrails-packs"
-contrib_repo = "416rehman/Guardrails-contrib"
-container_registry = "ghcr.io/416rehman"
-
 [hosts]
 product = { value = "guardrailshq.com", on_domain = true }
 updates = { value = "updates.guardrailshq.com", on_domain = true }
-releases = { value = "github.com/416rehman/Guardrails/releases", on_domain = false }
-pages = { value = "416rehman.github.io/Guardrails", on_domain = false }
 enrol = { value = "enrol.guardrailshq.com", on_domain = true }
 docs = { value = "docs.guardrailshq.com", on_domain = true }
 status = { value = "status.guardrailshq.com", on_domain = true }
@@ -47,9 +38,6 @@ macos_netext_bundle_id = "com.guardrailshq.grdr.netext"
 macos_esext_bundle_id = "com.guardrailshq.grdr.esext"
 windows_service_prefix = "grdr"
 windows_daemon_service = "grdr-daemon"
-windows_engine_service = "grdr-engine"
-windows_uplink_service = "grdr-uplink"
-windows_proxy_service = "grdr-proxy"
 windows_program_dir = "Guardrails ADR"
 windows_data_dir = "grdr"
 windows_driver_altitude = "370500"
@@ -57,11 +45,13 @@ windows_wsl_vsock_port = "1196573778"
 windows_wsl_guest_path = "/mnt/wsl/grdr-guest/grdr-wsl-guest"
 windows_wsl_guest_install_dir = "wsl-guest"
 windows_msi_upgrade_code = "7E9B4C2A-31F5-4D88-9E12-6A4B8C0D5101"
+windows_package_name = "Loonaro.GuardrailsADR"
 windows_etw_session_name = "Grdr-Sensor-Trace"
 windows_etw_session_guid = "67726472-5730-4554-4752-44525f455457"
 linux_systemd_unit_prefix = "grdr"
 linux_service_user = "grdr"
 linux_engine_user = "grdr-engine"
+linux_uplink_user = "grdr-uplink"
 unix_uid = 65532
 unix_gid = 65532
 
@@ -88,8 +78,6 @@ amsi_display_name = "Guardrails ADR AMSI Provider"
 homepage = "https://guardrailshq.com"
 docs = "https://docs.guardrailshq.com"
 status = "https://status.guardrailshq.com"
-security_policy = "https://github.com/416rehman/Guardrails/blob/main/SECURITY.md"
-source = "https://github.com/416rehman/Guardrails"
 
 [assets]
 logo_light = "contracts/interface/brand/guardrails-mark.png"

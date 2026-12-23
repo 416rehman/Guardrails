@@ -16,12 +16,14 @@ use grdr_proto::common::CollectionKind;
 
 use crate::aip::collections::{
     AGENT_DEFAULT_ORDER, AGENT_FILTERS, AGENT_SORT, ARTIFACT_DEFAULT_ORDER, ARTIFACT_FILTERS,
-    ARTIFACT_SORT, AgentInventoryRow, DEVICE_DEFAULT_ORDER, DEVICE_FILTERS, DEVICE_SORT,
-    MCP_DEFAULT_ORDER, MCP_FILTERS, MCP_SORT, McpInventoryRow, SESSION_DEFAULT_ORDER,
-    SESSION_FILTERS, SESSION_SORT,
+    ARTIFACT_SORT, DEVICE_DEFAULT_ORDER, DEVICE_FILTERS, DEVICE_SORT, MCP_DEFAULT_ORDER,
+    MCP_FILTERS, MCP_SORT, SESSION_DEFAULT_ORDER, SESSION_FILTERS, SESSION_SORT,
 };
 use crate::auth::AuthContext;
-use crate::rpc::{PageParams, page_collection_ctx, revision_for_ctx};
+use crate::rpc::{
+    PageParams, check_filter_privacy, page_collection_bound, page_collection_ctx,
+    privacy_page_binding, revision_for_ctx,
+};
 use crate::store::AppState;
 
 use super::super::gitops::api_error_json_response;
@@ -86,14 +88,14 @@ pub async fn get_overview(
     Extension(auth): Extension<AuthContext>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("overview:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let rev = revision_for_ctx(&state, &auth, CollectionKind::Packs, "overview");
     if let Some(not_mod) = etag_not_modified(&headers, &rev) {
         return not_mod;
     }
-    let ov = state.overview().await;
+    let ov = state.overview(&auth.tenant_id).await;
     let body = json!({
         "totalDevices": ov.total_devices,
         "onlineDevices": ov.online_devices,
@@ -114,18 +116,25 @@ pub async fn list_devices(
     headers: HeaderMap,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
-    let items = state.inner.read().await.devices.clone();
-    match page_collection_ctx(
+    let filter_text = q.filter.as_deref().unwrap_or("");
+    let (items, identity_mode) = match state
+        .devices_in_filtered(&auth.tenant_id, filter_text)
+        .await
+    {
+        Ok(res) => res,
+        Err(err) => return api_error_json_response(&err),
+    };
+    match page_collection_bound(
         &state,
         &auth,
         items,
         PageParams {
             page_size: q.page_size.unwrap_or_default(),
             page_token: q.page_token.as_deref().unwrap_or(""),
-            filter: q.filter.as_deref().unwrap_or(""),
+            filter: filter_text,
             order_by: q.order_by.as_deref().unwrap_or(""),
         },
         crate::rpc::CollectionPageSpec {
@@ -135,6 +144,7 @@ pub async fn list_devices(
             allowed_sort: DEVICE_SORT,
             default_order: DEVICE_DEFAULT_ORDER,
         },
+        privacy_page_binding(identity_mode),
     ) {
         Ok((paged, rev)) => {
             if let Some(not_mod) = etag_not_modified(&headers, &rev) {
@@ -161,22 +171,13 @@ pub async fn list_agents(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
-    let guard = state.inner.read().await;
-    let mut rows = Vec::new();
-    for dev in &guard.devices {
-        for agent in &dev.agents {
-            rows.push(AgentInventoryRow {
-                composite_id: format!("{}:{}", dev.id, agent.id),
-                device_id: dev.id.clone(),
-                device_name: dev.hostname.clone(),
-                agent: agent.clone(),
-            });
-        }
-    }
-    drop(guard);
+    let rows = match state.agent_rows_in(&auth.tenant_id).await {
+        Ok(rows) => rows,
+        Err(err) => return api_error_json_response(&err.into()),
+    };
     match page_collection_ctx(
         &state,
         &auth,
@@ -219,22 +220,13 @@ pub async fn list_mcp_servers(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
-    let guard = state.inner.read().await;
-    let mut rows = Vec::new();
-    for dev in &guard.devices {
-        for server in &dev.mcp_servers {
-            rows.push(McpInventoryRow {
-                composite_id: format!("{}:{}:{}", dev.id, server.source_agent, server.name),
-                device_id: dev.id.clone(),
-                device_name: dev.hostname.clone(),
-                server: server.clone(),
-            });
-        }
-    }
-    drop(guard);
+    let rows = match state.mcp_rows_in(&auth.tenant_id).await {
+        Ok(rows) => rows,
+        Err(err) => return api_error_json_response(&err.into()),
+    };
     match page_collection_ctx(
         &state,
         &auth,
@@ -277,18 +269,25 @@ pub async fn list_artifacts(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
-    let rows = state.artifacts().await;
-    match page_collection_ctx(
+    let filter_text = q.filter.as_deref().unwrap_or("");
+    let (rows, identity_mode) = match state
+        .artifacts_in_filtered(&auth.tenant_id, filter_text)
+        .await
+    {
+        Ok(res) => res,
+        Err(err) => return api_error_json_response(&err),
+    };
+    match page_collection_bound(
         &state,
         &auth,
         rows,
         PageParams {
             page_size: q.page_size.unwrap_or_default(),
             page_token: q.page_token.as_deref().unwrap_or(""),
-            filter: q.filter.as_deref().unwrap_or(""),
+            filter: filter_text,
             order_by: q.order_by.as_deref().unwrap_or(""),
         },
         crate::rpc::CollectionPageSpec {
@@ -298,6 +297,7 @@ pub async fn list_artifacts(
             allowed_sort: ARTIFACT_SORT,
             default_order: ARTIFACT_DEFAULT_ORDER,
         },
+        privacy_page_binding(identity_mode),
     ) {
         Ok((paged, rev)) => {
             let items: Vec<_> = paged.items.iter().map(artifact_to_proto).collect();
@@ -313,10 +313,29 @@ pub async fn list_sessions(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("activity:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
-    let rows = state.sessions().await;
+    let tenant = match crate::rpc::activity_reads::tenant_ctx(&auth) {
+        Ok(t) => t,
+        Err(err) => return api_error_json_response(&err),
+    };
+    let filter_text = q.filter.as_deref().unwrap_or("");
+    let identity_mode = state
+        .inner
+        .read()
+        .await
+        .effective_privacy_for(&auth.tenant_id)
+        .identity_mode;
+    if let Err(err) = check_filter_privacy(
+        identity_mode,
+        filter_text,
+        SESSION_FILTERS,
+        &state.limits.filter,
+    ) {
+        return api_error_json_response(&err);
+    }
+    let rows = state.org_sessions(&tenant).await;
     match page_collection_ctx(
         &state,
         &auth,
@@ -324,7 +343,7 @@ pub async fn list_sessions(
         PageParams {
             page_size: q.page_size.unwrap_or_default(),
             page_token: q.page_token.as_deref().unwrap_or(""),
-            filter: q.filter.as_deref().unwrap_or(""),
+            filter: filter_text,
             order_by: q.order_by.as_deref().unwrap_or(""),
         },
         crate::rpc::CollectionPageSpec {
@@ -349,10 +368,14 @@ pub async fn get_session(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("activity:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
-    match state.session_detail(&id).await {
+    let tenant = match crate::rpc::activity_reads::tenant_ctx(&auth) {
+        Ok(t) => t,
+        Err(err) => return api_error_json_response(&err),
+    };
+    match state.org_session_detail(&tenant, &id).await {
         Ok(detail) => {
             let rev = revision_for_ctx(&state, &auth, CollectionKind::Sessions, &id);
             let attempts: Vec<_> = detail.attempts.iter().map(attempt_to_proto).collect();
@@ -377,7 +400,10 @@ fn default_sys_auth() -> AuthContext {
         principal_id: "public".into(),
         tenant_id: crate::auth::DEFAULT_TENANT.into(),
         plane: crate::auth::AuthPlane::Console,
-        scopes: Vec::new(),
+        kind: crate::auth::PrincipalKind::ServiceAccount,
+        roles: Vec::new(),
+        token_scopes: None,
+        sponsor: None,
         confirmation: crate::auth::ConfirmAssertion::None,
     }
 }

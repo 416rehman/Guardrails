@@ -24,11 +24,11 @@ use jiff::Timestamp;
 use crate::floor_fallback::{evaluate_signed_floor, synthetic_deny_receipt};
 use crate::ipc_transport::{
     RoundError, TimeoutConfigurableStream, build_decide_request_frame, client_identity_policy,
-    default_state_dir, extract_server_claims, probe_guardrails_scm, remaining_dur,
+    default_state_dir, extract_server_claims, probe_product_services, remaining_dur,
     resolve_service_address, verify_unix_server_path_post, verify_unix_server_path_pre,
     wire_verdict_to_receipt,
 };
-use crate::{ProxyDecideFuture, ProxyDecisionClient, ProxyError};
+use crate::{ProxyDecideFuture, ProxyDecisionClient, ProxyError, SessionPrincipal};
 
 const DEFAULT_ACK_TIMEOUT_MS: u64 = 500;
 const MAX_VERDICT_BUDGET_MS: u64 = 2_000;
@@ -135,7 +135,16 @@ impl IpcProxyDecisionClient {
 
 impl ProxyDecisionClient for IpcProxyDecisionClient {
     fn decide<'a>(&'a self, attempt: &'a ActionAttempt) -> ProxyDecideFuture<'a> {
+        self.decide_with_owner(attempt, None)
+    }
+
+    fn decide_with_owner<'a>(
+        &'a self,
+        attempt: &'a ActionAttempt,
+        session_owner: Option<&'a SessionPrincipal>,
+    ) -> ProxyDecideFuture<'a> {
         let owned = attempt.clone();
+        let owner = session_owner.cloned();
         let profile = self.profile;
         let endpoint = self.endpoint_override.clone();
         let state_dir = self.state_dir.clone();
@@ -144,6 +153,7 @@ impl ProxyDecisionClient for IpcProxyDecisionClient {
             tokio::task::spawn_blocking(move || {
                 evaluate_decide_or_floor(
                     &owned,
+                    owner.as_ref(),
                     profile,
                     endpoint.as_deref(),
                     &state_dir,
@@ -158,6 +168,7 @@ impl ProxyDecisionClient for IpcProxyDecisionClient {
 
 fn evaluate_decide_or_floor(
     attempt: &ActionAttempt,
+    session_owner: Option<&SessionPrincipal>,
     profile: Profile,
     endpoint_override: Option<&str>,
     state_dir: &Path,
@@ -166,26 +177,37 @@ fn evaluate_decide_or_floor(
     let now = SystemClock::new()
         .now_wall()
         .map_err(|e| ProxyError::DaemonDegraded(format!("wall clock unavailable: {e}")))?;
-    match send_decide_attempt(attempt, profile, endpoint_override, timeout_ms, now) {
+    match send_decide_attempt(
+        attempt,
+        session_owner,
+        profile,
+        endpoint_override,
+        timeout_ms,
+        now,
+    ) {
         Ok(receipt) => Ok(receipt),
-        Err(RoundError::Unreachable(daemon_err)) => {
+        Err(RoundError::Unreachable(_)) => {
             let protected = profile == Profile::Protected;
-            if let Some(receipt) =
-                evaluate_signed_floor(attempt, state_dir, protected, &daemon_err, now)
-            {
+            if let Some(receipt) = evaluate_signed_floor(attempt, state_dir, protected, now) {
                 return Ok(receipt);
             }
             Ok(synthetic_deny_receipt(
                 attempt,
                 "proxy.fail-closed",
-                &format!("daemon unreachable ({daemon_err}); signed floor missing or invalid"),
+                &grdr_messages::format_offline_floor_unavailable_reason(
+                    grdr_messages::GENERATED_BRAND_NAME,
+                    crate::CODE_PROXY_DEGRADED,
+                ),
                 now,
             ))
         }
-        Err(RoundError::FailClosed(reason)) => Ok(synthetic_deny_receipt(
+        Err(RoundError::FailClosed(_reason)) => Ok(synthetic_deny_receipt(
             attempt,
             "proxy.fail-closed",
-            &format!("GRDR-PROXY-0006: fail-closed IPC refusal: {reason}"),
+            &grdr_messages::format_protection_stopped_reason(
+                grdr_messages::GENERATED_BRAND_NAME,
+                crate::CODE_PROXY_DEGRADED,
+            ),
             now,
         )),
     }
@@ -193,6 +215,7 @@ fn evaluate_decide_or_floor(
 
 fn send_decide_attempt(
     attempt: &ActionAttempt,
+    session_owner: Option<&SessionPrincipal>,
     profile: Profile,
     endpoint_override: Option<&str>,
     timeout_ms: u64,
@@ -212,7 +235,7 @@ fn send_decide_attempt(
         max_frame_bytes,
     )?;
 
-    let frame = build_decide_request_frame(attempt, max_frame_bytes)?;
+    let frame = build_decide_request_frame(attempt, session_owner, max_frame_bytes)?;
     chan.send_frame(frame)
         .map_err(|err| RoundError::FailClosed(format!("post-auth send DecideRequest: {err}")))?;
     let verdict = await_verdict(&mut chan, &attempt.id, ack_deadline, verdict_deadline)?;
@@ -323,7 +346,7 @@ fn connect_and_open(
     let wall_now = clock
         .now_wall()
         .map_err(|e| RoundError::FailClosed(format!("wall clock unavailable: {e}")))?;
-    let pre_scm = probe_guardrails_scm();
+    let pre_scm = probe_product_services();
     let link = SystemConnector::default()
         .connect(
             addr,

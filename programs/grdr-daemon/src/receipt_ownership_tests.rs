@@ -13,13 +13,16 @@ use crate::decision_outcome::EngineOutcome;
 use crate::local_dispatch::dispatch_local_command;
 use crate::receipt_audit::{now_wall_checked, persist_snapshot, record_decision_audit};
 use crate::state::{CallerPrincipal, DaemonState};
-use crate::types::Containment;
+use crate::types::{Containment, DecisionOrigin};
 
 fn principal(uid: u32, containment: Containment) -> CallerPrincipal {
     CallerPrincipal {
         uid: Some(uid),
         windows_sid: Some(format!("S-1-5-21-7-8-9-{uid}")),
         containment,
+        process_key: None,
+        logon_session: None,
+        peer_hold: None,
     }
 }
 
@@ -47,6 +50,7 @@ fn outcome(authored_records: Vec<EngineAuthoredRecord>) -> EngineOutcome {
         consumed_grant_ids: Vec::new(),
         authored_records,
         approval: None,
+        approval_denied: false,
     }
 }
 
@@ -96,6 +100,7 @@ fn receipts_stay_with_their_owner_across_restart_and_unprivileged_callers_see_on
             outcome(Vec::new()),
             now,
             alice.clone(),
+            DecisionOrigin::Interactive,
         )
         .expect("alice receipt");
         record_decision_audit(
@@ -105,6 +110,7 @@ fn receipts_stay_with_their_owner_across_restart_and_unprivileged_callers_see_on
             outcome(Vec::new()),
             now,
             bob.clone(),
+            DecisionOrigin::Interactive,
         )
         .expect("bob receipt");
         persist_snapshot(&mut guard).expect("persist");
@@ -122,6 +128,9 @@ fn receipts_stay_with_their_owner_across_restart_and_unprivileged_callers_see_on
         uid: None,
         windows_sid: None,
         containment: Containment::Standard,
+        process_key: None,
+        logon_session: None,
+        peer_hold: None,
     };
     assert!(list_receipts(&state, &anonymous).is_empty());
     drop(state);
@@ -165,6 +174,7 @@ fn spine_records_are_redacted_before_they_reach_the_spool() {
             }]),
             now,
             principal(1000, Containment::Standard),
+            DecisionOrigin::Interactive,
         )
         .expect("audit");
         let spine = guard

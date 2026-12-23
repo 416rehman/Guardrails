@@ -15,6 +15,7 @@ use crate::airgap::airgap_bundle_tuf::root_fingerprint;
 use crate::airgap::airgap_ceremony::{
     CeremonyKindCli, CeremonyPhase, KeysCeremonyArgs, run_keys_ceremony,
 };
+use crate::airgap::airgap_custody::KeyHolder;
 use crate::airgap::airgap_s31_extended::s31_ext_err;
 use crate::airgap_bundle::{
     AirgapBuildOutcome, AirgapBuildSummary, AirgapFullBuildRequest, build_full_airgap_tar,
@@ -79,12 +80,26 @@ impl S31Authority {
         };
         for (index, key) in self.role_keys(TufRole::Binaries)?.into_iter().enumerate() {
             let out = PathBuf::from(format!("{}.signature-{index}.json", manifest.display()));
-            sign_manifest_file(manifest, manifest_sha256, key, &out, &|_| {})?;
+            sign_manifest_file(
+                manifest,
+                manifest_sha256,
+                key,
+                &KeyHolder::File,
+                &out,
+                &|_| {},
+            )?;
             signed.manifest.push(out);
         }
         for (index, key) in self.role_keys(TufRole::Targets)?.into_iter().enumerate() {
             let out = PathBuf::from(format!("{}.signature-{index}.json", targets.display()));
-            sign_targets_file(targets, manifest, manifest_sha256, key, &out)?;
+            sign_targets_file(
+                targets,
+                manifest,
+                manifest_sha256,
+                key,
+                &KeyHolder::File,
+                &out,
+            )?;
             signed.targets.push(out);
         }
         Ok(signed)
@@ -122,6 +137,9 @@ pub fn run_phased_ceremony(
             contributions: Vec::new(),
             signatures: Vec::new(),
             draft: None,
+            online_keys: None,
+            deployment_id: None,
+            keys: Default::default(),
             threshold,
             expires_days: Some(90),
             env_keys: Vec::new(),

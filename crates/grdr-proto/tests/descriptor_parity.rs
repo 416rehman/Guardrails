@@ -12,13 +12,13 @@ use grdr_proto::canonical::{
         ClockReading, DecimalInput, Digest, ExecutableRef, MessageArg, MessageRef, PathRef,
         ProtoDuration, ProtoTimestamp, Redaction, Sealed, TargetRef, TraceContext,
     },
-    decide, decision, embed, entity, event, export, feed, finding, fleet,
+    decide, decision, entity, event, export, feed, finding, fleet,
     governance::assurance,
     identity, ingest, inventory, local, operator, provider,
 };
 use grdr_proto::common::{
-    AuditClass, ConfirmClass, ErrorDetail, ErrorInfo, IdempotencyLevel, PageInfo, RateClass,
-    RevisionMeta, all_methods,
+    AuditClass, ConfigOption, ConfigSchemaOptions, ConfirmClass, ErrorDetail, ErrorInfo,
+    IdempotencyLevel, PageInfo, RateClass, RevisionMeta, SettingValueSource, served_methods,
 };
 use grdr_proto::descriptor::{
     DescriptorSet, MessageDescriptor, load_embedded_descriptor_set, read_string_option,
@@ -68,9 +68,17 @@ fn idempotency_wire_to_rust(raw: u64) -> Result<IdempotencyLevel, String> {
     }
 }
 
-fn resolve_method_option_tags(
-    set: &DescriptorSet,
-) -> Result<(i32, i32, i32, i32, i32, i32), String> {
+struct MethodOptionTags {
+    permission: i32,
+    audit: i32,
+    rate: i32,
+    confirm: i32,
+    mcp_exposed: i32,
+    no_store: i32,
+    idempotency: i32,
+}
+
+fn resolve_method_option_tags(set: &DescriptorSet) -> Result<MethodOptionTags, String> {
     let options_file = set
         .files
         .iter()
@@ -103,14 +111,15 @@ fn resolve_method_option_tags(
             .copied()
             .ok_or_else(|| format!("MethodOptions.{k} missing"))
     };
-    Ok((
-        get("scope")?,
-        get("audit")?,
-        get("rate_class")?,
-        get("confirm")?,
-        get("mcp_exposed")?,
-        idem_tag,
-    ))
+    Ok(MethodOptionTags {
+        permission: get("permission")?,
+        audit: get("audit")?,
+        rate: get("rate_class")?,
+        confirm: get("confirm")?,
+        mcp_exposed: get("mcp_exposed")?,
+        no_store: get("no_store")?,
+        idempotency: idem_tag,
+    })
 }
 
 fn ensure(cond: bool, msg: String) -> Result<(), String> {
@@ -128,11 +137,10 @@ fn ensure_eq<T: PartialEq + core::fmt::Debug>(a: &T, b: &T, ctx: &str) -> Result
 #[test]
 fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), String> {
     let set = load_embedded_descriptor_set().map_err(|e| e.to_string())?;
-    let (scope_tag, audit_tag, rate_tag, confirm_tag, mcp_tag, idem_tag) =
-        resolve_method_option_tags(&set)?;
+    let tags = resolve_method_option_tags(&set)?;
 
     let mut rust_methods = BTreeMap::new();
-    for entry in all_methods() {
+    for entry in served_methods() {
         let prev = rust_methods.insert((entry.service, entry.method), entry);
         ensure(
             prev.is_none(),
@@ -170,30 +178,34 @@ fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), St
                     )
                 })?;
 
-                let scope = read_string_option(&method.raw_options, scope_tag)
+                let permission = read_string_option(&method.raw_options, tags.permission)
                     .map_err(|e| e.to_string())?
-                    .ok_or_else(|| format!("missing scope on {}.{}", svc_fqn, method.name))?;
-                let audit = read_varint_option(&method.raw_options, audit_tag)
+                    .ok_or_else(|| format!("missing permission on {}.{}", svc_fqn, method.name))?;
+                let audit = read_varint_option(&method.raw_options, tags.audit)
                     .map_err(|e| e.to_string())?
                     .ok_or_else(|| format!("missing audit on {}.{}", svc_fqn, method.name))?;
-                let rate = read_varint_option(&method.raw_options, rate_tag)
+                let rate = read_varint_option(&method.raw_options, tags.rate)
                     .map_err(|e| e.to_string())?
                     .ok_or_else(|| format!("missing rate_class on {}.{}", svc_fqn, method.name))?;
-                let confirm = read_varint_option(&method.raw_options, confirm_tag)
+                let confirm = read_varint_option(&method.raw_options, tags.confirm)
                     .map_err(|e| e.to_string())?
                     .ok_or_else(|| format!("missing confirm on {}.{}", svc_fqn, method.name))?;
-                let mcp = read_varint_option(&method.raw_options, mcp_tag)
+                let mcp = read_varint_option(&method.raw_options, tags.mcp_exposed)
                     .map_err(|e| e.to_string())?
                     .unwrap_or(0)
                     != 0;
-                let idem = read_varint_option(&method.raw_options, idem_tag)
+                let no_store = read_varint_option(&method.raw_options, tags.no_store)
+                    .map_err(|e| e.to_string())?
+                    .unwrap_or(0)
+                    != 0;
+                let idem = read_varint_option(&method.raw_options, tags.idempotency)
                     .map_err(|e| e.to_string())?
                     .unwrap_or(0);
 
                 ensure_eq(
-                    &scope.as_str(),
-                    &rust.scope,
-                    &format!("scope drift on {}.{}", svc_fqn, method.name),
+                    &permission.as_str(),
+                    &rust.permission,
+                    &format!("permission drift on {}.{}", svc_fqn, method.name),
                 )?;
                 ensure_eq(
                     &audit_wire_to_rust(audit)?,
@@ -214,6 +226,11 @@ fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), St
                     &mcp,
                     &rust.mcp_exposed,
                     &format!("mcp_exposed drift on {}.{}", svc_fqn, method.name),
+                )?;
+                ensure_eq(
+                    &no_store,
+                    &rust.no_store,
+                    &format!("no_store drift on {}.{}", svc_fqn, method.name),
                 )?;
                 ensure_eq(
                     &idempotency_wire_to_rust(idem)?,
@@ -423,6 +440,10 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
         (
             "grdr.finding.v1alpha1.Observable",
             finding::Observable::KNOWN_TAGS,
+        ),
+        (
+            "grdr.finding.v1alpha1.SuppressionScope",
+            finding::SuppressionScope::KNOWN_TAGS,
         ),
         (
             "grdr.finding.v1alpha1.Suppression",
@@ -687,6 +708,31 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
             "grdr.fleet.v1alpha1.PendingCommandsResponse",
             fleet::PendingCommandsResponse::KNOWN_TAGS,
         ),
+        (
+            "grdr.fleet.v1alpha1.ReportUpdateRequest",
+            fleet::ReportUpdateRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.fleet.v1alpha1.ReportUpdateResponse",
+            fleet::ReportUpdateResponse::KNOWN_TAGS,
+        ),
+        ("grdr.fleet.v1alpha1.Route", fleet::Route::KNOWN_TAGS),
+        (
+            "grdr.fleet.v1alpha1.LookupOrganisationRouteRequest",
+            fleet::LookupOrganisationRouteRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.fleet.v1alpha1.LookupOrganisationRouteResponse",
+            fleet::LookupOrganisationRouteResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.fleet.v1alpha1.LookupProviderRoutesRequest",
+            fleet::LookupProviderRoutesRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.fleet.v1alpha1.LookupProviderRoutesResponse",
+            fleet::LookupProviderRoutesResponse::KNOWN_TAGS,
+        ),
         ("grdr.ingest.v1alpha1.LaneAck", ingest::LaneAck::KNOWN_TAGS),
         (
             "grdr.ingest.v1alpha1.FlowControl",
@@ -707,62 +753,6 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
         (
             "grdr.bootstrap.v1.HelloResponse",
             bootstrap::HelloResponse::KNOWN_TAGS,
-        ),
-        ("grdr.embed.v1alpha1.Tick", embed::Tick::KNOWN_TAGS),
-        ("grdr.embed.v1alpha1.Input", embed::Input::KNOWN_TAGS),
-        ("grdr.embed.v1alpha1.Effect", embed::Effect::KNOWN_TAGS),
-        (
-            "grdr.embed.v1alpha1.Diagnostic",
-            embed::Diagnostic::KNOWN_TAGS,
-        ),
-        ("grdr.embed.v1alpha1.Output", embed::Output::KNOWN_TAGS),
-        (
-            "grdr.embed.v1alpha1.LoadReport.NotEvaluable",
-            embed::load_report::NotEvaluable::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.LoadReport",
-            embed::LoadReport::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.EngineState",
-            embed::EngineState::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.HostProfile",
-            embed::HostProfile::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.ActuatorRequest",
-            embed::ActuatorRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.ActuatorResult",
-            embed::ActuatorResult::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.LoadBundleRequest",
-            embed::LoadBundleRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.LoadBundleResponse",
-            embed::LoadBundleResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.StepRequest",
-            embed::StepRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.StepResponse",
-            embed::StepResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.GetEngineHealthRequest",
-            embed::GetEngineHealthRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.embed.v1alpha1.GetEngineHealthResponse",
-            embed::GetEngineHealthResponse::KNOWN_TAGS,
         ),
         (
             "grdr.operator.v1alpha1.RuntimeSettingEntry",
@@ -965,6 +955,10 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
             operator_support::GetOrganisationOverviewRequest::KNOWN_TAGS,
         ),
         (
+            "grdr.operator.v1alpha1.GetOrganisationOverviewResponse",
+            operator_support::GetOrganisationOverviewResponse::KNOWN_TAGS,
+        ),
+        (
             "grdr.operator.v1alpha1.ListOrganisationAuditEventsRequest",
             operator_support::ListOrganisationAuditEventsRequest::KNOWN_TAGS,
         ),
@@ -996,6 +990,18 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
             "grdr.operator.v1alpha1.ApproveServerCertificateSwitchResponse",
             operator_rpc::ApproveServerCertificateSwitchResponse::KNOWN_TAGS,
         ),
+        (
+            "grdr.common.v1alpha1.ConfigOption",
+            ConfigOption::KNOWN_TAGS,
+        ),
+        (
+            "grdr.common.v1alpha1.SettingValueSource",
+            SettingValueSource::KNOWN_TAGS,
+        ),
+        (
+            "grdr.common.v1alpha1.ConfigSchemaOptions",
+            ConfigSchemaOptions::KNOWN_TAGS,
+        ),
     ];
 
     let mut checked = BTreeSet::new();
@@ -1019,6 +1025,10 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
 
     for full_name in proto_msgs.keys() {
         if full_name.starts_with("grdr.api.") {
+            continue;
+        }
+        // Telemetry kit codecs live in `grdr-kit-schema` so the kit does not link engine/verdict types.
+        if full_name.starts_with("grdr.kit.") {
             continue;
         }
         if full_name.starts_with("grdr.common.v1alpha1.") && !checked.contains(full_name.as_str()) {
@@ -1048,8 +1058,10 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
 #[test]
 fn generated_enum_tables_match_embedded_descriptor() -> Result<(), String> {
     let set = load_embedded_descriptor_set().map_err(|e| e.to_string())?;
-    let expected_rust =
-        grdr_proto::enum_codegen::render_rust_enum_tables(&set).map_err(|e| e.to_string())?;
+    let brand = grdr_schema::brand::embedded().map_err(|e| e.to_string())?;
+    let holder = &brand.legal.copyright_holder;
+    let expected_rust = grdr_proto::enum_codegen::render_rust_enum_tables(&set, holder)
+        .map_err(|e| e.to_string())?;
     let actual_rust = include_str!("../src/common/enum_tables.rs").replace("\r\n", "\n");
     ensure_eq(
         &actual_rust,
@@ -1058,7 +1070,7 @@ fn generated_enum_tables_match_embedded_descriptor() -> Result<(), String> {
     )?;
 
     let expected_ts =
-        grdr_proto::enum_codegen::render_ts_enum_tables(&set).map_err(|e| e.to_string())?;
+        grdr_proto::enum_codegen::render_ts_enum_tables(&set, holder).map_err(|e| e.to_string())?;
     let actual_ts =
         include_str!("../../../web/packages/api/src/enum_tables.ts").replace("\r\n", "\n");
     ensure_eq(

@@ -2,12 +2,22 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod brand;
 pub mod ipc;
 pub mod ipc_transport;
+#[cfg(target_os = "linux")]
+mod linux_menu;
+#[cfg(target_os = "linux")]
+mod linux_notifications;
+#[cfg(target_os = "linux")]
+mod linux_tray;
+#[cfg(target_os = "macos")]
+mod macos_tray;
 pub mod shell;
 mod shell_os;
 #[cfg(windows)]
 mod tray_host;
+mod tray_menu;
 
 use grdr_ui_model::{RenderTier, RouteId, Screen};
 

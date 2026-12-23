@@ -91,6 +91,7 @@ async fn oidc_discovery_uses_cached_keys_until_rotation_refresh() {
     let anchor = WorkloadTrustAnchor {
         source: WorkloadKeySource::Discovery,
         cache: Arc::default(),
+        refresh_lock: Arc::default(),
     };
     let ttl = Duration::from_secs(300);
     let keys = anchor
@@ -141,6 +142,7 @@ async fn discovery_requires_an_exact_issuer_and_egress_rejects_loopback() {
     let anchor = WorkloadTrustAnchor {
         source: WorkloadKeySource::Discovery,
         cache: Arc::default(),
+        refresh_lock: Arc::default(),
     };
     let fetch_mismatch = async |url: &str| {
         assert!(url.ends_with("/.well-known/openid-configuration"));
@@ -178,6 +180,7 @@ async fn discovery_requires_an_exact_issuer_and_egress_rejects_loopback() {
         jwks: Some(json!({"keys": [{"d": "hidden-secret"}]})),
         issuer_url: Some(ISSUER.to_owned()),
         hardware_vendor: None,
+        certificate_pem: None,
         tenant_id: None,
     };
     let rendered = format!("{dbg_req:?}");
@@ -188,6 +191,7 @@ async fn discovery_requires_an_exact_issuer_and_egress_rejects_loopback() {
     let err_anchor = WorkloadTrustAnchor {
         source: WorkloadKeySource::Discovery,
         cache: Arc::default(),
+        refresh_lock: Arc::default(),
     };
     for bad_jwks in [
         "http://issuer.example.test/keys",
@@ -223,9 +227,10 @@ async fn discovery_requires_an_exact_issuer_and_egress_rejects_loopback() {
         jwks: None,
         issuer_url: None,
         hardware_vendor: Some("custom_ca".into()),
+        certificate_pem: None,
         tenant_id: None,
     };
-    assert!(register_ed25519_anchor(&mut tenant, bad_vendor_req, 64, "https://grdr.test").is_err());
+    assert!(register_hardware_root(&mut tenant, bad_vendor_req, 64, 16).is_err());
 
     let extra_issuer_req = RegisterTrustAnchorRequest {
         kind: TrustAnchorKind::HardwareCa,
@@ -233,11 +238,10 @@ async fn discovery_requires_an_exact_issuer_and_egress_rejects_loopback() {
         jwks: None,
         issuer_url: Some(ISSUER.to_owned()),
         hardware_vendor: Some("tpm2".into()),
+        certificate_pem: None,
         tenant_id: None,
     };
-    assert!(
-        register_ed25519_anchor(&mut tenant, extra_issuer_req, 64, "https://grdr.test").is_err()
-    );
+    assert!(register_hardware_root(&mut tenant, extra_issuer_req, 64, 16).is_err());
 
     let mut priv_jwk = pub_jwk.clone();
     priv_jwk["d"] = json!("secret");
@@ -247,6 +251,7 @@ async fn discovery_requires_an_exact_issuer_and_egress_rejects_loopback() {
         jwks: None,
         issuer_url: Some(ISSUER.to_owned()),
         hardware_vendor: None,
+        certificate_pem: None,
         tenant_id: None,
     };
     assert!(register_ed25519_anchor(&mut tenant, priv_req, 64, "https://grdr.test").is_err());
@@ -267,6 +272,7 @@ async fn discovery_requires_an_exact_issuer_and_egress_rejects_loopback() {
             jwks: None,
             issuer_url: Some(ISSUER.to_owned()),
             hardware_vendor: None,
+            certificate_pem: None,
             tenant_id: None,
         };
         assert!(register_ed25519_anchor(&mut tenant, req, 64, "https://grdr.test").is_ok());
@@ -277,6 +283,7 @@ async fn discovery_requires_an_exact_issuer_and_egress_rejects_loopback() {
         jwks: None,
         issuer_url: Some(ISSUER.to_owned()),
         hardware_vendor: None,
+        certificate_pem: None,
         tenant_id: None,
     };
     assert!(register_ed25519_anchor(&mut tenant, overflow_req, 64, "https://grdr.test").is_err());

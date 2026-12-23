@@ -6,52 +6,23 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use regex::bytes::{Regex as BytesRegex, RegexBuilder as BytesRegexBuilder};
+pub use grdr_model::content_recognisers::{
+    CompiledRecogniser, ContentRecogniserCatalog, EMBEDDED_CONTENT_RECOGNISERS_YAML,
+    RecogniserPostValidator, default_content_recognisers,
+};
 
-use crate::analyze::content::FindingDetectorKind;
 use crate::analyze::pack_io::{pack_list_max_bytes, read_pack_child_text};
 use crate::analyze::pack_lists_data::{
-    EMBEDDED_AGENT_CONTROL_YAML, EMBEDDED_CONTENT_RECOGNISERS_YAML, EMBEDDED_DATAFLOW_SINKS_YAML,
-    EMBEDDED_DESTRUCTIVE_YAML, EMBEDDED_EGRESS_YAML, EMBEDDED_ESSENTIALS_PROTECTED_YAML,
-    EMBEDDED_NETWORK_ENDPOINTS_YAML, EMBEDDED_PROTECTED_PATHS_YAML, EMBEDDED_SECRET_PATHS_YAML,
-    EMBEDDED_SIGNAL_PATTERNS_YAML, EMBEDDED_SUPPLY_CHAIN_YAML, extract_list,
-    normalize_pack_path_item, parse_lists_map, push_unique, push_unique_slice,
+    EMBEDDED_AGENT_CONTROL_YAML, EMBEDDED_DATAFLOW_SINKS_YAML, EMBEDDED_DESTRUCTIVE_YAML,
+    EMBEDDED_EGRESS_YAML, EMBEDDED_ESSENTIALS_PROTECTED_YAML, EMBEDDED_NETWORK_ENDPOINTS_YAML,
+    EMBEDDED_PROTECTED_PATHS_YAML, EMBEDDED_SECRET_PATHS_YAML, EMBEDDED_SIGNAL_PATTERNS_YAML,
+    EMBEDDED_SUPPLY_CHAIN_YAML, extract_list, normalize_pack_path_item, parse_lists_map,
+    push_unique, push_unique_slice,
 };
 pub use crate::analyze::pack_lists_data::{
     NetEndpointCatalog, ProtectedPathCatalog, SignalPatternCatalog,
 };
-use crate::detect::yaml::{YamlValue, parse_yaml};
-
-const CONTENT_REGEX_SIZE_LIMIT: usize = 256 * 1024;
-const CONTENT_REGEX_DFA_SIZE_LIMIT: usize = 256 * 1024;
-const CONTENT_RECOGNISERS_FORMAT: &str = "grdr.content-recognisers.v1";
-const MAX_RECOGNISERS: usize = 256;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecogniserPostValidator {
-    None,
-    PemBlock,
-    PemHeaderUncovered,
-    LuhnSubranges,
-    IbanMod97,
-    UsSsnBounds,
-}
-
-#[derive(Debug, Clone)]
-pub struct CompiledRecogniser {
-    pub id: String,
-    pub detector_kind: FindingDetectorKind,
-    pub rule_kind: String,
-    pub regex: BytesRegex,
-    pub capture_group: usize,
-    pub exclude_prefix: Option<Vec<u8>>,
-    pub post_validator: RecogniserPostValidator,
-}
-
-#[derive(Debug, Clone)]
-pub struct ContentRecogniserCatalog {
-    pub rules: Vec<CompiledRecogniser>,
-}
+pub use crate::analyze::path_rules::ProtectedPathClass;
 
 pub struct SignalYamlSources<'a> {
     pub protected_paths_yaml: &'a str,
@@ -126,12 +97,19 @@ impl SignalPatternCatalog {
         let mut agent_control_risk_patterns = extract_list(&sig, "agent_control_risk_patterns");
         push_unique_slice(
             &mut agent_control_risk_patterns,
-            extract_list(&agt, "protected_control_paths"),
+            extract_list(&agt, "protected_control_paths")
+                .into_iter()
+                .map(|p| p.to_ascii_lowercase()),
         );
 
+        // Bare agent file names (`AGENTS.md`) match only as a whole path or command token, never
+        // as a substring, so `code-conventions.md` is not an agent control file.
         let mut extra_control_segments = extract_list(&sig, "extra_control_segments");
-        for item in extract_list(&agt, "protected_control_paths") {
-            let trimmed = item.trim_end_matches('/').to_owned();
+        for item in extract_list(&agt, "protected_control_paths")
+            .into_iter()
+            .chain(extract_list(&agt, "protected_control_names"))
+        {
+            let trimmed = item.trim_end_matches('/').to_ascii_lowercase();
             if !grdr_control_segs.contains(&trimmed) {
                 push_unique(&mut extra_control_segments, trimmed);
             }
@@ -236,106 +214,15 @@ impl SignalPatternCatalog {
     }
 }
 
-impl ContentRecogniserCatalog {
-    pub fn from_yaml(yaml_src: &str) -> Result<Self, String> {
-        let max_bytes = usize::try_from(pack_list_max_bytes()?).unwrap_or(usize::MAX);
-        if yaml_src.len() > max_bytes {
-            return Err("recognisers YAML exceeds byte limit".into());
-        }
-        let doc = parse_yaml(yaml_src).map_err(|e| format!("invalid recogniser YAML: {e}"))?;
-        let format = doc
-            .get("format")
-            .and_then(YamlValue::as_str)
-            .ok_or_else(|| "recognisers YAML missing `format` header".to_owned())?;
-        if format != CONTENT_RECOGNISERS_FORMAT {
-            return Err(format!("unexpected recognisers YAML format `{format}`"));
-        }
-        let items = doc
-            .get("recognisers")
-            .and_then(YamlValue::as_seq)
-            .ok_or_else(|| "recognisers YAML missing `recognisers` sequence".to_owned())?;
-        if items.len() > MAX_RECOGNISERS {
-            return Err("recognisers count exceeds bound".into());
-        }
-        let mut rules = Vec::with_capacity(items.len());
-        for item in items {
-            let map = item
-                .as_map()
-                .ok_or_else(|| "recogniser entry must be mapping".to_owned())?;
-            let id = required_str(map, "id")?;
-            let detector_kind = match required_str(map, "detector_kind")?.as_str() {
-                "secret" => FindingDetectorKind::Secret,
-                "pii" => FindingDetectorKind::Pii,
-                other => return Err(format!("unknown detector_kind `{other}`")),
-            };
-            let rule_kind = required_str(map, "rule_kind")?;
-            let pattern = required_str(map, "regex")?;
-            let regex = BytesRegexBuilder::new(&pattern)
-                .size_limit(CONTENT_REGEX_SIZE_LIMIT)
-                .dfa_size_limit(CONTENT_REGEX_DFA_SIZE_LIMIT)
-                .build()
-                .map_err(|e| format!("invalid regex in recogniser `{id}`: {e}"))?;
-            let capture_group = match map.get("capture_group") {
-                None => 0usize,
-                Some(val) => {
-                    let raw = val.as_i64().ok_or_else(|| {
-                        format!("invalid non-integer capture_group in recogniser `{id}`")
-                    })?;
-                    let idx = usize::try_from(raw)
-                        .map_err(|_| format!("negative capture_group in recogniser `{id}`"))?;
-                    if idx >= regex.captures_len() {
-                        return Err(format!(
-                            "capture_group {idx} out of bounds for recogniser `{id}`"
-                        ));
-                    }
-                    idx
-                }
-            };
-            let exclude_prefix = match map.get("exclude_prefix") {
-                None => None,
-                Some(val) => {
-                    let s = val
-                        .as_str()
-                        .ok_or_else(|| format!("non-string exclude_prefix in recogniser `{id}`"))?;
-                    Some(s.as_bytes().to_vec())
-                }
-            };
-            let post_validator_str = match map.get("post_validator") {
-                None => "none",
-                Some(val) => val
-                    .as_str()
-                    .ok_or_else(|| format!("non-string post_validator in recogniser `{id}`"))?,
-            };
-            let post_validator = match post_validator_str {
-                "none" => RecogniserPostValidator::None,
-                "pem_block" => RecogniserPostValidator::PemBlock,
-                "pem_header_uncovered" => RecogniserPostValidator::PemHeaderUncovered,
-                "luhn_subranges" => RecogniserPostValidator::LuhnSubranges,
-                "iban_mod97" => RecogniserPostValidator::IbanMod97,
-                "us_ssn_bounds" => RecogniserPostValidator::UsSsnBounds,
-                other => return Err(format!("unknown post_validator `{other}`")),
-            };
-            rules.push(CompiledRecogniser {
-                id,
-                detector_kind,
-                rule_kind,
-                regex,
-                capture_group,
-                exclude_prefix,
-                post_validator,
-            });
-        }
-        Ok(Self { rules })
-    }
-
-    pub fn load_from_packs_dir(packs_dir: &Path) -> Result<Self, String> {
-        let yaml = read_pack_child_text(
-            packs_dir,
-            "lists/content-recognisers.yaml",
-            pack_list_max_bytes()?,
-        )?;
-        Self::from_yaml(&yaml)
-    }
+pub fn load_content_recognisers_from_packs_dir(
+    packs_dir: &Path,
+) -> Result<ContentRecogniserCatalog, String> {
+    let yaml = read_pack_child_text(
+        packs_dir,
+        "lists/content-recognisers.yaml",
+        pack_list_max_bytes()?,
+    )?;
+    ContentRecogniserCatalog::from_yaml(&yaml)
 }
 
 pub fn default_protected_path_catalog() -> Result<&'static ProtectedPathCatalog, &'static str> {
@@ -386,30 +273,11 @@ pub fn default_signal_pattern_catalog() -> Result<&'static SignalPatternCatalog,
         .map_err(|_| "embedded signal pattern YAML catalog failed to load")
 }
 
-pub fn default_content_recognisers() -> Result<&'static ContentRecogniserCatalog, &'static str> {
-    static CACHE: OnceLock<Result<ContentRecogniserCatalog, String>> = OnceLock::new();
-    CACHE
-        .get_or_init(|| ContentRecogniserCatalog::from_yaml(EMBEDDED_CONTENT_RECOGNISERS_YAML))
-        .as_ref()
-        .map_err(|_| "embedded content recognisers YAML catalog failed to load")
-}
-
-fn required_str(
-    map: &std::collections::BTreeMap<String, YamlValue>,
-    key: &str,
-) -> Result<String, String> {
-    map.get(key)
-        .and_then(YamlValue::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| format!("missing string key `{key}`"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::analyze::content::scan_deterministic_content_with_catalog;
-    use crate::analyze::path_rules::{ProtectedPathClass, classify_protected_path_with_catalog};
+    use crate::analyze::path_rules::classify_protected_path_with_catalog;
 
     #[test]
     fn loads_dynamic_protected_paths_and_custom_recognisers_from_yaml() {
@@ -442,6 +310,89 @@ mod tests {
                 .classify("/etc/grdr/config.toml")
                 .contains(&ProtectedPathClass::GrdrControl)
         );
+        assert!(
+            def_cat
+                .classify("/rootfs/etc/claude-code/managed-settings.json")
+                .contains(&ProtectedPathClass::AgentControl)
+        );
+        assert!(
+            def_cat
+                .classify("/mnt/var/lib/grdr/leases.db")
+                .contains(&ProtectedPathClass::GrdrControl)
+        );
+        assert!(
+            def_cat
+                .classify("/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml")
+                .contains(&ProtectedPathClass::AgentControl)
+        );
+        assert!(
+            def_cat
+                .classify("/rootfs/etc/grdr")
+                .contains(&ProtectedPathClass::GrdrControl)
+        );
+        assert!(
+            !def_cat
+                .classify("/rootfs/etc/grdr-backup/cfg.toml")
+                .contains(&ProtectedPathClass::GrdrControl)
+        );
+        for non_match in [
+            "https://etc/grdr",
+            "https://etc/grdr/cfg.toml",
+            "https://etc/claude-code/managed-settings.json",
+            r"https:\\etc\grdr\cfg.toml",
+            "/ws/my.cursor/mcp.json",
+            "/ws/my.claude/settings.json",
+            "/repo/nonsecurity/cfg.yaml",
+            "/repo/fake.git/config",
+            "/ws/.cursor-backup/mcp.json",
+            "https://agents.md",
+            "https://Windsurf/hooks.json",
+            "https://ClaudeCode/managed-settings.json",
+            "https://security/foo",
+            "https://.claude/settings.json",
+        ] {
+            assert!(
+                def_cat.classify(non_match).is_empty(),
+                "expected no protected classes on lookalike/URI {non_match}, got {:?}",
+                def_cat.classify(non_match)
+            );
+        }
+        for control_hit in [
+            "/ws/.cursor/mcp.json",
+            "/ws/.claude/settings.json",
+            "/repo/.git/config",
+            r"C:\Users\dev\Windsurf\hooks.json",
+            r"C:\ProgramData\ClaudeCode\managed-settings.json",
+        ] {
+            assert!(
+                def_cat
+                    .classify(control_hit)
+                    .contains(&ProtectedPathClass::AgentControl),
+                "expected AgentControl on {control_hit}"
+            );
+        }
+        assert!(
+            def_cat
+                .classify("/repo/security/policy.yaml")
+                .contains(&ProtectedPathClass::GrdrControl),
+            "expected GrdrControl on /repo/security/policy.yaml"
+        );
+        for hit in [
+            "file:///etc/grdr",
+            "C:/etc/grdr",
+            r"C:\etc\grdr",
+            "docker run -v myvol:/etc/grdr",
+            "host:/etc/grdr",
+            "scp host:/etc/grdr/cfg.toml /tmp",
+            "https://example.com/etc/grdr",
+        ] {
+            assert!(
+                def_cat
+                    .classify(hit)
+                    .contains(&ProtectedPathClass::GrdrControl),
+                "expected GrdrControl on {hit}"
+            );
+        }
         assert!(
             def_cat
                 .classify("/repo/.agents/hooks/pre.sh")

@@ -6,10 +6,13 @@
 //! exit-code policy, and read-only probe orchestration (`D-59`).
 
 pub mod codes;
+mod daemon_probe;
 pub mod model;
 mod probes_core;
 mod probes_crypto;
+mod probes_enrolment;
 mod probes_env;
+mod probes_install;
 pub mod render;
 mod service_probe;
 pub mod table;
@@ -30,27 +33,31 @@ use crate::cli_contract::{CliErrorDetail, emit_json_error, emit_json_success};
 use crate::cli_inspect::OutputFlags;
 use crate::cli_term::{ExitStatusCode, detect_install_profile};
 use crate::doctor::codes::{CODE_DOC_SERIALIZE, CODE_DOC_UNKNOWN_SECTION};
+use crate::doctor::daemon_probe::SystemDaemonProbe;
 use crate::doctor::model::{
     DOCTOR_SCHEMA_VERSION, DaemonProbePort, DaemonProbeResult, DoctorProbeContext,
     DoctorProbeOptions, DoctorReport, DoctorSectionReport, DoctorSectionState, EnrolmentLoadResult,
-    NetworkEnvSnapshot, ServiceProbePort, tamper_grade_for_profile,
+    InstallFacts, NetworkEnvSnapshot, ServiceProbePort, tamper_grade_for_profile,
 };
-use crate::doctor::probes_core::SystemDaemonProbe;
-use crate::doctor::probes_env::SystemServerTlsProbe;
+use crate::doctor::probes_enrolment::SystemServerTlsProbe;
 use crate::doctor::render::{compute_verdict, print_human_report, validate_doctor_report_json};
 use crate::doctor::service_probe::SystemServiceProbe;
 use crate::doctor::table::{DOCTOR_SECTIONS, resolve_section_spec, supported_section_ids};
 use crate::egress::NetworkMode;
+use crate::enrol_install_status::InstallApplyRecord;
 use crate::fs_safe::read_bounded_utf8;
 use crate::version::{collect_version_report, load_local_install_config};
-use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState};
+use grdr_model::enrolment::{
+    CaptureLevel, DeviceLifecycleState, ENROLMENT_RECORD_FILE, LOCAL_ORG_ID,
+};
+use grdr_model::enrolment_seal::SignedEnrolmentRecord;
 
 const MAX_ENROL_STATE_BYTES: u64 = 1024 * 1024;
-const STATE_FILE_NAME: &str = "enrolment-state.json";
+const STATE_FILE_NAME: &str = ENROLMENT_RECORD_FILE;
 
 #[derive(Debug, Args)]
 pub struct DoctorCliArgs {
-    /// Optional section filter (`service`, `daemon`, `profile`, `enrolment`, `hooks`, `updates`, `net`, `telemetry`, `processes`).
+    /// Optional section filter (`service`, `daemon`, `profile`, `enrolment`, `hooks`, `updates`, `install`, `net`, `telemetry`, `processes`).
     pub section: Option<String>,
 
     #[command(flatten)]
@@ -169,7 +176,7 @@ pub fn handle_doctor_args(args: DoctorCliArgs) -> ExitCode {
                         class: "INTERNAL",
                         message: err,
                         message_id: "DOCTOR_CONTRACT_ERROR",
-                        fix: "Report this diagnostic schema mismatch to the Guardrails maintainers.",
+                        fix: "Report this diagnostic schema mismatch to the package maintainers.",
                     },
                     None,
                     ExitStatusCode::Usage,
@@ -214,15 +221,21 @@ pub fn collect_doctor_report_with_options(opts: &DoctorProbeOptions) -> DoctorRe
     let process_source = PeerOsWindowsProcessSource;
 
     let service_result = service_probe.probe_service(opts.profile);
-    let daemon_result = daemon_probe.probe_daemon(opts.profile, opts.endpoint_override.as_deref());
+    let daemon_result = daemon_probe.probe_daemon(
+        opts.profile,
+        opts.state_dir.as_deref(),
+        opts.endpoint_override.as_deref(),
+    );
     let daemon_version = match &daemon_result {
         DaemonProbeResult::Reachable { daemon_version, .. } => daemon_version.as_deref(),
         _ => None,
     };
     let enrolment_result = load_enrolment_readonly(opts.profile, opts.state_dir.as_deref());
+    let install_apply = load_install_apply_readonly(opts.profile, opts.state_dir.as_deref());
     let discovery = discover_local_agents(opts.profile, "grdr-hook", &grdr_peer_os::OsLocalFs);
     let version_report =
         collect_version_report(opts.profile, opts.state_dir.as_deref(), daemon_version);
+    let install = InstallFacts::from_system();
     let network_env = NetworkEnvSnapshot::from_system();
     let now = Timestamp::now();
 
@@ -235,8 +248,10 @@ pub fn collect_doctor_report_with_options(opts: &DoctorProbeOptions) -> DoctorRe
         service_result: &service_result,
         daemon_result: &daemon_result,
         enrolment_result: &enrolment_result,
+        install_apply: install_apply.as_ref(),
         discovery: &discovery,
         version_report: &version_report,
+        install: &install,
         network_env: &network_env,
         tls_probe: &tls_probe,
         telemetry_reader: &telemetry_reader,
@@ -335,10 +350,10 @@ pub fn load_enrolment_readonly(
                 };
             }
             match read_bounded_utf8(&path, MAX_ENROL_STATE_BYTES) {
-                Ok(raw) => match serde_json::from_str::<DeviceLifecycleState>(&raw) {
+                Ok(raw) => match SignedEnrolmentRecord::extract_record(raw.as_bytes()) {
                     Ok(state) => EnrolmentLoadResult::Loaded(state),
                     Err(err) => EnrolmentLoadResult::Invalid {
-                        detail: format!("invalid enrolment state JSON: {err}"),
+                        detail: format!("invalid enrolment state: {err}"),
                     },
                 },
                 Err(err) => EnrolmentLoadResult::Invalid {
@@ -347,10 +362,22 @@ pub fn load_enrolment_readonly(
             }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let local_org_id = grdr_wire::defaults::load_effective_defaults()
+                .map(|d| d.config.install.local_org_id)
+                .unwrap_or_else(|_| LOCAL_ORG_ID.to_owned());
+            let capture_level = grdr_wire::defaults::load_effective_defaults()
+                .ok()
+                .and_then(|d| {
+                    grdr_wire::defaults::parse_endpoint_capture_level(
+                        &d.config.capture.endpoint_level,
+                    )
+                    .ok()
+                })
+                .unwrap_or(CaptureLevel::Metadata);
             EnrolmentLoadResult::Loaded(DeviceLifecycleState::Standalone {
                 profile,
-                capture_level: CaptureLevel::Metadata,
-                local_org_id: "org_local_standalone".to_owned(),
+                capture_level,
+                local_org_id,
                 history_preserved_entries: 0,
                 updated_at: Timestamp::now(),
             })
@@ -361,36 +388,24 @@ pub fn load_enrolment_readonly(
     }
 }
 
+/// The last `grdr install apply` result, read without creating any folder.
+fn load_install_apply_readonly(
+    profile: InstallProfile,
+    override_dir: Option<&Path>,
+) -> Option<InstallApplyRecord> {
+    let dir = override_dir.map_or_else(|| default_readonly_state_dir(profile), Path::to_path_buf);
+    InstallApplyRecord::read(&dir, MAX_ENROL_STATE_BYTES)
+}
+
 fn default_readonly_state_dir(profile: InstallProfile) -> PathBuf {
-    let ns = brand_paths().map_or("grdr", |p| p.namespace);
-    if profile == InstallProfile::Protected {
-        #[cfg(windows)]
-        {
-            let data_dir = brand_paths().map_or("grdr", |p| p.windows_data_dir);
-            let candidate = PathBuf::from(r"C:\ProgramData")
-                .join(data_dir)
-                .join("state");
-            if candidate.exists() {
-                return candidate;
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let candidate = PathBuf::from("/Library/Application Support")
-                .join(ns)
-                .join("state");
-            if candidate.exists() {
-                return candidate;
-            }
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let candidate = PathBuf::from("/var/lib").join(ns).join("state");
-            if candidate.exists() {
-                return candidate;
-            }
-        }
+    let wire_profile = match profile {
+        InstallProfile::Protected => grdr_wire::peer_auth::Profile::Protected,
+        InstallProfile::User => grdr_wire::peer_auth::Profile::User,
+    };
+    if let Some(dirs) = grdr_wire::data_dirs::data_dirs(wire_profile) {
+        return dirs.state_dir;
     }
+    let ns = brand_paths().map_or("grdr", |p| p.namespace);
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
@@ -408,17 +423,19 @@ mod tests {
     use crate::doctor::probes_env::sanitize_proxy_env_value;
     use crate::doctor::render::validate_doctor_report_json;
     use crate::version::{
-        ComponentInstallState, LocalInstallConfig, VersionReport, VersionSource,
-        build_version_report_from_parts,
+        ComponentInstallState, LocalInstallConfig, UpdateAuthorityKind, VersionReport,
+        VersionSource, build_version_report_from_parts,
     };
     use grdr_agents::{
         WindowsTelemetryRegistryReader, WindowsTelemetryRegistrySnapshot,
         evaluate_windows_telemetry,
     };
+    use grdr_model::enrolment::{DeviceAdmission, FleetTrust};
     use grdr_model::{
         AssuranceLevel, AssuranceRecord, ControlStrength, DiscoveredAgent, DiscoveryReport,
         OnFailure, TamperGrade, Visibility,
     };
+    use grdr_wire::install_descriptor::{DescriptorState, InstallMethod};
 
     struct MockTelemetry {
         windows: bool,
@@ -455,6 +472,14 @@ mod tests {
         }
     }
 
+    fn plain_install() -> InstallFacts {
+        InstallFacts {
+            install_method: InstallMethod::Archive,
+            descriptor: DescriptorState::Absent,
+            package_full_name: None,
+        }
+    }
+
     fn healthy_version_report(profile: InstallProfile) -> VersionReport {
         let mut rep = build_version_report_from_parts(
             profile,
@@ -471,6 +496,8 @@ mod tests {
                 comp.version_source = VersionSource::ReleaseManifest;
             }
         }
+        rep.project_root_present = true;
+        rep.missing_project_root_reason = None;
         rep
     }
 
@@ -503,6 +530,90 @@ mod tests {
             warnings: Vec::new(),
             scanned_at: Timestamp::UNIX_EPOCH,
         }
+    }
+
+    #[test]
+    fn a_failed_install_apply_fails_the_enrolment_section_of_a_standalone_machine_only() {
+        let now = Timestamp::now();
+        let cfg = LocalInstallConfig::default();
+        let service = ServiceProbeResult::Running {
+            manager: ServiceManagerKind::SystemdSystem,
+            service_name: "grdr-daemon.service".into(),
+            pid: Some(4242),
+        };
+        let daemon = DaemonProbeResult::Unreachable {
+            detail: "not asked".into(),
+        };
+        let standalone = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Standalone {
+            profile: InstallProfile::Protected,
+            capture_level: CaptureLevel::Metadata,
+            local_org_id: "org_local_standalone".into(),
+            history_preserved_entries: 0,
+            updated_at: now,
+        });
+        let discovery = sample_discovery(InstallProfile::Protected, true);
+        let versions = healthy_version_report(InstallProfile::Protected);
+        let net_env = NetworkEnvSnapshot::default();
+        let tls = MockTls(Ok(()));
+        let telemetry = MockTelemetry {
+            windows: false,
+            snapshot: WindowsTelemetryRegistrySnapshot::default(),
+        };
+        let processes = MockProcesses(Vec::new());
+        let install = plain_install();
+        let failed = InstallApplyRecord::Failed {
+            code: "GRDR-INST-0001".into(),
+            reason: "GRDR-INST-0001: line 3: unknown field `key`".into(),
+            source: "/etc/grdr/install.toml".into(),
+            failed_at: now,
+        };
+        let ctx = DoctorProbeContext {
+            requested_profile: InstallProfile::Protected,
+            detected_profile: InstallProfile::Protected,
+            install_config: &cfg,
+            network_mode: NetworkMode::Standard,
+            allow_patterns: &[],
+            service_result: &service,
+            daemon_result: &daemon,
+            enrolment_result: &standalone,
+            install_apply: Some(&failed),
+            discovery: &discovery,
+            version_report: &versions,
+            install: &install,
+            network_env: &net_env,
+            tls_probe: &tls,
+            telemetry_reader: &telemetry,
+            process_source: &processes,
+            now,
+        };
+        let enrolment_of = |ctx: &DoctorProbeContext<'_>| {
+            build_doctor_report_from_context("host", Some("enrolment"), ctx)
+                .sections
+                .remove(0)
+        };
+        let section = enrolment_of(&ctx);
+        assert_eq!(section.state, DoctorSectionState::Fail);
+        assert_eq!(section.reason_code, "GRDR-INST-0001");
+        assert!(
+            section.summary.contains("stays standalone"),
+            "{}",
+            section.summary
+        );
+        assert!(section.fix.is_some());
+
+        let applied = InstallApplyRecord::Applied {
+            source: "/etc/grdr/install.toml".into(),
+            enrolled: false,
+            applied_at: now,
+        };
+        let healthy_again = DoctorProbeContext {
+            install_apply: Some(&applied),
+            ..ctx
+        };
+        assert_eq!(
+            enrolment_of(&healthy_again).reason_code,
+            codes::CODE_DOC_ENROL_STANDALONE
+        );
     }
 
     #[test]
@@ -553,6 +664,7 @@ mod tests {
             },
         ]);
 
+        let install = plain_install();
         let ctx = DoctorProbeContext {
             requested_profile: InstallProfile::Protected,
             detected_profile: InstallProfile::User,
@@ -562,8 +674,10 @@ mod tests {
             service_result: &service,
             daemon_result: &daemon,
             enrolment_result: &enrolment,
+            install_apply: None,
             discovery: &discovery,
             version_report: &versions,
+            install: &install,
             network_env: &net_env,
             tls_probe: &tls,
             telemetry_reader: &telemetry,
@@ -647,8 +761,8 @@ mod tests {
             server_org_id: "org_acme".into(),
             readers: vec!["secops".into()],
             locked_rules: vec!["rule-1".into()],
+            admission: DeviceAdmission::Admitted,
             backfill_audit: false,
-            enrolled_user: None,
             history_preserved_entries: 1,
             joined_at: now,
             project_root_fingerprint: None,
@@ -665,6 +779,7 @@ mod tests {
         };
         let processes = MockProcesses(Vec::new());
 
+        let install = plain_install();
         let ctx = DoctorProbeContext {
             requested_profile: InstallProfile::Protected,
             detected_profile: InstallProfile::Protected,
@@ -674,8 +789,10 @@ mod tests {
             service_result: &service,
             daemon_result: &daemon,
             enrolment_result: &enrolment,
+            install_apply: None,
             discovery: &discovery,
             version_report: &versions,
+            install: &install,
             network_env: &net_env,
             tls_probe: &tls,
             telemetry_reader: &non_win,
@@ -731,6 +848,47 @@ mod tests {
             "proxy password must never leak"
         );
         assert!(serialized.contains("http://proxy.corp.test:8080"));
+
+        let gaps = crate::sensor_coverage::gaps_from_details(&serde_json::json!({ "sensors": [{
+            "source": "linux-ebpf",
+            "coverage": { "state": "unavailable", "reason": {
+                "code": "ring_buffer_not_attached", "detail": "private detail"
+            } }
+        }] }));
+        let gapped = DaemonProbeResult::Reachable {
+            pid: 4242,
+            floor_digest: "abcd".into(),
+            degraded_reason: String::new(),
+            engine: SubsystemRunState::Running,
+            uplink: SubsystemRunState::Running,
+            updater: SubsystemRunState::Running,
+            uplink_health: UplinkHealthKind::Connected,
+            daemon_version: Some("0.1.0".into()),
+            sensor_gaps: gaps.clone(),
+        };
+        let gapped_ctx = DoctorProbeContext {
+            daemon_result: &gapped,
+            ..ctx
+        };
+        let section = crate::doctor::probes_core::probe_daemon(&gapped_ctx);
+        let locale = grdr_ui_model::detect_locale();
+        assert_eq!(section.state, DoctorSectionState::Fail);
+        assert!(section.summary.contains(&gaps[0].summary(locale)));
+        assert!(!section.summary.contains("private detail"));
+        assert!(
+            section
+                .fix
+                .is_some_and(|fix| fix.contains(&gaps[0].fix(locale)))
+        );
+        let json = serde_json::to_value(gapped_ctx.daemon_result).unwrap();
+        assert_eq!(
+            json["sensor_gaps"][0],
+            serde_json::json!({
+                "source": "linux-ebpf",
+                "condition": "sensor-unavailable",
+                "reason": "ring_buffer_not_attached"
+            })
+        );
     }
 
     #[test]
@@ -761,8 +919,8 @@ mod tests {
             server_org_id: "org_acme".into(),
             readers: Vec::new(),
             locked_rules: Vec::new(),
+            admission: DeviceAdmission::Admitted,
             backfill_audit: false,
-            enrolled_user: None,
             history_preserved_entries: 0,
             joined_at: now,
             project_root_fingerprint: None,
@@ -779,6 +937,7 @@ mod tests {
         };
         let processes = MockProcesses(Vec::new());
 
+        let install = plain_install();
         let tls_fail_ctx = DoctorProbeContext {
             requested_profile: InstallProfile::Protected,
             detected_profile: InstallProfile::Protected,
@@ -788,8 +947,10 @@ mod tests {
             service_result: &service,
             daemon_result: &daemon,
             enrolment_result: &enrolment,
+            install_apply: None,
             discovery: &discovery,
             version_report: &versions,
+            install: &install,
             network_env: &net_env,
             tls_probe: &failing_tls,
             telemetry_reader: &non_win,
@@ -830,5 +991,208 @@ mod tests {
             windows: false,
             snapshot: WindowsTelemetryRegistrySnapshot::default(),
         });
+    }
+
+    #[test]
+    fn load_enrolment_readonly_accepts_signed_record_and_rejects_unsigned_json() {
+        let dir = std::env::temp_dir().join(format!(
+            "grdr-doctor-enrol-{}-{}",
+            std::process::id(),
+            Timestamp::now().as_nanosecond()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = DeviceLifecycleState::Enrolled {
+            server_url: "https://server.airgap.test:8443".into(),
+            profile: InstallProfile::Protected,
+            capture_level: CaptureLevel::Metadata,
+            local_org_alias: LOCAL_ORG_ID.into(),
+            server_org_id: "org_acme".into(),
+            readers: Vec::new(),
+            locked_rules: Vec::new(),
+            admission: DeviceAdmission::Admitted,
+            backfill_audit: false,
+            history_preserved_entries: 0,
+            joined_at: Timestamp::now(),
+            project_root_fingerprint: None,
+            deployment_root_fingerprint: None,
+            fleet_trust: Box::default(),
+        };
+        let key = grdr_crypto::SigningKeypair::generate().unwrap();
+        let signed = SignedEnrolmentRecord::sign(state.clone(), &key).unwrap();
+        let state_path = dir.join(ENROLMENT_RECORD_FILE);
+        std::fs::write(&state_path, serde_json::to_vec(&signed).unwrap()).unwrap();
+        assert!(matches!(
+            load_enrolment_readonly(InstallProfile::Protected, Some(&dir)),
+            EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolled { .. })
+        ));
+
+        std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(matches!(
+            load_enrolment_readonly(InstallProfile::Protected, Some(&dir)),
+            EnrolmentLoadResult::Invalid { .. }
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enrolling_state_reports_advisory_and_admits_pinned_loopback() {
+        let now = Timestamp::now();
+        let cfg = LocalInstallConfig::default();
+        let service = ServiceProbeResult::Running {
+            manager: ServiceManagerKind::SystemdSystem,
+            service_name: "grdr-daemon.service".into(),
+            pid: Some(10),
+        };
+        let daemon = DaemonProbeResult::Reachable {
+            pid: 10,
+            floor_digest: "abcd".into(),
+            degraded_reason: String::new(),
+            engine: SubsystemRunState::Running,
+            uplink: SubsystemRunState::Stopped,
+            updater: SubsystemRunState::Running,
+            uplink_health: UplinkHealthKind::Standalone,
+            daemon_version: Some("0.1.0".into()),
+            sensor_gaps: Vec::new(),
+        };
+        let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolling {
+            server_url: "https://127.0.0.1:8443".into(),
+            profile: InstallProfile::Protected,
+            capture_level: CaptureLevel::Metadata,
+            local_org_alias: LOCAL_ORG_ID.into(),
+            backfill_audit: false,
+            history_preserved_entries: 0,
+            started_at: now,
+            deadline: now,
+            project_root_fingerprint: None,
+            deployment_root_fingerprint: None,
+            previous: None,
+            fleet_trust: Box::new(FleetTrust {
+                spki_pins: vec!["a".repeat(64)],
+                ..FleetTrust::default()
+            }),
+        });
+        let discovery = sample_discovery(InstallProfile::Protected, true);
+        let versions = healthy_version_report(InstallProfile::Protected);
+        let net_env = NetworkEnvSnapshot::default();
+        let tls = MockTls(Ok(()));
+        let non_win = MockTelemetry {
+            windows: false,
+            snapshot: WindowsTelemetryRegistrySnapshot::default(),
+        };
+        let processes = MockProcesses(Vec::new());
+        let install = plain_install();
+        let ctx = DoctorProbeContext {
+            requested_profile: InstallProfile::Protected,
+            detected_profile: InstallProfile::Protected,
+            install_config: &cfg,
+            network_mode: NetworkMode::Standard,
+            allow_patterns: &[],
+            service_result: &service,
+            daemon_result: &daemon,
+            enrolment_result: &enrolment,
+            install_apply: None,
+            discovery: &discovery,
+            version_report: &versions,
+            install: &install,
+            network_env: &net_env,
+            tls_probe: &tls,
+            telemetry_reader: &non_win,
+            process_source: &processes,
+            now,
+        };
+        let enrol_report = build_doctor_report_from_context("host", Some("enrolment"), &ctx);
+        assert_eq!(enrol_report.sections[0].state, DoctorSectionState::Advisory);
+        assert_eq!(
+            enrol_report.sections[0].reason_code,
+            codes::CODE_DOC_ENROL_CHECKIN_DEGRADED
+        );
+        assert!(validate_doctor_report_json(&serde_json::to_value(&enrol_report).unwrap()).is_ok());
+
+        let net_report = build_doctor_report_from_context("host", Some("net"), &ctx);
+        assert_eq!(net_report.sections[0].state, DoctorSectionState::Pass);
+        assert_eq!(net_report.sections[0].reason_code, codes::CODE_DOC_NET_OK);
+    }
+
+    #[test]
+    fn missing_project_root_fails_protected_updates_and_warns_user_profile() {
+        let mut versions = healthy_version_report(InstallProfile::Protected);
+        versions.update_authority = UpdateAuthorityKind::SelfManaged;
+        versions.project_root_present = false;
+        versions.missing_project_root_reason =
+            Some("pinned release project root `project-root.json` not found".to_owned());
+
+        let cfg = LocalInstallConfig::default();
+        let service = ServiceProbeResult::NotInstalled {
+            manager: ServiceManagerKind::SystemdSystem,
+            service_name: "grdr-daemon.service".into(),
+        };
+        let daemon = DaemonProbeResult::Unreachable {
+            detail: "stopped".into(),
+        };
+        let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolled {
+            server_url: "https://server.airgap.test:8443".into(),
+            profile: InstallProfile::Protected,
+            capture_level: CaptureLevel::Metadata,
+            local_org_alias: "org_local".into(),
+            server_org_id: "org_acme".into(),
+            readers: Vec::new(),
+            locked_rules: Vec::new(),
+            admission: DeviceAdmission::Admitted,
+            backfill_audit: false,
+            history_preserved_entries: 0,
+            joined_at: Timestamp::UNIX_EPOCH,
+            project_root_fingerprint: None,
+            deployment_root_fingerprint: None,
+            fleet_trust: Box::default(),
+        });
+        let discovery = sample_discovery(InstallProfile::Protected, false);
+        let net_env = NetworkEnvSnapshot::default();
+        let tls = MockTls(Ok(()));
+        let non_win = MockTelemetry {
+            windows: false,
+            snapshot: WindowsTelemetryRegistrySnapshot::default(),
+        };
+        let processes = MockProcesses(Vec::new());
+        let install = plain_install();
+        let ctx = DoctorProbeContext {
+            requested_profile: InstallProfile::Protected,
+            detected_profile: InstallProfile::Protected,
+            install_config: &cfg,
+            network_mode: NetworkMode::Standard,
+            allow_patterns: &[],
+            service_result: &service,
+            daemon_result: &daemon,
+            enrolment_result: &enrolment,
+            install_apply: None,
+            discovery: &discovery,
+            version_report: &versions,
+            install: &install,
+            network_env: &net_env,
+            tls_probe: &tls,
+            telemetry_reader: &non_win,
+            process_source: &processes,
+            now: Timestamp::UNIX_EPOCH,
+        };
+        let protected_sec = probes_env::probe_updates(&ctx);
+        assert_eq!(protected_sec.state, DoctorSectionState::Fail);
+
+        let user_ctx = DoctorProbeContext {
+            requested_profile: InstallProfile::User,
+            detected_profile: InstallProfile::User,
+            ..ctx
+        };
+        let user_sec = probes_env::probe_updates(&user_ctx);
+        assert_eq!(user_sec.state, DoctorSectionState::Advisory);
+
+        let mut managed_versions = versions.clone();
+        managed_versions.update_authority = UpdateAuthorityKind::Managed;
+        let managed_ctx = DoctorProbeContext {
+            version_report: &managed_versions,
+            ..ctx
+        };
+        assert_eq!(
+            probes_env::probe_updates(&managed_ctx).state,
+            DoctorSectionState::Pass
+        );
     }
 }

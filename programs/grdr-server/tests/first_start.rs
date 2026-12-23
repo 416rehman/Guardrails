@@ -41,7 +41,7 @@ fn server_command_with(profile: &str, storage: &[&str]) -> Command {
         "GRDR_ENROLL_TOKEN_FILE",
         "GRDR_PRINCIPALS_FILE",
         "GRDR_BROWSER_AUTH_FILE",
-        "GRDR_CORS_ORIGINS",
+        "GRDR_API_ALLOWED_ORIGINS",
         "GRDR_OPERATOR_CORS_ORIGINS",
         "GRDR_DATA_DIR",
         "GRDR_SERVER_BIND",
@@ -60,6 +60,8 @@ fn server_command_with(profile: &str, storage: &[&str]) -> Command {
         "GRDR_OPERATOR_TLS_CERT_FILE",
         "GRDR_OPERATOR_TLS_KEY_FILE",
         "GRDR_OPERATOR_HOST",
+        "GRDR_OPERATOR_POSTGRES_DSN",
+        "GRDR_OPERATOR_POSTGRES_DSN_FILE",
         "GRDR_OPERATOR_CLIENT_CA_FILE",
         "GRDR_OUTBOX_DESTINATIONS_FILE",
         "GRDR_VPA_INSTANCES_FILE",
@@ -661,7 +663,7 @@ async fn a_delivery_store_that_cannot_open_is_refused_before_binding() {
 const CLUSTER_OUTBOX_KEY: [u8; 32] = [71; 32];
 
 #[tokio::test]
-#[ignore = "requires GRDR_TEST_POSTGRES_DSN pointing to a disposable, schema-applied PostgreSQL database"]
+#[ignore = "requires GRDR_TEST_POSTGRES_DSN and GRDR_TEST_POSTGRES_OPERATOR_DSN on a disposable, schema-applied PostgreSQL database"]
 async fn a_replica_with_another_shared_outbox_key_is_refused_before_binding() {
     let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
     let pg = grdr_rel_postgres::PostgresRelationalStore::connect(
@@ -669,15 +671,9 @@ async fn a_replica_with_another_shared_outbox_key_is_refused_before_binding() {
     )
     .unwrap();
     // Store the cluster seed when none is stored yet, as the first replica does.
-    let seed = grdr_crypto::SigningKeypair::generate().unwrap().seed_b64();
-    let sealed = grdr_crypto::seal_token(
-        &grdr_crypto::AeadKey::from_bytes(CLUSTER_OUTBOX_KEY),
-        "grdr.outbox.signing-seed.v1",
-        &[],
-        seed.as_bytes(),
-    )
-    .unwrap();
-    pg.outbox_signing_seed(&sealed).unwrap();
+    let seal =
+        grdr_rel_postgres::OutboxSeal::new(grdr_crypto::AeadKey::from_bytes(CLUSTER_OUTBOX_KEY));
+    pg.outbox_delivery_signer(&seal).unwrap();
     let dir = private_test_base_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
     grdr_peer_os::fs_open::create_private_dir_all(&dir).unwrap();
     let key_file = dir.join("outbox.key");
@@ -686,6 +682,10 @@ async fn a_replica_with_another_shared_outbox_key_is_refused_before_binding() {
     let mut command = server_command_with("ha", &["--data-dir", state_dir.to_str().unwrap()]);
     command
         .env("GRDR_POSTGRES_DSN", &dsn)
+        .env(
+            "GRDR_OPERATOR_POSTGRES_DSN",
+            std::env::var("GRDR_TEST_POSTGRES_OPERATOR_DSN").unwrap(),
+        )
         .env("GRDR_OBJECT_STORE_DIR", dir.join("objects"))
         .env("GRDR_OUTBOX_KEY_FILE", &key_file);
 

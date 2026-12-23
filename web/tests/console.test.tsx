@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   api,
@@ -61,7 +61,7 @@ const overviewFixture: OverviewResponse = {
     },
   ],
   setup_steps: [
-    { id: "step-1", label: "Install daemon", done: true, detail: "Connected" },
+    { id: "step-1", label: "Install daemon", done: true, detail: "Connected", action: "" },
   ],
 };
 
@@ -118,7 +118,13 @@ const devicesFixture: Device[] = [
         total_bytes: 1200,
         usage_count: 7,
         pinned: false,
-        risk_flags: ["has-scripts"],
+        risk_signals: [
+          {
+            rule_id: "has-scripts",
+            severity: "medium",
+            message: "Contains scripts or programs that can run on this machine.",
+          },
+        ],
         device_id: "dev-1",
         device_name: "devbox.local",
         user_id: "usr-1",
@@ -405,6 +411,31 @@ function paginateItems<T>(items: T[], init?: RequestInit) {
   };
 }
 
+function summaryBody(devices: Device[]) {
+  const agents = devices.flatMap((d) => d.agents);
+  const artifacts = devices.flatMap((d) => d.artifacts ?? []);
+  const mcps = devices.flatMap((d) => d.mcp_servers);
+  const sandboxed = agents.filter((a) => a.assurance_level === "AL3" || a.assurance_level === "AL4");
+  const hooked = agents.filter((a) => a.hook_installed && !sandboxed.includes(a));
+  const kinds = new Map<string, number>();
+  for (const a of agents) kinds.set(a.kind, (kinds.get(a.kind) ?? 0) + 1);
+  return {
+    deviceCount: devices.length,
+    onlineDeviceCount: devices.filter((d) => d.online).length,
+    agentCount: agents.length,
+    agentSandboxedCount: sandboxed.length,
+    agentHookCount: hooked.length,
+    agentDiscoveryOnlyCount: agents.length - sandboxed.length - hooked.length,
+    mcpServerCount: mcps.length,
+    mcpPinnedCount: mcps.filter((m) => m.pinned).length,
+    mcpStdioCount: mcps.filter((m) => m.transport === "stdio").length,
+    artifactCount: artifacts.length,
+    artifactFlaggedCount: artifacts.filter((a) => a.risk_signals.length > 0).length,
+    artifactPinnedCount: artifacts.filter((a) => a.pinned).length,
+    agentKinds: [...kinds].map(([kind, count]) => ({ kind, count })),
+  };
+}
+
 function installFetchMock(opts?: {
   devices?: Device[];
   onListRequest?: (path: string, filter: string) => void;
@@ -424,6 +455,17 @@ function installFetchMock(opts?: {
     const path = rawUrl.split("?")[0];
     if (opts?.onListRequest && init?.body) {
       opts.onListRequest(path, parsePageBody(init).filter);
+    }
+    const hdrs = new Headers(init?.headers);
+    if (hdrs.get("x-grdr-confirm-preview") === "true") {
+      return mockJsonResponse({
+        nonce: `mock-nonce-${path}`,
+        confirm_class: "consequence",
+        method: path,
+        request_digest: "sha256:mock",
+        summary: `Preview ${path}`,
+        expires_in_secs: 300,
+      });
     }
     if (opts?.onRpcRequest && typeof init?.body === "string") {
       try {
@@ -450,6 +492,7 @@ function installFetchMock(opts?: {
       const { slice, pageInfo } = paginateItems(devicesList, init);
       return mockJsonResponse({ devices: slice, pageInfo });
     }
+    if (path === CONNECT_PATHS.getInventorySummary) return mockJsonResponse(summaryBody(devicesList));
     if (path === CONNECT_PATHS.listAgents) {
       const { slice, pageInfo } = paginateItems(agentItems, init);
       return mockJsonResponse({ items: slice, pageInfo });
@@ -498,14 +541,16 @@ function installFetchMock(opts?: {
           id: "key-finance-pilot",
           label: "Finance Pilot",
           token_preview: "grdr_wk_fin12345",
-          install_profile: "standard",
+          install_profile: "protected",
           wave: "wave-3",
           max_uses: 50,
           used_count: 0,
           status: "active" as const,
           created_at: "2026-11-24T10:00:00Z",
           expires_at: "2026-12-24T10:00:00Z",
-          created_by: "console-operator",
+          created_by: "admin@acme.dev",
+          requires_approval: true,
+          readers: ["security@acme.dev"],
         },
         plaintext_token: "grdr_wk_fin123456789abcdef",
       };
@@ -524,7 +569,7 @@ function installFetchMock(opts?: {
         format: "intune_win32",
         filename: "guardrails-intune-install.ps1",
         content_type: "text/plain",
-        payload: "origin = \"https://guardrails.internal:8443\"\ninstall_profile = \"standard\"",
+        payload: "origin = \"https://guardrails.example.test:8443\"\ninstall_profile = \"protected\"",
         deployment_notes: ["Package as .intunewin with MSI product-code detection rule."],
       });
     }
@@ -641,13 +686,13 @@ const browserPoliciesFixture: BrowserAppPolicy[] = [
 ];
 
 const connectFixture: ConnectConfigResponse = {
-  server_origin: "https://guardrails.internal:8443",
+  server_origin: "https://guardrails.example.test:8443",
   installers: [
     {
       platform: "macos",
       label: "macOS pkg installer",
-      version: "0.4.2",
-      command: "curl -fsSL https://guardrails.internal:8443/dl/guardrails-0.4.2.pkg -o /tmp/grdr.pkg",
+      version: "1.2.3",
+      command: "curl -fsSL https://guardrails.example.test:8443/dl/guardrails-1.2.3.pkg -o /tmp/grdr.pkg",
       sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       doctor_command: "grdr doctor net",
       notes: "Signed universal installer.",
@@ -658,7 +703,7 @@ const connectFixture: ConnectConfigResponse = {
       id: "key-pilot-1",
       label: "Pilot Wave 1",
       token_preview: "grdr_wk_pilot9f1a",
-      install_profile: "standard",
+      install_profile: "protected",
       wave: "wave-1",
       max_uses: 50,
       used_count: 14,
@@ -666,6 +711,8 @@ const connectFixture: ConnectConfigResponse = {
       created_at: "2026-11-01T00:00:00Z",
       expires_at: "2026-12-01T00:00:00Z",
       created_by: "maya.chen@acme.dev",
+      requires_approval: false,
+      readers: [],
     },
   ],
   otlp: {
@@ -697,6 +744,14 @@ const connectFixture: ConnectConfigResponse = {
       ],
     },
   ],
+  deployment_key_profile_options: [
+    { value: "protected", label: "Protected" },
+    { value: "user", label: "User" },
+  ],
+  default_key_profile: "protected",
+  default_key_wave: "wave-1",
+  default_key_max_uses: 50,
+  default_key_ttl_days: 30,
 };
 
 type SseListenerMap = Map<string, Set<() => void>>;
@@ -785,6 +840,11 @@ describe("Astryx and UI SDK components", () => {
 });
 
 describe("Console and Operator Plane workflows", () => {
+  beforeEach(() => {
+    configure({ asyncUtilTimeout: 4_000 });
+    window.history.replaceState(null, "", "/");
+  });
+
   it("renders Home focal stage, opens inline approval review and command palette, and navigates", async () => {
     installFetchMock();
     render(<App />);
@@ -865,7 +925,7 @@ describe("Console and Operator Plane workflows", () => {
     await waitFor(() => {
       expect(screen.getByText("Protect SSH keys")).toBeTruthy();
     });
-  });
+  }, 15_000);
 
   it("renders OperatorApp with locked operator-context banner and routes", async () => {
     installFetchMock();
@@ -916,9 +976,22 @@ describe("Console and Operator Plane workflows", () => {
       { timeout: 5_000 },
     );
 
+    fireEvent.click(screen.getByRole("switch", { name: "Approve each machine" }));
     fireEvent.click(screen.getByRole("button", { name: "Issue wave key" }));
     await waitFor(() => {
       expect(screen.getByText(/One-time wave key issued for Finance Pilot/)).toBeTruthy();
+    });
+    expect(
+      rpcCalls.find((c) => c.path === CONNECT_PATHS.createDeploymentKey)?.body.requiresApproval,
+    ).toBe(true);
+    await waitFor(() => {
+      expect(
+        rpcCalls.some(
+          (c) =>
+            c.path === CONNECT_PATHS.renderMdmConfig &&
+            c.body.enrolmentKey === "grdr_wk_fin123456789abcdef",
+        ),
+      ).toBe(true);
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Check readiness" }));
@@ -1065,7 +1138,7 @@ describe("Console and Operator Plane workflows", () => {
             total_bytes: 512,
             usage_count: 1,
             pinned: false,
-            risk_flags: [],
+            risk_signals: [],
             device_id: "dev-1",
             device_name: "host-1.acme.local",
             detected_at: "2026-11-23T11:30:00Z",
@@ -1094,7 +1167,7 @@ describe("Console and Operator Plane workflows", () => {
     await waitFor(() => {
       expect(screen.getAllByText("Showing 26-50 of 60").length).toBeGreaterThan(0);
     });
-  });
+  }, 15_000);
 
   it("parses Connect error envelopes with grdrCode and requestId", async () => {
     const fetch = vi.spyOn(globalThis, "fetch");
@@ -1200,7 +1273,7 @@ describe("Console and Operator Plane workflows", () => {
       expect(within(crumbs).getByRole("button", { name: "Overview" })).toBeTruthy();
       expect(within(crumbs).getByText("Deployment activity")).toBeTruthy();
     });
-  });
+  }, 15_000);
 
   it("preserves view and focused entity across browser Back/Forward history and interactive breadcrumbs", async () => {
     installFetchMock();

@@ -7,6 +7,7 @@ use crate::limits_parse::{SectionMap, req_u32, req_u64, req_usize};
 use crate::limits_types::{LimitsError, ServerIngestLimits, ServerMcpLimits, ServerRestLimits};
 
 const SECTION: &str = "server.rest";
+const MCP_SECTION: &str = "server.mcp";
 
 pub(crate) fn parse_rest(sections: &SectionMap<'_>) -> Result<ServerRestLimits, LimitsError> {
     Ok(ServerRestLimits {
@@ -40,7 +41,9 @@ pub(crate) fn parse_rest(sections: &SectionMap<'_>) -> Result<ServerRestLimits, 
         idempotency_in_flight_secs: req_u64(sections, SECTION, "idempotency_in_flight_secs")?,
         edit_anyway_ttl_secs: req_u64(sections, SECTION, "edit_anyway_ttl_secs")?,
         step_up_challenge_secs: req_u64(sections, SECTION, "step_up_challenge_secs")?,
+        confirmation_nonce_secs: req_u64(sections, SECTION, "confirmation_nonce_secs")?,
         console_launch_secs: req_u64(sections, SECTION, "console_launch_secs")?,
+        cors_preflight_max_age_secs: req_u64(sections, SECTION, "cors_preflight_max_age_secs")?,
         shutdown_drain_ms: req_u64(sections, SECTION, "shutdown_drain_ms")?,
         console_session_secs: req_u64(sections, SECTION, "console_session_secs")?,
         console_session_idle_secs: req_u64(sections, SECTION, "console_session_idle_secs")?,
@@ -56,6 +59,7 @@ pub(crate) fn parse_rest(sections: &SectionMap<'_>) -> Result<ServerRestLimits, 
             "managed_resources_per_collection",
         )?,
         mcp_proposals_per_tenant: req_usize(sections, SECTION, "mcp_proposals_per_tenant")?,
+        audit_ring_total_entries: req_usize(sections, SECTION, "audit_ring_total_entries")?,
     })
 }
 
@@ -221,7 +225,19 @@ pub(crate) fn validate_rest(rest: &ServerRestLimits) -> Result<(), LimitsError> 
             60,
             86_400,
         ),
+        (
+            "confirmation_nonce_secs",
+            rest.confirmation_nonce_secs,
+            1,
+            86_400,
+        ),
         ("console_launch_secs", rest.console_launch_secs, 1, 300),
+        (
+            "cors_preflight_max_age_secs",
+            rest.cors_preflight_max_age_secs,
+            1,
+            86_400,
+        ),
         ("shutdown_drain_ms", rest.shutdown_drain_ms, 0, 120_000),
         ("console_session_secs", rest.console_session_secs, 1, 43_200),
         (
@@ -254,6 +270,12 @@ pub(crate) fn validate_rest(rest: &ServerRestLimits) -> Result<(), LimitsError> 
             1,
             1_000_000,
         ),
+        (
+            "audit_ring_total_entries",
+            as_u64(rest.audit_ring_total_entries),
+            500,
+            1_000_000,
+        ),
     ] {
         let full = format!("{SECTION}.{key}");
         if !(min..=max).contains(&value) {
@@ -265,8 +287,6 @@ pub(crate) fn validate_rest(rest: &ServerRestLimits) -> Result<(), LimitsError> 
     }
     Ok(())
 }
-
-const MCP_SECTION: &str = "server.mcp";
 
 pub(crate) fn parse_mcp(sections: &SectionMap<'_>) -> Result<ServerMcpLimits, LimitsError> {
     Ok(ServerMcpLimits {

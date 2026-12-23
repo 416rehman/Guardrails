@@ -6,6 +6,7 @@ name: install-smoke
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - deploy/**
       - .github/workflows/install-smoke.yml
@@ -22,6 +23,7 @@ concurrency:
 jobs:
   plan:
     name: Plan install smoke
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -31,7 +33,7 @@ jobs:
       has_cells: ${{ steps.plan.outputs.has_cells }}
       count: ${{ steps.plan.outputs.count }}
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,7 +67,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -106,7 +108,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - name: Report planned cell count
@@ -116,12 +118,13 @@ jobs:
 
   oracle-self-test:
     name: oracle-self-test
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -143,6 +146,7 @@ jobs:
 
   unit-lint-linux:
     name: unit-lint (linux)
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -150,7 +154,7 @@ jobs:
     outputs:
       files: ${{ steps.lint.outputs.files }}
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -170,6 +174,7 @@ jobs:
 
   unit-lint-macos:
     name: unit-lint (macos)
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: macos-26
     timeout-minutes: 10
     permissions:
@@ -177,7 +182,7 @@ jobs:
     outputs:
       files: ${{ steps.lint.outputs.files }}
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -211,7 +216,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - name: Report total unit and plist files checked
@@ -219,3 +224,57 @@ jobs:
           LINUX_FILES: ${{ needs.unit-lint-linux.outputs.files }}
           MACOS_FILES: ${{ needs.unit-lint-macos.outputs.files }}
         run: echo "$((LINUX_FILES + MACOS_FILES)) files"
+
+  homebrew-smoke:
+    name: homebrew-smoke (${{ matrix.arch }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-26
+            target: aarch64-apple-darwin
+          - arch: x64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Ensure zstd is installed for .tar.zst formula archives
+        run: command -v zstd >/dev/null || brew install zstd
+      - name: Build macOS user-profile programs for target
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          ws_pkgs=()
+          while IFS= read -r pkg; do
+            pkg="${pkg//$'\r'/}"
+            [ -n "$pkg" ] && ws_pkgs+=(-p "$pkg")
+          done < <(python3 -I -B deploy/release/release_tools.py list-packages --os macos --archive user --scope workspace)
+          cargo build --locked --target "$TARGET" "${ws_pkgs[@]}"
+      - name: Verify Homebrew formula, brew test, brew services start/restart/stop, and uninstall
+        env:
+          TARGET: ${{ matrix.target }}
+        run: python3 -u -I -B deploy/qa/homebrew_cell.py --target "$TARGET" --profile debug

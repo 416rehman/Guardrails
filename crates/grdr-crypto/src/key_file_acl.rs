@@ -14,11 +14,11 @@ use crate::CryptoError;
 pub const MAX_KEY_FILE_BYTES: usize = 4096;
 
 #[cfg(unix)]
-const UNIX_OWNER_RW_MODE: u32 = 0o600;
+pub(crate) const UNIX_OWNER_RW_MODE: u32 = 0o600;
 #[cfg(unix)]
 const UNIX_OWNER_DIR_MODE: u32 = 0o700;
 #[cfg(unix)]
-const UNIX_GROUP_OTHER_MASK: u32 = 0o077;
+pub(crate) const UNIX_GROUP_OTHER_MASK: u32 = 0o077;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyFileScope {
@@ -214,7 +214,7 @@ fn walk_path_prefixes(
     Ok(())
 }
 
-fn create_scoped_dir(dir: &Path, scope: KeyFileScope) -> Result<(), CryptoError> {
+pub(crate) fn create_scoped_dir(dir: &Path, scope: KeyFileScope) -> Result<(), CryptoError> {
     let res = {
         #[cfg(unix)]
         {
@@ -274,13 +274,47 @@ pub fn read_verified_key_bytes(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParentDirPolicy {
+    Ensure,
+    RequireExisting,
+}
+
 pub fn write_private_key_bytes(
     path: &Path,
     content: &[u8],
     scope: KeyFileScope,
     overwrite: bool,
 ) -> Result<(), CryptoError> {
-    let outcome = write_private_key_bytes_inner(path, content, scope, overwrite)?;
+    write_private_key_bytes_with_policy(path, content, scope, overwrite, ParentDirPolicy::Ensure)
+}
+
+/// Writes private key bytes atomically only when the parent directory already exists, refusing
+/// symlink/reparse components and never creating a missing directory.
+pub fn write_private_key_bytes_existing_dir(
+    path: &Path,
+    content: &[u8],
+    scope: KeyFileScope,
+    overwrite: bool,
+) -> Result<(), CryptoError> {
+    write_private_key_bytes_with_policy(
+        path,
+        content,
+        scope,
+        overwrite,
+        ParentDirPolicy::RequireExisting,
+    )
+}
+
+fn write_private_key_bytes_with_policy(
+    path: &Path,
+    content: &[u8],
+    scope: KeyFileScope,
+    overwrite: bool,
+    parent_policy: ParentDirPolicy,
+) -> Result<(), CryptoError> {
+    let outcome =
+        write_private_key_bytes_inner_with_policy(path, content, scope, overwrite, parent_policy)?;
     if outcome == WriteOutcome::AlreadyExists && !overwrite {
         return Err(CryptoError::Io(format!(
             "key file already exists at {}",
@@ -318,19 +352,41 @@ pub(crate) fn write_private_key_bytes_inner(
     scope: KeyFileScope,
     overwrite: bool,
 ) -> Result<WriteOutcome, CryptoError> {
+    write_private_key_bytes_inner_with_policy(
+        path,
+        content,
+        scope,
+        overwrite,
+        ParentDirPolicy::Ensure,
+    )
+}
+
+fn write_private_key_bytes_inner_with_policy(
+    path: &Path,
+    content: &[u8],
+    scope: KeyFileScope,
+    overwrite: bool,
+    parent_policy: ParentDirPolicy,
+) -> Result<WriteOutcome, CryptoError> {
     validate_key_path(path)?;
     reject_symlink_or_reparse_prefixes(path)?;
     #[cfg(unix)]
     {
-        write_private_unix(path, content, scope, overwrite)
+        write_private_unix(path, content, scope, overwrite, parent_policy)
     }
     #[cfg(windows)]
     {
-        crate::key_file_acl_win::write_private_windows(path, content, scope, overwrite)
+        crate::key_file_acl_win::write_private_windows(
+            path,
+            content,
+            scope,
+            overwrite,
+            parent_policy,
+        )
     }
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = (path, content, scope, overwrite);
+        let _ = (path, content, scope, overwrite, parent_policy);
         Err(CryptoError::Io(
             "key file permission enforcement is not supported on this OS".into(),
         ))
@@ -353,7 +409,7 @@ pub(crate) fn unique_temp_path(target: &Path) -> Result<std::path::PathBuf, Cryp
 }
 
 #[cfg(unix)]
-fn current_euid() -> u32 {
+pub(crate) fn current_euid() -> u32 {
     #[allow(
         unsafe_code,
         reason = "geteuid takes no pointers and returns effective UID."
@@ -456,11 +512,13 @@ fn write_private_unix(
     content: &[u8],
     scope: KeyFileScope,
     overwrite: bool,
+    parent_policy: ParentDirPolicy,
 ) -> Result<WriteOutcome, CryptoError> {
     use std::io::Write as _;
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 
-    if let Some(parent) = path.parent()
+    if parent_policy == ParentDirPolicy::Ensure
+        && let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         ensure_private_parent_dir(parent, scope)?;

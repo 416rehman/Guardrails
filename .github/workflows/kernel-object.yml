@@ -9,6 +9,7 @@ name: kernel-object
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "bpf/**"
       - "crates/grdr-sensor-linux/**"
@@ -36,12 +37,13 @@ env:
 jobs:
   lint:
     name: Format and lint the kernel programs
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,6 +83,7 @@ jobs:
 
   kernel-object:
     name: Build and load on ${{ matrix.arch }}
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -94,7 +97,7 @@ jobs:
           - arch: aarch64
             runner: ubuntu-26.04-arm
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

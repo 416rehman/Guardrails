@@ -20,7 +20,8 @@ use grdr_update::{
 use crate::dsse_guard::verify_dsse_envelope_strict;
 use crate::error::UpdaterError;
 use crate::p7_delta::{
-    SignedPackCompatHeader, enforce_p7_json_purity, max_bytes_for_pack, validate_safe_target_path,
+    SignedPackCompatHeader, enforce_p7_json_purity_for_kind, max_bytes_for_pack,
+    validate_safe_target_path,
 };
 use crate::tuf_freshness::{assess_cdn_lag_window, verify_bundle_freshness_window};
 use crate::tuf_journal::{
@@ -55,7 +56,6 @@ pub struct StagedUpdateBundle<'a> {
     pub channel: &'a str,
     pub target_path: &'a str,
     pub component_name: &'a str,
-    pub snapshot_published_unix_s: i64,
     pub artifact_bytes: &'a [u8],
     pub timestamp: &'a SignedMetadata<TimestampMetadata>,
     pub snapshot: &'a SignedMetadata<SnapshotMetadata>,
@@ -83,7 +83,7 @@ pub(crate) struct VerifierPersistence {
 
 /// Dual-root TUF + DSSE + compatibility gate verifier (`ARCH-004`).
 pub struct DualRootVerifier {
-    trust: UpdateTrust,
+    pub(crate) trust: UpdateTrust,
     project_root: RootMetadata,
     deployment_root: Option<RootMetadata>,
     deployment_id: Option<String>,
@@ -415,7 +415,11 @@ impl DualRootVerifier {
             }];
             check_bundle_compatibility(bundle.compat_matrix, &specs, &[], &self.host_capabilities)?;
         } else {
-            enforce_p7_json_purity(bundle.channel, bundle.artifact_bytes)?;
+            enforce_p7_json_purity_for_kind(
+                Some(bundle.pack_kind),
+                bundle.channel,
+                bundle.artifact_bytes,
+            )?;
             let signed_compat: SignedPackCompatHeader =
                 serde_json::from_slice(bundle.artifact_bytes).map_err(|e| {
                     UpdaterError::TufVerification {
@@ -498,4 +502,7 @@ impl DualRootVerifier {
 
 #[path = "verify_artifact.rs"]
 mod artifact;
+#[path = "verify_sync.rs"]
+mod sync;
 pub use artifact::{VerifiedUpdateArtifact, enforce_pack_authority};
+pub use sync::ConfinedOriginDirReader;

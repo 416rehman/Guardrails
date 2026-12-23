@@ -6,11 +6,14 @@ pub mod account;
 pub mod assurance;
 pub mod brand;
 pub mod catalogue;
+mod catalogue_generated;
+pub mod console_users;
 pub mod dns_cache;
 pub mod es_clients;
 pub mod es_eval;
 mod es_eval_self;
 pub mod es_tree;
+pub mod es_xpc;
 pub mod ffi;
 mod ffi_common;
 pub mod ffi_net;
@@ -18,6 +21,7 @@ pub mod ffi_types;
 #[cfg(any(target_os = "macos", test))]
 mod fsevents_queue;
 mod fsevents_walk;
+mod fsevents_watch;
 mod mac_hash;
 pub mod macos_host_probes;
 pub mod macos_probes;
@@ -53,6 +57,11 @@ pub use assurance::{
 };
 pub use brand::{MacOsBrandConfig, MacOsLimitsSnapshot, is_valid_apple_team_id};
 pub use catalogue::{DelegationPolicy, HarnessCatalogue, HarnessEntry, NativeSandboxKind};
+pub use console_users::{
+    ConsoleUserProbe, ConsoleUserSession, LiveConsoleUserProbe, enumerate_console_users,
+    filter_console_users, infer_agent_for_users, parse_dscl_home_directory, parse_uid_output,
+    parse_who_usernames, resolve_multi_user_watch_roots,
+};
 pub use dns_cache::{DnsDomainIpCache, DnsFlowScope};
 pub use es_clients::{
     EsClientRoleSpec, EsClientSetState, EsMutingStrategy, EsSubscribedEventKind,
@@ -66,6 +75,11 @@ pub use es_tree::{
     AuthDeadlineBudget, DeadlineMissPolicy, DeniedExecAuditRecord, EsAuditToken, EsClientConcern,
     EsClientStatus, EsEventPayload, EsTreeFollower, HealthGapEvent, ProcessTreeKey,
     SupervisorWatchdogOutcome, synthesize_denied_exec_audit,
+};
+pub use es_xpc::{
+    EsAgentRootRegistration, EsXpcAttachmentState, EsXpcBridge, EsXpcClient,
+    MAX_DEGRADED_REASON_BYTES, REQUIRED_ES_CONCERN_KEYS, truncate_utf8_bytes,
+    validate_es_attachment,
 };
 pub use ffi::{
     grdr_macos_abi_version, grdr_macos_eval_es_event_bin_c, grdr_macos_eval_es_event_c,
@@ -110,6 +124,7 @@ pub use seatbelt::{
 pub use tier1_source::{
     LiveProcessProbe, MacOsTier1Config, MacOsTier1EventSource, ProcessDiscoveryProbe,
 };
+mod tier1_tree;
 pub use tls_dns::{DnsParsedPacket, TlsSniPeekResult, parse_dns_packet, peek_tls_client_hello_sni};
 pub use transcript_tail::{
     TranscriptCanaryOutcome, TranscriptDeltaParser, TranscriptFdHandoff, TranscriptRawDelta,
@@ -310,7 +325,7 @@ impl<S: MacOsEventSource> MacOsSensor<S> {
         target: String,
         summary: String,
         timestamp: Timestamp,
-    ) -> ActionAttempt {
+    ) -> Result<ActionAttempt, CodedError> {
         DecideInput {
             session_id: Some(session_id),
             device_id: Some(self.device_id.clone()),
@@ -321,13 +336,7 @@ impl<S: MacOsEventSource> MacOsSensor<S> {
             target,
             summary: Some(summary),
         }
-        .into_attempt(
-            "sess-macos",
-            &self.device_id,
-            &self.device_name,
-            "macOS sensor event",
-            timestamp,
-        )
+        .into_attempt("macOS sensor event", timestamp)
     }
 }
 
@@ -386,7 +395,7 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
                             target,
                             outcome.summary,
                             timestamp,
-                        );
+                        )?;
                         out.push(SensorEvent::from_attempt(attempt).with_meta(meta));
                     }
                 }
@@ -414,7 +423,7 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
                         audit.executable_path,
                         format!("Denied exec (synthesized from EXIT): {}", audit.reason),
                         audit.occurred_at,
-                    );
+                    )?;
                     out.push(SensorEvent::from_attempt(attempt).with_meta(meta));
                 }
                 MacOsRawEvent::FseventsConfigWatch {
@@ -431,7 +440,7 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
                         target,
                         "Tier 1 macOS FSEvents config integrity watch change".into(),
                         timestamp,
-                    )));
+                    )?));
                 }
                 MacOsRawEvent::FseventsGap {
                     lost_events,
@@ -460,7 +469,7 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
                         target,
                         "Tier 1 macOS claimed transcript/hook event".into(),
                         timestamp,
-                    )));
+                    )?));
                 }
             }
         }

@@ -8,7 +8,6 @@ use axum::body::to_bytes;
 use axum::extract::{FromRequest, Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use grdr_crypto::sha256_hex;
 use grdr_strings::sanitize_untrusted_text;
@@ -17,6 +16,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 use webauthn_rs::prelude::*;
 
+use crate::http_routes::{
+    ListenerKind, OwnerModule, RouteBinding, RouteCondition, RouteHandlerTable, RoutePlane,
+    RouteTableError, binding_from_table, ids_from_table, mount_owner_routes,
+};
 use crate::store::kv::{Expect, KvError, Versioned};
 
 use super::passkey_proof::{Action, StoredProof};
@@ -25,6 +28,17 @@ use super::session::Session;
 use super::{Account, Bff, BrowserPlane, Error, private_response, random};
 
 const MAX_PASSKEYS_PER_ACCOUNT: usize = 8;
+
+const HANDLERS: RouteHandlerTable<Arc<Bff>> = &[
+    ("list_credentials", || RouteBinding::get(list_credentials)),
+    ("delete_credential", || {
+        RouteBinding::delete(delete_credential)
+    }),
+    ("register_start", || RouteBinding::post(register_start)),
+    ("register_finish", || RouteBinding::post(register_finish)),
+    ("step_up_start", || RouteBinding::post(step_up_start)),
+    ("step_up_finish", || RouteBinding::post(step_up_finish)),
+];
 
 #[derive(Deserialize)]
 pub(super) struct Finish<T> {
@@ -133,18 +147,26 @@ impl Bff {
     }
 }
 
-pub(super) fn router(bff: Arc<Bff>) -> Router {
-    let mut router = Router::new()
-        .route("/auth/webauthn/credentials", get(list_credentials))
-        .route("/auth/webauthn/credentials/{id}", delete(delete_credential))
-        .route("/auth/webauthn/register/start", post(register_start))
-        .route("/auth/webauthn/register/finish", post(register_finish))
-        .route("/auth/webauthn/step-up/start", post(step_up_start))
-        .route("/auth/webauthn/step-up/finish", post(step_up_finish));
+pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
+    ids_from_table(HANDLERS)
+}
+
+pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<Arc<Bff>>> {
+    binding_from_table(HANDLERS, id)
+}
+
+pub(super) fn try_router(bff: Arc<Bff>, plane: RoutePlane) -> Result<Router, RouteTableError> {
+    let mut router = mount_owner_routes(
+        OwnerModule::Passkeys,
+        ListenerKind::Api,
+        plane,
+        |spec| matches!(spec.condition, None | Some(RouteCondition::Passkeys)),
+        binding_for,
+    )?;
     if bff.plane == BrowserPlane::Operator && bff.bootstrap.is_some() {
-        router = router.merge(super::bootstrap::router());
+        router = router.merge(super::bootstrap::try_router()?);
     }
-    router.with_state(bff)
+    Ok(router.with_state(bff))
 }
 
 pub(super) async fn json<T: DeserializeOwned>(request: Request) -> Result<T, Error> {
@@ -361,6 +383,7 @@ async fn step_up_finish(State(bff): State<Arc<Bff>>, request: Request) -> Result
     let stored = StoredProof {
         action: step.action,
         issued_at: Timestamp::now().as_second(),
+        backup_eligible: result.backup_eligible() || result.backup_state(),
     };
     bff.save_pending(&key, &stored, bff.passkey_lifetime())?;
     Ok(private_response(Json(serde_json::json!({ "proof": id }))))
@@ -390,6 +413,19 @@ fn ceremony_key(session: &Session, purpose: &str, id: &str) -> Result<String, Er
         "pending/webauthn/{purpose}/{}",
         sha256_hex(format!("{}/{id}", session.csrf).as_bytes())
     ))
+}
+
+/// Whether any account of `tenant` has a stored passkey, or `NotChecked` when the store cannot say.
+pub(crate) fn tenant_passkey_reading(
+    kv: &crate::store::kv::DurableKv,
+    tenant: &str,
+) -> grdr_schema::setup::FactReading {
+    use grdr_schema::setup::FactReading;
+    match kv.list_records(super::CONSOLE_REALM, &format!("passkey/{tenant}/")) {
+        Ok(records) if records.is_empty() => FactReading::Unmet,
+        Ok(_) => FactReading::Met,
+        Err(_) => FactReading::NotChecked,
+    }
 }
 
 fn credential_key(account: &Account) -> String {

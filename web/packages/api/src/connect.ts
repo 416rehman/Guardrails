@@ -5,7 +5,6 @@ const BFF_LIVE_PATH = "/bff/live";
 export const JSON_CONTENT_TYPE = "application/json";
 
 let apiToken = "";
-let stepUpToken = "";
 let pendingSession: Promise<string> | undefined;
 
 export function setPendingCsrfToken(token?: string): void {
@@ -20,6 +19,7 @@ export const CONNECT_PATHS = {
   exportAuditJsonl: "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
   liveEvents: "/grdr.api.overview.v1alpha1.OverviewService/LiveEvents",
   evaluate: "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate",
+  evaluateDryRun: "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun",
   evaluateBrowser: "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
   listPacks: "/grdr.api.policy.v1alpha1.PolicyService/ListPacks",
   createRule: "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",
@@ -33,10 +33,14 @@ export const CONNECT_PATHS = {
   listAgents: "/grdr.api.inventory.v1alpha1.InventoryService/ListAgents",
   listMcpServers: "/grdr.api.inventory.v1alpha1.InventoryService/ListMcpServers",
   listArtifacts: "/grdr.api.inventory.v1alpha1.InventoryService/ListArtifacts",
+  getInventorySummary: "/grdr.api.inventory.v1alpha1.InventoryService/GetInventorySummary",
   getConnectConfig: "/grdr.api.inventory.v1alpha1.InventoryService/GetConnectConfig",
   createDeploymentKey: "/grdr.api.inventory.v1alpha1.InventoryService/CreateDeploymentKey",
   revokeDeploymentKey: "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDeploymentKey",
   renderMdmConfig: "/grdr.api.inventory.v1alpha1.InventoryService/RenderMdmConfig",
+  listDeviceAdmissions: "/grdr.api.inventory.v1alpha1.InventoryService/ListDeviceAdmissions",
+  approveDeviceAdmission: "/grdr.api.inventory.v1alpha1.InventoryService/ApproveDeviceAdmission",
+  releaseDevice: "/grdr.api.inventory.v1alpha1.InventoryService/ReleaseDevice",
   checkIntegrationReadiness: "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
   listSessions: "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
   getSession: "/grdr.api.activity.v1alpha1.SessionService/GetSession",
@@ -44,6 +48,10 @@ export const CONNECT_PATHS = {
   getUser: "/grdr.api.tenancy.v1alpha1.UserService/GetUser",
   getPrivacyConfig: "/grdr.api.tenancy.v1alpha1.UserService/GetPrivacyConfig",
   updatePrivacyConfig: "/grdr.api.tenancy.v1alpha1.UserService/UpdatePrivacyConfig",
+  listRoles: "/grdr.api.tenancy.v1alpha1.RoleService/ListRoles",
+  createRole: "/grdr.api.tenancy.v1alpha1.RoleService/CreateRole",
+  updateRole: "/grdr.api.tenancy.v1alpha1.RoleService/UpdateRole",
+  deleteRole: "/grdr.api.tenancy.v1alpha1.RoleService/DeleteRole",
   listApprovals: "/grdr.api.response.v1alpha1.ResponseService/ListApprovals",
   decideApproval: "/grdr.api.response.v1alpha1.ResponseService/DecideApproval",
   listFindings: "/grdr.api.response.v1alpha1.ResponseService/ListFindings",
@@ -52,6 +60,12 @@ export const CONNECT_PATHS = {
   getKillSwitch: "/grdr.api.response.v1alpha1.ResponseService/GetKillSwitch",
   setKillSwitch: "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
   listAuditEvents: "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
+  listSuppressions: "/grdr.api.response.v1alpha1.ResponseService/ListSuppressions",
+  createSuppression: "/grdr.api.response.v1alpha1.ResponseService/CreateSuppression",
+  renewSuppression: "/grdr.api.response.v1alpha1.ResponseService/RenewSuppression",
+  deleteSuppression: "/grdr.api.response.v1alpha1.ResponseService/DeleteSuppression",
+  listRuleTunables: "/grdr.api.policy.v1alpha1.PolicyService/ListRuleTunables",
+  setRuleTunable: "/grdr.api.policy.v1alpha1.PolicyService/SetRuleTunable",
   issueLiveTicket: "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket",
   explainReceipt: "/grdr.api.surfaces.v1alpha1.SurfaceService/ExplainReceipt",
   listReviewQueue: "/grdr.api.surfaces.v1alpha1.SurfaceService/ListReviewQueue",
@@ -134,15 +148,50 @@ export function setApiToken(token: string): void {
   apiToken = token.trim();
 }
 
-export function getStepUpToken(): string {
-  return stepUpToken;
+export function canUseBrowserPasskey(): boolean {
+  return !getApiToken() && typeof PublicKeyCredential !== "undefined";
 }
 
-export function setStepUpToken(token: string): void {
-  stepUpToken = token.trim();
+export type ConfirmAssertion = "confirmed" | "quorum";
+
+export interface StepUpProofHeaders {
+  challenge: string;
+  proof: string;
 }
 
-export type ConfirmAssertion = "confirmed" | "step-up";
+export interface ConfirmPreview {
+  nonce?: string;
+  confirm_class: string;
+  method: string;
+  request_digest: string;
+  expected_typed_name?: string;
+  summary: string;
+  expires_in_secs?: number;
+}
+
+export interface ConfirmPostOptions {
+  typedText?: string;
+  stepUpProof?: StepUpProofHeaders;
+  quorum?: boolean;
+  previewNonce?: string;
+  ifMatch?: string;
+  onPreview?: (preview: ConfirmPreview) => Promise<boolean> | boolean | void;
+}
+
+export interface StepUpChallenge {
+  challenge: string;
+  expires_unix: number;
+}
+
+export interface StepUpProof {
+  challenge: string;
+  proof: string;
+}
+
+export interface StepUpMutationOptions {
+  passkey?: boolean;
+  step_up_proof?: StepUpProof;
+}
 
 export function connectLiveUrl(): string {
   return getApiToken() ? CONNECT_PATHS.liveEvents : BFF_LIVE_PATH;
@@ -293,13 +342,63 @@ async function postJson<T>(
   return (await resp.json()) as T;
 }
 
-export async function connectPasskeyPost<T>(path: string, body: unknown): Promise<T> {
+export async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function requestStepUpChallenge(): Promise<StepUpChallenge> {
+  const res = await connectPost<{
+    challenge?: { challenge?: unknown; expiresUnix?: unknown; expires_unix?: unknown };
+  }>("/v1/step-up:challenge", {});
+  const nonce = typeof res.challenge?.challenge === "string" ? res.challenge.challenge.trim() : "";
+  if (!nonce) {
+    throw new Error("Server returned an invalid step-up challenge.");
+  }
+  const expiresRaw = res.challenge?.expiresUnix ?? res.challenge?.expires_unix;
+  return {
+    challenge: nonce,
+    expires_unix: typeof expiresRaw === "number" ? expiresRaw : 0,
+  };
+}
+
+export async function previewAction(
+  path: string,
+  body: unknown = {},
+): Promise<ConfirmPreview> {
+  return postJson<ConfirmPreview>(path, JSON.stringify(body), {
+    "X-Grdr-Confirm-Preview": "true",
+  });
+}
+
+export async function connectPasskeyPost<T>(
+  path: string,
+  body: unknown = {},
+  opts?: ConfirmPostOptions,
+): Promise<T> {
   if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseRequestOptionsFromJSON) {
     throw new Error("This browser cannot confirm the action with a passkey.");
   }
+  const confirmHeaders: Record<string, string> = {};
+  if (!opts?.quorum) {
+    if (opts?.previewNonce) {
+      confirmHeaders["X-Grdr-Confirm-Nonce"] = opts.previewNonce;
+    } else {
+      const preview = await previewAction(path, body);
+      if (opts?.onPreview && (await opts.onPreview(preview)) === false) {
+        throw new Error("Confirmation cancelled.");
+      }
+      if (preview.nonce) {
+        confirmHeaders["X-Grdr-Confirm-Nonce"] = preview.nonce;
+      }
+    }
+  }
+  const typedText = opts?.typedText?.trim();
+  if (typedText) {
+    confirmHeaders["X-Grdr-Confirm-Typed"] = typedText;
+  }
   const payload = JSON.stringify(body);
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
-  const body_sha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const body_sha256 = await sha256Hex(payload);
   const challenge = await connectPost<{
     id: string;
     options: { publicKey: PublicKeyCredentialRequestOptionsJSON };
@@ -319,23 +418,39 @@ export async function connectPasskeyPost<T>(path: string, body: unknown): Promis
     id: challenge.id,
     credential: credential.toJSON(),
   });
-  return postJson<T>(path, payload, { "X-Grdr-Passkey-Proof": proof });
+  return postJson<T>(path, payload, { ...confirmHeaders, "X-Grdr-Passkey-Proof": proof });
 }
 
 export async function connectConfirmedPost<T>(
   path: string,
   body: unknown = {},
   confirm: ConfirmAssertion = "confirmed",
-  stepUpToken?: string,
+  opts: ConfirmPostOptions = {},
 ): Promise<T> {
-  const headers: Record<string, string> = {
-    "X-Grdr-Confirm": confirm === "step-up" ? "confirmed" : confirm,
-  };
-  if (confirm === "step-up") {
-    const resolved = stepUpToken?.trim() || getStepUpToken();
-    if (resolved) {
-      headers["X-Grdr-Step-Up"] = resolved;
+  const headers: Record<string, string> = {};
+  if (confirm !== "quorum" && !opts.quorum) {
+    if (opts.previewNonce) {
+      headers["X-Grdr-Confirm-Nonce"] = opts.previewNonce;
+    } else {
+      const preview = await previewAction(path, body);
+      if (opts.onPreview && (await opts.onPreview(preview)) === false) {
+        throw new Error("Confirmation cancelled.");
+      }
+      if (preview.nonce) {
+        headers["X-Grdr-Confirm-Nonce"] = preview.nonce;
+      }
     }
+  }
+  const typedText = opts.typedText?.trim();
+  if (typedText) {
+    headers["X-Grdr-Confirm-Typed"] = typedText;
+  }
+  if (opts.stepUpProof) {
+    headers["X-Grdr-Step-Up-Challenge"] = opts.stepUpProof.challenge;
+    headers["X-Grdr-Step-Up-Proof"] = opts.stepUpProof.proof;
+  }
+  if (opts.ifMatch?.trim()) {
+    headers["If-Match"] = opts.ifMatch.trim();
   }
   return connectPost<T>(path, body, headers);
 }

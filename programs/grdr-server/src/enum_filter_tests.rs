@@ -345,13 +345,14 @@ async fn seed_exhaustive_state() -> AppState {
             kind_other: None,
             scope: artifact_scopes[idx % artifact_scopes.len()],
             source_agent: "Agent 0".into(),
+            source_agents: vec!["Agent 0".into()],
             path: format!("/tmp/art-{idx}"),
             content_digest: "abc".into(),
             file_count: 1,
             total_bytes: 64,
             usage_count: 1,
             pinned: false,
-            risk_flags: Vec::new(),
+            risk_signals: Vec::new(),
             device_id: "dev-enum-01".into(),
             device_name: "enum-host-01".into(),
             user_id: Some("usr-enum-0".into()),
@@ -377,6 +378,7 @@ async fn seed_exhaustive_state() -> AppState {
                 transport: "stdio".into(),
                 command: "fs".into(),
                 source_agent: "Agent 0".into(),
+                source_agents: vec!["Agent 0".into()],
                 config_path: "~/.mcp".into(),
                 pinned: true,
             }],
@@ -458,6 +460,7 @@ async fn seed_exhaustive_state() -> AppState {
                 secondary_actions: Vec::new(),
                 skill_used: None,
                 compaction: false,
+                workload: None,
                 attributes: Default::default(),
             };
             let mut receipt =
@@ -505,6 +508,7 @@ async fn seed_exhaustive_state() -> AppState {
         },
     ];
 
+    state.seed_demo_credentials(&devices).unwrap();
     {
         let mut guard = state.inner.write().await;
         guard.user_directory = directory;
@@ -861,6 +865,7 @@ async fn list_filters_accept_every_returned_enum_value_and_short_form() {
     let key = grdr_crypto::SigningKeypair::generate()
         .unwrap()
         .derive_aead_key("test-session-filter");
+    let limits = grdr_schema::limits::load_embedded_limits().unwrap();
     let now = Timestamp::now();
     for entry in ASSURANCE_LEVEL_VALUES.entries {
         let p_filter = format!("assurance_level = {}", entry.proto_name);
@@ -877,7 +882,9 @@ async fn list_filters_accept_every_returned_enum_value_and_short_form() {
             page_bounds: bounds,
             page_token: "",
             filter: &p_filter,
+            filter_limits: &limits.filter,
             order_by: "",
+            binding: "",
             hwm: 1,
             now,
         };

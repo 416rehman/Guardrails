@@ -7,8 +7,6 @@
 
 pub mod acs_hmac;
 pub mod adapters;
-#[cfg(windows)]
-mod brand;
 pub mod conductor;
 pub mod conductor_caps;
 pub mod conductor_fs;
@@ -77,6 +75,7 @@ pub struct NormalizedControlCall {
     pub action_class: ActionClass,
     pub target: String,
     pub summary: String,
+    pub cwd: Option<String>,
 }
 
 impl From<AcpError> for CodedError {
@@ -151,6 +150,10 @@ pub fn build_attempt(call: &NormalizedControlCall, now: Timestamp) -> ActionAtte
     let session = sanitize_non_empty(&call.session_id, "sess-acp");
     let agent = sanitize_non_empty(&call.agent_name, "acp-client");
     let target = sanitize_non_empty(&call.target, "unspecified");
+    let mut attributes = std::collections::BTreeMap::new();
+    if let Some(cwd) = call.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        attributes.insert("cwd".to_owned(), cwd.to_owned());
+    }
     ActionAttempt {
         id: format!("att_{}", Uuid::now_v7().simple()),
         session_id: session,
@@ -163,6 +166,7 @@ pub fn build_attempt(call: &NormalizedControlCall, now: Timestamp) -> ActionAtte
         summary: sanitize_untrusted_text(&call.summary),
         timestamp: now,
         provenance: ProvenanceSource::Mediated,
+        attributes,
         ..Default::default()
     }
 }
@@ -220,6 +224,8 @@ pub fn build_acp_receipt(
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
     }
 }
 

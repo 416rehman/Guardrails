@@ -4,11 +4,10 @@
 //! Enterprise MDM policy template rendering from P14 agent manifests (`docs/design/07`).
 
 use grdr_model::CodedError;
-use grdr_schema::brand::load_embedded_brand_display;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::catalogue::AgentManifest;
+use crate::catalogue::{AgentManifest, HookInstallLayout};
 use crate::install_entries::{build_entry_for_manifest, format_hook_command};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,9 +31,15 @@ pub fn render_mdm_snippet(
             manifest.id
         )));
     }
+    if manifest.hook.install_layout != HookInstallLayout::JsonFile {
+        return Err(mdm_err(format!(
+            "agent `{}` loads its hook from a script, which a policy template cannot carry",
+            manifest.id
+        )));
+    }
     validate_mdm_scalar("manifest.id", &manifest.id)?;
     validate_mdm_scalar("hook_command", hook_command)?;
-    let brand = load_embedded_brand_display().map_err(mdm_err)?;
+    let brand = grdr_schema::brand::embedded().map_err(|err| mdm_err(err.to_string()))?;
     let root_key = if manifest.hook.root_key.is_empty() {
         "hooks"
     } else {
@@ -50,8 +55,11 @@ pub fn render_mdm_snippet(
     validate_mdm_scalar("hook.event", primary_event)?;
 
     let cmd = format_hook_command(manifest, hook_command, primary_event);
-    let default_domain = format!("{}.agent", brand.macos_agent_label);
-    let default_subkey = format!(r"Software\Policies\{}\Agent", brand.windows_program_dir);
+    let default_domain = format!("{}.agent", brand.os_identity.macos_agent_label);
+    let default_subkey = format!(
+        r"Software\Policies\{}\Agent",
+        brand.os_identity.windows_program_dir
+    );
 
     match format {
         MdmTemplateFormat::Json => {

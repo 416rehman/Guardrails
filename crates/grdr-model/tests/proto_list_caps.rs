@@ -5,10 +5,11 @@ use grdr_model::KeyPurpose;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::proto_conv::{
     capped_collect, proto_to_artifact, proto_to_attempt, proto_to_device, proto_to_key,
-    proto_to_pack, proto_to_rule_match,
+    proto_to_mcp, proto_to_pack, proto_to_rule_match,
 };
 use grdr_proto::common as pb;
 use grdr_schema::limits::{ModelRepeatedItemLimits, load_embedded_limits};
+use prost::Message as _;
 
 fn caps() -> Result<ModelRepeatedItemLimits, String> {
     load_embedded_limits()
@@ -143,6 +144,28 @@ fn run_pack_caps() -> Result<(), String> {
             ..Default::default()
         }),
         "pack.rules",
+    )?;
+
+    let reads_cap = to_len(caps()?.pack_declared_reads)?;
+    let distinct_reads: Vec<String> = (0..reads_cap).map(|i| format!("r{i}")).collect();
+    let ok_reads = pb::PolicyPack {
+        declared_reads: distinct_reads,
+        ..Default::default()
+    };
+    let encoded = ok_reads.encode_to_vec();
+    let decoded = pb::PolicyPack::decode(encoded.as_slice())
+        .map_err(|e| format!("PolicyPack prost decode failed: {e}"))?;
+    check_len(
+        proto_to_pack(decoded)?.declared_reads.len(),
+        reads_cap,
+        "pack.declared_reads",
+    )?;
+    check_over_limit(
+        proto_to_pack(pb::PolicyPack {
+            declared_reads: vec!["resource.classes".into(); reads_cap.saturating_add(1)],
+            ..Default::default()
+        }),
+        "pack.declared_reads",
     )
 }
 
@@ -210,25 +233,74 @@ fn run_attempt_caps() -> Result<(), String> {
     )
 }
 
-fn run_artifact_and_key_caps() -> Result<(), String> {
-    let limits = caps()?;
+fn run_source_agent_caps() -> Result<(), String> {
+    let cap = to_len(caps()?.device_agents)?;
+    let agents = |n: usize| vec!["Claude Code".to_owned(); n];
 
-    let flag_cap = to_len(limits.artifact_risk_flags)?;
-    let ok_art = pb::ArtifactEntry {
-        risk_flags: vec![pb::ArtifactRiskFlag::HasScripts as i32; flag_cap],
-        ..Default::default()
-    };
     check_len(
-        proto_to_artifact(ok_art)?.risk_flags.len(),
-        flag_cap,
-        "artifact.risk_flags",
+        proto_to_artifact(pb::ArtifactEntry {
+            source_agents: agents(cap),
+            ..Default::default()
+        })?
+        .source_agents
+        .len(),
+        cap,
+        "artifact.source_agents",
     )?;
     check_over_limit(
         proto_to_artifact(pb::ArtifactEntry {
-            risk_flags: vec![pb::ArtifactRiskFlag::HasScripts as i32; flag_cap.saturating_add(1)],
+            source_agents: agents(cap.saturating_add(1)),
             ..Default::default()
         }),
-        "artifact.risk_flags",
+        "artifact.source_agents",
+    )?;
+    check_len(
+        proto_to_mcp(pb::McpServerEntry {
+            source_agents: agents(cap),
+            ..Default::default()
+        })?
+        .source_agents
+        .len(),
+        cap,
+        "mcp_server.source_agents",
+    )?;
+    check_over_limit(
+        proto_to_mcp(pb::McpServerEntry {
+            source_agents: agents(cap.saturating_add(1)),
+            ..Default::default()
+        }),
+        "mcp_server.source_agents",
+    )
+}
+
+fn run_artifact_and_key_caps() -> Result<(), String> {
+    let limits = caps()?;
+
+    let flag_cap = to_len(limits.artifact_risk_signals)?;
+    let make_signals = |count: usize| -> Vec<pb::ArtifactRiskSignal> {
+        (0..count)
+            .map(|i| pb::ArtifactRiskSignal {
+                rule_id: format!("rule-{i}"),
+                severity: pb::FindingSeverity::Low as i32,
+                message: "Risk signal.".into(),
+            })
+            .collect()
+    };
+    let ok_art = pb::ArtifactEntry {
+        risk_signals: make_signals(flag_cap),
+        ..Default::default()
+    };
+    check_len(
+        proto_to_artifact(ok_art)?.risk_signals.len(),
+        flag_cap,
+        "artifact.risk_signals",
+    )?;
+    check_over_limit(
+        proto_to_artifact(pb::ArtifactEntry {
+            risk_signals: make_signals(flag_cap.saturating_add(1)),
+            ..Default::default()
+        }),
+        "artifact.risk_signals",
     )?;
 
     let key_cap = to_len(limits.key_purposes)?;
@@ -285,4 +357,47 @@ fn proto_to_attempt_caps_secondary_actions() {
 fn proto_to_artifact_and_key_cap_their_repeated_fields() {
     let res = run_artifact_and_key_caps();
     assert!(res.is_ok(), "{res:?}");
+}
+
+#[test]
+fn proto_to_artifact_and_mcp_cap_their_source_agent_lists() {
+    let res = run_source_agent_caps();
+    assert!(res.is_ok(), "{res:?}");
+}
+
+#[test]
+fn proto_to_attempt_and_receipt_reject_bad_event_ids() {
+    use grdr_model::proto_conv::proto_to_receipt;
+
+    let max = grdr_schema::limits::load_embedded_limits()
+        .unwrap()
+        .server
+        .detect
+        .max_id_bytes;
+    let oversized = "a".repeat(max.saturating_add(1));
+    for bad in [oversized.as_str(), "bad id", "bad\nid", "bad\u{202E}id"] {
+        assert!(
+            proto_to_attempt(pb::ActionAttempt {
+                id: bad.to_owned(),
+                ..Default::default()
+            })
+            .is_err(),
+            "attempt id `{bad}` must be rejected"
+        );
+        assert!(
+            proto_to_receipt(pb::DecisionReceipt {
+                attempt_id: bad.to_owned(),
+                ..Default::default()
+            })
+            .is_err(),
+            "receipt attempt_id `{bad}` must be rejected"
+        );
+    }
+    assert!(
+        proto_to_attempt(pb::ActionAttempt {
+            id: "att_01-ok.v2:9".to_owned(),
+            ..Default::default()
+        })
+        .is_ok()
+    );
 }

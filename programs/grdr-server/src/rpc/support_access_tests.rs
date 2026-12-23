@@ -12,12 +12,13 @@ use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
+use crate::access::is_bindable_role;
 use crate::auth::{
-    AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalIdentity, ServerSecurityConfig,
+    AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalIdentity, PrincipalKind,
+    ServerSecurityConfig,
 };
 use crate::bff::browser_support_tests::BrowserPerson;
 use crate::bff::{Account, Bff};
-use crate::principals::is_valid_plane_scope;
 use crate::routes;
 use crate::store::support_access::{Approval, GrantKind, GrantLifecycle, SupportGrantRecord};
 use crate::store::support_access_store::{find_grant, insert_grant, replace_grant};
@@ -44,10 +45,10 @@ pub(super) struct Planes {
 /// The Operator Plane accounts tests sign in as people; any other name is a bearer token.
 fn staff_account(who: &str) -> Option<(&'static str, &'static str, &'static str)> {
     match who {
-        "alice" => Some(("alice", "opr_alice", "operator:support")),
-        "alice-case" => Some(("alice-case", "opr_Alice", "operator:support")),
-        "carol" => Some(("carol", "opr_carol", "operator:support")),
-        "dave" => Some(("dave", "opr_dave", "operator:break_glass")),
+        "alice" => Some(("alice", "opr_alice", "support-staff")),
+        "alice-case" => Some(("alice-case", "opr_Alice", "support-staff")),
+        "carol" => Some(("carol", "opr_carol", "support-staff")),
+        "dave" => Some(("dave", "opr_dave", "security-oncall")),
         _ => None,
     }
 }
@@ -56,14 +57,15 @@ fn principal(
     id: &str,
     tenant: &str,
     plane: AuthPlane,
-    scopes: &[&str],
+    roles: &[&str],
     assurance: ConfirmAssertion,
 ) -> PrincipalIdentity {
     PrincipalIdentity {
         principal_id: id.into(),
         tenant_id: tenant.into(),
         plane,
-        scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+        kind: PrincipalKind::ServiceAccount,
+        roles: roles.iter().map(|r| (*r).to_owned()).collect(),
         assurance,
     }
 }
@@ -81,32 +83,35 @@ pub(super) async fn planes_on(backend: StorageBackend) -> Planes {
         ..Default::default()
     };
     let operator =
-        |id, scopes, assurance| principal(id, realm, AuthPlane::Operator, scopes, assurance);
-    let console = |id, tenant, scopes, assurance| {
-        principal(id, tenant, AuthPlane::Console, scopes, assurance)
-    };
+        |id, roles, assurance| principal(id, realm, AuthPlane::Operator, roles, assurance);
+    let console =
+        |id, tenant, roles, assurance| principal(id, tenant, AuthPlane::Console, roles, assurance);
     for (token, identity) in [
         (
             "alice-token",
-            operator("opr_alice", &["operator:support"], ConfirmAssertion::None),
+            operator("opr_alice", &["support-staff"], ConfirmAssertion::None),
         ),
         (
             "alice-case-token",
-            operator("opr_Alice", &["operator:support"], ConfirmAssertion::None),
+            operator("opr_Alice", &["support-staff"], ConfirmAssertion::None),
         ),
         (
             "bob-token",
-            operator("opr_bob", &["operator:*"], ConfirmAssertion::StepUpVerified),
+            operator(
+                "opr_bob",
+                &["platform-operator", "support-staff", "security-oncall"],
+                ConfirmAssertion::StepUpVerified,
+            ),
         ),
         (
             "carol-token",
-            operator("opr_carol", &["operator:support"], ConfirmAssertion::None),
+            operator("opr_carol", &["support-staff"], ConfirmAssertion::None),
         ),
         (
             "oncall-token",
             operator(
                 "opr_dave",
-                &["operator:break_glass"],
+                &["security-oncall"],
                 ConfirmAssertion::StepUpVerified,
             ),
         ),
@@ -115,7 +120,7 @@ pub(super) async fn planes_on(backend: StorageBackend) -> Planes {
             console(
                 "acc_owner",
                 DEFAULT_TENANT,
-                &["*"],
+                &["owner"],
                 ConfirmAssertion::StepUpVerified,
             ),
         ),
@@ -124,7 +129,7 @@ pub(super) async fn planes_on(backend: StorageBackend) -> Planes {
             console(
                 "acc_admin",
                 DEFAULT_TENANT,
-                &["*"],
+                &["owner"],
                 ConfirmAssertion::ConfirmedIntent,
             ),
         ),
@@ -133,25 +138,27 @@ pub(super) async fn planes_on(backend: StorageBackend) -> Planes {
             console(
                 "acc_viewer",
                 DEFAULT_TENANT,
-                &["overview:read"],
+                &["responder"],
                 ConfirmAssertion::None,
             ),
         ),
         (
             "agent-token",
-            console(
-                "acc_agent",
-                DEFAULT_TENANT,
-                &["support:approve", "mcp:tools"],
-                ConfirmAssertion::StepUpVerified,
-            ),
+            PrincipalIdentity {
+                principal_id: "acc_agent".into(),
+                tenant_id: DEFAULT_TENANT.into(),
+                plane: AuthPlane::Console,
+                kind: PrincipalKind::AgentSession,
+                roles: vec!["owner".into()],
+                assurance: ConfirmAssertion::StepUpVerified,
+            },
         ),
         (
             "other-org-token",
             console(
                 "acc_other",
                 "org-other",
-                &["*"],
+                &["owner"],
                 ConfirmAssertion::StepUpVerified,
             ),
         ),
@@ -183,8 +190,15 @@ pub(super) async fn planes_on(backend: StorageBackend) -> Planes {
         .unwrap(),
     );
     security.bff = Some(console_bff.clone());
+    security.allowed_origins = vec![
+        grdr_server_config::AllowedOrigin::parse(
+            "server.api.allowed_origins",
+            &format!("https://{OPERATOR_HOST}"),
+        )
+        .unwrap(),
+    ];
     let console = routes::build_console_router_with_security(state.clone(), None, security);
-    let owner = console_person(&console, &console_bff, "acc_owner", &["*"]).await;
+    let owner = console_person(&console, &console_bff, "acc_owner", &["owner"]).await;
     Planes {
         console,
         operator,
@@ -197,7 +211,7 @@ pub(super) async fn planes_on(backend: StorageBackend) -> Planes {
 }
 
 /// The signed-in Operator Plane person `name`, signing them in on first use.
-async fn staff(planes: &Planes, name: &'static str, id: &str, scope: &str) -> Arc<BrowserPerson> {
+async fn staff(planes: &Planes, name: &'static str, id: &str, role: &str) -> Arc<BrowserPerson> {
     let mut staff = planes.staff.lock().await;
     if let Some(person) = staff.get(name) {
         return person.clone();
@@ -205,7 +219,7 @@ async fn staff(planes: &Planes, name: &'static str, id: &str, scope: &str) -> Ar
     let account = Account {
         id: id.into(),
         tenant: crate::bff::OPERATOR_TENANT.into(),
-        scopes: vec![scope.to_owned()],
+        roles: vec![role.to_owned()],
     };
     let person = Arc::new(
         BrowserPerson::sign_in(
@@ -230,8 +244,8 @@ pub(super) async fn operator_rpc(
 ) -> (StatusCode, Value) {
     let path = format!("{OPERATOR}{method}");
     match staff_account(who) {
-        Some((name, id, scope)) => {
-            staff(planes, name, id, scope)
+        Some((name, id, role)) => {
+            staff(planes, name, id, role)
                 .await
                 .post(&planes.operator, &path, &body, false)
                 .await
@@ -240,11 +254,11 @@ pub(super) async fn operator_rpc(
     }
 }
 
-async fn console_person(router: &Router, bff: &Bff, id: &str, scopes: &[&str]) -> BrowserPerson {
+async fn console_person(router: &Router, bff: &Bff, id: &str, roles: &[&str]) -> BrowserPerson {
     let account = Account {
         id: id.into(),
         tenant: DEFAULT_TENANT.into(),
-        scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+        roles: roles.iter().map(|r| (*r).to_owned()).collect(),
     };
     BrowserPerson::sign_in(router, bff, CONSOLE_HOST, account).await
 }
@@ -268,16 +282,29 @@ pub(super) async fn call(
     token: &str,
     body: Value,
 ) -> (StatusCode, Value) {
+    let auth_header = format!("Bearer {token}");
+    let body_bytes = body.to_string().into_bytes();
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &auth_header),
+        ("content-type", "application/json"),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
+        app,
+        axum::http::Method::POST,
+        path,
+        &src,
+        &body_bytes,
+    )
+    .await;
+    let mut builder = Request::post(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, auth_header);
+    for (k, v) in confirm {
+        builder = builder.header(k, v);
+    }
     let response = app
         .clone()
-        .oneshot(
-            Request::post(path)
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .header("x-grdr-confirm", "confirmed")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
+        .oneshot(builder.body(Body::from(body_bytes)).unwrap())
         .await
         .unwrap();
     let status = response.status();
@@ -441,7 +468,7 @@ async fn metadata_reads_need_an_approved_grant_held_by_the_caller_until_revoked(
         &planes.console,
         &planes.console_bff,
         "acc_approver",
-        &["support:approve", "support:read"],
+        &["security-admin", "auditor"],
     )
     .await;
     let (status, _) = admin
@@ -570,14 +597,14 @@ async fn metadata_reads_need_an_approved_grant_held_by_the_caller_until_revoked(
             .iter()
             .all(|e| e["actor"] != crate::auth::OPERATOR_ADMIN_ID)
     );
-    let chain: Vec<_> = planes
+    let chain = planes
         .state
         .operator_audit_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|record| record.kind.starts_with("support."))
-        .collect();
-    assert_eq!(chain.len(), 5, "one chain holds every support record");
+        .count();
+    assert_eq!(chain, 5, "one chain holds every support record");
 }
 
 #[tokio::test]
@@ -731,8 +758,8 @@ async fn break_glass_is_never_opened_with_a_bearer_token() {
 
 /// Dave, on the security on-call rota, opens a break-glass request with a fresh passkey proof.
 pub(super) async fn dave_opens(planes: &Planes, grant: &str) -> (StatusCode, Value) {
-    let (name, id, scope) = staff_account("dave").unwrap();
-    staff(planes, name, id, scope)
+    let (name, id, role) = staff_account("dave").unwrap();
+    staff(planes, name, id, role)
         .await
         .post(
             &planes.operator,
@@ -819,6 +846,7 @@ async fn request_churn_cannot_push_an_opened_break_glass_out() {
             .state
             .append_support_audit(grdr_model::AuditEntry {
                 id: format!("aud_churn_{n}"),
+                org_id: None,
                 timestamp: Timestamp::now(),
                 kind: "support.access.withdrawn".into(),
                 actor: "opr_alice".into(),
@@ -1161,21 +1189,24 @@ async fn a_grant_for_another_organisation_reaches_nothing_here() {
 
 #[test]
 fn operator_roles_come_from_the_method_table() {
-    for scope in [
-        "operator:support",
-        "operator:break_glass",
-        "operator:read",
-        "operator:*",
+    for role in [
+        "support-staff",
+        "security-oncall",
+        "platform-observer",
+        "platform-operator",
+        "gitops-operator",
     ] {
-        assert!(is_valid_plane_scope(AuthPlane::Operator, scope), "{scope}");
+        assert!(is_bindable_role(AuthPlane::Operator, role), "{role}");
     }
-    for scope in ["operator:anything", "support:read", "overview:read"] {
-        assert!(!is_valid_plane_scope(AuthPlane::Operator, scope), "{scope}");
+    for role in [
+        "operator:anything",
+        "support:read",
+        "overview:read",
+        "owner",
+    ] {
+        assert!(!is_bindable_role(AuthPlane::Operator, role), "{role}");
     }
-    assert!(!is_valid_plane_scope(
-        AuthPlane::Console,
-        "operator:support"
-    ));
+    assert!(!is_bindable_role(AuthPlane::Console, "support-staff"));
 }
 
 async fn call_operator_with_idempotency(
@@ -1185,17 +1216,30 @@ async fn call_operator_with_idempotency(
     key: &str,
     body: Value,
 ) -> (StatusCode, axum::http::HeaderMap, Value) {
+    let auth_header = format!("Bearer {token}");
+    let body_bytes = body.to_string().into_bytes();
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &auth_header),
+        ("content-type", "application/json"),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
+        app,
+        axum::http::Method::POST,
+        path,
+        &src,
+        &body_bytes,
+    )
+    .await;
+    let mut builder = Request::post(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, auth_header)
+        .header("Idempotency-Key", key);
+    for (k, v) in confirm {
+        builder = builder.header(k, v);
+    }
     let response = app
         .clone()
-        .oneshot(
-            Request::post(path)
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .header("x-grdr-confirm", "confirmed")
-                .header("Idempotency-Key", key)
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
+        .oneshot(builder.body(Body::from(body_bytes)).unwrap())
         .await
         .unwrap();
     let status = response.status();
@@ -1214,22 +1258,42 @@ async fn call_staff_with_idempotency(
     planes: &Planes,
     name: &'static str,
     id: &str,
-    scope: &str,
+    role: &str,
     path: &str,
     key: &str,
     body: Value,
 ) -> (StatusCode, Value, axum::http::HeaderMap) {
-    let person = staff(planes, name, id, scope).await;
-    let request = crate::bff::browser_support_tests::browser(
+    let person = staff(planes, name, id, role).await;
+    let body_str = body.to_string();
+    let origin = format!("https://{}", person.host);
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("host", &person.host),
+        ("cookie", &person.cookie),
+        ("sec-fetch-site", "same-origin"),
+        ("origin", &origin),
+        ("content-type", "application/json"),
+        ("x-grdr-csrf", &person.csrf),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
+        &planes.operator,
+        axum::http::Method::POST,
+        path,
+        &src,
+        body_str.as_bytes(),
+    )
+    .await;
+    let mut request = crate::bff::browser_support_tests::browser(
         &person.host,
         axum::http::Method::POST,
         path,
         &person.cookie,
     )
     .header("x-grdr-csrf", &person.csrf)
-    .header("x-grdr-confirm", "confirmed")
     .header("Idempotency-Key", key);
-    crate::bff::browser_support_tests::send(&planes.operator, request, body.to_string()).await
+    for (k, v) in confirm {
+        request = request.header(k, v);
+    }
+    crate::bff::browser_support_tests::send(&planes.operator, request, body_str).await
 }
 
 #[tokio::test]
@@ -1253,7 +1317,7 @@ async fn operator_service_idempotency_uses_operator_kv_and_leaves_tenant_kv_unto
         &planes,
         "alice",
         "opr_alice",
-        "operator:support",
+        "support-staff",
         &req_path,
         "op-support-key-1",
         req_body.clone(),
@@ -1267,7 +1331,7 @@ async fn operator_service_idempotency_uses_operator_kv_and_leaves_tenant_kv_unto
         &planes,
         "alice",
         "opr_alice",
-        "operator:support",
+        "support-staff",
         &req_path,
         "op-support-key-1",
         req_body,
@@ -1382,10 +1446,7 @@ async fn operator_service_idempotency_uses_operator_kv_and_leaves_tenant_kv_unto
 
 #[tokio::test]
 async fn break_glass_only_operator_can_list_grants_and_is_denied_support_and_read_endpoints() {
-    assert!(is_valid_plane_scope(
-        AuthPlane::Operator,
-        "operator:break_glass"
-    ));
+    assert!(is_bindable_role(AuthPlane::Operator, "security-oncall"));
     let planes = planes().await;
     let grant_id = grant_id(&planes, "alice", "break_glass").await;
 
@@ -1445,4 +1506,76 @@ async fn break_glass_only_operator_can_list_grants_and_is_denied_support_and_rea
     .await;
     assert_eq!(st_revoke, StatusCode::OK, "{revoked}");
     assert_eq!(revoked["grant"]["state"], "revoked");
+}
+
+#[tokio::test]
+async fn operator_audit_view_strips_policy_change_cedar_text() {
+    let planes = planes().await;
+    let grant = approved(&planes).await;
+    let secret_cedar = "permit(principal, action, resource); // secret-rule-body";
+    {
+        let mut data = planes.state.inner.write().await;
+        let mut rule = data
+            .packs_for(DEFAULT_TENANT)
+            .iter()
+            .flat_map(|pack| pack.rules.iter())
+            .next()
+            .cloned()
+            .expect("baseline policy rule");
+        rule.cedar = Some(secret_cedar.to_owned());
+        data.audit.insert(
+            0,
+            grdr_model::AuditEntry {
+                id: "aud_policy_secret".into(),
+                org_id: Some(DEFAULT_TENANT.to_owned()),
+                timestamp: Timestamp::now(),
+                kind: "policy.rule.updated".into(),
+                actor: "owner".into(),
+                summary: "Updated baseline rule".into(),
+                target: rule.id.clone(),
+                policy_change: Some(Box::new(grdr_model::PolicyAuditChange {
+                    change_id: "chg_secret".into(),
+                    source: grdr_model::PolicyAuditSource::Console,
+                    source_ref: None,
+                    approver: None,
+                    pack_id: "essentials".into(),
+                    revision_digest: None,
+                    before: None,
+                    after: Some(rule),
+                })),
+            },
+        );
+    }
+
+    let (status, operator_body) = operator_rpc(
+        &planes,
+        "alice",
+        "ListOrganisationAuditEvents",
+        json!({"grantId": grant, "pageSize": 100}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{operator_body}");
+    let entries = operator_body["entries"].as_array().expect("entries");
+    let op_entry = entries
+        .iter()
+        .find(|entry| entry["id"] == "aud_policy_secret")
+        .expect("audit entry metadata remains visible");
+    assert!(
+        op_entry.get("policyChange").is_none() || op_entry["policyChange"].is_null(),
+        "policyChange must be stripped on the Operator Plane: {op_entry}"
+    );
+    assert!(
+        !operator_body.to_string().contains(secret_cedar),
+        "Cedar rule text leaked to Operator Plane: {operator_body}"
+    );
+
+    let console_entries = organisation_log(&planes).await;
+    let console_entry = console_entries
+        .iter()
+        .find(|entry| entry["id"] == "aud_policy_secret")
+        .expect("console sees audit entry");
+    assert_eq!(
+        console_entry["policyChange"]["after"]["cedar"],
+        secret_cedar
+    );
 }

@@ -6,25 +6,25 @@
 use crate::limits_federation::parse_federation;
 use crate::limits_parse::{SectionMap, req_f64, req_u32, req_u64, req_usize};
 use crate::limits_types::{
-    LimitsError, ServerEnrolmentLimits, ServerIngestLimits, ServerIntegrationsLimits,
+    LimitsError, ServerDetectLimits, ServerIngestLimits, ServerIntegrationsLimits,
     ServerLakeLimits, ServerLimits, ServerOperatorLimits, ServerOutboxLimits,
     ServerPreflightLimits, ServerRelationalLimits, ServerTenancyLimits,
 };
 
 pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> {
-    let (i, l, r, t, p, e, o, ob, ig) = (
+    let (i, l, r, t, p, o, ob, ig) = (
         "server.ingest",
         "server.lake",
         "server.relational",
         "server.tenancy",
         "server.preflight",
-        "server.enrolment",
         "server.operator",
         "server.outbox",
         "server.integrations",
     );
     Ok(ServerLimits {
         federation: parse_federation(sections)?,
+        connector_wasm: crate::limits_connector_wasm::parse(sections)?,
         ingest: ServerIngestLimits {
             max_body_bytes: req_usize(sections, i, "max_body_bytes")?,
             max_skew_seconds: req_u64(sections, i, "max_skew_seconds")?,
@@ -38,6 +38,15 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
                 i,
                 "distributed_tls_conn_per_sec_per_cell",
             )?,
+        },
+        detect: ServerDetectLimits {
+            max_seen_events: req_usize(sections, "server.detect", "max_seen_events")?,
+            max_sessions: req_usize(sections, "server.detect", "max_sessions")?,
+            max_engines_cache: req_usize(sections, "server.detect", "max_engines_cache")?,
+            max_id_bytes: req_usize(sections, "server.detect", "max_id_bytes")?,
+            max_session_id_bytes: req_usize(sections, "server.detect", "max_session_id_bytes")?,
+            max_label_bytes: req_usize(sections, "server.detect", "max_label_bytes")?,
+            max_labels_per_session: req_usize(sections, "server.detect", "max_labels_per_session")?,
         },
         lake: ServerLakeLimits {
             small_org_day_max_objects: req_u32(sections, l, "small_org_day_max_objects")?,
@@ -53,6 +62,18 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
             archive_lag_p99_s: req_u32(sections, l, "archive_lag_p99_s")?,
             row_group_max_rows: req_u32(sections, l, "row_group_max_rows")?,
             segment_max_bytes: req_u64(sections, l, "segment_max_bytes")?,
+            segment_max_rows: req_u32(sections, l, "segment_max_rows")?,
+            zstd_level: req_u32(sections, l, "zstd_level")?,
+            bloom_filter_fpp: req_f64(sections, l, "bloom_filter_fpp")?,
+            bloom_filter_min_rows: req_u32(sections, l, "bloom_filter_min_rows")?,
+            query_memory_bytes: req_u64(sections, l, "query_memory_bytes")?,
+            query_prefetch_batches: req_u32(sections, l, "query_prefetch_batches")?,
+            query_batch_rows: req_u32(sections, l, "query_batch_rows")?,
+            read_merge_gap_bytes: req_u32(sections, l, "read_merge_gap_bytes")?,
+            query_default_rows: req_u32(sections, l, "query_default_rows")?,
+            query_max_rows: req_u32(sections, l, "query_max_rows")?,
+            query_max_group_by_keys: req_u32(sections, l, "query_max_group_by_keys")?,
+            compaction_merge_buffer_rows: req_u32(sections, l, "compaction_merge_buffer_rows")?,
         },
         relational: ServerRelationalLimits {
             transaction_life_ms: req_u64(sections, r, "transaction_life_ms")?,
@@ -74,11 +95,19 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
             payment_retry_days: req_u32(sections, t, "payment_retry_days")?,
             suspended_grace_days: req_u32(sections, t, "suspended_grace_days")?,
             free_inactive_days: req_u32(sections, t, "free_inactive_days")?,
-            structural_default_retention_days: req_u32(
+            custom_roles_max: req_u32(sections, t, "custom_roles_max")?,
+            custom_role_name_max_chars: req_u32(sections, t, "custom_role_name_max_chars")?,
+            custom_role_summary_max_chars: req_u32(sections, t, "custom_role_summary_max_chars")?,
+            custom_role_cache_secs: req_u32(sections, t, "custom_role_cache_secs")?,
+            custom_role_cache_entries: req_u32(sections, t, "custom_role_cache_entries")?,
+            service_accounts_max: req_u32(sections, t, "service_accounts_max")?,
+            service_account_name_max_chars: req_u32(sections, t, "service_account_name_max_chars")?,
+            service_account_token_default_days: req_u32(
                 sections,
                 t,
-                "structural_default_retention_days",
+                "service_account_token_default_days",
             )?,
+            service_account_token_max_days: req_u32(sections, t, "service_account_token_max_days")?,
         },
         preflight: ServerPreflightLimits {
             backup_max_age_hours: req_u32(sections, p, "backup_max_age_hours")?,
@@ -104,14 +133,7 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
             max_cert_pem_bytes: req_usize(sections, p, "max_cert_pem_bytes")?,
             max_drill_marker_bytes: req_usize(sections, p, "max_drill_marker_bytes")?,
         },
-        enrolment: ServerEnrolmentLimits {
-            default_rate_per_hour: req_u32(sections, e, "default_rate_per_hour")?,
-            vdi_pool_rate_per_hour: req_u32(sections, e, "vdi_pool_rate_per_hour")?,
-            max_devices_default: req_u32(sections, e, "max_devices_default")?,
-            token_ttl_hours: req_u32(sections, e, "token_ttl_hours")?,
-            verify_rate_per_min_per_ip: req_u32(sections, e, "verify_rate_per_min_per_ip")?,
-            device_request_nonces: req_u32(sections, e, "device_request_nonces")?,
-        },
+        enrolment: crate::limits_validate_enrolment::parse_server_enrolment(sections)?,
         tls: crate::limits_tls::parse_tls(sections)?,
         keys: crate::limits_keys::parse_keys(sections)?,
         operator: ServerOperatorLimits {
@@ -124,8 +146,14 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
             bootstrap_holder_lease_s: req_u64(sections, o, "bootstrap_holder_lease_s")?,
             max_config_revisions: req_usize(sections, o, "max_config_revisions")?,
             max_backup_drills: req_usize(sections, o, "max_backup_drills")?,
+            max_release_manifests: req_usize(sections, o, "max_release_manifests")?,
+            max_release_manifest_bytes: req_u64(sections, o, "max_release_manifest_bytes")?,
             max_operator_note_chars: req_usize(sections, o, "max_operator_note_chars")?,
             max_audit_entries: req_usize(sections, o, "max_audit_entries")?,
+            audit_archive_segment_entries: req_usize(sections, o, "audit_archive_segment_entries")?,
+            ceiling_refresh_interval_ms: req_u64(sections, o, "ceiling_refresh_interval_ms")?,
+            ceiling_stale_after_ms: req_u64(sections, o, "ceiling_stale_after_ms")?,
+            cas_attempts: req_usize(sections, o, "cas_attempts")?,
             support_grant_default_hours: req_u32(sections, o, "support_grant_default_hours")?,
             support_grant_max_hours: req_u32(sections, o, "support_grant_max_hours")?,
             break_glass_hours: req_u32(sections, o, "break_glass_hours")?,
@@ -149,6 +177,9 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
         rest: crate::limits_rest::parse_rest(sections)?,
         mcp: crate::limits_rest::parse_mcp(sections)?,
         rpc: crate::limits_rpc::parse_rpc(sections)?,
+        tiers: crate::limits_scale::parse_tiers(sections)?,
+        router: crate::limits_scale::parse_router(sections)?,
+        scale: crate::limits_scale::parse_scale(sections)?,
         outbox: ServerOutboxLimits {
             max_destinations_file_bytes: req_u64(sections, ob, "max_destinations_file_bytes")?,
             secret_recheck_secs: req_u64(sections, ob, "secret_recheck_secs")?,
@@ -185,5 +216,6 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
             deny_reason_max_chars: req_usize(sections, ig, "deny_reason_max_chars")?,
             identifier_max_chars: req_usize(sections, ig, "identifier_max_chars")?,
         },
+        judge: crate::limits_judge::parse_judge(sections)?,
     })
 }

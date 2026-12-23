@@ -22,6 +22,7 @@ pub mod privacy_floor;
 pub mod registry;
 pub mod regulatory;
 pub mod retention;
+mod retention_names;
 pub mod rfp;
 pub mod subject_request;
 mod toml_ast;
@@ -41,9 +42,10 @@ pub use exports::{
     resolve_default_retention,
 };
 pub use holds::{
-    CoApproverQuorumPolicy, DrillDownAuditRecord, ErasureOutcome, Hold, HoldCheckQuery,
-    HoldCheckResult, HoldLifecycle, HoldNotice, HoldReviewFinding, HoldScope, HoldsLedger,
-    PlaceHoldInput, validate_purpose_bound_drill_down, validate_works_council_quorum,
+    CoApproverQuorumPolicy, DEFAULT_MIN_APPROVERS, DrillDownAuditRecord, ErasureOutcome, Hold,
+    HoldCheckQuery, HoldCheckResult, HoldLifecycle, HoldNotice, HoldReviewFinding, HoldScope,
+    HoldsLedger, PlaceHoldInput, WORKS_COUNCIL_MIN_APPROVERS, required_quorum_count,
+    validate_purpose_bound_drill_down, validate_works_council_quorum,
 };
 pub use incident::{
     ClockAnchorKind, IncidentDeadline, IncidentFixtureInput, IncidentRegimeSpec,
@@ -63,10 +65,10 @@ pub use oscal_validate::{
 };
 pub use oversight::{
     AgentLadderSnapshot, ComputeLadderLevel, FiveEyesControlState, FiveEyesReport,
-    NcscContainmentReport, NetworkLadderLevel, OversightAssignment, OversightDecisionOutcome,
-    OversightEventInput, OversightQualityReport, QueueLatencySummary, RuleClassOversightStats,
-    compute_oversight_quality_report, evaluate_five_eyes_report, evaluate_ncsc_containment,
-    format_utc_quarter, render_oversight_markdown,
+    MIN_GROUP_SIZE_FOR_DISCLOSURE, NcscContainmentReport, NetworkLadderLevel, OversightAssignment,
+    OversightDecisionOutcome, OversightEventInput, OversightQualityReport, QueueLatencySummary,
+    RuleClassOversightStats, compute_oversight_quality_report, evaluate_five_eyes_report,
+    evaluate_ncsc_containment, format_utc_quarter, render_oversight_markdown,
 };
 pub use pack_loader::{
     LoadedCompliancePack, load_compliance_pack_from_dir, load_compliance_pack_with_trusted,
@@ -92,16 +94,22 @@ pub use registry::{
     eo14434_display_label, load_registry_from_dir, try_default_registry,
 };
 pub use regulatory::{
-    CraAnnexIMatrixReport, CraAnnexIRow, CryptoAllowlistReport, Soc2ControlOwnershipRow,
-    Soc2ReadinessPack, Vpat25Report, VpatConformanceLevel, VpatCriterionRow, VpatSurface,
-    extract_workspace_crypto_crates, generate_cra_annex_i_matrix, generate_soc2_readiness_pack,
-    generate_vpat_report, render_vpat_markdown, verify_cargo_lock_crypto, verify_crypto_allowlist,
+    CraAnnexIEntry, CraAnnexIMatrixReport, CraAnnexIRow, CryptoAllowlistReport,
+    REGULATORY_PACK_REL_PATH, Soc2ControlOwnershipRow, Soc2ReadinessPack, Vpat25Report,
+    VpatConformanceLevel, VpatCriterionRow, VpatSurface, extract_workspace_crypto_crates,
+    generate_cra_annex_i_matrix, generate_soc2_readiness_pack, generate_vpat_report,
+    parse_cra_annex_i_yaml, render_vpat_markdown, verify_cargo_lock_crypto,
+    verify_crypto_allowlist,
 };
 pub use retention::{
     CeilingSpec, DEPLOYMENT_RETENTION_SCOPE, PresetSpec, PrivacyCeilingProfile, RetentionCatalogue,
     RetentionPolicy, RetentionPreset, RetentionProposal, ceiling_spec, default_retention_catalogue,
-    load_retention_catalogue_yaml, preset_spec, resolve_deployment_retention_default,
-    resolve_retention_policy, resolve_retention_policy_with_catalogue,
+    default_retention_catalogue_with_defaults, load_retention_catalogue_yaml,
+    load_retention_catalogue_yaml_with_defaults, parse_privacy_profile, parse_retention_preset,
+    preset_spec, privacy_profile_str, resolve_deployment_retention_default,
+    resolve_deployment_retention_default_with_defaults, resolve_retention_policy,
+    resolve_retention_policy_with_catalogue, resolve_retention_policy_with_defaults,
+    retention_preset_str,
 };
 pub use rfp::{
     BrokerReadiness, CertificationStatus, ConnectorCoverage, DeploymentTopology, ParityItemSpec,

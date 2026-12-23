@@ -2,31 +2,54 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod access;
+#[cfg(feature = "cedar")]
+pub mod access_cedar;
 pub mod brand;
-pub mod brand_dirs;
-mod brand_windows;
 pub mod capture;
+#[cfg(feature = "cedar")]
 pub mod cedar;
 pub mod codes;
+pub mod cold_store;
+pub mod defaults;
+mod defaults_parse;
+pub mod defaults_types;
+pub mod health;
 pub mod json_scan;
 pub mod limits;
+mod limits_activity;
 mod limits_airgap;
+mod limits_attribution;
 mod limits_checkin;
 mod limits_cli;
+mod limits_connector_wasm;
+mod limits_detect;
+mod limits_discovery;
+mod limits_docs;
 mod limits_egress;
 mod limits_federation;
+mod limits_filter;
 mod limits_hook;
 mod limits_ipc;
+mod limits_judge;
 mod limits_keys;
+mod limits_latency;
+mod limits_linux_sensor;
 mod limits_local_identity;
+mod limits_mcp;
 mod limits_model;
 mod limits_parse;
 mod limits_proxy_mitm;
+mod limits_release_tuf;
+mod limits_response_scan;
 mod limits_rest;
 mod limits_rpc;
+mod limits_scale;
 mod limits_sections;
 mod limits_sections_server;
 mod limits_server;
+mod limits_session;
+mod limits_session_join;
 mod limits_tls;
 mod limits_types;
 mod limits_types_ops;
@@ -35,9 +58,16 @@ mod limits_validate;
 mod limits_validate_endpoint;
 mod limits_validate_enrolment;
 mod limits_validate_outbox;
+mod limits_validate_seccheck;
 mod limits_validate_windows;
+mod limits_workspace_baseline;
+pub mod privacy;
 pub mod registry;
+pub mod scim;
+pub mod setup;
 pub mod special_actions;
+pub mod tokens;
+pub mod windows_services;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -46,15 +76,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub use brand::{
-    AuditLane, BrandDisplayStrings, BrandIdentity, CommitmentClass, ContentKind, DataClass,
-    FiveWayCommitments, brand_identity, is_valid_brand_domain, is_valid_brand_identity,
-    is_valid_brand_namespace, load_embedded_brand_display, parse_brand_display_toml,
-    parse_brand_identity_toml, schema_base_uri,
+    BrandDataDirs, BrandError, BrandIdentity, BrandManifest, BrandWindowsDisplay,
+    is_valid_brand_domain, is_valid_brand_namespace, schema_base_uri,
 };
-pub use brand_dirs::{BrandDataDirs, brand_data_dirs, parse_brand_data_dirs_toml};
-pub use brand_windows::{
-    BrandWindowsIdentity, WfpRuleNames, WindowsDisplayStrings, load_embedded_brand_windows,
-    parse_brand_windows_toml,
+pub use privacy::{AuditLane, CommitmentClass, ContentKind, DataClass, FiveWayCommitments};
+pub use tokens::{
+    is_valid_deployment_id, is_valid_deployment_id_with_max, is_valid_rfc9421_token,
+    max_deployment_id_bytes,
+};
+pub use windows_services::{
+    ResolvedWindowsService, WINDOWS_SERVICES_MANIFEST_RAW, WindowsAccountKind,
+    WindowsChildIntegrity, WindowsChildMitigations, WindowsChildRole, WindowsDaemonChild,
+    WindowsNetworkRule, WindowsServiceModel, WindowsServiceRole, WindowsServiceSidType,
+    WindowsServiceStartType,
 };
 
 pub const DRAFT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -292,8 +326,8 @@ pub fn ocsf_event_schema() -> SchemaDocument {
             SchemaProperty::req("time", JsonType::Integer, false, "Epoch milliseconds"),
             SchemaProperty::req("severity_id", JsonType::Integer, false, "OCSF severity ID"),
             SchemaProperty::req("metadata", JsonType::Object, false, "OCSF metadata object"),
-            SchemaProperty::req("device", JsonType::Object, false, "OCSF device object"),
-            SchemaProperty::req("resources", JsonType::Array, false, "Affected resources"),
+            SchemaProperty::opt("device", JsonType::Object, "OCSF device object"),
+            SchemaProperty::opt("resources", JsonType::Array, "Affected resources"),
         ],
     }
 }
@@ -430,9 +464,9 @@ mod tests {
             SchemaValidationError::MissingRequiredField { field } if field == "attempt_id"
         )));
 
-        let brand = brand_identity();
-        assert_eq!(brand.namespace, "grdr");
-        assert_eq!(brand.domain, "guardrailshq.com");
+        let brand = brand::embedded().expect("embedded brand");
+        assert_eq!(brand.identity.namespace, "grdr");
+        assert_eq!(brand.identity.domain, "guardrailshq.com");
         assert_eq!(
             pack_schema.id,
             "https://guardrailshq.com/schemas/v1/policy-pack.json"
@@ -470,14 +504,47 @@ mod tests {
             .is_err()
         );
 
-        let quoted =
-            "[identity]\nnamespace = \"acme\" # tail\ndomain = \"acme.example#frag\" # inline\n";
-        let parsed = parse_brand_identity_toml(quoted);
-        assert_eq!(parsed.namespace, "acme");
-        assert!(!is_valid_brand_domain(&parsed.domain));
+        assert!(!is_valid_brand_domain("acme.example#frag"));
     }
 
     fn default_capture_level_is_metadata() -> bool {
         capture::default_capture_level().name == "metadata"
+    }
+
+    #[test]
+    fn capture_disposition_meet_strictest_enforces_privacy_lattice() {
+        use capture::CaptureDisposition::{DigestOnly, Full, Pseudonymous, Redacted, Withheld};
+
+        let all = [Withheld, Redacted, DigestOnly, Pseudonymous, Full];
+        for &a in &all {
+            assert_eq!(a.meet_strictest(a), a, "idempotence for {a:?}");
+            assert_eq!(a.meet_strictest(Full), a, "top identity for {a:?}");
+            assert_eq!(Full.meet_strictest(a), a, "top identity commuted for {a:?}");
+            assert_eq!(a.meet_strictest(Withheld), Withheld, "bottom for {a:?}");
+            assert_eq!(
+                Withheld.meet_strictest(a),
+                Withheld,
+                "bottom commuted for {a:?}"
+            );
+            for &b in &all {
+                assert_eq!(
+                    a.meet_strictest(b),
+                    b.meet_strictest(a),
+                    "commutativity for ({a:?}, {b:?})"
+                );
+                for &c in &all {
+                    assert_eq!(
+                        a.meet_strictest(b).meet_strictest(c),
+                        a.meet_strictest(b.meet_strictest(c)),
+                        "associativity for ({a:?}, {b:?}, {c:?})"
+                    );
+                }
+            }
+        }
+
+        // Incomparable middle antichain meets strictly converge to Withheld.
+        assert_eq!(Redacted.meet_strictest(Pseudonymous), Withheld);
+        assert_eq!(Redacted.meet_strictest(DigestOnly), Withheld);
+        assert_eq!(DigestOnly.meet_strictest(Pseudonymous), Withheld);
     }
 }

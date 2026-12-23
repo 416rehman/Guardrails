@@ -28,13 +28,22 @@ use jiff::Timestamp;
 
 use super::*;
 
+#[path = "server_migrate_lake_tests.rs"]
+mod lake_tests;
+#[path = "server_migrate_outbox_tests.rs"]
+mod outbox_tests;
+
 const ORG: &str = "org-embedded";
 const STATE_FILES: &[(&str, &[u8])] = &[
-    ("signing.key", b"signing-key-bytes"),
-    ("lake.kek", b"lake-kek-bytes"),
     ("deployment.id", b"dep-0001"),
     ("federation.json", b"{\"sealed\":\"federation\"}"),
 ];
+const ANCHOR_FILE: (&str, &[u8]) = (
+    "operator-audit.anchor",
+    b"{\"entry_count\":4,\"head_digest\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"key_id\":\"kid\",\"signature_b64\":\"c2ln\"}",
+);
+/// The embedded server's keys, which a cluster holds in its Keys back end instead of on disk.
+const KEY_FILES: [&str; 2] = ["signing.key", "lake.kek"];
 const DELEGATION: &str = "dlg-7";
 /// The highest fence the seeded embedded install's bus consumer accepted.
 const SOURCE_FENCE: u64 = 70;
@@ -70,10 +79,16 @@ impl Fixture {
             from_data_dir: &self.src,
             target_data_dir: None,
             target_object_store_dir: Some(&self.bucket),
+            target_s3_lake: None,
             postgres_dsn: Some("postgres://grdr@127.0.0.1:1/grdr?sslmode=verify-full"),
+            operator_postgres_dsn: Some(
+                "postgres://grdr_operator@127.0.0.1:1/grdr?sslmode=verify-full",
+            ),
             nats_url: Some("tls://127.0.0.1:1"),
             nats_credentials: None,
             ca_pem: None,
+            keys_config: None,
+            outbox_key_file: None,
             dry_run: false,
             resume: false,
         }
@@ -157,6 +172,16 @@ fn seed_source(src: &Path) {
 
     for (name, bytes) in STATE_FILES {
         std::fs::write(src.join(name), bytes).unwrap();
+    }
+    grdr_crypto::write_private_key_bytes(
+        &src.join(ANCHOR_FILE.0),
+        ANCHOR_FILE.1,
+        grdr_crypto::KeyFileScope::User,
+        true,
+    )
+    .unwrap();
+    for name in KEY_FILES {
+        grdr_crypto::load_or_create_keypair(&src.join(name)).unwrap();
     }
     std::fs::write(src.join("respond-ops.json"), b"{\"respond\":1}").unwrap();
     bus.subscribe(
@@ -290,11 +315,51 @@ fn offline_with(bus: Option<NatsJetStreamBus>) -> Targets {
         PostgresRelationalStore::open_offline().unwrap(),
         Arc::new(MemoryJobJournal::default()),
         bus,
+        None,
     )
 }
 
 fn offline() -> Targets {
     offline_with(None)
+}
+
+fn source_key(fx: &Fixture, name: &str) -> grdr_crypto::SigningKeypair {
+    grdr_crypto::read_existing_keypair_with_scope(
+        &fx.src.join(name),
+        grdr_crypto::KeyFileScope::User,
+    )
+    .unwrap()
+    .unwrap()
+}
+
+/// The cluster's servers open the embedded server's keys through the Keys back end, and no
+/// key file reached `state_dir`.
+fn assert_keys_imported(fx: &Fixture, targets: &Targets, state_dir: &Path) {
+    for name in KEY_FILES {
+        assert!(!state_dir.join(name).exists(), "{name} was copied to disk");
+    }
+    let limits = grdr_schema::limits::load_embedded_limits()
+        .unwrap()
+        .server
+        .keys;
+    let port = grdr_keys::open_key_port(
+        &grdr_keys::KeyBackendConfig::default(),
+        &state_dir.join("root.key"),
+        &limits,
+    )
+    .unwrap();
+    let records = grdr_keys::KvSecretRecords::new(targets.relational.as_ref(), ctx());
+    let secrets = grdr_keys::ServerSecrets::open_or_create(port.as_ref(), &records).unwrap();
+    assert_eq!(
+        secrets.signing_key().seed_b64(),
+        source_key(fx, "signing.key").seed_b64(),
+        "the server key travels unchanged, so the operator audit ledger verifies on the cluster"
+    );
+    assert_eq!(
+        secrets.lake_kek().seed_b64(),
+        source_key(fx, "lake.kek").seed_b64(),
+        "the lake KEK travels unchanged, so existing lake objects still open"
+    );
 }
 
 fn import_lease_state(t: &Targets) -> LeaseState {
@@ -320,6 +385,20 @@ fn migrate_refuses_missing_or_unsupported_targets_before_touching_anything() {
     assert_eq!(
         migrate_embedded(&fx.opts("embedded")).unwrap_err().code,
         CODE_MIGRATE_INVALID_TARGET
+    );
+    let mut no_operator = fx.opts("ha");
+    no_operator.operator_postgres_dsn = None;
+    let refused = migrate_embedded(&no_operator).unwrap_err();
+    assert_eq!(refused.code, CODE_MIGRATE_INVALID_TARGET);
+    assert!(refused.message.contains("--operator-postgres-dsn"));
+    let mut shared_role = fx.opts("ha");
+    shared_role.operator_postgres_dsn = shared_role.postgres_dsn;
+    let unready = migrate_embedded(&shared_role).unwrap_err();
+    assert_eq!(unready.code, CODE_MIGRATE_TARGET_UNREADY);
+    assert!(
+        unready.message.contains("postgres_operator_dsn"),
+        "preflight refuses an operator DSN that logs in as the application role: {}",
+        unready.message
     );
     let mut no_profile = fx.opts("ha");
     no_profile.to_profile = None;
@@ -362,7 +441,7 @@ fn migrate_fails_preflight_on_unreachable_database_without_writing() {
 }
 
 #[test]
-fn migrate_refuses_unknown_entries_a_running_server_and_outbox_state() {
+fn migrate_refuses_unknown_entries_and_a_running_server() {
     let fx = Fixture::new("source");
     std::fs::write(fx.src.join("notes.txt"), b"mine").unwrap();
     let err = migrate_with_targets(&fx.opts("ha"), &offline()).unwrap_err();
@@ -375,16 +454,6 @@ fn migrate_refuses_unknown_entries_a_running_server_and_outbox_state() {
     assert_eq!(err.code, CODE_MIGRATE_SOURCE_RUNNING, "{err:?}");
     drop(running);
 
-    let outbox = rusqlite::Connection::open(fx.src.join("outbox-jobs.sqlite3")).unwrap();
-    outbox
-        .execute_batch(
-            "CREATE TABLE outbox_destination (id TEXT PRIMARY KEY);
-             INSERT INTO outbox_destination VALUES ('splunk');",
-        )
-        .unwrap();
-    drop(outbox);
-    let err = migrate_with_targets(&fx.opts("ha"), &offline()).unwrap_err();
-    assert_eq!(err.code, CODE_MIGRATE_OUTBOX_NOT_EMPTY, "{err:?}");
     assert!(!fx.bucket.exists());
 }
 
@@ -415,6 +484,18 @@ fn migrate_to_ha_moves_all_state_with_parity_and_refuses_a_second_run() {
     for (name, bytes) in STATE_FILES {
         assert_eq!(std::fs::read(state.join(name)).unwrap(), *bytes, "{name}");
     }
+    let copied_anchor = grdr_crypto::read_verified_key_bytes(
+        &state.join(ANCHOR_FILE.0),
+        grdr_crypto::MAX_KEY_FILE_BYTES,
+        grdr_crypto::KeyFileScope::User,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(copied_anchor.as_slice(), ANCHOR_FILE.1);
+    for name in KEY_FILES {
+        assert_eq!(count(name), Some(1), "{name} has a parity record");
+    }
+    assert_keys_imported(&fx, &targets, &state);
     assert!(state.join("lake-catalogue.sqlite3").is_file());
     assert!(!state.join("jobs.sqlite3").exists());
     let read = TenantCtx::Single(ctx());
@@ -474,6 +555,82 @@ fn migrate_to_ha_moves_all_state_with_parity_and_refuses_a_second_run() {
     assert!(matches!(import_lease_state(&targets), LeaseState::Vacant));
 }
 
+/// Online deployment keys placed on an embedded server move with it and still open, bound
+/// to the same deployment, from the cluster's state directory.
+#[test]
+fn placed_online_keys_open_after_migrating_to_ha() {
+    use crate::airgap::server_keys::{KeysBackendArgs, ServerProfileArg};
+
+    let fx = Fixture::new("online-keys");
+    let embedded = KeysBackendArgs {
+        data_dir: Some(fx.src.clone()),
+        ..KeysBackendArgs::default()
+    };
+    let placed = embedded
+        .open()
+        .unwrap()
+        .place("dep-ceremony", None)
+        .unwrap();
+    assert_eq!(placed.deployment_id, "dep-0001");
+    embedded.open().unwrap().rotate_root().unwrap();
+
+    migrate_with_targets(&fx.opts("ha"), &offline()).unwrap();
+    assert!(!fx.state().join("deployment-keys.lock").exists());
+    assert!(!fx.state().join("root.key.lock").exists());
+    let cluster = KeysBackendArgs {
+        profile: ServerProfileArg::Ha,
+        object_store_dir: Some(fx.bucket.clone()),
+        ..KeysBackendArgs::default()
+    };
+    assert_eq!(cluster.identity_dir().unwrap(), fx.state());
+    let (deployment_id, fleet) = cluster.open_for_signing().unwrap().fleet_signer().unwrap();
+    assert_eq!(deployment_id, "dep-0001");
+    let placed_fleet = placed
+        .keys
+        .iter()
+        .find(|k| k.role == grdr_update::TufRole::Fleet)
+        .unwrap();
+    assert_eq!(fleet.key_id(), placed_fleet.key_id);
+    let rotated = cluster
+        .open_for_rotate(false)
+        .unwrap()
+        .rotate_root()
+        .unwrap();
+    assert_eq!(rotated.root_version, Some(3));
+    assert!(rotated.deployment_keys_rewrapped);
+    assert!(fx.state().join("deployment-keys.lock").is_file());
+    assert!(fx.state().join("root.key.lock").is_file());
+}
+
+#[test]
+fn oversized_key_files_are_refused_during_migration() {
+    use grdr_crypto::{KeyFileScope, write_private_key_bytes};
+
+    let fx = Fixture::new("oversized-keys");
+    let limits = grdr_schema::limits::load_embedded_limits()
+        .unwrap()
+        .server
+        .keys;
+    let too_big_set = vec![
+        b'x';
+        usize::try_from(limits.max_deployment_key_set_bytes)
+            .unwrap()
+            .saturating_add(1)
+    ];
+    write_private_key_bytes(
+        &fx.src.join("deployment-keys.json"),
+        &too_big_set,
+        KeyFileScope::User,
+        true,
+    )
+    .unwrap();
+    let err = migrate_with_targets(&fx.opts("ha"), &offline()).unwrap_err();
+    assert!(
+        err.message.contains("exceeds max size") || err.message.contains("deployment-keys.json"),
+        "{err:?}"
+    );
+}
+
 #[test]
 fn a_migrated_cluster_writes_past_every_fence_the_embedded_install_issued() {
     let fx = Fixture::new("fences");
@@ -507,28 +664,45 @@ fn migrate_writes_state_into_the_configured_data_dir() {
     let data_dir = fx.base.join("cluster-data");
     let mut opts = fx.opts("ha");
     opts.target_data_dir = Some(&data_dir);
-    let report = migrate_with_targets(&opts, &offline()).unwrap();
+    let targets = offline();
+    let report = migrate_with_targets(&opts, &targets).unwrap();
     assert_eq!(report.state_dir, data_dir.display().to_string());
-    assert!(data_dir.join("signing.key").is_file());
+    assert_keys_imported(&fx, &targets, &data_dir);
     assert!(!fx.state().exists());
 }
 
 #[cfg(unix)]
 #[test]
-fn migrated_key_material_is_private_whatever_the_source_mode() {
+fn migrated_state_is_private_whatever_the_source_mode() {
     use std::os::unix::fs::PermissionsExt;
     let fx = Fixture::new("modes");
-    for name in ["signing.key", "lake.kek"] {
+    std::fs::set_permissions(
+        fx.src.join("lake-catalogue.sqlite3"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    migrate_with_targets(&fx.opts("ha"), &offline()).unwrap();
+    let mode = std::fs::metadata(fx.state().join("lake-catalogue.sqlite3"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o077, 0, "lake-catalogue.sqlite3 is {mode:o}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_source_key_other_users_can_read_is_refused_before_anything_moves() {
+    use std::os::unix::fs::PermissionsExt;
+    for name in KEY_FILES {
+        let fx = Fixture::new("loose-key");
         std::fs::set_permissions(fx.src.join(name), std::fs::Permissions::from_mode(0o644))
             .unwrap();
-    }
-    migrate_with_targets(&fx.opts("ha"), &offline()).unwrap();
-    for name in ["signing.key", "lake.kek", "lake-catalogue.sqlite3"] {
-        let mode = std::fs::metadata(fx.state().join(name))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o077, 0, "{name} is {mode:o}");
+        let targets = offline();
+        let err = migrate_with_targets(&fx.opts("ha"), &targets).unwrap_err();
+        assert_eq!(err.code, CODE_MIGRATE_SOURCE_INVALID, "{name}: {err:?}");
+        assert!(err.message.contains(name), "{name}: {err:?}");
+        assert!(!fx.bucket.exists() && !fx.state().exists());
+        assert!(matches!(import_lease_state(&targets), LeaseState::Vacant));
     }
 }
 
@@ -737,13 +911,132 @@ fn migrate_interrupted_after_the_database_is_marked_resumes_only_from_the_same_i
 }
 
 #[test]
+fn failure_on_second_source_key_writes_no_server_secret_or_root_key() {
+    use grdr_keys::{KvSecretRecords, SecretRecords, ServerSecret};
+
+    let fx = Fixture::new("second-key-missing");
+    let targets = offline();
+    let plan = plan(&fx.opts("ha")).unwrap();
+    let staged =
+        StagedPair::create(Some(&fx.bucket), &fx.state(), &plan.inventory.fingerprint).unwrap();
+    std::fs::remove_file(fx.src.join("lake.kek")).unwrap();
+
+    let err = keys::import_into(&plan, &targets, &staged).unwrap_err();
+    staged.discard();
+    assert_eq!(err.code, CODE_MIGRATE_SOURCE_INVALID, "{err:?}");
+    let records = KvSecretRecords::new(targets.relational.as_ref(), ctx());
+    assert_eq!(records.read(ServerSecret::SigningKey).unwrap(), None);
+    assert_eq!(records.read(ServerSecret::LakeKek).unwrap(), None);
+    assert!(!fx.state().exists());
+}
+
+#[test]
+fn conflicting_second_target_secret_writes_no_first_secret() {
+    use grdr_keys::{KvSecretRecords, SecretRecords, ServerSecret};
+
+    let fx = Fixture::new("second-key-conflict");
+    let targets = offline();
+    let limits = grdr_schema::limits::load_embedded_limits()
+        .unwrap()
+        .server
+        .keys;
+    let state_dir = fx.state();
+    let fingerprint = source::inspect_source(&fx.src).unwrap().fingerprint;
+    stage::prepare_stamped_target(&state_dir, &fingerprint).unwrap();
+    let port = grdr_keys::open_key_port(
+        &grdr_keys::KeyBackendConfig::default(),
+        &state_dir.join("root.key"),
+        &limits,
+    )
+    .unwrap();
+    let records = KvSecretRecords::new(targets.relational.as_ref(), ctx());
+    let other_kek = grdr_crypto::SigningKeypair::generate().unwrap();
+    grdr_keys::import_secret(port.as_ref(), &records, ServerSecret::LakeKek, other_kek).unwrap();
+    drop(port);
+
+    let mut resume = fx.opts("ha");
+    resume.resume = true;
+    let plan = plan(&resume).unwrap();
+    let staged =
+        StagedPair::create(Some(&fx.bucket), &state_dir, &plan.inventory.fingerprint).unwrap();
+    let err = keys::import_into(&plan, &targets, &staged).unwrap_err();
+    staged.discard();
+    assert_eq!(err.code, CODE_MIGRATE_TARGET_NOT_EMPTY, "{err:?}");
+    assert_eq!(records.read(ServerSecret::SigningKey).unwrap(), None);
+}
+
+#[test]
+fn resume_after_staged_commit_reuses_target_root_key_without_foreign_key_error() {
+    let fx = Fixture::new("resume-root-key");
+    let targets = offline();
+    let first_plan = plan(&fx.opts("ha")).unwrap();
+    let fingerprint = first_plan.inventory.fingerprint.clone();
+    let lease = target::take_import_lease(targets.leases.as_ref(), &fingerprint).unwrap();
+    assert!(lease.fresh);
+    target::write_marker(
+        &targets.relational,
+        &ctx(),
+        MarkerState::InProgress,
+        &fx.src.display().to_string(),
+        &fingerprint,
+    )
+    .unwrap();
+    let staged = StagedPair::create(Some(&fx.bucket), &fx.state(), &fingerprint).unwrap();
+    let orgs = vec![ctx()];
+    copy_everything(&first_plan, &orgs, Some(&targets), Some(&staged)).unwrap();
+    keys::import_into(&first_plan, &targets, &staged).unwrap();
+    staged.commit().unwrap();
+    assert!(fx.state().join("root.key").is_file());
+
+    // Simulate a crash after staged.commit() before MarkerState::Complete and lease release.
+    let mut resume = fx.opts("ha");
+    resume.resume = true;
+    let report = migrate_with_targets(&resume, &targets).unwrap();
+    assert!(
+        report.verification.iter().all(ParityRecord::matches),
+        "{report:?}"
+    );
+    assert_keys_imported(&fx, &targets, &fx.state());
+    assert!(matches!(import_lease_state(&targets), LeaseState::Vacant));
+}
+
+#[test]
+fn bad_or_unreachable_keys_config_fails_before_mutating_targets() {
+    let fx = Fixture::new("bad-keys-config");
+    let targets = offline();
+
+    let mut malformed = fx.opts("ha");
+    malformed.keys_config = Some(r#"{"backend":"sk-should-not-echo"}"#);
+    let err = migrate_with_targets(&malformed, &targets).unwrap_err();
+    assert_eq!(err.code, grdr_ports::CODE_KEYS_CONFIG, "{err:?}");
+    assert!(!err.message.contains("sk-should-not-echo"), "{err:?}");
+    assert!(!fx.bucket.exists());
+    assert!(!fx.state().exists());
+    assert!(matches!(import_lease_state(&targets), LeaseState::Vacant));
+
+    let missing_socket = fx.base.join("missing-pkcs11.sock");
+    let cfg = serde_json::json!({
+        "backend": "pkcs11",
+        "socket": missing_socket,
+    })
+    .to_string();
+    let mut unreachable = fx.opts("ha");
+    unreachable.keys_config = Some(&cfg);
+    let err = migrate_with_targets(&unreachable, &targets).unwrap_err();
+    assert!(err.code.starts_with("GRDR-KEYS-"), "{err:?}");
+    assert!(!fx.bucket.exists());
+    assert!(!fx.state().exists());
+    assert!(matches!(import_lease_state(&targets), LeaseState::Vacant));
+}
+
+#[test]
 fn staged_pair_rolls_back_the_object_store_when_the_state_dir_cannot_move() {
     let fx = Fixture::new("commit");
     let earlier = fx.bucket.join("earlier.json");
     std::fs::create_dir_all(&fx.bucket).unwrap();
     std::fs::write(&earlier, b"kept").unwrap();
-    let pair = StagedPair::create(&fx.bucket, &fx.state(), "fp").unwrap();
-    std::fs::write(pair.objects.staging.join("new.json"), b"new").unwrap();
+    let pair = StagedPair::create(Some(&fx.bucket), &fx.state(), "fp").unwrap();
+    std::fs::write(pair.lake_staging().unwrap().join("new.json"), b"new").unwrap();
     std::fs::remove_dir_all(&pair.state.staging).unwrap();
     assert!(pair.commit().is_err());
     assert_eq!(std::fs::read(&earlier).unwrap(), b"kept");
@@ -755,7 +1048,7 @@ fn staged_pair_rolls_back_the_object_store_when_the_state_dir_cannot_move() {
 #[test]
 fn staged_target_dirs_are_reused_only_by_the_same_resumed_migration() {
     let fx = Fixture::new("stamps");
-    let pair = StagedPair::create(&fx.bucket, &fx.state(), "fp-a").unwrap();
+    let pair = StagedPair::create(Some(&fx.bucket), &fx.state(), "fp-a").unwrap();
     pair.commit().unwrap();
     for (resume, fp, ok) in [
         (false, "fp-a", false),
@@ -808,7 +1101,7 @@ fn migrate_to_distributed_replays_only_the_unconsumed_bus_tail() {
     // the floor); the uncommitted decision stream moves whole: 5 plain and 2 delegated.
     assert_eq!(tail.target_count, 30 + 3 + 5 + 2);
     assert!(!fx.state().join("bus.sqlite3").exists());
-    assert!(fx.state().join("signing.key").is_file());
+    assert_keys_imported(&fx, &targets, &fx.state());
     assert_cluster_writes(&fx, targets.leases.as_ref(), ProfileKind::Distributed);
 
     let bus = targets.bus.as_ref().unwrap();
@@ -848,10 +1141,20 @@ fn migrate_into_live_postgres_fences_the_cluster_until_it_completes() {
         .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
     let pg = Arc::new(PostgresRelationalStore::connect(config).unwrap());
     pg.check_runtime_schema().unwrap();
+    let operator_dsn = std::env::var("GRDR_TEST_POSTGRES_OPERATOR_DSN").unwrap();
+    let operator_config = grdr_rel_postgres::PostgresConfig::parse_dsn(&operator_dsn)
+        .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
     let targets = Targets {
+        operator: Arc::new(
+            grdr_rel_postgres::PostgresOperatorStore::connect(operator_config).unwrap(),
+        ),
         leases: pg.clone(),
+        outbox_rows: pg.clone(),
         relational: pg,
         bus: None,
+        outbox: None,
+        lake_bucket: None,
     };
     let fx = Fixture::new("live");
     let catalogue = fx.src.join("lake-catalogue.sqlite3");

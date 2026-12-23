@@ -83,6 +83,29 @@ fn build_single_root_chain(
     artifact_bytes: &[u8],
     now: jiff::Timestamp,
 ) -> Result<TufChainFixture, Box<dyn Error>> {
+    build_single_root_chain_with_published(
+        kind,
+        target_path,
+        pack_kind,
+        target_version,
+        generation,
+        artifact_bytes,
+        now,
+        Some(now.as_second()),
+    )
+}
+
+#[expect(clippy::too_many_arguments, reason = "test fixture helper")]
+fn build_single_root_chain_with_published(
+    kind: TufRootKind,
+    target_path: &str,
+    pack_kind: PackKind,
+    target_version: &str,
+    generation: u64,
+    artifact_bytes: &[u8],
+    now: jiff::Timestamp,
+    published_unix_s: Option<i64>,
+) -> Result<TufChainFixture, Box<dyn Error>> {
     let root_signer = SigningKeypair::generate()?;
     let role_signer = SigningKeypair::generate()?;
     let expires = now.checked_add(jiff::Span::new().seconds(86_400))?;
@@ -125,6 +148,7 @@ fn build_single_root_chain(
         expires,
         keys,
         roles,
+        consistent_snapshot: None,
     };
     let root = sign_metadata(root_meta, &[&root_signer])?;
 
@@ -224,6 +248,7 @@ fn build_single_root_chain(
         version: generation,
         expires,
         meta: snapshot_meta_map,
+        published_unix_s,
     };
     let snapshot = sign_metadata(snapshot_meta, &[&role_signer])?;
 
@@ -379,7 +404,7 @@ fn run_verifier_tests() -> TestResult {
         bin,
         now,
     )?;
-    let dep = build_single_root_chain(
+    let dep = build_single_root_chain_with_published(
         TufRootKind::Deployment,
         "packs/agent-config.json",
         PackKind::AgentConfig,
@@ -387,6 +412,7 @@ fn run_verifier_tests() -> TestResult {
         2,
         &good_pack,
         now,
+        Some(now.as_second().saturating_sub(300)),
     )?;
 
     let mut verifier = DualRootVerifier::new(proj.root, Some(dep.root), &clock)?;
@@ -400,7 +426,6 @@ fn run_verifier_tests() -> TestResult {
             channel: "binary",
             target_path: "bin/grdrd",
             component_name: &sample_component,
-            snapshot_published_unix_s: now.as_second(),
             artifact_bytes: bin,
             timestamp: &proj.timestamp,
             snapshot: &proj.snapshot,
@@ -424,7 +449,6 @@ fn run_verifier_tests() -> TestResult {
             channel: "binary",
             target_path: "../bin/grdrd",
             component_name: &sample_component,
-            snapshot_published_unix_s: now.as_second(),
             artifact_bytes: bin,
             timestamp: &proj.timestamp,
             snapshot: &proj.snapshot,
@@ -448,7 +472,6 @@ fn run_verifier_tests() -> TestResult {
             channel: "binary",
             target_path: "bin/grdrd",
             component_name: &sample_component,
-            snapshot_published_unix_s: now.as_second(),
             artifact_bytes: bin,
             timestamp: &proj.timestamp,
             snapshot: &proj.snapshot,
@@ -472,7 +495,6 @@ fn run_verifier_tests() -> TestResult {
             channel: "agent-config",
             target_path: "packs/agent-config.json",
             component_name: &sample_component,
-            snapshot_published_unix_s: now.as_second().saturating_sub(300),
             artifact_bytes: &good_pack,
             timestamp: &dep.timestamp,
             snapshot: &dep.snapshot,
@@ -532,7 +554,6 @@ fn run_verifier_tests() -> TestResult {
                     channel: "agent-config",
                     target_path: "packs/agent-config.json",
                     component_name: &sample_component,
-                    snapshot_published_unix_s: now.as_second(),
                     artifact_bytes: &bad_compat_pack,
                     timestamp: &dep_bad_compat.timestamp,
                     snapshot: &dep_bad_compat.snapshot,
@@ -569,7 +590,6 @@ fn run_verifier_tests() -> TestResult {
                     channel: "binary",
                     target_path: "bin/grdrd",
                     component_name: &sample_component,
-                    snapshot_published_unix_s: now.as_second(),
                     artifact_bytes: bin,
                     timestamp: &bad_bin_proj.timestamp,
                     snapshot: &bad_bin_proj.snapshot,
@@ -608,7 +628,6 @@ fn run_verifier_tests() -> TestResult {
                     channel: "binary",
                     target_path: "bin/grdrd",
                     component_name: &sample_component,
-                    snapshot_published_unix_s: now.as_second(),
                     artifact_bytes: bin,
                     timestamp: &restricted_proj.timestamp,
                     snapshot: &restricted_proj.snapshot,
@@ -651,7 +670,6 @@ fn run_verifier_tests() -> TestResult {
                     channel: "binary",
                     target_path: "bin/grdrd",
                     component_name: &sample_component,
-                    snapshot_published_unix_s: now.as_second(),
                     artifact_bytes: bin,
                     timestamp: &dsse_bounded_proj.timestamp,
                     snapshot: &dsse_bounded_proj.snapshot,
@@ -708,7 +726,6 @@ fn verify_signed_binary_fixture(
             channel: "binary",
             target_path: "bin/grdrd",
             component_name: "grdr-daemon",
-            snapshot_published_unix_s: now.as_second(),
             artifact_bytes: bytes,
             timestamp: &proj.timestamp,
             snapshot: &proj.snapshot,
@@ -743,7 +760,8 @@ fn run_slots_and_handover_tests() -> TestResult {
 
     let v2 = b"binary-v2";
     let verified_v2 = verify_signed_binary_fixture("0.2.0", 2, v2, now)?;
-    let slot_b = mgr.activate_verified_binary(&verified_v2, Some(2), now.as_second(), 1_000)?;
+    let slot_b =
+        mgr.activate_verified_binary(&verified_v2, Some(2), now.as_second(), "boot-1", 1_000)?;
     check(slot_b.slot == UpdateSlot::SlotB, "must activate SlotB")?;
     check(
         mgr.security_floor() == 2,
@@ -753,30 +771,46 @@ fn run_slots_and_handover_tests() -> TestResult {
     let verified_v1 = verify_signed_binary_fixture("0.1.0", 1, v1, now)?;
     check(
         matches!(
-            mgr.activate_verified_binary(&verified_v1, None, now.as_second(), 1_000),
+            mgr.activate_verified_binary(&verified_v1, None, now.as_second(), "boot-1", 1_000),
             Err(UpdaterError::SecurityFloorViolation { .. })
         ),
         "downgrade below security floor must fail",
     )?;
     check(
-        mgr.record_startup_crash("crash-1", now.as_second().saturating_add(10), 11_000)?
-            .is_none(),
+        mgr.record_startup_crash(
+            "crash-1",
+            now.as_second().saturating_add(10),
+            "boot-1",
+            11_000,
+        )?
+        .is_none(),
         "crash 1 no revert",
     )?;
     check(
-        mgr.record_startup_crash("crash-2", now.as_second().saturating_add(20), 21_000)?
-            .is_none(),
+        mgr.record_startup_crash(
+            "crash-2",
+            now.as_second().saturating_add(20),
+            "boot-1",
+            21_000,
+        )?
+        .is_none(),
         "crash 2 no revert",
     )?;
     check(
         matches!(
-            mgr.record_startup_crash("crash-3", now.as_second().saturating_add(30), 31_000),
+            mgr.record_startup_crash(
+                "crash-3",
+                now.as_second().saturating_add(30),
+                "boot-1",
+                31_000
+            ),
             Err(UpdaterError::SecurityFloorViolation { .. })
         ),
         "revert below security floor must be blocked",
     )?;
 
-    let pre_commit_err = mgr.confirm_stable_commit(now.as_second().saturating_add(100), 101_000);
+    let pre_commit_err =
+        mgr.confirm_stable_commit(now.as_second().saturating_add(100), "boot-1", 101_000);
     check(
         matches!(
             pre_commit_err,
@@ -793,40 +827,58 @@ fn run_slots_and_handover_tests() -> TestResult {
                 &verified_v3,
                 None,
                 now.as_second().saturating_add(40),
+                "boot-1",
                 41_000
             ),
             Err(UpdaterError::SlotTransitionInvalid { .. })
         ),
         "double activate_verified_binary while pending unconfirmed must be refused",
     )?;
-    mgr.confirm_stable_commit(now.as_second().saturating_add(1_800), 1_801_000)?;
+    mgr.confirm_stable_commit(now.as_second().saturating_add(1_800), "boot-1", 1_801_000)?;
     mgr.activate_verified_binary(
         &verified_v3,
         None,
         now.as_second().saturating_add(1_840),
+        "boot-1",
         1_841_000,
     )?;
     check(
         mgr.record_startup_crash(
             "ntp-backwards",
             now.as_second().saturating_sub(100),
+            "boot-1",
             1_845_000,
         )?
         .is_none(),
         "NTP backward jump prior to stabilization start must not extend crash revert window",
     )?;
     check(
-        mgr.record_startup_crash("crash-1", now.as_second().saturating_add(1_850), 1_851_000)?
-            .is_none(),
+        mgr.record_startup_crash(
+            "crash-1",
+            now.as_second().saturating_add(1_850),
+            "boot-1",
+            1_851_000,
+        )?
+        .is_none(),
         "crash 1",
     )?;
     check(
-        mgr.record_startup_crash("crash-2", now.as_second().saturating_add(1_860), 1_861_000)?
-            .is_none(),
+        mgr.record_startup_crash(
+            "crash-2",
+            now.as_second().saturating_add(1_860),
+            "boot-1",
+            1_861_000,
+        )?
+        .is_none(),
         "crash 2",
     )?;
     let rolled = mgr
-        .record_startup_crash("crash-3", now.as_second().saturating_add(1_870), 1_871_000)?
+        .record_startup_crash(
+            "crash-3",
+            now.as_second().saturating_add(1_870),
+            "boot-1",
+            1_871_000,
+        )?
         .ok_or("reverts cleanly to v2")?;
     check(rolled.version == "0.2.0", "rolled back slot mismatch")?;
 
@@ -950,7 +1002,7 @@ fn run_slots_and_handover_tests() -> TestResult {
     )?;
     check(
         matches!(
-            managed.activate_verified_binary(&verified_v3, None, now.as_second(), 1_000),
+            managed.activate_verified_binary(&verified_v3, None, now.as_second(), "boot-1", 1_000),
             Err(UpdaterError::AuthorityDisallowed { .. })
         ),
         "Managed mode must refuse binary slot writes",
@@ -989,7 +1041,6 @@ fn run_slots_and_handover_tests() -> TestResult {
             channel: "schema-policy",
             target_path: "packs/policy.json",
             component_name: "grdr-daemon",
-            snapshot_published_unix_s: now.as_second(),
             artifact_bytes: pack_bytes,
             timestamp: &dep.timestamp,
             snapshot: &dep.snapshot,
@@ -1028,7 +1079,6 @@ fn run_slots_and_handover_tests() -> TestResult {
                     channel: "schema-policy",
                     target_path: "packs/policy.json",
                     component_name: "grdr-daemon",
-                    snapshot_published_unix_s: now.as_second(),
                     artifact_bytes: pack_bytes,
                     timestamp: &dep.timestamp,
                     snapshot: &dep.snapshot,
@@ -1096,4 +1146,83 @@ fn run_slots_and_handover_tests() -> TestResult {
     let _ = std::fs::remove_dir_all(&outside_dir);
     let _ = std::fs::remove_dir_all(&managed_dir);
     Ok(())
+}
+
+#[test]
+fn org_intel_tuf_dsse_enforces_512kib_budget_and_grdr_intel_p7_validation() {
+    let sample = include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
+    let artifact = sample.as_bytes();
+    let max_org_intel = grdr_updater::p7_delta::max_bytes_for_pack(PackKind::OrgIntel);
+    let max_global_intel = grdr_updater::p7_delta::max_bytes_for_pack(PackKind::Intel);
+    assert_eq!(max_org_intel, 512 * 1024);
+    assert!(max_org_intel < max_global_intel);
+
+    enforce_p7_json_purity("org-intel", artifact).expect("valid org-intel sample passes P7");
+
+    let forbidden = sample.replacen("{", r#"{"mode":"block","#, 1);
+    assert!(
+        enforce_p7_json_purity("org-intel", forbidden.as_bytes()).is_err(),
+        "org-intel payload with mode field must fail grdr_intel validation"
+    );
+
+    let now = jiff::Timestamp::from_second(1_780_000_000).expect("now");
+    let matrix = CompatMatrix::default_v1();
+    let target_path = "packs/org-intel.json";
+    let proj = build_single_root_chain(
+        TufRootKind::Project,
+        "bin/grdrd",
+        PackKind::Binary,
+        "0.2.0",
+        1,
+        b"bin-v1",
+        now,
+    )
+    .expect("proj chain");
+    let dep = build_single_root_chain(
+        TufRootKind::Deployment,
+        target_path,
+        PackKind::OrgIntel,
+        "1.0.0",
+        2,
+        artifact,
+        now,
+    )
+    .expect("dep chain");
+    let dsse = sign_target_dsse(target_path, artifact, &dep.signer).expect("dsse");
+    let mut verifier =
+        DualRootVerifier::with_timestamp(proj.root, Some(dep.root), now).expect("verifier");
+    let verified = verifier
+        .verify_bundle(
+            &StagedUpdateBundle {
+                root_kind: TufRootKind::Deployment,
+                pack_kind: PackKind::OrgIntel,
+                channel: "org-intel",
+                target_path,
+                component_name: "grdr-daemon",
+                artifact_bytes: artifact,
+                timestamp: &dep.timestamp,
+                snapshot: &dep.snapshot,
+                targets: &dep.targets,
+                binaries_targets: None,
+                freshness: None,
+                dsse_envelope: &dsse,
+                compat_matrix: &matrix,
+            },
+            now,
+        )
+        .expect("OrgIntel TUF+DSSE bundle verifies cleanly");
+    assert_eq!(verified.pack_kind(), PackKind::OrgIntel);
+
+    let oversized = vec![b' '; usize::try_from(max_org_intel).expect("fits") + 1];
+    assert!(
+        matches!(
+            grdr_updater::p7_delta::enforce_p7_json_purity_for_kind(
+                Some(PackKind::OrgIntel),
+                "org-intel",
+                &oversized,
+            ),
+            Err(UpdaterError::BudgetExceeded { .. })
+        ),
+        "PackKind::OrgIntel exceeding 512 KiB budget must fail"
+    );
 }

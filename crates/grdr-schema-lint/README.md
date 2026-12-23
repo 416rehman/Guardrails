@@ -9,7 +9,8 @@ Contributors and CI. Customers never run it.
 ## What it checks
 
 - The `.proto` files match the compiled descriptor, and the field, map and option rules hold.
-- The Cedar schemas and policies parse and validate.
+- SL14: a person identifier (`data_class` identifier) is never groupable, faceted, bubbleup or rolled up, nor sortable in a message with groupable fields, and a content field carries no analytic option at all (`filterable`, `sortable`, `groupable`, `facet`, `bubbleup`, `rollup`).
+- The Cedar schemas and policies parse and validate, and the runtime schema declares every `ScheduleContext` field the engine fills.
 - The vocabulary file is used consistently.
 - The capture-level table is well formed.
 - Pack manifests and compliance evidence queries are safe to run (`check`).

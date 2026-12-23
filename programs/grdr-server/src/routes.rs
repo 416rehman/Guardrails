@@ -14,6 +14,7 @@ use crate::auth::{
     self, AuthLayerState, ServerSecurityConfig, require_console_auth,
     require_dedicated_operator_auth,
 };
+use crate::cors::{BrowserOrigins, OriginGate, apply_cors};
 use crate::device_auth::require_device_proof;
 use crate::rpc;
 use crate::startup::attach_static_dir;
@@ -22,7 +23,8 @@ use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::{Extension, Router, middleware};
 use grdr_wire::device_request::{
-    CHECKIN_PATH, ENROL_DEVICE_PATH, INGEST_PATH, ROTATE_DEVICE_KEY_PATH,
+    CHECKIN_PATH, ENROL_DEVICE_PATH, INGEST_PATH, PENDING_COMMANDS_PATH, REPORT_UPDATE_PATH,
+    ROTATE_DEVICE_KEY_PATH,
 };
 use grdr_wire::enrolment_file::ENROLMENT_VERIFY_PATH;
 
@@ -62,14 +64,39 @@ pub fn build_console_router_with_security(
     build_console_router_with_federation(state, web_dir, security, fed_state)
 }
 
+#[cfg(test)]
 pub fn build_console_router_with_federation(
     state: AppState,
     web_dir: Option<PathBuf>,
     security: ServerSecurityConfig,
     fed_state: crate::federation::FederationState,
 ) -> Router {
-    let cors = auth::build_cors_layer(&security);
+    try_build_console_router_with_federation(state, web_dir, security, fed_state)
+        .unwrap_or_else(crate::http_routes::fail_closed_router)
+}
+
+#[cfg(test)]
+pub(crate) fn try_build_console_router_with_federation(
+    state: AppState,
+    web_dir: Option<PathBuf>,
+    security: ServerSecurityConfig,
+    fed_state: crate::federation::FederationState,
+) -> Result<Router, crate::http_routes::RouteTableError> {
+    try_build_console_router_with_cell_guard(state, web_dir, security, fed_state, None)
+}
+
+pub(crate) fn try_build_console_router_with_cell_guard(
+    state: AppState,
+    web_dir: Option<PathBuf>,
+    security: ServerSecurityConfig,
+    fed_state: crate::federation::FederationState,
+    cell_guard: Option<crate::router::CellGuard>,
+) -> Result<Router, crate::http_routes::RouteTableError> {
+    let origins = BrowserOrigins::new(&security.allowed_origins, &state.limits.server.rest)?;
+    let gate = OriginGate::new(origins.clone(), fed_state.clone(), security.bff.clone());
     let auth_state = AuthLayerState::new(security.clone(), state.clone());
+    let mut fed_state = fed_state;
+    fed_state.trusted_proxies = auth_state.trusted_proxies.clone();
 
     let public_routes = Router::new().route(
         "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
@@ -85,10 +112,19 @@ pub fn build_console_router_with_federation(
         .merge(rest::device_v1_router())
         .route(CHECKIN_PATH, post(rpc::inventory::device_checkin))
         .route(INGEST_PATH, post(rpc::verdict::ingest_batch))
-        .layer(middleware::from_fn_with_state(
-            auth_state.clone(),
-            require_device_proof,
-        ));
+        .route(REPORT_UPDATE_PATH, post(rpc::inventory::report_update))
+        .route(
+            PENDING_COMMANDS_PATH,
+            post(rpc::inventory::pending_commands),
+        );
+    let device_routes = match &cell_guard {
+        Some(guard) => guard.wrap_route_layer(device_routes),
+        None => device_routes,
+    }
+    .route_layer(middleware::from_fn_with_state(
+        auth_state.clone(),
+        require_device_proof,
+    ));
 
     let rate_limiter = rest::rate_limit::TenantRateLimiter::new(
         rest::rate_limit::RateLimitConfig::from_limits(&state.limits),
@@ -96,17 +132,18 @@ pub fn build_console_router_with_federation(
     let verify_limiter = rest::rate_limit::TenantRateLimiter::new(
         rest::rate_limit::RateLimitConfig::from_limits(&state.limits),
     );
-    let verify_state = auth::EnrolmentVerifyState {
-        expected: security.enroll_token.clone(),
+    let verify_state = crate::enrolment_verify::EnrolmentVerifyState {
+        app: state.clone(),
         limiter: verify_limiter,
         rate_per_min_per_ip: state.limits.server.enrolment.verify_rate_per_min_per_ip,
         window_secs: i64::try_from(state.limits.server.rest.rate_limit_window_secs)
             .unwrap_or(i64::MAX),
+        trusted_proxies: auth_state.trusted_proxies.clone(),
     };
     let enrolment_verify = Router::new()
         .route(
             ENROLMENT_VERIFY_PATH,
-            post(auth::verify_enrolment_credential),
+            post(crate::enrolment_verify::verify_enrolment_credential),
         )
         .with_state(verify_state);
 
@@ -114,6 +151,26 @@ pub fn build_console_router_with_federation(
         .route(
             "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDevice",
             post(rpc::device_keys::revoke_device),
+        )
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/ListDeviceAdmissions",
+            post(rpc::device_admission::list_device_admissions),
+        )
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/ApproveDeviceAdmission",
+            post(rpc::device_admission::approve_device_admission),
+        )
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/ReleaseDevice",
+            post(rpc::device_admission::release_device),
+        )
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/ListSuppressedAddresses",
+            post(rpc::suppressed_addresses::list_suppressed_addresses),
+        )
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/DeleteSuppressedAddress",
+            post(rpc::suppressed_addresses::delete_suppressed_address),
         )
         .route(
             "/grdr.api.inventory.v1alpha1.InventoryService/AllowDeviceReenrolment",
@@ -148,44 +205,21 @@ pub fn build_console_router_with_federation(
             post(rpc::verdict::evaluate),
         )
         .route(
+            "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun",
+            post(rpc::verdict::evaluate_dry_run),
+        )
+        .route(
             "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
             post(rpc::verdict::evaluate_browser),
         )
+        .merge(rpc::policy_org_intel::policy_routes())
         .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/ListPacks",
-            get(rpc::policy::list_packs).post(rpc::policy::list_packs),
+            "/grdr.api.policy.v1alpha1.PolicyService/ListRuleTunables",
+            get(rpc::tunables::list_rule_tunables).post(rpc::tunables::list_rule_tunables),
         )
         .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",
-            post(rpc::policy::create_rule)
-                .route_layer(middleware::from_fn(gitops::enforce_gitops_lock_middleware)),
-        )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/UpdateRule",
-            post(rpc::policy::update_rule)
-                .route_layer(middleware::from_fn(gitops::enforce_gitops_lock_middleware)),
-        )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/DeleteRule",
-            post(rpc::policy::delete_rule)
-                .route_layer(middleware::from_fn(gitops::enforce_gitops_lock_middleware)),
-        )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/UpdateRuleMode",
-            post(rpc::policy::update_rule_mode)
-                .route_layer(middleware::from_fn(gitops::enforce_gitops_lock_middleware)),
-        )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/ReplayRule",
-            get(rpc::policy::replay_rule).post(rpc::policy::replay_rule),
-        )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/ListBrowserPolicies",
-            get(rpc::policy::list_browser_policies).post(rpc::policy::list_browser_policies),
-        )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/UpdateBrowserPolicy",
-            post(rpc::policy::update_browser_policy)
+            "/grdr.api.policy.v1alpha1.PolicyService/SetRuleTunable",
+            post(rpc::tunables::set_rule_tunable)
                 .route_layer(middleware::from_fn(gitops::enforce_gitops_lock_middleware)),
         )
         .route(
@@ -203,6 +237,10 @@ pub fn build_console_router_with_federation(
         .route(
             "/grdr.api.inventory.v1alpha1.InventoryService/ListArtifacts",
             get(rpc::inventory::list_artifacts).post(rpc::inventory::list_artifacts),
+        )
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/GetInventorySummary",
+            get(rpc::inventory::get_inventory_summary).post(rpc::inventory::get_inventory_summary),
         )
         .route(
             "/grdr.api.inventory.v1alpha1.InventoryService/GetConnectConfig",
@@ -252,22 +290,7 @@ pub fn build_console_router_with_federation(
             "/grdr.api.activity.v1alpha1.SessionService/SampleQuery",
             get(rpc::activity::sample_query).post(rpc::activity::sample_query),
         )
-        .route(
-            "/grdr.api.tenancy.v1alpha1.UserService/ListUsers",
-            get(rpc::tenancy::list_users).post(rpc::tenancy::list_users),
-        )
-        .route(
-            "/grdr.api.tenancy.v1alpha1.UserService/GetUser",
-            get(rpc::tenancy::get_user).post(rpc::tenancy::get_user),
-        )
-        .route(
-            "/grdr.api.tenancy.v1alpha1.UserService/GetPrivacyConfig",
-            get(rpc::tenancy::get_privacy_config).post(rpc::tenancy::get_privacy_config),
-        )
-        .route(
-            "/grdr.api.tenancy.v1alpha1.UserService/UpdatePrivacyConfig",
-            post(rpc::tenancy::update_privacy_config),
-        )
+        .merge(rpc::tenancy_routes::routes())
         .route(
             "/grdr.api.response.v1alpha1.ResponseService/ListApprovals",
             get(rpc::response::list_approvals).post(rpc::response::list_approvals),
@@ -295,6 +318,22 @@ pub fn build_console_router_with_federation(
         .route(
             "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
             post(rpc::response::set_kill_switch),
+        )
+        .route(
+            "/grdr.api.response.v1alpha1.ResponseService/ListSuppressions",
+            get(rpc::suppressions::list_suppressions).post(rpc::suppressions::list_suppressions),
+        )
+        .route(
+            "/grdr.api.response.v1alpha1.ResponseService/CreateSuppression",
+            post(rpc::suppressions::create_suppression),
+        )
+        .route(
+            "/grdr.api.response.v1alpha1.ResponseService/RenewSuppression",
+            post(rpc::suppressions::renew_suppression),
+        )
+        .route(
+            "/grdr.api.response.v1alpha1.ResponseService/DeleteSuppression",
+            post(rpc::suppressions::delete_suppression),
         )
         .route(
             "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
@@ -361,12 +400,17 @@ pub fn build_console_router_with_federation(
             "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
             post(rpc::surfaces::advance_provider_ring),
         )
+        .merge(rpc::activity_reads::routes())
         .merge(rpc::support_access::console_routes())
-        .merge(rpc::operations::routes())
-        .layer(middleware::from_fn_with_state(
-            auth_state.clone(),
-            require_console_auth,
-        ));
+        .merge(rpc::operations::routes());
+    let console_routes = match &cell_guard {
+        Some(guard) => guard.wrap_route_layer(console_routes),
+        None => console_routes,
+    }
+    .route_layer(middleware::from_fn_with_state(
+        auth_state.clone(),
+        require_console_auth,
+    ));
 
     let gitops_store = gitops::GitopsStore::new(&state);
     let idempotency_cache =
@@ -380,23 +424,43 @@ pub fn build_console_router_with_federation(
     let rpc_contract = rpc::RpcContract::new(&state);
     let launch = security.console_launch.clone();
     let bff = security.bff.clone();
-    let fed_protected = crate::federation::protected_routes(fed_state.clone()).layer(
-        middleware::from_fn_with_state(auth_state.clone(), require_console_auth),
+    let fed_protected = crate::federation::try_protected_routes(fed_state.clone())?.route_layer(
+        middleware::from_fn_with_state(state.clone(), rest::authz::rest_confirm_middleware),
     );
+    let fed_protected = match &cell_guard {
+        Some(guard) => guard.wrap_route_layer(fed_protected),
+        None => fed_protected,
+    }
+    .route_layer(middleware::from_fn_with_state(
+        auth_state.clone(),
+        require_console_auth,
+    ))
+    .layer(middleware::from_fn(
+        crate::federation::scim_error_envelope_middleware,
+    ));
+
+    let browser_routes = Router::new()
+        .merge(public_routes)
+        .merge(console_routes)
+        .merge(rest::public_v1_router())
+        .merge(rest::v1_router_with_guard(auth_state.clone(), cell_guard));
 
     let api = Router::new()
-        .merge(public_routes)
+        .merge(gate.guard(browser_routes))
         .merge(enrolment_verify)
         .merge(device_routes)
-        .merge(console_routes)
-        .merge(crate::vpa::routes())
-        .merge(crate::chat::routes())
-        .merge(rest::public_v1_router())
-        .merge(rest::v1_router(auth_state.clone()))
-        .merge(mcp_server::mcp_public_router())
-        .merge(mcp_server::mcp_router(security.clone(), fed_state.clone()))
+        .merge(crate::vpa::try_routes()?)
+        .merge(crate::chat::try_routes()?)
+        .merge(mcp_server::try_mcp_public_router()?)
+        .merge(mcp_server::try_mcp_router(
+            security.clone(),
+            fed_state.clone(),
+        )?)
         .with_state(state)
-        .merge(crate::federation::public_routes(fed_state.clone()))
+        .merge(crate::federation::try_public_routes(fed_state.clone())?)
+        .merge(crate::federation::device_enrolment_routes(
+            fed_state.clone(),
+        ))
         .merge(fed_protected)
         .layer(Extension(fed_state))
         .layer(Extension(gitops_store))
@@ -407,28 +471,38 @@ pub fn build_console_router_with_federation(
         .layer(Extension(mcp_proposals))
         .layer(Extension(security.clone()))
         .layer(DefaultBodyLimit::max(security.max_body_bytes))
-        .layer(cors);
+        .layer(middleware::from_fn_with_state(origins, apply_cors));
 
     let api = if let Some(launch) = launch {
-        api.merge(launch.router())
+        api.merge(launch.try_router()?)
     } else {
         api
     };
     let api = if let Some(bff) = bff {
-        api.merge(bff.router(auth::AuthPlane::Console))
+        api.merge(bff.try_router(auth::AuthPlane::Console)?)
     } else {
         api
     };
-    attach_static_dir(api, web_dir)
+    Ok(attach_static_dir(api, web_dir))
 }
 
+#[cfg(test)]
 pub fn build_operator_router_with_security(
     state: AppState,
     operator_web_dir: Option<PathBuf>,
-    mut security: ServerSecurityConfig,
+    security: ServerSecurityConfig,
 ) -> Router {
+    try_build_operator_router_with_security(state, operator_web_dir, security)
+        .unwrap_or_else(crate::http_routes::fail_closed_router)
+}
+
+pub(crate) fn try_build_operator_router_with_security(
+    state: AppState,
+    operator_web_dir: Option<PathBuf>,
+    mut security: ServerSecurityConfig,
+) -> Result<Router, crate::http_routes::RouteTableError> {
     security.console_launch = None;
-    let cors = auth::build_operator_cors_layer(&security);
+    let origins = BrowserOrigins::new(&security.operator_cors_origins, &state.limits.server.rest)?;
     let auth_state = AuthLayerState::new(security.clone(), state.clone());
 
     let operator_routes = Router::new()
@@ -483,7 +557,7 @@ pub fn build_operator_router_with_security(
             post(rpc::operator::approve_server_certificate_switch),
         )
         .merge(rpc::support_access::operator_routes())
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_dedicated_operator_auth,
         ));
@@ -506,14 +580,14 @@ pub fn build_operator_router_with_security(
         .layer(Extension(op_limiter))
         .layer(Extension(op_gitops))
         .layer(DefaultBodyLimit::max(security.max_body_bytes))
-        .layer(cors);
+        .layer(middleware::from_fn_with_state(origins, apply_cors));
 
     let api = if let Some(bff) = security.bff {
-        api.merge(bff.router(auth::AuthPlane::Operator))
+        api.merge(bff.try_router(auth::AuthPlane::Operator)?)
     } else {
         api
     };
-    attach_static_dir(api, operator_web_dir)
+    Ok(attach_static_dir(api, operator_web_dir))
 }
 
 pub use crate::startup::has_web_index;

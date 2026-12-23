@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { CONNECT_PATHS, connectConfirmedPost, connectGet, connectPasskeyPost, connectPost } from "./connect";
+import {
+  CONNECT_PATHS,
+  connectConfirmedPost,
+  connectGet,
+  connectPasskeyPost,
+  connectPost,
+  canUseBrowserPasskey,
+  type StepUpProofHeaders,
+} from "./connect";
 import { optStr, rec, recArr, str, type RawRecord } from "./normalize";
 import {
   normBackupDrill,
@@ -20,6 +28,7 @@ import {
   normRetention,
   normReviewCluster,
   normReviewQueue,
+  normSettingSources,
   normTargetHealth,
   normWhyExplanation,
 } from "./normalize-surfaces";
@@ -39,11 +48,32 @@ import type {
   RetentionStateSummary,
   ReviewCluster,
   ReviewQueueResponse,
+  SettingValueSource,
   TargetHealthEntry,
   WhyExplanation,
 } from "./types-surfaces";
 
+const QUORUM_STEP_UP_REQUIRED_MESSAGE =
+  "Quorum approval requires a browser passkey session or a signed step-up approval via grdrctl.";
+
 type Raw = RawRecord;
+
+async function postQuorumApproval(
+  path: string,
+  payload: Record<string, unknown>,
+  opts: { passkey?: boolean; step_up_proof?: StepUpProofHeaders },
+): Promise<Raw> {
+  const usePasskey = (opts.passkey ?? true) && canUseBrowserPasskey();
+  if (!usePasskey && !opts.step_up_proof) {
+    throw new Error(QUORUM_STEP_UP_REQUIRED_MESSAGE);
+  }
+  return usePasskey
+    ? connectPasskeyPost<Raw>(path, payload, { quorum: true })
+    : connectConfirmedPost<Raw>(path, payload, "quorum", {
+        quorum: true,
+        stepUpProof: opts.step_up_proof,
+      });
+}
 
 export const surfaceApi = {
   explainReceipt: async (reference: string): Promise<WhyExplanation> => {
@@ -67,20 +97,20 @@ export const surfaceApi = {
     decision: "promote" | "suppress" | "dismiss" | "escalate";
     target_mode?: "off" | "watch" | "ask" | "block";
     note?: string;
-    step_up?: boolean;
-    step_up_token?: string;
+    passkey?: boolean;
+    step_up_proof?: StepUpProofHeaders;
   }): Promise<ReviewCluster> => {
-    const res = await connectConfirmedPost<Raw>(
-      CONNECT_PATHS.decideReviewCluster,
-      {
-        id: body.id,
-        decision: body.decision,
-        targetMode: body.target_mode,
-        note: body.note,
-      },
-      body.step_up ? "step-up" : "confirmed",
-      body.step_up_token,
-    );
+    const payload = {
+      id: body.id,
+      decision: body.decision,
+      targetMode: body.target_mode,
+      note: body.note,
+    };
+    const res = body.passkey
+      ? await connectPasskeyPost<Raw>(CONNECT_PATHS.decideReviewCluster, payload)
+      : await connectConfirmedPost<Raw>(CONNECT_PATHS.decideReviewCluster, payload, "confirmed", {
+          stepUpProof: body.step_up_proof,
+        });
     return normReviewCluster(rec(res.cluster ?? res));
   },
 
@@ -94,21 +124,28 @@ export const surfaceApi = {
     presets: string[];
     override_legal_basis?: string;
     capture_level?: string;
-    step_up?: boolean;
-    step_up_token?: string;
-  }): Promise<RetentionStateSummary> => {
-    const res = await connectConfirmedPost<Raw>(
-      CONNECT_PATHS.updateCompliancePolicy,
-      {
-        privacyProfile: body.privacy_profile,
-        presets: body.presets,
-        overrideLegalBasis: body.override_legal_basis,
-        captureLevel: body.capture_level,
-      },
-      body.step_up ? "step-up" : "confirmed",
-      body.step_up_token,
-    );
-    return normRetention(rec(res.retention ?? res));
+    passkey?: boolean;
+    step_up_proof?: StepUpProofHeaders;
+    previewNonce?: string;
+  }): Promise<RetentionStateSummary & { setting_sources?: SettingValueSource[] }> => {
+    const payload = {
+      privacyProfile: body.privacy_profile,
+      presets: body.presets,
+      overrideLegalBasis: body.override_legal_basis,
+      captureLevel: body.capture_level,
+    };
+    const usePasskey = Boolean(body.passkey) && canUseBrowserPasskey();
+    const res = usePasskey
+      ? await connectPasskeyPost<Raw>(CONNECT_PATHS.updateCompliancePolicy, payload, {
+          previewNonce: body.previewNonce,
+        })
+      : await connectConfirmedPost<Raw>(CONNECT_PATHS.updateCompliancePolicy, payload, "confirmed", {
+          stepUpProof: body.step_up_proof,
+          previewNonce: body.previewNonce,
+        });
+    const sources = normSettingSources(res.settingSources ?? res.setting_sources);
+    const summary = normRetention(rec(res.retention ?? res));
+    return sources.length > 0 ? { ...summary, setting_sources: sources } : summary;
   },
 
   createLegalHold: async (body: {
@@ -127,11 +164,14 @@ export const surfaceApi = {
   approveLegalHold: async (body: {
     hold_id: string;
     note?: string;
+    passkey?: boolean;
+    step_up_proof?: StepUpProofHeaders;
   }): Promise<LegalHoldEntry> => {
-    const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.approveLegalHold, {
-      holdId: body.hold_id,
-      note: body.note,
-    });
+    const res = await postQuorumApproval(
+      CONNECT_PATHS.approveLegalHold,
+      { holdId: body.hold_id, note: body.note },
+      body,
+    );
     return normLegalHold(rec(res.hold ?? res));
   },
 
@@ -169,11 +209,14 @@ export const surfaceApi = {
   approveReidentification: async (body: {
     request_id: string;
     note?: string;
+    passkey?: boolean;
+    step_up_proof?: StepUpProofHeaders;
   }): Promise<ReidentificationRequestEntry> => {
-    const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.approveReidentification, {
-      requestId: body.request_id,
-      note: body.note,
-    });
+    const res = await postQuorumApproval(
+      CONNECT_PATHS.approveReidentification,
+      { requestId: body.request_id, note: body.note },
+      body,
+    );
     return normReidRequest(rec(res.request ?? res));
   },
 
@@ -256,8 +299,8 @@ export const surfaceApi = {
   applyConfigRevision: async (body: {
     revision_id: string;
     passkey?: boolean;
-    step_up?: boolean;
-    step_up_token?: string;
+    step_up_proof?: StepUpProofHeaders;
+    previewNonce?: string;
   }): Promise<{
     runtime_config: OperatorRuntimeConfig;
     applied_revision: ConfigRevisionEntry;
@@ -265,8 +308,11 @@ export const surfaceApi = {
     const path = CONNECT_PATHS.applyConfigRevision;
     const request = { revisionId: body.revision_id };
     const res = body.passkey
-      ? await connectPasskeyPost<Raw>(path, request)
-      : await connectConfirmedPost<Raw>(path, request, body.step_up ? "step-up" : "confirmed", body.step_up_token);
+      ? await connectPasskeyPost<Raw>(path, request, { previewNonce: body.previewNonce })
+      : await connectConfirmedPost<Raw>(path, request, "confirmed", {
+          stepUpProof: body.step_up_proof,
+          previewNonce: body.previewNonce,
+        });
     return {
       runtime_config: normOperatorConfig(rec(res.runtimeConfig ?? res.runtime_config)),
       applied_revision: normConfigRevision(rec(res.appliedRevision ?? res.applied_revision)),
@@ -277,8 +323,8 @@ export const surfaceApi = {
     target_revision_id?: string;
     reason: string;
     passkey?: boolean;
-    step_up?: boolean;
-    step_up_token?: string;
+    step_up_proof?: StepUpProofHeaders;
+    previewNonce?: string;
   }): Promise<{
     runtime_config: OperatorRuntimeConfig;
     rolled_back_revision: ConfigRevisionEntry;
@@ -286,8 +332,11 @@ export const surfaceApi = {
     const path = CONNECT_PATHS.rollbackConfigRevision;
     const request = { targetRevisionId: body.target_revision_id, reason: body.reason };
     const res = body.passkey
-      ? await connectPasskeyPost<Raw>(path, request)
-      : await connectConfirmedPost<Raw>(path, request, body.step_up ? "step-up" : "confirmed", body.step_up_token);
+      ? await connectPasskeyPost<Raw>(path, request, { previewNonce: body.previewNonce })
+      : await connectConfirmedPost<Raw>(path, request, "confirmed", {
+          stepUpProof: body.step_up_proof,
+          previewNonce: body.previewNonce,
+        });
     return {
       runtime_config: normOperatorConfig(rec(res.runtimeConfig ?? res.runtime_config)),
       rolled_back_revision: normConfigRevision(

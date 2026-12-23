@@ -462,6 +462,173 @@ fn doctor_section_filters_net_hooks_and_unknown_section_behave_as_specified()
     let unk_doc: Value = serde_json::from_slice(&unknown.stdout)?;
     assert_eq!(unk_doc["error"]["code"], "GRDR-DOC-0003");
 
+    let override_file = dir.join("defaults-override.toml");
+    fs::write(&override_file, "[install]\nprofile = \"protected\"\n")?;
+    let scan_override = run_grdr(
+        &["scan", "--json"],
+        &dir,
+        &[(
+            "GRDR_DEFAULTS_FILE",
+            override_file.to_str().ok_or("utf8 path")?,
+        )],
+    )?;
+    assert_eq!(scan_override.status.code(), Some(0));
+    let scan_doc: Value = serde_json::from_slice(&scan_override.stdout)?;
+    assert_eq!(scan_doc["install_profile"], "protected");
+
     let _ = fs::remove_dir_all(&dir);
     Ok(())
+}
+
+fn doctor_install_details(
+    program: &Path,
+    dir: &Path,
+    state_dir: &Path,
+) -> Result<Value, Box<dyn Error>> {
+    let out = Command::new(program)
+        .args(["doctor", "install", "--json", "--state-dir"])
+        .arg(state_dir)
+        .current_dir(dir)
+        .env("HOME", dir)
+        .env("USERPROFILE", dir)
+        .env("LOCALAPPDATA", dir)
+        .env("APPDATA", dir)
+        .env("GRDR_TEST_CALLER", "person")
+        .output()?;
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "doctor install must not fail: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let envelope: Value = serde_json::from_slice(&out.stdout)?;
+    let schema: Value = serde_json::from_str(&fs::read_to_string(schema_path())?)?;
+    let data = envelope.get("data").ok_or("missing data")?;
+    validate_against_schema(&schema, data)?;
+    let sections = data
+        .get("sections")
+        .and_then(Value::as_array)
+        .ok_or("missing sections")?;
+    assert_eq!(sections.len(), 1);
+    let section = sections.first().ok_or("missing section")?;
+    assert_eq!(section.get("id").and_then(Value::as_str), Some("install"));
+    Ok(section.get("details").cloned().ok_or("missing details")?)
+}
+
+#[test]
+fn doctor_install_section_names_the_method_authority_and_slots() -> Result<(), Box<dyn Error>> {
+    let dir = scratch_dir("install-section")?;
+    let state_dir = dir.join("state");
+    fs::create_dir_all(&state_dir)?;
+    fs::write(
+        state_dir.join("install.toml"),
+        "profile = \"user\"\nupdate_authority = \"managed\"\n",
+    )?;
+
+    let details = doctor_install_details(Path::new(grdr_bin()), &dir, &state_dir)?;
+    assert_eq!(details["kind"], "install");
+    assert!(
+        ["msi", "archive", "source", "unknown"]
+            .contains(&details["install_method"].as_str().unwrap_or("")),
+        "an unpackaged test binary is never reported as msix: {details}"
+    );
+    assert_eq!(details["update_authority"], "managed");
+    assert_eq!(details["slot_state"]["kind"], "none");
+    assert!(details.get("package_full_name").is_none());
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn doctor_reads_the_package_descriptor_beside_the_program() -> Result<(), Box<dyn Error>> {
+    let dir = scratch_dir("install-descriptor")?;
+    let package_dir = dir.join("package");
+    fs::create_dir_all(&package_dir)?;
+    let program = package_dir.join(
+        Path::new(grdr_bin())
+            .file_name()
+            .ok_or("program file name")?,
+    );
+    fs::copy(grdr_bin(), &program)?;
+    fs::write(
+        package_dir.join("install-descriptor.toml"),
+        "install_method = \"msix\"\n\n[updates]\nauthority = \"managed\"\n",
+    )?;
+    let state_dir = dir.join("state");
+    fs::create_dir_all(&state_dir)?;
+    fs::write(
+        state_dir.join("install.toml"),
+        "profile = \"user\"\nupdate_authority = \"self\"\n",
+    )?;
+
+    let details = doctor_install_details(&program, &dir, &state_dir)?;
+    assert_ne!(
+        details["install_method"], "msix",
+        "an unverified descriptor without matching package identity is not trusted as msix"
+    );
+    assert_eq!(
+        details["update_authority"], "self",
+        "an unverified descriptor in a user-writable dir does not override install settings"
+    );
+    assert_eq!(details["slot_state"]["kind"], "none");
+
+    fs::write(
+        state_dir.join("host-refusal.txt"),
+        "GRDR-DAEM-0025\nmulti-session\u{1b}[31m host\n",
+    )?;
+    let mut daemon_cmd = Command::new(&program);
+    daemon_cmd
+        .args(["doctor", "daemon", "--json", "--state-dir"])
+        .arg(&state_dir)
+        .current_dir(&dir)
+        .env("HOME", &dir)
+        .env("USERPROFILE", &dir)
+        .env("LOCALAPPDATA", &dir)
+        .env("APPDATA", &dir)
+        .env("GRDR_TEST_CALLER", "person")
+        .env_remove("GRDR_LOCAL_ENDPOINT")
+        .env_remove("GRDR_DECIDE_ENDPOINT");
+    // Avoid failing Unix sun_path validation when temp HOME exceeds macOS's 104-byte limit.
+    #[cfg(unix)]
+    daemon_cmd.env("XDG_RUNTIME_DIR", absent_runtime_dir()?);
+    let daemon_out = daemon_cmd.output()?;
+    let daemon_env: Value = serde_json::from_slice(&daemon_out.stdout)?;
+    let daemon_details = &daemon_env["data"]["sections"][0]["details"];
+    assert_eq!(daemon_details["kind"], "host_refused");
+    assert_eq!(daemon_details["error_code"], "GRDR-DAEM-0025");
+    assert!(
+        !daemon_details["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains('\u{1b}')
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[cfg(unix)]
+fn absent_runtime_dir() -> Result<PathBuf, Box<dyn Error>> {
+    let platform = if cfg!(target_os = "macos") {
+        grdr_wire::endpoint::PlatformKind::MacOs
+    } else {
+        grdr_wire::endpoint::PlatformKind::Linux
+    };
+    let id = uuid::Uuid::now_v7().simple().to_string();
+    let tag = format!(".g{}", id.get(..8).unwrap_or(&id));
+    let candidates = [
+        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+        Some(PathBuf::from(env!("CARGO_TARGET_TMPDIR"))),
+        Some(std::env::temp_dir()),
+    ];
+    for base in candidates.into_iter().flatten() {
+        let dir = base.join(&tag);
+        let sock = dir.join("guardrails").join("local.sock");
+        if grdr_wire::endpoint::validate_unix_endpoint_path(&sock, platform).is_ok() {
+            return Ok(dir);
+        }
+    }
+    Err("no valid non-/tmp runtime dir within unix sun_path limit".into())
 }

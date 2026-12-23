@@ -7,13 +7,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use clap::{Parser, ValueEnum};
+use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_tray::ipc::{TrayError, detect_profile, poll_daemon_or_offline};
 use grdr_tray::ipc_transport::detect_agent_caller;
 use grdr_tray::shell::{
-    NativeOsTrayShell, NotificationBudgetTracker, TrayAction, TrayMenuEntry, TrayShell,
-    autostart_spec, build_tray_menu,
+    AutostartPlan, NativeOsTrayShell, NotificationBudgetTracker, TrayAction, TrayMenuEntry,
+    TrayShell, build_tray_menu, current_autostart_plan,
 };
 use grdr_tray::{DeepLinkTarget, parse_deep_link, select_render_tier};
 use grdr_ui_model::detect_locale;
@@ -40,10 +40,12 @@ enum TrayActionMode {
     Once,
     Watch,
     AutostartSpec,
+    #[cfg(target_os = "linux")]
+    DesktopStatus,
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "grdr-tray", about = "Guardrails ADR native system tray agent")]
+#[command(name = "grdr-tray")]
 struct Cli {
     #[arg(long, value_enum, default_value = "once")]
     run_mode: TrayActionMode,
@@ -126,7 +128,26 @@ fn is_menu_snapshot(cli: &Cli) -> bool {
 fn main() -> ExitCode {
     #[cfg(windows)]
     grdr_ui_model::set_os_locale_tag(grdr_peer_os::windows_user_locale_tag());
-    let cli = Cli::parse();
+    let brand = match grdr_tray::brand::tray_brand() {
+        Ok(brand) => brand,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::from(2);
+        }
+    };
+    let matches = Cli::command()
+        .about(format!(
+            "{} native system tray agent",
+            brand.identity.product_name
+        ))
+        .get_matches();
+    let cli = match Cli::from_arg_matches(&matches) {
+        Ok(cli) => cli,
+        Err(err) => {
+            let _ = err.print();
+            return ExitCode::from(2);
+        }
+    };
     if let Some(ref url) = cli.handle_link {
         return handle_deep_link(url, &cli);
     }
@@ -134,19 +155,26 @@ fn main() -> ExitCode {
         let exe = std::env::current_exe()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| "grdr-tray".to_owned());
-        let spec = match autostart_spec(&exe) {
-            Ok(s) => s,
+        let plan = match current_autostart_plan(&exe) {
+            Ok(plan) => plan,
             Err(err) => {
                 eprintln!("{err}");
                 return ExitCode::from(2);
             }
         };
         if cli.json {
-            if let Ok(json) = serde_json::to_string_pretty(&spec) {
+            if let Ok(json) = serde_json::to_string_pretty(&plan) {
                 println!("{json}");
             }
         } else {
-            println!("{} ({}):\n{}", spec.os_target, spec.path_hint, spec.payload);
+            match plan {
+                AutostartPlan::Tray(spec) => {
+                    println!("{} ({}):\n{}", spec.os_target, spec.path_hint, spec.payload);
+                }
+                AutostartPlan::Package { package_full_name } => {
+                    println!("package-startup-task ({package_full_name})");
+                }
+            }
         }
         return ExitCode::SUCCESS;
     }
@@ -183,6 +211,16 @@ fn main() -> ExitCode {
         let mut tray = polled.app.tray_vm();
         tray.render_tier = tier;
         let menu = build_tray_menu(&tray, locale, polled.app.agent_caller, &limits);
+        #[cfg(target_os = "linux")]
+        if cli.run_mode == TrayActionMode::DesktopStatus {
+            return match shell.show_desktop_status(&tray, &menu, tier) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("{err}");
+                    ExitCode::from(5)
+                }
+            };
+        }
         let now_s = SystemClock::new()
             .now_wall()
             .map(|t| t.as_second())
@@ -218,10 +256,19 @@ fn main() -> ExitCode {
             if let Ok(json) = serde_json::to_string_pretty(&out) {
                 println!("{json}");
             }
+        } else if let Some(surface) = shell.native_status() {
+            println!(
+                "Tray: {} | daemon={} | tier={:?} | pending={} | surface={surface}",
+                tray.status_line, polled.daemon_connected, tier, tray.pending_count
+            );
         } else {
             println!(
-                "Tray: {} | daemon={} | tier={:?} | pending={}",
-                tray.status_line, polled.daemon_connected, tier, tray.pending_count
+                "{} tray: {} | daemon={} | tier={:?} | pending={}",
+                brand.identity.short_name,
+                tray.status_line,
+                polled.daemon_connected,
+                tier,
+                tray.pending_count
             );
         }
 
@@ -284,7 +331,7 @@ fn handle_deep_link(url: &str, cli: &Cli) -> ExitCode {
         }
         Err(err) => {
             let _: TrayError = err;
-            eprintln!("GRDR-TRAY-0001: invalid deep link URL: {url}");
+            eprintln!("GRDR-TRAY-0001: invalid deep link URL");
             ExitCode::from(2)
         }
     }

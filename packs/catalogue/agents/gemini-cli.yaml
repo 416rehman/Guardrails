@@ -1,10 +1,15 @@
 schema: grdr.catalogue/v1alpha1
 id: gemini-cli
-aliases: [gemini]
+aliases: [gemini, google-gemini]
 name: Gemini CLI
 vendor: Google
 kind: coding-agent
 catalogue_tier: A
+support_tier: tier2
+icon:
+  simple_icon: googlegemini
+  lucide: terminal
+  tone: accent
 surfaces: [cli]
 declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request, child.spawn]
 containment_default: guided
@@ -30,23 +35,43 @@ routes:
   artifacts:
     skills: [.gemini/skills, .gemini/config/skills, $WORKSPACE/.gemini/skills]
     plugins: [.gemini/extensions, .gemini/config/plugins]
-    rules: [.gemini/GEMINI.md, $WORKSPACE/GEMINI.md]
+    rules:
+      - {path: .gemini/GEMINI.md, mode: file}
+      - {path: $WORKSPACE/GEMINI.md, mode: file}
     commands: [.gemini/commands]
     subagents: []
     transcripts: [.gemini/tmp]
   autonomy_flags: [--yolo, --approval-mode yolo]
 hook:
   supported: true
-  dialect: gemini
   config_rel: .gemini/settings.json
   config_format: json
   root_key: hooks
   entry_style: matcher-hooks
   entry_name: guardrails-adr
-  events: [BeforeTool]
+  events: [BeforeTool, AfterTool]
   all_events: [BeforeTool, AfterTool, SessionStart, SessionEnd]
+  payload_session_keys: [session_id]
+  response_format: decision-reason
+  observe_response:
+    stdout: "{}"
+    exit_code: 0
+  modify_field: overwrite
+  default_event: BeforeTool
+  event_hints: [BeforeTool, BeforeAgent, BeforeModel, AfterTool]
   timeout_ms: 250
   fail_mode: closed
   mdm_ids:
     plist_domain: com.google.gemini-cli
     registry_subkey: 'Software\Policies\Google\GeminiCli'
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child

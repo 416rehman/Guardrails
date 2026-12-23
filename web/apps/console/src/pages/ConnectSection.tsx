@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import {
   api,
+  INSTALL_PROFILE_VALUES,
+  parseEnumWireValue,
   type ConnectConfigResponse,
   type CreateDeploymentKeyResponse,
   type IntegrationEntry,
@@ -15,18 +17,22 @@ import {
   Banner,
   Button,
   Card,
-  EmptyState,
   GrdrIcon,
   Heading,
   HStack,
-  OsIcon,
   StatusInline,
   Text,
-  UiSdkSegmentedControl,
   VStack,
 } from "@grdr/ui";
+import { ConnectInstallersCard } from "./ConnectInstallersCard";
 import { ConnectMdmAndIntegrations } from "./ConnectMdmAndIntegrations";
-import { ConnectWaveKeysSection } from "./ConnectWaveKeysSection";
+import { ConnectAdmissionsSection } from "./ConnectAdmissionsSection";
+import {
+  ConnectWaveKeysSection,
+  DEFAULT_WAVE_KEY_FORM,
+  type RevokeKeyResult,
+  type WaveKeyForm,
+} from "./ConnectWaveKeysSection";
 
 type ConnectLoadState =
   | { kind: "loading" }
@@ -57,18 +63,14 @@ type CopyState =
 
 export function ConnectSection() {
   const [loadState, setLoadState] = useState<ConnectLoadState>({ kind: "loading" });
-  const [platform, setPlatform] = useState<string>("macos");
   const [copyState, setCopyState] = useState<CopyState>({ kind: "idle" });
 
-  const [keyLabel, setKeyLabel] = useState("Finance Pilot");
-  const [keyWave, setKeyWave] = useState("wave-1");
-  const [keyProfile, setKeyProfile] = useState("standard");
-  const [keyMaxUses, setKeyMaxUses] = useState("50");
-  const [keyTtlDays, setKeyTtlDays] = useState("30");
+  const [keyForm, setKeyForm] = useState<WaveKeyForm>(DEFAULT_WAVE_KEY_FORM);
   const [issueState, setIssueState] = useState<IssueKeyState>({ kind: "idle" });
 
   const [mdmFormat, setMdmFormat] = useState<MdmFormat>("intune_win32");
   const [selectedKeyId, setSelectedKeyId] = useState<string>("");
+  const [mdmKey, setMdmKey] = useState("");
   const [includeBrowser, setIncludeBrowser] = useState<"enabled" | "disabled">("enabled");
   const [updateAuthority, setUpdateAuthority] = useState<"managed" | "self">("managed");
   const [mdmState, setMdmState] = useState<MdmRenderState>({ kind: "idle" });
@@ -81,11 +83,30 @@ export function ConnectSection() {
     try {
       const next = await api.getConnectConfig();
       setLoadState({ kind: "ready", config: next });
-      setKeyWave((prev) =>
-        prev === "wave-1" && next.deployment_keys.length > 0
-          ? `wave-${next.deployment_keys.length + 1}`
-          : prev,
-      );
+      setKeyForm((prev) => {
+        const defaultWave = next.default_key_wave ?? "";
+        const wave =
+          prev.wave ||
+          (next.deployment_keys.length > 0 && defaultWave.startsWith("wave-")
+            ? `wave-${next.deployment_keys.length + 1}`
+            : defaultWave);
+        const profile =
+          prev.profile ||
+          next.default_key_profile ||
+          next.deployment_key_profile_options?.[0]?.value ||
+          "";
+        const maxUses =
+          prev.maxUses ||
+          (next.default_key_max_uses && next.default_key_max_uses > 0
+            ? String(next.default_key_max_uses)
+            : "");
+        const ttlDays =
+          prev.ttlDays ||
+          (next.default_key_ttl_days && next.default_key_ttl_days > 0
+            ? String(next.default_key_ttl_days)
+            : "");
+        return { ...prev, wave, profile, maxUses, ttlDays };
+      });
       setSelectedKeyId((prev) => {
         if (prev && next.deployment_keys.some((k) => k.id === prev)) return prev;
         return next.deployment_keys.find((k) => k.status === "active")?.id ?? "";
@@ -117,6 +138,7 @@ export function ConnectSection() {
         deployment_key_id: selectedKeyId || null,
         include_browser_extension: includeBrowser === "enabled",
         update_authority: updateAuthority,
+        enrolment_key: mdmKey,
       })
       .then((res) => {
         if (active) setMdmState({ kind: "ready", payload: res });
@@ -134,7 +156,7 @@ export function ConnectSection() {
     return () => {
       active = false;
     };
-  }, [loadedConfig, mdmFormat, selectedKeyId, includeBrowser, updateAuthority]);
+  }, [loadedConfig, mdmFormat, selectedKeyId, mdmKey, includeBrowser, updateAuthority]);
 
   async function writeClipboardSnippet(id: string, value: string) {
     if (typeof navigator === "undefined" || typeof navigator.clipboard?.writeText !== "function") {
@@ -165,17 +187,26 @@ export function ConnectSection() {
   async function handleIssueKey() {
     setIssueState({ kind: "issuing" });
     try {
-      const maxUses = Math.max(1, Number.parseInt(keyMaxUses, 10) || 50);
-      const ttlDays = Math.max(1, Number.parseInt(keyTtlDays, 10) || 30);
+      const fallbackMaxUses =
+        loadedConfig?.default_key_max_uses && loadedConfig.default_key_max_uses > 0
+          ? loadedConfig.default_key_max_uses
+          : 1;
+      const fallbackTtlDays =
+        loadedConfig?.default_key_ttl_days && loadedConfig.default_key_ttl_days > 0
+          ? loadedConfig.default_key_ttl_days
+          : 1;
       const res = await api.createDeploymentKey({
-        label: keyLabel,
-        wave: keyWave,
-        install_profile: keyProfile,
-        max_uses: maxUses,
-        ttl_days: ttlDays,
+        label: keyForm.label,
+        wave: keyForm.wave,
+        install_profile: parseEnumWireValue(INSTALL_PROFILE_VALUES, keyForm.profile),
+        max_uses: Math.max(1, Number.parseInt(keyForm.maxUses, 10) || fallbackMaxUses),
+        ttl_days: Math.max(1, Number.parseInt(keyForm.ttlDays, 10) || fallbackTtlDays),
+        requires_approval: keyForm.requiresApproval,
+        readers: keyForm.readers.split(",").map((r) => r.trim()).filter(Boolean),
       });
       setIssueState({ kind: "issued", created: res });
       setSelectedKeyId(res.key.id);
+      setMdmKey(res.plaintext_token);
       await loadConfig();
     } catch (err) {
       setIssueState({
@@ -185,20 +216,14 @@ export function ConnectSection() {
     }
   }
 
-  async function handleRevokeKey(id: string) {
-    setLoadState((prev) =>
-      prev.kind === "ready" ? { kind: "ready", config: prev.config } : prev,
-    );
+  async function handleRevokeKey(id: string, typedText?: string): Promise<RevokeKeyResult> {
     try {
-      await api.revokeDeploymentKey(id);
+      await api.revokeDeploymentKey(id, typedText);
       await loadConfig();
+      return { ok: true };
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed revoking deployment key.";
-      setLoadState((prev) =>
-        prev.kind === "ready"
-          ? { kind: "ready", config: prev.config, actionError: message }
-          : { kind: "error", message },
-      );
+      return { ok: false, error: message };
     }
   }
 
@@ -282,9 +307,6 @@ export function ConnectSection() {
     browserOrigin !== config.server_origin &&
     !browserOrigin.startsWith("http://localhost:");
 
-  const activeInstaller =
-    config.installers.find((item) => item.platform === platform) ?? config.installers[0];
-
   return (
     <VStack gap={4}>
       {errorMessage && <Banner status="error" title={errorMessage} collapsible={false} />}
@@ -316,86 +338,7 @@ export function ConnectSection() {
       )}
 
       <div className="grid-2">
-        <Card padding={3}>
-          <VStack gap={3}>
-            <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 8 }}>
-              <HStack gap={2} align="center">
-                <GrdrIcon name="terminal" size={16} />
-                <Heading level={2}>Endpoint installers</Heading>
-              </HStack>
-              <UiSdkSegmentedControl<string>
-                ariaLabel="Installer operating system"
-                value={platform}
-                options={[
-                  { value: "macos", label: "macOS", icon: <OsIcon os="macos" size={13} /> },
-                  { value: "windows", label: "Windows", icon: <OsIcon os="windows" size={13} /> },
-                  { value: "linux", label: "Linux", icon: <OsIcon os="linux" size={13} /> },
-                ]}
-                onChange={setPlatform}
-              />
-            </HStack>
-
-            {config.server_origin && (
-              <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 8 }}>
-                <Text size="sm" color="secondary">
-                  Enrollment server origin
-                </Text>
-                <Quoted text={config.server_origin} />
-              </HStack>
-            )}
-
-            {activeInstaller ? (
-              <VStack gap={2}>
-                <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 8 }}>
-                  <Text size="sm" weight="semibold">
-                    {`${activeInstaller.label} v${activeInstaller.version}`}
-                  </Text>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    label={copiedId === "installer-cmd" ? "Copied" : "Copy install command"}
-                    onClick={() => copySnippet("installer-cmd", activeInstaller.command)}
-                  />
-                </HStack>
-                <pre
-                  className="connect-payload mono"
-                  style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
-                >
-                  {activeInstaller.command}
-                </pre>
-                <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 8 }}>
-                  <Text size="sm" color="secondary">
-                    SHA-256 verification digest
-                  </Text>
-                  <HStack gap={2} align="center" style={{ flexWrap: "wrap" }}>
-                    <Quoted text={`${activeInstaller.sha256.slice(0, 16)}...`} />
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      label={copiedId === "installer-sha" ? "Copied" : "Copy SHA-256"}
-                      onClick={() => copySnippet("installer-sha", activeInstaller.sha256)}
-                    />
-                  </HStack>
-                </HStack>
-                <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 8 }}>
-                  <Text size="sm" color="secondary">
-                    Connectivity & proxy preflight
-                  </Text>
-                  <Quoted text={activeInstaller.doctor_command} />
-                </HStack>
-                <Text size="sm" color="secondary">
-                  {activeInstaller.notes}
-                </Text>
-              </VStack>
-            ) : (
-              <EmptyState
-                title="No installer manifests returned"
-                description="Verify server binary packaging and download route availability."
-                icon={<GrdrIcon name="terminal" size={20} />}
-              />
-            )}
-          </VStack>
-        </Card>
+        <ConnectInstallersCard config={config} copiedId={copiedId} onCopy={copySnippet} />
 
         <Card padding={3}>
           <VStack gap={3}>
@@ -463,27 +406,27 @@ export function ConnectSection() {
 
       <ConnectWaveKeysSection
         keys={config.deployment_keys}
-        keyLabel={keyLabel}
-        onChangeKeyLabel={setKeyLabel}
-        keyWave={keyWave}
-        onChangeKeyWave={setKeyWave}
-        keyProfile={keyProfile}
-        onChangeKeyProfile={setKeyProfile}
-        keyMaxUses={keyMaxUses}
-        onChangeKeyMaxUses={setKeyMaxUses}
-        keyTtlDays={keyTtlDays}
-        onChangeKeyTtlDays={setKeyTtlDays}
+        profileOptions={config.deployment_key_profile_options ?? []}
+        form={keyForm}
+        onChangeForm={(patch) => setKeyForm((prev) => ({ ...prev, ...patch }))}
         issuingKey={issuingKey}
         onIssueKey={() => void handleIssueKey()}
-        onRevokeKey={(id) => void handleRevokeKey(id)}
+        onRevokeKey={handleRevokeKey}
       />
+
+      <ConnectAdmissionsSection />
 
       <ConnectMdmAndIntegrations
         config={config}
         mdmFormat={mdmFormat}
         onChangeMdmFormat={setMdmFormat}
         selectedKeyId={selectedKeyId}
-        onChangeSelectedKeyId={setSelectedKeyId}
+        onChangeSelectedKeyId={(id) => {
+          setSelectedKeyId(id);
+          setMdmKey(createdKey?.key.id === id ? createdKey.plaintext_token : "");
+        }}
+        enrolmentKey={mdmKey}
+        onChangeEnrolmentKey={setMdmKey}
         includeBrowser={includeBrowser}
         onChangeIncludeBrowser={setIncludeBrowser}
         updateAuthority={updateAuthority}

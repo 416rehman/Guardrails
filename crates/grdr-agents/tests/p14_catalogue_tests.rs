@@ -9,15 +9,15 @@ use jiff::Timestamp;
 
 use grdr_agents::{
     AgentCatalogue, AgentDeclaration, BuildingBlockCatalogue, CanaryStatus, DiffState, DriftKind,
-    FourPassDiscoveryInput, HookHealthState, HookInstallState, HookTargetKind, InstallOutcome,
-    MdmTemplateFormat, ObservedAgentState, PresenceState, WindowsProcessEntry, build_agent_bom,
-    classify_process_entry_with_catalogue, discover_four_pass, discover_from_roots,
-    dry_run_hook_diff, install_hook_in_state_dir, install_hook_with_catalogue,
+    FourPassDiscoveryInput, HookHealthState, HookInstallState, HookTargetKind, InspectionPack,
+    InstallOutcome, MdmTemplateFormat, ObservedAgentState, PresenceState, WindowsProcessEntry,
+    build_agent_bom, classify_process_entry_with_catalogue, discover_four_pass,
+    discover_from_roots, dry_run_hook_diff, install_hook_in_state_dir, install_hook_with_catalogue,
     parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect, reconcile_inventory_diff,
     recorded_hook_command, render_mdm_snippet, scan_artifacts_for_roots_with_catalogue,
     uninstall_hook_in_state_dir, uninstall_hook_with_catalogue, verify_hook_canary,
 };
-use grdr_core::discover::{
+use grdr_discover::discover::{
     BehaviorVerdict, BehavioralObservation, ExecutionEnvironmentSignal, IdentityHints,
     Pass1MatchState, ProgramIdentity,
 };
@@ -108,14 +108,10 @@ fn embedded_catalogue_and_blocks_match_directory_manifests_with_17_plus_agents()
 
     let dir_cat = AgentCatalogue::load_from_dir(&repo_root().join("packs/catalogue"), &TestFs)
         .expect("load packs/catalogue directory");
-    let mut emb_agents = embedded_cat.agents().to_vec();
-    let mut dir_agents = dir_cat.agents().to_vec();
-    emb_agents.sort_by(|a, b| a.id.cmp(&b.id));
-    dir_agents.sort_by(|a, b| a.id.cmp(&b.id));
-    assert_eq!(
-        emb_agents, dir_agents,
-        "catalogue.yaml drifted from packs/catalogue/agents/*.yaml"
-    );
+    assert_eq!(embedded_cat.agents(), dir_cat.agents());
+    for agent in embedded_cat.agents() {
+        assert!(!agent.icon.lucide.is_empty(), "{} has no icon", agent.id);
+    }
 
     let embedded_blocks = BuildingBlockCatalogue::embedded().expect("embedded blocks load");
     let dir_blocks =
@@ -131,6 +127,10 @@ fn embedded_catalogue_and_blocks_match_directory_manifests_with_17_plus_agents()
         "building-blocks.yaml drifted from packs/building-blocks/blocks/*.yaml"
     );
     assert_eq!(embedded_blocks.classifier, dir_blocks.classifier);
+
+    let locators = grdr_agents::load_embedded_credential_locators()
+        .expect("embedded credential locators load without content-scan");
+    assert!(!locators.is_empty());
 
     let aider = dir_cat.resolve("aider").unwrap();
     let aider_mdm = render_mdm_snippet(aider, "grdr-hook", MdmTemplateFormat::Json).unwrap_err();
@@ -205,14 +205,19 @@ routes:
   artifacts:
     skills: [.novabot/skills]
     plugins: []
-    rules: [$WORKSPACE/NOVABOT.md]
+    rules:
+      - {path: $WORKSPACE/NOVABOT.md, mode: file}
     commands: []
     subagents: []
     transcripts: []
   autonomy_flags: [--yolo]
 hook:
   supported: true
-  dialect: claude-code
+  response_format: hook-specific-output
+  observe_response:
+    stdout: ""
+    exit_code: 0
+  default_event: PreToolUse
   config_rel: .novabot/hooks.json
   config_format: json
   root_key: hooks
@@ -342,9 +347,11 @@ hook:
         fs: &TestFs,
         catalogue: &custom_cat,
         blocks: &blocks,
+        inspection: InspectionPack::embedded().unwrap(),
         processes: &procs,
         observations: &obs,
         declarations: &decl,
+        process_facts: &Default::default(),
     });
     let agent = four_pass
         .report
@@ -392,6 +399,7 @@ hook:
     let mut warnings = Vec::new();
     let arts = scan_artifacts_for_roots_with_catalogue(
         &custom_cat,
+        InspectionPack::embedded().unwrap(),
         "dev-win",
         Some(&home),
         Some(&ws),
@@ -410,23 +418,35 @@ hook:
 fn hook_install_refuses_agents_with_no_hook_format_and_status_reports_it() {
     let root = std::env::temp_dir().join(format!("grdr-no-format-{}", uuid::Uuid::now_v7()));
     let state_dir = root.join(".local/state/grdr");
-    for agent_name in ["roo-code", "pi", "amazon-q"] {
-        let target = HookTargetKind::from_name(agent_name).unwrap();
-        let err = install_hook_in_state_dir(
-            target.clone(),
-            &root,
-            &state_dir,
-            "grdr-hook",
-            true,
-            &TestFs,
-        )
-        .unwrap_err();
-        assert!(err.starts_with("GRDR-AGENTS-0008:"), "{err}");
-        assert!(err.contains(agent_name), "{err}");
-        let st = grdr_agents::hook_status(target, &root, "grdr-hook", &TestFs).unwrap();
-        assert_eq!(st.state, HookInstallState::NoHookFormat);
-        assert_eq!(st.health, HookHealthState::NoHookFormat);
-    }
+    let catalogue = AgentCatalogue::from_agent_yamls([r#"schema: grdr.catalogue/v1alpha1
+id: formatless-agent
+name: FormatlessAgent
+routes:
+  state_dirs: [.formatless]
+hook:
+  supported: true
+  config_rel: .formatless/hooks.json
+  events: [PreToolUse]
+"#])
+    .unwrap();
+    let target = HookTargetKind::from_name_with_catalogue("formatless-agent", &catalogue).unwrap();
+    let err = install_hook_with_catalogue(
+        &target,
+        &root,
+        &state_dir,
+        "grdr-hook",
+        true,
+        &catalogue,
+        &TestFs,
+    )
+    .unwrap_err();
+    assert!(err.starts_with("GRDR-AGENTS-0008:"), "{err}");
+    assert!(err.contains("formatless-agent"), "{err}");
+    let st =
+        grdr_agents::hook_status_with_catalogue(&target, &root, "grdr-hook", &catalogue, &TestFs)
+            .unwrap();
+    assert_eq!(st.state, HookInstallState::NoHookFormat);
+    assert_eq!(st.health, HookHealthState::NoHookFormat);
     assert!(!root.exists(), "a refused install must write nothing");
 }
 
@@ -443,12 +463,21 @@ fn hook_install_reports_a_timeout_rounded_to_the_agents_unit() {
         &TestFs,
     )
     .unwrap();
-    let rounding = dry
-        .timeout_rounding
-        .expect("claude-code takes whole seconds");
+    assert!(dry.timeout_rounding.is_none());
+    assert!(dry.preview_json.contains("\"timeout\": 5"));
+    let auggie = install_hook_in_state_dir(
+        HookTargetKind::from_name("auggie").unwrap(),
+        &root,
+        &state_dir,
+        "grdr-hook",
+        true,
+        &TestFs,
+    )
+    .unwrap();
+    let rounding = auggie.timeout_rounding.expect("auggie takes whole seconds");
     assert_eq!(rounding.declared_ms, 250);
     assert_eq!(rounding.written_ms, 1000);
-    assert!(dry.preview_json.contains("\"timeout\": 1"));
+    assert!(auggie.preview_json.contains("\"timeout\": 1"));
     let cursor = install_hook_in_state_dir(
         HookTargetKind::Cursor,
         &root,
@@ -475,15 +504,7 @@ fn hook_install_reports_a_timeout_rounded_to_the_agents_unit() {
 fn multi_harness_hook_install_supports_codex_copilot_and_windsurf() {
     let root = std::env::temp_dir().join(format!("grdr-multi-hook-{}", uuid::Uuid::now_v7()));
     let state_dir = root.join(".local/state/grdr");
-    for agent_name in [
-        "codex",
-        "copilot",
-        "windsurf",
-        "cline",
-        "opencode",
-        "kiro",
-        "antigravity",
-    ] {
+    for agent_name in ["codex", "copilot", "windsurf", "antigravity"] {
         let target = HookTargetKind::from_name(agent_name).unwrap();
         let res = install_hook_in_state_dir(
             target.clone(),
@@ -607,7 +628,7 @@ hook:
   events: [PreToolUse]
 "#;
     assert_eq!(
-        AgentCatalogue::from_catalogue_yaml(bad_rel)
+        AgentCatalogue::from_agent_yamls([bad_rel])
             .unwrap_err()
             .code,
         "GRDR-AGENTS-0004"
@@ -617,7 +638,7 @@ hook:
         .replace(r#""../../etc/passwd""#, ".bad/cfg.json")
         .replace(".bad/hooks.json", "/etc/evil.json");
     assert_eq!(
-        AgentCatalogue::from_catalogue_yaml(&bad_hook_rel)
+        AgentCatalogue::from_agent_yamls([bad_hook_rel.as_str()])
             .unwrap_err()
             .code,
         "GRDR-AGENTS-0004"
@@ -627,7 +648,7 @@ hook:
         .replace(r#""../../etc/passwd""#, ".bad/cfg.json")
         .replace("id: bad-agent", "id: ../escape");
     assert_eq!(
-        AgentCatalogue::from_catalogue_yaml(&bad_id)
+        AgentCatalogue::from_agent_yamls([bad_id.as_str()])
             .unwrap_err()
             .code,
         "GRDR-AGENTS-0004"
@@ -696,13 +717,17 @@ routes:
   config_paths: [.customhook/config.json]
 hook:
   supported: true
-  dialect: claude-code
+  response_format: hook-specific-output
+  observe_response:
+    stdout: ""
+    exit_code: 0
+  default_event: PreToolUse
   config_rel: .customhook/config.json
   root_key: lifecycleHooks
   entry_style: matcher-hooks
   events: [BeforeCustomTool]
 "#;
-    let custom_cat = AgentCatalogue::from_catalogue_yaml(custom_yaml).unwrap();
+    let custom_cat = AgentCatalogue::from_agent_yamls([custom_yaml]).unwrap();
     let target =
         HookTargetKind::from_name_with_catalogue("custom-hook-agent", &custom_cat).unwrap();
     fs::create_dir_all(root.join(".customhook")).unwrap();
@@ -735,21 +760,23 @@ fn hook_codec_caps_oversized_stdin_and_discover_scrubs_urls_and_appdata() {
     let err = parse_hook_stdin_with_dialect("auto", &oversized, "host").unwrap_err();
     assert!(err.contains("GRDR-AGENTS-0002"));
 
-    let custom_cat = AgentCatalogue::from_catalogue_yaml(
-        r#"schema: grdr.catalogue/v1alpha1
+    let custom_cat = AgentCatalogue::from_agent_yamls([r#"schema: grdr.catalogue/v1alpha1
 id: event-bot
 name: EventBot
 routes:
   state_dirs: [.eventbot]
 hook:
   supported: true
-  dialect: event-bot
+  response_format: hook-specific-output
+  observe_response:
+    stdout: ""
+    exit_code: 0
+  default_event: PreToolUse
   config_rel: .eventbot/hooks.json
   root_key: hooks
   entry_style: matcher-hooks
   events: [BeforeEventBotTool]
-"#,
-    )
+"#])
     .unwrap();
     let attempt = parse_hook_stdin_with_catalogue(
         "auto",
@@ -843,24 +870,25 @@ fn symlink_config_or_catalogue_file_is_rejected_without_following() {
 
 #[test]
 fn hardening_rejects_duplicate_ids_false_hook_matches_mdm_drift_and_custom_commands() {
-    // Single-file catalogues reject duplicate agent / block IDs.
-    let dup_agents = AgentCatalogue::from_catalogue_yaml(
-        r#"schema: grdr.catalogue/v1alpha1
-agents:
-  - id: dup-one
-    name: DupOne
-    routes:
-      state_dirs: [.dup1]
-    hook:
-      supported: false
-  - id: dup-one
-    name: DupTwo
-    routes:
-      state_dirs: [.dup2]
-    hook:
-      supported: false
-"#,
-    );
+    let dup_agents = AgentCatalogue::from_agent_yamls([
+        "schema: grdr.catalogue/v1alpha1
+id: dup-one
+name: DupOne
+routes:
+  state_dirs: [.dup1]
+hook:
+  supported: false
+",
+        "schema: grdr.catalogue/v1alpha1
+id: dup-two
+aliases: [dup-one]
+name: DupTwo
+routes:
+  state_dirs: [.dup2]
+hook:
+  supported: false
+",
+    ]);
     assert_eq!(dup_agents.unwrap_err().code, "GRDR-AGENTS-0004");
 
     let dup_blocks = BuildingBlockCatalogue::from_yaml(
@@ -989,20 +1017,22 @@ url = "https://user:secret_pass@mcp.example.com/sse?token=secret#frag"
     assert!(!post_uninstall.contains("acme-hook"));
 
     // Dynamic payload_session_keys matching without hardcoded harness checks.
-    let key_cat = AgentCatalogue::from_catalogue_yaml(
-        r#"schema: grdr.catalogue/v1alpha1
+    let key_cat = AgentCatalogue::from_agent_yamls([r#"schema: grdr.catalogue/v1alpha1
 id: key-driven-agent
 name: KeyDrivenAgent
 routes:
   state_dirs: [.keydriven]
 hook:
   supported: true
-  dialect: key-driven-dialect
+  response_format: hook-specific-output
+  observe_response:
+    stdout: ""
+    exit_code: 0
+  default_event: PreToolUse
   config_rel: .keydriven/hooks.json
   events: [CustomPreTool]
   payload_session_keys: [custom_session_token]
-"#,
-    )
+"#])
     .unwrap();
     let dyn_attempt = parse_hook_stdin_with_catalogue(
         "auto",
@@ -1011,19 +1041,22 @@ hook:
         &key_cat,
     )
     .unwrap();
-    assert_eq!(dyn_attempt.agent_name, "key-driven-dialect");
+    assert_eq!(dyn_attempt.agent_name, "key-driven-agent");
     assert_eq!(dyn_attempt.session_id, "tok-99");
 
-    // MDM snippet respects agent_flag/timeout_unit_secs/entry_name and rejects bad plist_domain.
-    let mdm_cat = AgentCatalogue::from_catalogue_yaml(
-        r#"schema: grdr.catalogue/v1alpha1
+    // MDM snippet respects timeout_unit_secs/entry_name and rejects bad plist_domain.
+    let mdm_cat = AgentCatalogue::from_agent_yamls([r#"schema: grdr.catalogue/v1alpha1
 id: mdm-flags-agent
 name: MdmFlagsAgent
 routes:
   state_dirs: [.mdmflags]
 hook:
   supported: true
-  dialect: mdm-flags-agent
+  response_format: hook-specific-output
+  observe_response:
+    stdout: ""
+    exit_code: 0
+  default_event: PreToolUse
   config_rel: .mdmflags/hooks.json
   root_key: lifecycle
   entry_style: matcher-hooks
@@ -1031,11 +1064,9 @@ hook:
   events: [PreTool]
   timeout_ms: 1500
   timeout_unit_secs: true
-  append_agent_flag: false
   mdm_ids:
     plist_domain: com.example.mdmflags
-"#,
-    )
+"#])
     .unwrap();
     for bad_event in ["Pre Tool", "PreTool;rm", "$(id)"] {
         let yaml = format!(
@@ -1044,19 +1075,20 @@ id: shell-event
 name: ShellEvent
 hook:
   supported: true
-  dialect: shell-event
   config_rel: .se/hooks.json
   events: [\"{bad_event}\"]
 "
         );
-        let err = AgentCatalogue::from_catalogue_yaml(&yaml)
+        let err = AgentCatalogue::from_agent_yamls([yaml.as_str()])
             .expect_err("an event that is not a plain name never reaches a command line");
         assert_eq!(err.code, "GRDR-AGENTS-0004", "{bad_event}: {}", err.message);
     }
     let mut mdm_manifest = mdm_cat.resolve("mdm-flags-agent").unwrap().clone();
     let mdm_json = render_mdm_snippet(&mdm_manifest, "/opt/grdr", MdmTemplateFormat::Json).unwrap();
-    assert!(!mdm_json.contains("--agent"));
-    assert!(mdm_json.contains("/opt/grdr --event "), "{mdm_json}");
+    assert!(
+        mdm_json.contains("/opt/grdr --agent mdm-flags-agent --event "),
+        "{mdm_json}"
+    );
     assert!(mdm_json.contains("\"timeout\": 2"));
     assert!(mdm_json.contains("\"name\": \"guardrails-check\""));
     mdm_manifest.hook.mdm_ids.plist_domain = Some("..evil.domain".into());
@@ -1247,7 +1279,7 @@ fn multi_language_pass2_scanners_and_budget_enforcement() {
         ScanBudget, has_corroborated_mcp_sdk, scan_embedded_binary_markers,
         scan_workspace_building_blocks_with_budget,
     };
-    use grdr_core::discover::ScanBlockedReason;
+    use grdr_discover::discover::ScanBlockedReason;
 
     let root = std::env::temp_dir().join(format!("grdr-pass2-lang-{}", uuid::Uuid::now_v7()));
     fs::create_dir_all(root.join(".venv/lib/python3.12/site-packages/langgraph.dist-info"))
@@ -1338,10 +1370,9 @@ fn multi_language_pass2_scanners_and_budget_enforcement() {
 #[test]
 fn pass4_fleet_triage_org_fingerprint_endpoints_creds_importers_and_abom() {
     use grdr_agents::{
-        CredentialExposure, FleetDeclarationRecord, FleetInventoryState, ModelEndpointRegistry,
-        ModelEndpointState, OrgEntryAttributes, QuarantineList, TriageDisposition, TriageItem,
-        TriageObservationUpdate, TriageReopenTrigger, apply_triage_disposition,
-        build_credential_inventory_record, diff_agent_boms, evaluate_triage_reopen,
+        FleetDeclarationRecord, FleetInventoryState, ModelEndpointRegistry, ModelEndpointState,
+        OrgEntryAttributes, QuarantineList, TriageDisposition, TriageItem, TriageObservationUpdate,
+        TriageReopenTrigger, apply_triage_disposition, diff_agent_boms, evaluate_triage_reopen,
         export_cyclonedx_1_7, export_ocsf_5020, generate_org_catalogue_entry, import_acp_registry,
         import_ai_detection_spec, import_uber_adr_signatures, lint_catalogue_pack_yaml,
         lint_cedar_block_on_advisory, parse_grdr_agent_toml, reconcile_fleet_states,
@@ -1474,20 +1505,24 @@ fn pass4_fleet_triage_org_fingerprint_endpoints_creds_importers_and_abom() {
     assert_eq!(reg.reject_endpoint("llm.local").unwrap(), "audit.admin");
     assert!(!reg.in_inference_set("llm.local"));
 
-    let secret_raw = ["sk", "-", "ant", "-api03-secretvalue123456"].concat();
-    let cred = build_credential_inventory_record(
-        &tenant_salt,
-        "mcp.github.env.ANTHROPIC_API_KEY",
-        Some("user"),
-        Some(&secret_raw),
-        Some(500),
-    )
-    .unwrap();
-    assert!(cred.id.starts_with("crd_"));
-    assert_eq!(cred.exposure, CredentialExposure::Plaintext);
-    assert!(cred.policy_violation_finding);
-    let cred_json = serde_json::to_string(&cred).unwrap();
-    assert!(!cred_json.contains(&secret_raw));
+    #[cfg(feature = "content-scan")]
+    {
+        use grdr_agents::{CredentialExposure, build_credential_inventory_record};
+        let secret_raw = ["sk", "-", "ant", "-api03-secretvalue123456"].concat();
+        let cred = build_credential_inventory_record(
+            &tenant_salt,
+            "mcp.github.env.ANTHROPIC_API_KEY",
+            Some("user"),
+            Some(&secret_raw),
+            Some(500),
+        )
+        .unwrap();
+        assert!(cred.id.starts_with("crd_"));
+        assert_eq!(cred.exposure, CredentialExposure::Plaintext);
+        assert!(cred.policy_violation_finding);
+        let cred_json = serde_json::to_string(&cred).unwrap();
+        assert!(!cred_json.contains(&secret_raw));
+    }
 
     // P7 linter, importers w/ quarantine.json, grdr-agent.toml, CycloneDX 1.7 / OCSF 5020 + diff.
     let bad_p7 = "id: evil\ncommands: [\"rm -rf /\"]\n";
@@ -1571,17 +1606,16 @@ expected_children = [ "psql" ]
 #[test]
 fn section5_adversarial_canary_p8_secret_triage_abom_and_importer_checks() {
     use grdr_agents::{
-        AgentDeclaration, CredentialExposure, ModelEndpointRegistry, ObservedAgentState,
-        OrgEntryAttributes, PassiveCanaryEvent, PassiveCanaryPhase, PassiveCanaryState,
-        PresenceState, QuarantineList, TriageDisposition, TriageItem, TriageObservationUpdate,
-        TriageReopenTrigger, apply_triage_disposition, build_agent_bom,
-        build_credential_inventory_record, check_adapter_version_support, evaluate_triage_reopen,
-        export_cyclonedx_1_7, export_ocsf_5020, generate_org_catalogue_entry,
-        lint_catalogue_pack_yaml, lint_cedar_block_on_advisory, parse_grdr_agent_toml,
-        reconcile_inventory_diff, sanitize_upstream_proposal, scan_workspace_building_blocks,
-        verify_hook_canary_exec,
+        AgentDeclaration, ModelEndpointRegistry, ObservedAgentState, OrgEntryAttributes,
+        PassiveCanaryEvent, PassiveCanaryPhase, PassiveCanaryState, PresenceState, QuarantineList,
+        TriageDisposition, TriageItem, TriageObservationUpdate, TriageReopenTrigger,
+        apply_triage_disposition, build_agent_bom, check_adapter_version_support,
+        evaluate_triage_reopen, export_cyclonedx_1_7, export_ocsf_5020,
+        generate_org_catalogue_entry, lint_catalogue_pack_yaml, lint_cedar_block_on_advisory,
+        parse_grdr_agent_toml, reconcile_inventory_diff, sanitize_upstream_proposal,
+        scan_workspace_building_blocks, verify_hook_canary_exec,
     };
-    use grdr_core::discover::{BehaviorVerdict, IdentityHints, ProgramIdentity};
+    use grdr_discover::discover::{BehaviorVerdict, IdentityHints, ProgramIdentity};
     use std::collections::{BTreeMap, BTreeSet};
 
     // 1. Passive canary rejects pre-SessionStart, session rebind, HookPreTool-only self-verify,
@@ -1654,8 +1688,16 @@ fn section5_adversarial_canary_p8_secret_triage_abom_and_importer_checks() {
     ]
     .concat();
     assert!(ModelEndpointRegistry::new(&strong_salt[..5]).is_err());
+    #[cfg(feature = "content-scan")]
     assert!(
-        build_credential_inventory_record(&strong_salt[..5], "a", None, Some("val"), None).is_err()
+        grdr_agents::build_credential_inventory_record(
+            &strong_salt[..5],
+            "a",
+            None,
+            Some("val"),
+            None,
+        )
+        .is_err()
     );
     let mut reg = ModelEndpointRegistry::new(&strong_salt).unwrap();
     let rec = reg
@@ -1663,26 +1705,30 @@ fn section5_adversarial_canary_p8_secret_triage_abom_and_importer_checks() {
         .unwrap()
         .unwrap();
     assert_eq!(rec.origin, "llm.local");
-    let raw_secret = ["sk", "-", "ant", "-api03-leakunderkeychain123"].concat();
-    let leaked_in_keychain = build_credential_inventory_record(
-        &strong_salt,
-        "mcp.keychain.token",
-        None,
-        Some(&raw_secret),
-        None,
-    )
-    .unwrap();
-    assert_eq!(leaked_in_keychain.exposure, CredentialExposure::Plaintext);
-    assert!(leaked_in_keychain.policy_violation_finding);
-    let benign_disk = build_credential_inventory_record(
-        &strong_salt,
-        "notes.disk_label",
-        None,
-        Some("${DISK_USAGE_REF}"),
-        None,
-    )
-    .unwrap();
-    assert_eq!(benign_disk.exposure, CredentialExposure::SafeReference);
+    #[cfg(feature = "content-scan")]
+    {
+        use grdr_agents::{CredentialExposure, build_credential_inventory_record};
+        let raw_secret = ["sk", "-", "ant", "-api03-leakunderkeychain123"].concat();
+        let leaked_in_keychain = build_credential_inventory_record(
+            &strong_salt,
+            "mcp.keychain.token",
+            None,
+            Some(&raw_secret),
+            None,
+        )
+        .unwrap();
+        assert_eq!(leaked_in_keychain.exposure, CredentialExposure::Plaintext);
+        assert!(leaked_in_keychain.policy_violation_finding);
+        let benign_disk = build_credential_inventory_record(
+            &strong_salt,
+            "notes.disk_label",
+            None,
+            Some("${DISK_USAGE_REF}"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(benign_disk.exposure, CredentialExposure::SafeReference);
+    }
 
     // 3. Sanitize upstream proposal scrubs private fields; SignerChanged suppressed when expected_signer None.
     let pkg_id = ProgramIdentity::from_hints(&IdentityHints {
@@ -1906,10 +1952,10 @@ slug = "overwritten-if-buggy"
     assert!(san_mixed.image_repository.is_none());
 
     // BehaviorVerdict::AgentClassified creates triage findings and reopens Snooze/NotAi.
-    let classified_assessment = grdr_core::discover::BehavioralAssessment {
+    let classified_assessment = grdr_discover::discover::BehavioralAssessment {
         process_name: "agent".into(),
         verdict: BehaviorVerdict::AgentClassified,
-        disposition: grdr_core::discover::ClassifierDisposition::AdvisoryOnly,
+        disposition: grdr_discover::discover::ClassifierDisposition::AdvisoryOnly,
         cycle_count: 3,
         coincidence_ratio_bp: 9000,
         noisy_or_score_bp: 9000,
@@ -1964,4 +2010,63 @@ credential_mode = "foo\\"
         )
         .is_err()
     );
+}
+
+#[test]
+fn catalogue_rejects_display_name_collisions_reserved_auto_and_stem_mismatch() {
+    let dup_display = AgentCatalogue::from_agent_yamls([
+        "schema: grdr.catalogue/v1alpha1
+id: alpha-bot
+aliases: [alpha]
+name: Shared Display
+routes:
+  state_dirs: [.alpha]
+hook:
+  supported: false
+",
+        "schema: grdr.catalogue/v1alpha1
+id: beta-bot
+aliases: [beta]
+name: shared display
+routes:
+  state_dirs: [.beta]
+hook:
+  supported: false
+",
+    ]);
+    assert_eq!(dup_display.unwrap_err().code, "GRDR-AGENTS-0004");
+
+    let reserved_auto = AgentCatalogue::from_agent_yamls(["schema: grdr.catalogue/v1alpha1
+id: auto-named
+aliases: [an]
+name: Auto
+routes:
+  state_dirs: [.autonamed]
+hook:
+  supported: false
+"]);
+    assert_eq!(reserved_auto.unwrap_err().code, "GRDR-AGENTS-0004");
+
+    let tmp = std::env::temp_dir().join(format!("grdr-cat-stem-{}", uuid::Uuid::now_v7()));
+    fs::create_dir_all(tmp.join("agents")).unwrap();
+    fs::write(
+        tmp.join("agents/wrong-stem.yaml"),
+        "schema: grdr.catalogue/v1alpha1
+id: expected-id
+name: Expected
+routes:
+  state_dirs: [.exp]
+hook:
+  supported: false
+",
+    )
+    .unwrap();
+    let local_fs = grdr_peer_os::OsLocalFs;
+    let err = AgentCatalogue::load_from_dir(&tmp, &local_fs).unwrap_err();
+    assert!(
+        err.message.contains("expected `wrong-stem`"),
+        "{}",
+        err.message
+    );
+    let _ = fs::remove_dir_all(&tmp);
 }

@@ -4,22 +4,41 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use std::fs::{self, File};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use grdr_wire::hook_spool::{protected_dropbox_dir_for, sanitize_spool_principal};
+use grdr_wire::hook_spool::{
+    SpoolBucketOwner, generate_protected_fallback_bucket_name, parse_protected_bucket_name,
+    protected_dropbox_dir_for, sanitize_spool_principal,
+};
 
 use crate::PeerError;
 use crate::fs_open::{
-    check_no_ancestor_symlinks, create_private_dir_all, is_reparse_or_symlink, open_nofollow_dir,
-    open_nofollow_dir_for_inspection, reject_dot_segments, set_private_file_mode,
+    check_no_ancestor_symlinks, create_private_dir_all, io_open_error, is_reparse_or_symlink,
+    open_nofollow_dir, open_nofollow_dir_for_inspection, reject_dot_segments,
+    set_private_file_mode,
 };
 use crate::fs_open_trust::verify_open_file_trust;
-pub use crate::hook_spool_claim::claim_spool_dir_entries;
+pub use crate::hook_spool_claim::{
+    claim_spool_dir_entries, claim_spool_dir_entries_for_bucket, claim_spool_dir_entries_verified,
+    verify_open_lock_file_linked,
+};
+pub use crate::hook_spool_claim_owner::ClaimOwnerExpectation;
 
-#[cfg(unix)]
 const UNIX_DROPBOX_DIR_MODE: u32 = 0o1733;
-#[cfg(unix)]
 const UNIX_PRIVATE_BUCKET_MODE: u32 = 0o700;
+
+fn create_dir_with_mode(dir: &Path, unix_mode: u32) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        fs::DirBuilder::new().mode(unix_mode).create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = unix_mode;
+        fs::create_dir(dir)
+    }
+}
 
 /// Stable filesystem-safe token identifying the current caller's Protected offline spool bucket.
 pub fn current_spool_principal_key() -> Result<String, PeerError> {
@@ -52,15 +71,10 @@ pub fn current_spool_principal_key() -> Result<String, PeerError> {
 pub fn ensure_protected_spool_dropbox_dir(dropbox_root: &Path) -> Result<(), PeerError> {
     reject_dot_segments(dropbox_root)?;
     check_no_ancestor_symlinks(dropbox_root)?;
-    match fs::create_dir(dropbox_root) {
+    match create_dir_with_mode(dropbox_root, UNIX_DROPBOX_DIR_MODE) {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(err) => {
-            return Err(PeerError::PathUnsafe(format!(
-                "create dropbox dir {} failed: {err}",
-                dropbox_root.display()
-            )));
-        }
+        Err(err) => return Err(io_open_error("create dropbox dir", dropbox_root, err)),
     }
     harden_dropbox_dir(dropbox_root)
 }
@@ -120,22 +134,104 @@ pub fn prepare_hook_offline_spool_dir(
     let effective_dropbox = dropbox_root
         .or_else(|| protected_dropbox_dir_for(true, spool_dir).filter(|dir| *dir != spool_dir));
     let service_sids = prepare_dropbox_root_if_present(effective_dropbox)?;
-
-    match fs::create_dir(spool_dir) {
+    let create_mode = if effective_dropbox.is_some_and(|d| d == spool_dir) {
+        UNIX_DROPBOX_DIR_MODE
+    } else {
+        UNIX_PRIVATE_BUCKET_MODE
+    };
+    match create_dir_with_mode(spool_dir, create_mode) {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(err) => {
-            return Err(PeerError::PathUnsafe(format!(
-                "create spool bucket {} failed: {err}",
-                spool_dir.display()
-            )));
-        }
+        Err(err) => return Err(io_open_error("create spool bucket", spool_dir, err)),
     }
 
     if effective_dropbox.is_some_and(|d| d == spool_dir) {
         return open_nofollow_dir_for_inspection(spool_dir);
     }
     prepare_protected_bucket_dir(spool_dir, &service_sids)
+}
+
+/// Verifies `dropbox_root` exists safely (creating it if missing) and returns any Windows service
+/// SIDs authorized to read bucket entries.
+pub fn verify_protected_dropbox_root(dropbox_root: &Path) -> Result<Vec<String>, PeerError> {
+    reject_dot_segments(dropbox_root)?;
+    check_no_ancestor_symlinks(dropbox_root)?;
+    prepare_dropbox_root_if_present(Some(dropbox_root))
+}
+
+/// Allocates a fresh randomized fallback bucket `<principal>-<32hex>` under `dropbox_root`,
+/// hardening and verifying ownership before returning the bucket name, path, and open handle.
+pub fn allocate_protected_fallback_bucket_dir(
+    dropbox_root: &Path,
+    principal: &str,
+) -> Result<(String, PathBuf, File), PeerError> {
+    if !parse_protected_bucket_name(principal).is_some_and(|p| !p.is_fallback) {
+        return Err(PeerError::PathUnsafe(
+            "invalid canonical spool principal key".to_string(),
+        ));
+    }
+    let service_sids = verify_protected_dropbox_root(dropbox_root)?;
+    let alloc_rounds = grdr_wire::limits::embedded_limits()
+        .map_err(|e| PeerError::Unverifiable(e.to_string()))?
+        .hook_offline_fallback_alloc_rounds
+        .max(1);
+    for _ in 0..alloc_rounds {
+        let bucket_name =
+            generate_protected_fallback_bucket_name(principal).map_err(PeerError::Unverifiable)?;
+        let candidate = dropbox_root.join(&bucket_name);
+        match create_dir_with_mode(&candidate, UNIX_PRIVATE_BUCKET_MODE) {
+            Ok(()) => {
+                let handle = prepare_protected_bucket_dir(&candidate, &service_sids)?;
+                return Ok((bucket_name, candidate, handle));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(io_open_error(
+                    "create fallback spool bucket",
+                    &candidate,
+                    err,
+                ));
+            }
+        }
+    }
+    Err(PeerError::PathUnsafe(
+        "exhausted fallback spool bucket allocation rounds".to_string(),
+    ))
+}
+
+/// Verifies that `bucket_dir` is owned by the OS principal encoded in `expected` (or privileged
+/// root / SYSTEM / Builtin Administrators) and returns a canonical verified OS owner key.
+pub fn inspect_protected_bucket_owner(
+    bucket_dir: &Path,
+    expected: &SpoolBucketOwner,
+) -> Result<String, PeerError> {
+    reject_dot_segments(bucket_dir)?;
+    check_no_ancestor_symlinks(bucket_dir)?;
+    #[cfg(unix)]
+    {
+        let handle = open_nofollow_dir_for_inspection(bucket_dir)?;
+        let owner_uid = crate::hook_spool_claim_owner::inspect_unix_bucket_owner_handle(
+            &handle, bucket_dir, expected,
+        )?;
+        Ok(format!("u-{owner_uid}"))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle as _;
+
+        let SpoolBucketOwner::WindowsSid { sid, .. } = expected else {
+            return Err(PeerError::PathForeign);
+        };
+        let handle = open_nofollow_dir_for_inspection(bucket_dir)?;
+        let owner_sid =
+            crate::win_spool_acl::inspect_windows_bucket_owner(handle.as_handle(), sid)?;
+        Ok(format!("s-{owner_sid}"))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (bucket_dir, expected);
+        Ok("default".to_owned())
+    }
 }
 
 #[cfg(windows)]
@@ -161,10 +257,7 @@ fn prepare_dropbox_root_if_present(dropbox: Option<&Path>) -> Result<Vec<String>
             let inspect = open_nofollow_dir_for_inspection(dropbox)?;
             crate::win_spool_acl::verify_windows_dropbox_dir_acl(inspect.as_handle())
         }
-        Err(err) => Err(PeerError::PathUnsafe(format!(
-            "stat dropbox {} failed: {err}",
-            dropbox.display()
-        ))),
+        Err(err) => Err(io_open_error("stat dropbox", dropbox, err)),
     }
 }
 
@@ -178,10 +271,7 @@ fn prepare_dropbox_root_if_present(dropbox: Option<&Path>) -> Result<Vec<String>
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             ensure_protected_spool_dropbox_dir(dropbox).map(|()| Vec::new())
         }
-        Err(err) => Err(PeerError::PathUnsafe(format!(
-            "stat dropbox {} failed: {err}",
-            dropbox.display()
-        ))),
+        Err(err) => Err(io_open_error("stat dropbox", dropbox, err)),
     }
 }
 
@@ -191,22 +281,12 @@ fn prepare_dropbox_root_if_present(_dropbox: Option<&Path>) -> Result<Vec<String
 }
 
 #[cfg(unix)]
-fn verify_unix_dropbox_dir(
+pub(crate) fn verify_unix_dropbox_meta(
+    meta: &fs::Metadata,
     dropbox: &Path,
-    pre_meta: Option<&fs::Metadata>,
 ) -> Result<(), PeerError> {
     use std::os::unix::fs::MetadataExt as _;
 
-    let owned_meta;
-    let meta = match pre_meta {
-        Some(m) => m,
-        None => {
-            owned_meta = fs::symlink_metadata(dropbox).map_err(|e| {
-                PeerError::PathUnsafe(format!("stat dropbox {} failed: {e}", dropbox.display()))
-            })?;
-            &owned_meta
-        }
-    };
     if is_reparse_or_symlink(meta) || !meta.is_dir() {
         return Err(PeerError::PathUnsafe(format!(
             "dropbox {} is a symlink or non-directory",
@@ -227,6 +307,23 @@ fn verify_unix_dropbox_dir(
         )));
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn verify_unix_dropbox_dir(
+    dropbox: &Path,
+    pre_meta: Option<&fs::Metadata>,
+) -> Result<(), PeerError> {
+    let owned_meta;
+    let meta = match pre_meta {
+        Some(m) => m,
+        None => {
+            owned_meta = fs::symlink_metadata(dropbox)
+                .map_err(|e| io_open_error("stat dropbox", dropbox, e))?;
+            &owned_meta
+        }
+    };
+    verify_unix_dropbox_meta(meta, dropbox)
 }
 
 fn prepare_protected_bucket_dir(
@@ -323,8 +420,18 @@ pub fn set_offline_spool_file_mode(
 /// no group/world or broad write permissions, rejecting symlinks, reparse points, hardlinks, and
 /// broad/foreign-writer ACLs.
 pub fn verify_open_dropbox_claim_file_trust(file: &File, protected: bool) -> Result<(), PeerError> {
+    verify_open_dropbox_claim_file_owner(file, protected).map(|_| ())
+}
+
+/// Verifies an open claimed offline spool file and returns its verified OS owner key (`u-<uid>`
+/// on Unix, `s-<sid>` on Windows, or empty string on User profile).
+pub fn verify_open_dropbox_claim_file_owner(
+    file: &File,
+    protected: bool,
+) -> Result<String, PeerError> {
     if !protected {
-        return verify_open_file_trust(file, false);
+        verify_open_file_trust(file, false)?;
+        return Ok(String::new());
     }
     let meta = file
         .metadata()
@@ -351,19 +458,22 @@ pub fn verify_open_dropbox_claim_file_trust(file: &File, protected: bool) -> Res
                 mode & 0o7777
             )));
         }
-        if meta.uid() == u32::MAX {
+        let uid = meta.uid();
+        if uid == u32::MAX {
             return Err(PeerError::PathForeign);
         }
-        Ok(())
+        Ok(format!("u-{uid}"))
     }
     #[cfg(windows)]
     {
         use std::os::windows::io::AsHandle as _;
-        crate::win_spool_acl::verify_windows_dropbox_claim_file(file.as_handle())
+        let owner_sid =
+            crate::win_spool_acl::verify_windows_dropbox_claim_file_owner(file.as_handle())?;
+        Ok(format!("s-{owner_sid}"))
     }
     #[cfg(not(any(unix, windows)))]
     {
-        Ok(())
+        Ok("default".to_owned())
     }
 }
 
@@ -457,6 +567,92 @@ mod tests {
             Err(PeerError::PathUnsafe(_))
         ));
         drop(file);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn protected_fallback_bucket_allocates_verifies_owner_and_rejects_mismatch() {
+        let root = scratch_dir("fallback-owner");
+        let dropbox = root.join(HOOK_OFFLINE_DROPBOX_DIR);
+        ensure_protected_spool_dropbox_dir(&dropbox).expect("init dropbox");
+        let principal = current_spool_principal_key().expect("principal");
+
+        let (fb_name, fb_path, fb_handle) =
+            allocate_protected_fallback_bucket_dir(&dropbox, &principal)
+                .expect("allocate fallback bucket");
+        drop(fb_handle);
+        let parsed = parse_protected_bucket_name(&fb_name).expect("parse fallback bucket");
+        assert!(parsed.is_fallback);
+        assert_eq!(parsed.principal_key, principal);
+
+        let verified_owner =
+            inspect_protected_bucket_owner(&fb_path, &parsed.owner).expect("verify own bucket");
+        assert!(!verified_owner.is_empty());
+
+        let foreign_owner = if cfg!(unix) {
+            SpoolBucketOwner::UnixUid(u32::MAX - 1)
+        } else {
+            SpoolBucketOwner::WindowsSid {
+                sid: "S-1-5-21-999-888-777-4242".to_owned(),
+                elevated_admin: false,
+            }
+        };
+        assert_eq!(
+            inspect_protected_bucket_owner(&fb_path, &foreign_owner),
+            Err(PeerError::PathForeign)
+        );
+
+        let cross_os_owner = if cfg!(unix) {
+            SpoolBucketOwner::WindowsSid {
+                sid: "S-1-5-18".to_owned(),
+                elevated_admin: false,
+            }
+        } else {
+            SpoolBucketOwner::UnixUid(1000)
+        };
+        assert_eq!(
+            inspect_protected_bucket_owner(&fb_path, &cross_os_owner),
+            Err(PeerError::PathForeign)
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn open_nofollow_and_bucket_creation_preserve_path_not_found() {
+        let root = scratch_dir("not-found");
+        let missing_file = root.join("missing.jsonl");
+        assert!(matches!(
+            open_nofollow_file(&missing_file, OpenNofollowAccess::ReadOnly, 0o600),
+            Err(PeerError::PathNotFound(_))
+        ));
+        let missing_dir = root.join("missing-dir");
+        assert!(matches!(
+            open_nofollow_dir(&missing_dir),
+            Err(PeerError::PathNotFound(_))
+        ));
+        let missing_parent_bucket = root.join("gone-dropbox").join("u-1000");
+        assert!(matches!(
+            ensure_protected_spool_dropbox_dir(&missing_parent_bucket),
+            Err(PeerError::PathNotFound(_))
+        ));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_bucket_dir_created_atomically_without_group_or_world_bits() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let root = scratch_dir("unix-atomic-mode");
+        let bucket = root.join("u-test-bucket");
+        create_dir_with_mode(&bucket, UNIX_PRIVATE_BUCKET_MODE).expect("create bucket 0o700");
+        let mode = fs::symlink_metadata(&bucket).expect("stat bucket").mode() & 0o777;
+        assert_eq!(
+            mode & 0o077,
+            0,
+            "bucket exposed group/world bits: {mode:04o}"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -27,11 +27,25 @@ install_start_disabled() {
   return 1
 }
 
+apply_install_file() {
+  local cfg="${GRDR_INSTALL_FILE:-/etc/grdr/install.toml}"
+  local grdr_bin="${GRDR_BIN:-/usr/bin/grdr}"
+  [ -x "$grdr_bin" ] || return 0
+  [ -f "$cfg" ] && [ ! -L "$cfg" ] || return 0
+  if ! "$grdr_bin" install apply --install-file "$cfg"; then
+    echo "The install settings file was not applied and this machine stays standalone; run 'grdr doctor' for the reason." >&2
+  fi
+}
+
 if command -v systemd-sysusers >/dev/null 2>&1; then
   systemd-sysusers /usr/lib/sysusers.d/grdr.conf
 fi
 
 ensure_safe_dir /etc/grdr root root 0750
+if [ -L /etc/grdr/project-root.json ]; then
+  echo "GRDR-PKG-0001: refusing to follow symlink /etc/grdr/project-root.json" >&2
+  exit 1
+fi
 ensure_safe_dir /var/lib/grdr root root 0750
 ensure_safe_dir /run/guardrails root root 0755
 
@@ -55,5 +69,6 @@ if command -v systemctl >/dev/null 2>&1 && [ -d "$systemd_dir" ]; then
     else
       systemctl start grdr-decide.socket grdr-local.socket grdr-daemon.service
     fi
+    apply_install_file
   fi
 fi

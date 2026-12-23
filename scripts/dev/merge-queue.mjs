@@ -11,12 +11,22 @@ import { checkBatchAuditDue, resolveAuditStateDir } from "./batch-audit.mjs";
 import { fetchLatestMain, pruneWorktree } from "./worktree.mjs";
 
 export const DEFAULT_GH_TIMEOUT_MS = 120_000;
-const DEFAULT_GH_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
+const DEFAULT_GH_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
+const OPEN_PR_LIST_LIMIT = "200";
+const PR_SNAPSHOT_FIELDS =
+  "number,state,title,body,isDraft,isCrossRepository,baseRefName,mergeable,mergeStateStatus,headRefName,headRefOid,labels,statusCheckRollup";
 const GH_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const HEX_SHA_RE = /^[0-9a-f]{7,64}$/i;
 const GIT_FORBIDDEN_REF_CHARS_RE = /[\x00-\x20\x7f~^:?*\[\\]|@\{/;
 const PROTECTED_BRANCHES = new Set(["main", "master"]);
 const ACTIONS_RUN_PATH_RE = /\/actions\/runs\/([1-9]\d*)(?:\/attempts\/([1-9]\d*))?(?:\/|$)/;
+const RELEASE_PLEASE_BRANCH_PREFIX = "release-please--branches--";
+const AUTORELEASE_LABEL_PREFIX = "autorelease:";
+const DEPENDABOT_BRANCH_PREFIX = "dependabot/";
+export const TRAIN_BRANCH_PREFIX = "chore/merge-train-";
+export const TRAIN_LABEL = "merge-train";
+const PENDING_CHECK_STATES = new Set(["QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "EXPECTED", "REQUESTED"]);
+const SKIPPED_CHECK_STATES = new Set(["SKIPPED", "NEUTRAL"]);
 
 function parsePositiveIntOrNull(value) {
   const num =
@@ -28,7 +38,7 @@ function parsePositiveIntOrNull(value) {
   return Number.isSafeInteger(num) && num > 0 ? num : null;
 }
 
-function validatePositiveInt(value, label) {
+export function validatePositiveInt(value, label) {
   const num = parsePositiveIntOrNull(value);
   if (!num) {
     throw new Error(`GRDR-DEV-0007 invalid positive integer for ${label}: ${String(value)}`);
@@ -128,7 +138,7 @@ function isNewerCheck(candidate, prev) {
   return candidate.ts >= prev.ts;
 }
 
-function latestChecksByKey(checks) {
+export function latestChecksByKey(checks) {
   const byKey = new Map();
   for (const check of checks) {
     const key = JSON.stringify([check.workflowName || "", check.name || check.context || ""]);
@@ -141,9 +151,54 @@ function latestChecksByKey(checks) {
   return Array.from(byKey.values(), (entry) => entry.check);
 }
 
+export function checkName(check) {
+  return check?.name || check?.context || "unknown";
+}
+
+// One of "pending", "passed", "skipped", "cancelled" or "failed"; status contexts report `state`.
+export function checkOutcome(check) {
+  const status = String(check?.status || "").toUpperCase();
+  const conclusion = String(check?.conclusion || check?.state || "").toUpperCase();
+  if (PENDING_CHECK_STATES.has(status) || PENDING_CHECK_STATES.has(conclusion) || (!conclusion && status !== "COMPLETED")) {
+    return "pending";
+  }
+  if (conclusion === "SUCCESS") return "passed";
+  if (SKIPPED_CHECK_STATES.has(conclusion)) return "skipped";
+  if (conclusion === "CANCELLED") return "cancelled";
+  return "failed";
+}
+
+export function isTrainPr(prSnapshot) {
+  const headRef = typeof prSnapshot?.headRefName === "string" ? prSnapshot.headRefName.trim() : "";
+  const labels = Array.isArray(prSnapshot?.labels) ? prSnapshot.labels : [];
+  return headRef.startsWith(TRAIN_BRANCH_PREFIX) || labels.some((label) => (label?.name ?? label) === TRAIN_LABEL);
+}
+
+export function isReleasePr(prSnapshot) {
+  const headRef = typeof prSnapshot?.headRefName === "string" ? prSnapshot.headRefName.trim() : "";
+  if (headRef.startsWith(RELEASE_PLEASE_BRANCH_PREFIX)) return true;
+  const labels = Array.isArray(prSnapshot?.labels) ? prSnapshot.labels : [];
+  return labels.some((label) => {
+    const name = typeof label === "string" ? label : label?.name;
+    return typeof name === "string" && name.trim().toLowerCase().startsWith(AUTORELEASE_LABEL_PREFIX);
+  });
+}
+
+export function shouldIncludeOpenPr(prSnapshot) {
+  if (!prSnapshot || prSnapshot.isDraft || isReleasePr(prSnapshot) || isTrainPr(prSnapshot)) return false;
+  const headRef = typeof prSnapshot.headRefName === "string" ? prSnapshot.headRefName.trim() : "";
+  return !headRef.startsWith(DEPENDABOT_BRANCH_PREFIX);
+}
+
 export function classifyPrAction(prSnapshot) {
   if (!prSnapshot || prSnapshot.state !== "OPEN" || prSnapshot.isDraft) {
     return { action: "skip", reason: prSnapshot?.isDraft ? "draft" : "not-open" };
+  }
+  if (isReleasePr(prSnapshot)) {
+    return { action: "skip", reason: "release-pr" };
+  }
+  if (isTrainPr(prSnapshot)) {
+    return { action: "skip", reason: "merge-train" };
   }
   if (prSnapshot.mergeable === "CONFLICTING" || prSnapshot.mergeStateStatus === "DIRTY") {
     return { action: "queue-fix", reason: "conflicting", failing: [] };
@@ -153,20 +208,11 @@ export function classifyPrAction(prSnapshot) {
   const failing = [];
   let passing = 0;
   for (const check of checks) {
-    const name = check.name || check.context || "unknown";
-    const status = String(check.status || "").toUpperCase();
-    const conclusion = String(check.conclusion || check.state || "").toUpperCase();
-    if (
-      ["QUEUED", "IN_PROGRESS", "PENDING", "WAITING"].includes(status) ||
-      ["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING"].includes(conclusion) ||
-      (!conclusion && status !== "COMPLETED")
-    ) {
-      pending.push(name);
-    } else if (["SUCCESS", "SKIPPED", "NEUTRAL"].includes(conclusion)) {
-      passing += 1;
-    } else {
-      failing.push(name);
-    }
+    const outcome = checkOutcome(check);
+    // A cancelled run is no code failure: merge-train cancels member runs while it tests them.
+    if (outcome === "pending" || outcome === "cancelled") pending.push(checkName(check));
+    else if (outcome === "failed") failing.push(checkName(check));
+    else passing += 1;
   }
   if (failing.length > 0) {
     return { action: "queue-fix", reason: "checks-failed", failing };
@@ -255,27 +301,18 @@ function removeFixQueueEntry(stateDir, prNum) {
 
 async function processPrEntry(entry, { stateDir, repoRoot, ghRepo, env }) {
   const prNum = validatePositiveInt(entry?.pr, "entry.pr");
-  const raw = await runGh(
-    [
-      "pr",
-      "view",
-      String(prNum),
-      "--json",
-      "number,state,title,body,isDraft,isCrossRepository,baseRefName,mergeable,mergeStateStatus,headRefName,headRefOid,statusCheckRollup",
-    ],
-    ghRepo,
-    { env },
-  );
-  const snap = JSON.parse(raw);
+  const snap = entry.snapshot
+    ? entry.snapshot
+    : JSON.parse(await runGh(["pr", "view", String(prNum), "--json", PR_SNAPSHOT_FIELDS], ghRepo, { env }));
   const decision = classifyPrAction(snap);
   if (decision.action === "skip") {
-    if (snap.state !== "OPEN") {
+    if (snap.state !== "OPEN" || decision.reason === "release-pr") {
       removeFixQueueEntry(stateDir, prNum);
-      if (entry.watchFile) {
-        const doneDir = join(stateDir, "ci-done");
-        mkdirSync(doneDir, { recursive: true });
-        renameSync(entry.watchFile, join(doneDir, `${prNum}.json`));
-      }
+    }
+    if (snap.state !== "OPEN" && entry.watchFile) {
+      const doneDir = join(stateDir, "ci-done");
+      mkdirSync(doneDir, { recursive: true });
+      renameSync(entry.watchFile, join(doneDir, `${prNum}.json`));
     }
     return { pr: prNum, ...decision };
   }
@@ -286,60 +323,70 @@ async function processPrEntry(entry, { stateDir, repoRoot, ghRepo, env }) {
     return { pr: prNum, ...decision };
   }
   if (decision.action === "queue-fix") {
-    const fixDir = join(stateDir, "ci-fix-queue");
-    mkdirSync(fixDir, { recursive: true });
-    writeFileSync(
-      join(fixDir, `${prNum}.json`),
-      `${JSON.stringify({ pr: prNum, issue: entry.issue || null, branch: snap.headRefName, decision, worktree: entry.worktree || null, updatedAt: new Date().toISOString() }, null, 2)}\n`,
-      "utf8",
-    );
+    writeFixQueueEntry(stateDir, { pr: prNum, issue: entry.issue, branch: snap.headRefName, decision, worktree: entry.worktree });
     return { pr: prNum, ...decision };
   }
   if (decision.action === "merge") {
     const sha = snap.headRefOid;
     await runGh(buildMergePrArgs(prNum, sha), ghRepo, { env });
-    const deleteArgs = buildDeleteBranchArgs(ghRepo, snap);
-    if (deleteArgs) {
-      try {
-        await runGh(deleteArgs, ghRepo, { env });
-      } catch {}
-    }
-    const linked = new Set();
-    const primaryIssue = parsePositiveIntOrNull(entry.issue);
-    if (primaryIssue) linked.add(primaryIssue);
-    for (const m of String(snap.body || "").matchAll(/(?:Closes|Fixes|Resolves)\s+#(\d+)/gi)) {
-      const matchedIssue = parsePositiveIntOrNull(m[1]);
-      if (matchedIssue) linked.add(matchedIssue);
-    }
-    for (const issueId of linked) {
-      try {
-        const st = JSON.parse(await runGh(["issue", "view", String(issueId), "--json", "state"], ghRepo, { env }));
-        if (st.state === "OPEN") {
-          await runGh(["issue", "close", String(issueId), "-c", `Closed by #${prNum}.`], ghRepo, { env });
-        }
-      } catch {}
-    }
-    if (entry.worktree && existsSync(entry.worktree)) {
-      try {
-        pruneWorktree({ repoRoot, dir: entry.worktree });
-      } catch {}
-    }
-    if (entry.watchFile && existsSync(entry.watchFile)) {
-      const doneDir = join(stateDir, "ci-done");
-      mkdirSync(doneDir, { recursive: true });
-      renameSync(entry.watchFile, join(doneDir, `${prNum}.json`));
-    }
-    removeFixQueueEntry(stateDir, prNum);
-    const mergedLog = join(stateDir, "merged.jsonl");
-    mkdirSync(stateDir, { recursive: true });
-    writeFileSync(
-      mergedLog,
-      `${JSON.stringify({ pr: prNum, sha, branch: snap.headRefName, mergedAt: new Date().toISOString() })}\n`,
-      { encoding: "utf8", flag: "a" },
-    );
+    await finishMergedPr(entry, snap, sha, { stateDir, repoRoot, ghRepo, env });
     return { pr: prNum, action: "merged", sha };
   }
   return { pr: prNum, ...decision };
+}
+
+export function writeFixQueueEntry(stateDir, { pr, issue, branch, decision, worktree }) {
+  const fixDir = join(stateDir, "ci-fix-queue");
+  mkdirSync(fixDir, { recursive: true });
+  writeFileSync(
+    join(fixDir, `${pr}.json`),
+    `${JSON.stringify({ pr, issue: issue || null, branch, decision, worktree: worktree || null, updatedAt: new Date().toISOString() }, null, 2)}\n`,
+    "utf8",
+  );
+}
+
+// After a squash merge: delete the branch, close linked issues, prune the worktree and log it.
+export async function finishMergedPr(entry, snap, sha, { stateDir, repoRoot, ghRepo, env }) {
+  const prNum = validatePositiveInt(entry?.pr, "entry.pr");
+  const deleteArgs = buildDeleteBranchArgs(ghRepo, snap);
+  if (deleteArgs) {
+    try {
+      await runGh(deleteArgs, ghRepo, { env });
+    } catch {}
+  }
+  const linked = new Set();
+  const primaryIssue = parsePositiveIntOrNull(entry.issue);
+  if (primaryIssue) linked.add(primaryIssue);
+  for (const m of String(snap.body || "").matchAll(/(?:Closes|Fixes|Resolves)\s+#(\d+)/gi)) {
+    const matchedIssue = parsePositiveIntOrNull(m[1]);
+    if (matchedIssue) linked.add(matchedIssue);
+  }
+  for (const issueId of linked) {
+    try {
+      const st = JSON.parse(await runGh(["issue", "view", String(issueId), "--json", "state"], ghRepo, { env }));
+      if (st.state === "OPEN") {
+        await runGh(["issue", "close", String(issueId), "-c", `Closed by #${prNum}.`], ghRepo, { env });
+      }
+    } catch {}
+  }
+  if (entry.worktree && existsSync(entry.worktree)) {
+    try {
+      pruneWorktree({ repoRoot, dir: entry.worktree });
+    } catch {}
+  }
+  if (entry.watchFile && existsSync(entry.watchFile)) {
+    const doneDir = join(stateDir, "ci-done");
+    mkdirSync(doneDir, { recursive: true });
+    renameSync(entry.watchFile, join(doneDir, `${prNum}.json`));
+  }
+  removeFixQueueEntry(stateDir, prNum);
+  const mergedLog = join(stateDir, "merged.jsonl");
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(
+    mergedLog,
+    `${JSON.stringify({ pr: prNum, sha, branch: snap.headRefName, mergedAt: new Date().toISOString() })}\n`,
+    { encoding: "utf8", flag: "a" },
+  );
 }
 
 export async function runMergeQueueOnce({
@@ -365,13 +412,19 @@ export async function runMergeQueueOnce({
     } catch {}
   }
 
-  if (includeOpen) {
+  const shouldBatchList = includeOpen || tasksByPr.size > 0;
+  if (shouldBatchList) {
     try {
-      const open = JSON.parse(await runGh(["pr", "list", "--state", "open", "--limit", "50", "--json", "number,isDraft"], ghRepo, { env }));
+      const open = JSON.parse(
+        await runGh(["pr", "list", "--state", "open", "--limit", OPEN_PR_LIST_LIMIT, "--json", PR_SNAPSHOT_FIELDS], ghRepo, { env }),
+      );
       for (const item of open) {
         const prNum = parsePositiveIntOrNull(item?.number);
-        if (prNum && !item.isDraft && !tasksByPr.has(prNum)) {
-          tasksByPr.set(prNum, { pr: prNum });
+        if (!prNum) continue;
+        if (tasksByPr.has(prNum)) {
+          tasksByPr.get(prNum).snapshot = item;
+        } else if (includeOpen && shouldIncludeOpenPr(item)) {
+          tasksByPr.set(prNum, { pr: prNum, snapshot: item });
         }
       }
     } catch {}

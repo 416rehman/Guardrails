@@ -19,7 +19,9 @@ use grdr_proto::common::{ErrorClass, ErrorDetail, ErrorInfo};
 
 use crate::aip::pagination::PaginationError;
 use crate::store::device_credentials::{CODE_DEVICE_FORBIDDEN, CODE_DEVICE_PROOF};
-use crate::store::{CODE_OPERATOR_AUDIT_TAMPERED, CODE_STORE_WRITER_STANDBY};
+use crate::store::{
+    CODE_CONNECT_NOT_FOUND, CODE_OPERATOR_AUDIT_TAMPERED, CODE_STORE_WRITER_STANDBY,
+};
 use grdr_wire::device_request::DEVICE_NOT_ENROLLED;
 
 pub const REQUEST_ID_HEADER: &str = "grdr-request-id";
@@ -146,12 +148,57 @@ impl ApiError {
         &self.0.reason
     }
 
+    pub fn message(&self) -> &str {
+        &self.0.message
+    }
+
+    pub fn http_status(&self) -> StatusCode {
+        self.0.code.http_status()
+    }
+
     /// A failure on the server's side, which a retry may not repeat.
     pub fn is_server_fault(&self) -> bool {
         matches!(
             self.0.code,
             ConnectCode::Internal | ConnectCode::Unavailable
         )
+    }
+
+    /// Pre-execution confirmation, step-up, or `If-Match` precondition rejections must not poison `Idempotency-Key`.
+    pub fn is_pre_execution_abort(&self) -> bool {
+        matches!(
+            self.0.reason.as_str(),
+            "CONFIRMATION_REQUIRED"
+                | "CONFIRMATION_NONCE_REQUIRED"
+                | "TYPED_CONFIRMATION_REQUIRED"
+                | "PROPOSE_CONFIRMATION_REQUIRED"
+                | "QUORUM_PASSKEY_REQUIRED"
+                | "CONFIRMATION_NONCE_INVALID"
+                | "TYPED_CONFIRMATION_MISMATCH"
+                | "CONFIRM_PREVIEW_NOT_REQUIRED"
+                | "TYPED_TARGET_MISSING"
+                | "STEP_UP_REQUIRED"
+                | "STEP_UP_KEY_NOT_REGISTERED"
+                | "STEP_UP_CHALLENGE_REQUIRED"
+                | "STEP_UP_PROOF_INVALID"
+                | "ETAG_MISMATCH"
+                | "PRECONDITION_UNSUPPORTED"
+        ) || matches!(
+            self.0.grdr_code.as_str(),
+            "GRDR-AUTH-0007"
+                | "GRDR-AUTH-0008"
+                | "GRDR-AUTH-0009"
+                | "GRDR-AUTH-0010"
+                | "GRDR-AUTH-0011"
+                | "GRDR-AUTH-0012"
+        )
+    }
+
+    pub fn with_retry_after(mut self, secs: u64) -> Self {
+        self.0
+            .metadata
+            .insert("retry_after_secs".to_owned(), secs.max(1).to_string());
+        self
     }
 
     pub fn invalid_argument(
@@ -203,66 +250,80 @@ impl ApiError {
     }
 
     pub fn from_coded(err: CodedError) -> Self {
-        let (code, reason, class) =
-            if matches!(err.code.as_str(), CODE_NOT_FOUND | DEVICE_NOT_ENROLLED) {
-                (
-                    ConnectCode::NotFound,
-                    "RESOURCE_NOT_FOUND",
-                    ErrorClass::NotFound,
-                )
-            } else if err.code == CODE_UNAUTHORIZED
-                || err.code == CODE_DEVICE_PROOF
-                || err.code == crate::store::policy_ops::CODE_POLICY_SUBJECT_REQUIRED
-            {
-                (
-                    ConnectCode::Unauthenticated,
-                    "UNAUTHENTICATED",
-                    ErrorClass::Auth,
-                )
-            } else if err.code == CODE_STORE_WRITER_STANDBY {
-                (
-                    ConnectCode::Unavailable,
-                    "REPLICA_STANDBY",
-                    ErrorClass::Internal,
-                )
-            } else if err.code == CODE_DAEMON_UNREACHABLE {
-                (
-                    ConnectCode::Unavailable,
-                    "DAEMON_UNREACHABLE",
-                    ErrorClass::Internal,
-                )
-            } else if err.code == CODE_STORE_IO {
-                (ConnectCode::Internal, "STORE_IO", ErrorClass::Internal)
-            } else if err.code == CODE_STORE_CORRUPT {
-                (ConnectCode::Internal, "STORE_CORRUPT", ErrorClass::Internal)
-            } else if err.code == CODE_OPERATOR_AUDIT_TAMPERED {
-                (
-                    ConnectCode::FailedPrecondition,
-                    "OPERATOR_AUDIT_TAMPERED",
-                    ErrorClass::Internal,
-                )
-            } else if err.code == CODE_CONFLICT {
-                (
-                    ConnectCode::FailedPrecondition,
-                    "PRECONDITION_CONFLICT",
-                    ErrorClass::Conflict,
-                )
-            } else if matches!(
-                err.code.as_str(),
-                CODE_POLICY_DENIED | CODE_DEVICE_FORBIDDEN
-            ) {
-                (
-                    ConnectCode::PermissionDenied,
-                    "POLICY_DENIED",
-                    ErrorClass::Permission,
-                )
-            } else {
-                (
-                    ConnectCode::InvalidArgument,
-                    "INVALID_ARGUMENT",
-                    ErrorClass::Validation,
-                )
-            };
+        let (code, reason, class) = if matches!(
+            err.code.as_str(),
+            CODE_NOT_FOUND | DEVICE_NOT_ENROLLED | CODE_CONNECT_NOT_FOUND
+        ) {
+            (
+                ConnectCode::NotFound,
+                "RESOURCE_NOT_FOUND",
+                ErrorClass::NotFound,
+            )
+        } else if err.code == CODE_UNAUTHORIZED
+            || err.code == CODE_DEVICE_PROOF
+            || err.code == crate::store::policy_ops::CODE_POLICY_SUBJECT_REQUIRED
+        {
+            (
+                ConnectCode::Unauthenticated,
+                "UNAUTHENTICATED",
+                ErrorClass::Auth,
+            )
+        } else if err.code == CODE_STORE_WRITER_STANDBY {
+            (
+                ConnectCode::Unavailable,
+                "REPLICA_STANDBY",
+                ErrorClass::Internal,
+            )
+        } else if err.code == crate::store::CODE_OPERATOR_STORE_UNAVAILABLE {
+            (
+                ConnectCode::Unavailable,
+                "RELATIONAL_STORE_UNAVAILABLE",
+                ErrorClass::Internal,
+            )
+        } else if err.code == CODE_DAEMON_UNREACHABLE {
+            (
+                ConnectCode::Unavailable,
+                "DAEMON_UNREACHABLE",
+                ErrorClass::Internal,
+            )
+        } else if err.code == CODE_STORE_IO {
+            (ConnectCode::Internal, "STORE_IO", ErrorClass::Internal)
+        } else if err.code == CODE_STORE_CORRUPT {
+            (ConnectCode::Internal, "STORE_CORRUPT", ErrorClass::Internal)
+        } else if err.code == CODE_OPERATOR_AUDIT_TAMPERED {
+            (
+                ConnectCode::FailedPrecondition,
+                "OPERATOR_AUDIT_TAMPERED",
+                ErrorClass::Internal,
+            )
+        } else if crate::fleet_key::is_missing_fleet_key(&err) {
+            (
+                ConnectCode::FailedPrecondition,
+                "FLEET_KEY_MISSING",
+                ErrorClass::Internal,
+            )
+        } else if err.code == CODE_CONFLICT {
+            (
+                ConnectCode::FailedPrecondition,
+                "PRECONDITION_CONFLICT",
+                ErrorClass::Conflict,
+            )
+        } else if matches!(
+            err.code.as_str(),
+            CODE_POLICY_DENIED | CODE_DEVICE_FORBIDDEN
+        ) {
+            (
+                ConnectCode::PermissionDenied,
+                "POLICY_DENIED",
+                ErrorClass::Permission,
+            )
+        } else {
+            (
+                ConnectCode::InvalidArgument,
+                "INVALID_ARGUMENT",
+                ErrorClass::Validation,
+            )
+        };
         Self::new(ApiErrorInner {
             code,
             grdr_code: err.code,
@@ -405,10 +466,14 @@ pub fn encode_connect_error(encoding: WireEncoding, request_id: &str, err: &ApiE
         resp.headers_mut().insert(header::CONTENT_TYPE, ct_val);
     }
     if err.code == ConnectCode::Unavailable {
-        resp.headers_mut().insert(
-            header::RETRY_AFTER,
-            HeaderValue::from(unavailable_retry_after_secs()),
-        );
+        let retry_after = err
+            .metadata
+            .get("retry_after_secs")
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|secs| *secs > 0)
+            .unwrap_or_else(unavailable_retry_after_secs);
+        resp.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
     }
     apply_common_headers(resp.headers_mut(), request_id, None);
     resp

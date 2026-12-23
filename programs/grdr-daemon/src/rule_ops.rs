@@ -296,7 +296,7 @@ pub(crate) fn handle_local_reload(
             ..
         }) => {
             if !ev.degraded_reason.is_empty() && ev.checkin_blob.is_empty() {
-                crate::uplink::record_worker_refusal(state, &ev.degraded_reason);
+                crate::uplink::record_worker_refusal(state, &ev.error_code);
                 return local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&ev.degraded_reason));
             }
             if !ev.checkin_blob.is_empty()
@@ -369,6 +369,9 @@ mod tests {
             uid: Some(1000),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
 
         // Narrow unlocked rule -> succeeds and persists across Status + DaemonState restart.
@@ -745,6 +748,9 @@ mod tests {
             uid: Some(1000),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         }
     }
 

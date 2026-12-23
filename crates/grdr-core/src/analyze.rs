@@ -3,8 +3,10 @@
 
 //! Command, path, host/URL, content, and MCP manifest analysers (`D-10`, `D-28`).
 
+mod arg_roles;
 pub mod cmd;
 mod cmd_budget;
+mod cmd_cwd;
 pub mod cmd_dialects;
 pub mod cmd_posix;
 mod cmd_posix_ansi;
@@ -15,17 +17,24 @@ mod cmd_ps_helpers;
 pub mod cmd_win;
 mod cmd_win_vars;
 mod cmd_wrappers;
+mod cmd_wrappers_catalog;
 pub(crate) mod cmd_wrappers_cmd;
 mod cmd_wrappers_extract;
+mod cmd_wrappers_parse;
 pub mod content;
 mod content_rules;
+pub mod content_sources;
+mod content_sources_parse;
+mod content_sources_url;
 pub mod decode;
-mod decode_layers;
 mod decode_pipe;
-pub mod deflate;
+mod decode_pipe_filters;
+pub mod effects;
+mod effects_tool;
+pub use grdr_model::deflate;
 pub(crate) mod exec_tokenize;
-mod huffman;
 mod limits_schema;
+pub mod mcp_content;
 pub mod mcp_diff;
 mod mcp_schema;
 pub mod net;
@@ -37,11 +46,16 @@ mod pack_lists_data;
 pub mod path;
 mod path_rules;
 mod risk;
+mod risk_destructive;
+pub mod search_glob;
+mod search_profiles;
+pub mod search_scope;
 pub mod types;
 
+use std::borrow::Cow;
 use std::fmt;
 
-use grdr_model::{ActionAttempt, ActionClass, CommandParseStatus, DataClass};
+use grdr_model::{ActionAttempt, ActionClass, CommandParseStatus, DataClass, SecondaryAction};
 
 use crate::analyze::decode::{DecodeStatus, extract_and_decode_command_payloads};
 use crate::analyze::exec_tokenize::{normalize_command_body, tokenize_shell_for_decode};
@@ -52,10 +66,15 @@ use crate::analyze::path::{
     split_ntfs_ads, validate_path_syntax,
 };
 use crate::analyze::risk::{
-    add_risk, apply_content_risk, apply_net_risk, apply_path_class_risk, apply_pattern_risk,
-    apply_tree_risk, evaluate_exec_target, is_posix_only_path, worse_parse_status,
+    add_risk, apply_content_risk, apply_effect_risk, apply_net_risk, apply_path_class_risk,
+    apply_pattern_risk, apply_tree_risk, evaluate_exec_target, is_posix_only_path,
+    worse_parse_status,
 };
 
+pub use crate::analyze::arg_roles::{ArgumentRoleCatalog, default_argument_role_catalog};
+pub use crate::analyze::cmd_wrappers_catalog::{
+    CommandWrapperCatalog, default_command_wrapper_catalog,
+};
 pub use crate::analyze::types::{Resolution, ShellLimits};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -72,6 +91,8 @@ pub struct TargetAnalysis {
     pub command_status: CommandParseStatus,
     pub risk_tags: Vec<String>,
     pub risk_score: u32,
+    /// Writes, deletes and network sends the command will make, read through the argument roles.
+    pub secondary_actions: Vec<SecondaryAction>,
 }
 
 impl fmt::Debug for NormalizedCommand {
@@ -99,6 +120,7 @@ impl fmt::Debug for TargetAnalysis {
             .field("command_status", &self.command_status)
             .field("risk_tags", &self.risk_tags)
             .field("risk_score", &self.risk_score)
+            .field("secondary_actions", &self.secondary_actions.len())
             .finish()
     }
 }
@@ -111,7 +133,88 @@ impl TargetAnalysis {
 }
 
 pub fn classify_attempt(attempt: &ActionAttempt) -> TargetAnalysis {
-    classify_target(attempt.action_class, &attempt.target)
+    classify_attempt_with_cwd(attempt, attempt.attributes.get("cwd").map(String::as_str))
+}
+
+#[must_use]
+pub fn classify_attempt_with_cwd(attempt: &ActionAttempt, cwd: Option<&str>) -> TargetAnalysis {
+    let mut analysis = classify_target_with_cwd(attempt.action_class, &attempt.target, cwd);
+    if attempt.action_class == ActionClass::FileRead
+        && attempt
+            .attributes
+            .get("search.tool")
+            .is_some_and(|v| v == "true")
+    {
+        let tool_name = attempt
+            .attributes
+            .get("tool.name")
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("search");
+        let root = if attempt.target.trim() == "unknown-path" {
+            ""
+        } else {
+            attempt.target.trim()
+        };
+        let raw_rules: Vec<String> = attempt
+            .attributes
+            .get("search.rules")
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        let include_hidden = attempt
+            .attributes
+            .get("search.hidden")
+            .is_some_and(|v| v == "true");
+        let (probes, unresolved) = if !raw_rules.is_empty() {
+            let decoded = search_scope::decode_ordered_search_rules(&raw_rules);
+            search_scope::analyze_search_tool_scope_with_rules(
+                tool_name,
+                root,
+                &decoded,
+                include_hidden,
+                cwd,
+            )
+        } else {
+            let globs: Vec<String> = attempt
+                .attributes
+                .get("search.globs")
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+            let excludes: Vec<String> = attempt
+                .attributes
+                .get("search.excludes")
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+            search_scope::analyze_search_tool_scope(
+                tool_name,
+                root,
+                &globs,
+                &excludes,
+                include_hidden,
+                cwd,
+            )
+        };
+        if unresolved {
+            analysis.command_status =
+                worse_parse_status(analysis.command_status, CommandParseStatus::Unresolved);
+            add_risk(
+                &mut analysis.risk_tags,
+                &mut analysis.risk_score,
+                "exec.opaque",
+                55,
+            );
+        }
+        if !probes.is_empty() {
+            apply_effect_risk(&probes, &mut analysis.risk_tags, &mut analysis.risk_score);
+            for probe in probes {
+                if !analysis.secondary_actions.contains(&probe) {
+                    analysis.secondary_actions.push(probe);
+                }
+            }
+            analysis.risk_score = analysis.risk_score.min(100);
+        }
+    }
+    analysis
 }
 
 pub fn normalize_attempt_target(
@@ -244,13 +347,28 @@ pub fn normalize_command(raw: &str) -> NormalizedCommand {
 
 #[must_use]
 pub fn classify_target(action_class: ActionClass, target: &str) -> TargetAnalysis {
+    classify_target_with_cwd(action_class, target, None)
+}
+
+#[must_use]
+pub fn classify_target_with_cwd(
+    action_class: ActionClass,
+    target: &str,
+    cwd: Option<&str>,
+) -> TargetAnalysis {
     let input_max = usize::try_from(ShellLimits::from_schema().input_max).unwrap_or(usize::MAX);
     if target.len() > input_max {
+        let mut risk_tags = vec!["exec.opaque".into()];
+        if target.len() > crate::analyze::types::AnalyzeLimits::from_schema().content_max_scan_bytes
+        {
+            risk_tags.push("content.truncated".into());
+        }
         return TargetAnalysis {
             normalized_target: String::new(),
             command_status: CommandParseStatus::Unresolved,
-            risk_tags: vec!["exec.opaque".into()],
+            risk_tags,
             risk_score: 65,
+            secondary_actions: Vec::new(),
         };
     }
 
@@ -268,6 +386,7 @@ pub fn classify_target(action_class: ActionClass, target: &str) -> TargetAnalysi
     let mut case_corpus = normalized_target.clone();
     let mut risk_tags = Vec::new();
     let mut risk_score: u32 = 10;
+    let mut secondary_actions = Vec::new();
 
     if matches!(action_class, ActionClass::Exec | ActionClass::Elevate) {
         let tokens = tokenize_shell_for_decode(target);
@@ -290,9 +409,20 @@ pub fn classify_target(action_class: ActionClass, target: &str) -> TargetAnalysi
                 case_corpus.push_str(payload);
             }
         }
-        if let Some(tree) = exec_tree {
+        let effects = effects::analyze_command_with_cwd_and_status(
+            exec_tree.as_ref(),
+            target,
+            cwd,
+            command_status == CommandParseStatus::Resolved,
+        );
+        if effects.overflow || effects.unresolved {
+            command_status = worse_parse_status(command_status, CommandParseStatus::Unresolved);
+        }
+        apply_effect_risk(&effects.actions, &mut risk_tags, &mut risk_score);
+        secondary_actions = effects.actions;
+        if let Some(ref tree) = exec_tree {
             apply_tree_risk(
-                &tree,
+                tree,
                 &mut inspect_corpus,
                 &mut case_corpus,
                 &mut risk_tags,
@@ -349,10 +479,22 @@ pub fn classify_target(action_class: ActionClass, target: &str) -> TargetAnalysi
         &mut risk_score,
     );
 
+    let corpus_slashed: Cow<'_, str> = if inspect_corpus.contains('\\') {
+        Cow::Owned(inspect_corpus.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(inspect_corpus.as_str())
+    };
     apply_pattern_risk(
         &raw_lower,
-        &inspect_corpus,
+        &corpus_slashed,
         action_class,
+        &mut risk_tags,
+        &mut risk_score,
+    );
+    content_sources::apply_content_source_risk(
+        action_class,
+        target,
+        exec_tree.as_ref(),
         &mut risk_tags,
         &mut risk_score,
     );
@@ -362,6 +504,7 @@ pub fn classify_target(action_class: ActionClass, target: &str) -> TargetAnalysi
         command_status,
         risk_tags,
         risk_score: risk_score.min(100),
+        secondary_actions,
     }
 }
 

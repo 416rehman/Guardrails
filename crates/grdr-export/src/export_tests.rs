@@ -59,13 +59,15 @@ fn sample_receipt(target: &str) -> DecisionReceipt {
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
     }
 }
 
 #[test]
 fn ocsf19_validates_against_grdr_schema_and_scrubs_dynamic_markers() {
     let r = sample_receipt("Bearer sk-secret-token-value");
-    let val = receipt_to_ocsf19(&r, RedactionPolicy::StrictP8);
+    let val = receipt_to_ocsf19(&r, RedactionPolicy::StrictP8).expect("ocsf");
     assert!(validate_json(&schema_for(SchemaKind::OcsfEvent), &val).is_ok());
     let text = serde_json::to_string(&val).expect("serialize");
     assert!(!text.contains("sk-secret-token-value"));
@@ -97,20 +99,20 @@ fn declarative_manifests_map_ocsf13_ecs_asim_udm_and_splunk_cim() {
     let manifests = embedded_mapping_manifests();
     assert!(manifests.len() >= 7);
 
-    let ocsf19 = receipt_to_ocsf19(&r, RedactionPolicy::StrictP8);
+    let ocsf19 = receipt_to_ocsf19(&r, RedactionPolicy::StrictP8).expect("ocsf");
     let ocsf13 = downconvert_ocsf19_to_13(&ocsf19);
     assert_eq!(ocsf13["metadata"]["version"], "1.3.0");
 
     let ecs = find_mapping_manifest("ecs", None).expect("ecs");
-    let ecs_val = map_receipt_with_manifest(&r, ecs, RedactionPolicy::StrictP8);
+    let ecs_val = map_receipt_with_manifest(&r, ecs, RedactionPolicy::StrictP8).expect("ecs");
     assert_eq!(ecs_val["ecs"]["version"], "9.5.0");
 
     let asim = find_mapping_manifest("asim", None).expect("asim");
-    let asim_val = map_receipt_with_manifest(&r, asim, RedactionPolicy::StrictP8);
+    let asim_val = map_receipt_with_manifest(&r, asim, RedactionPolicy::StrictP8).expect("asim");
     assert_eq!(asim_val["EventSchema"], "AgentEvent");
 
     let udm = find_mapping_manifest("udm", None).expect("udm");
-    let udm_val = map_receipt_with_manifest(&r, udm, RedactionPolicy::StrictP8);
+    let udm_val = map_receipt_with_manifest(&r, udm, RedactionPolicy::StrictP8).expect("udm");
     assert_eq!(
         udm_val["security_result"]["rule_id"],
         "essentials.egress-secrets"
@@ -199,7 +201,8 @@ fn standard_webhooks_hmac_ed25519_and_rotation_verify() {
 #[test]
 fn parquet_security_lake_and_zstd_framing_enforce_invariants() {
     let r = sample_receipt("https://api.example.com/resource");
-    let ocsf13 = downconvert_ocsf19_to_13(&receipt_to_ocsf19(&r, RedactionPolicy::StrictP8));
+    let ocsf13 =
+        downconvert_ocsf19_to_13(&receipt_to_ocsf19(&r, RedactionPolicy::StrictP8).expect("ocsf"));
     let parquet_bytes =
         write_ocsf13_parquet_object(std::slice::from_ref(&ocsf13)).expect("parquet");
     assert_eq!(&parquet_bytes[..4], b"PAR1");
@@ -417,8 +420,8 @@ fn lake_replay_skips_cursor_high_water_and_marks_replay() {
 #[test]
 fn redaction_p8_and_syslog_escaping_prevent_secret_and_log_injection() {
     let pack = default_secret_markers().expect("markers");
-    assert!(pack.is_sensitive_header("Authorization"));
-    assert!(!pack.is_sensitive_header("splunk "));
+    assert!(pack.is_secret_key_name("Authorization"));
+    assert!(!pack.is_secret_key_name("splunk "));
 
     let long_tail = format!("{} bearer tailsecret", "a".repeat(260));
     assert_eq!(
@@ -465,6 +468,11 @@ fn redaction_p8_and_syslog_escaping_prevent_secret_and_log_injection() {
     assert!(rfc.contains("\\]"));
     assert!(!rfc.contains("2026-11-10T00:00:00Z"));
     assert!(rfc.starts_with("<134>1 - h1 "));
+    assert!(
+        ExportError::from(grdr_model::SecretMarkerError("x".to_owned()))
+            .to_string()
+            .starts_with("GRDR-EXP-0006")
+    );
 }
 
 #[tokio::test]
@@ -796,4 +804,88 @@ fn otlp_protobuf_uses_resource_field_one_and_log_record_field_six_for_attributes
             ("grdr.stream".to_owned(), "finding".to_owned()),
         ]
     );
+}
+
+#[tokio::test]
+async fn a_webhook_is_signed_with_every_key_and_replies_are_read_by_their_class() {
+    use crate::signatures::WebhookSigningKey;
+    use crate::sinks::{ResponseClass, deliver_classified, deliver_webhook_signed};
+
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    let app = Router::new()
+        .route(
+            "/signed",
+            post(move |headers: HeaderMap| {
+                let log = Arc::clone(&log);
+                async move {
+                    let signature = headers
+                        .get("webhook-signature")
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned();
+                    log.lock().expect("lock").push(signature);
+                    StatusCode::OK
+                }
+            }),
+        )
+        .route(
+            "/bulk",
+            post(|| async { r#"{"errors":true,"items":[{"index":{"_id":"1","status":400,"error":{"type":"mapper_parsing_exception","reason":"bad"}}}]}"# }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let cfg = |path: &str| HttpExportConfig {
+        endpoint_url: format!("http://{addr}{path}"),
+        egress: loopback_policy(),
+        extra_headers: BTreeMap::new(),
+    };
+
+    let ed25519 = SigningKeypair::from_seed([9; 32]);
+    let outcome = deliver_webhook_signed(
+        &cfg("/signed"),
+        "msg-1",
+        "{}",
+        &[
+            WebhookSigningKey::Ed25519(&ed25519),
+            WebhookSigningKey::HmacSha256(b"overlap key"),
+        ],
+        1_000,
+    )
+    .await
+    .expect("signed delivery");
+    assert!(matches!(outcome, DeliveryOutcome::Delivered { .. }));
+    let signature = seen.lock().expect("lock")[0].clone();
+    assert!(
+        signature.starts_with("v1a,") && signature.contains(" v1,"),
+        "{signature}"
+    );
+
+    let by_status = deliver_classified(
+        &cfg("/bulk"),
+        "application/x-ndjson",
+        b"{}".to_vec(),
+        ResponseClass::HttpStatus,
+    )
+    .await
+    .expect("status class");
+    assert!(matches!(by_status, DeliveryOutcome::Delivered { .. }));
+    let by_items = deliver_classified(
+        &cfg("/bulk"),
+        "application/x-ndjson",
+        b"{}".to_vec(),
+        ResponseClass::ElasticBulkItems,
+    )
+    .await
+    .expect("bulk class");
+    assert!(matches!(
+        by_items,
+        DeliveryOutcome::PartialSuccessRejected {
+            rejected_count: 1,
+            ..
+        }
+    ));
 }

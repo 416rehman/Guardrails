@@ -8,9 +8,9 @@
 use crate::doctor::model::{AssuranceRequirement, DoctorSectionSpec};
 use crate::doctor::probes_core::{probe_daemon, probe_hooks, probe_profile, probe_service};
 use crate::doctor::probes_crypto::probe_crypto;
-use crate::doctor::probes_env::{
-    probe_enrolment, probe_net, probe_processes, probe_telemetry, probe_updates,
-};
+use crate::doctor::probes_enrolment::probe_enrolment;
+use crate::doctor::probes_env::{probe_net, probe_processes, probe_telemetry, probe_updates};
+use crate::doctor::probes_install::probe_install;
 
 pub const DOCTOR_SECTIONS: &[DoctorSectionSpec] = &[
     DoctorSectionSpec {
@@ -60,6 +60,14 @@ pub const DOCTOR_SECTIONS: &[DoctorSectionSpec] = &[
         protected_requirement: AssuranceRequirement::RequiredWhenConfigured,
         user_requirement: AssuranceRequirement::AdvisoryOnly,
         probe: probe_updates,
+    },
+    DoctorSectionSpec {
+        id: "install",
+        aliases: &["installation", "method"],
+        title: "Install Method & Update Authority",
+        protected_requirement: AssuranceRequirement::AdvisoryOnly,
+        user_requirement: AssuranceRequirement::AdvisoryOnly,
+        probe: probe_install,
     },
     DoctorSectionSpec {
         id: "net",

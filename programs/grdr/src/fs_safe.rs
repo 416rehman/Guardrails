@@ -12,9 +12,10 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use grdr_crypto::{CryptoError, SigningKeypair};
+pub use os::is_symlink_or_reparse;
 use os::{
     apply_nofollow_flags, apply_private_append_flags, apply_private_rw_flags, is_os_root_alias,
-    is_symlink_or_reparse, set_private_file_handle_mode, verify_same_file_identity,
+    set_private_file_handle_mode, verify_same_file_identity,
 };
 #[cfg(not(unix))]
 use os::{
@@ -36,6 +37,14 @@ pub enum FsSafeError {
     PolicyViolation { path: String, detail: String },
     #[error("GRDR-FS-0004: cryptographic key error on `{path}`: {detail}")]
     Crypto { path: String, detail: String },
+    #[error("GRDR-FS-0005: parent directory component '..' refused at `{0}`")]
+    ParentDirForbidden(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DirLockAccess {
+    Exclusive,
+    Shared,
 }
 
 pub struct StateDirLock {
@@ -107,8 +116,34 @@ pub fn is_regular_file_nofollow(path: &Path) -> Result<bool, FsSafeError> {
 }
 
 pub fn acquire_state_dir_lock(dir: &Path) -> Result<StateDirLock, FsSafeError> {
+    acquire_dir_lock_file(dir, ".grdr-state.lock")
+}
+
+pub fn acquire_dir_lock_file(dir: &Path, lock_name: &str) -> Result<StateDirLock, FsSafeError> {
+    acquire_dir_lock_with_access(dir, lock_name, DirLockAccess::Exclusive)
+}
+
+pub fn acquire_shared_dir_lock_file(
+    dir: &Path,
+    lock_name: &str,
+) -> Result<StateDirLock, FsSafeError> {
+    acquire_dir_lock_with_access(dir, lock_name, DirLockAccess::Shared)
+}
+
+fn acquire_dir_lock_with_access(
+    dir: &Path,
+    lock_name: &str,
+    access: DirLockAccess,
+) -> Result<StateDirLock, FsSafeError> {
+    let mut comps = Path::new(lock_name).components();
+    if !matches!(
+        (comps.next(), comps.next()),
+        (Some(Component::Normal(_)), None)
+    ) {
+        return Err(FsSafeError::SymlinkForbidden(lock_name.to_owned()));
+    }
     ensure_safe_dir_all(dir, true)?;
-    let lock_path = dir.join(".grdr-state.lock");
+    let lock_path = dir.join(lock_name);
     reject_symlinks_on_existing_prefixes(&lock_path)?;
     let pre_meta = match fs::symlink_metadata(&lock_path) {
         Ok(meta) => {
@@ -146,8 +181,14 @@ pub fn acquire_state_dir_lock(dir: &Path) -> Result<StateDirLock, FsSafeError> {
         verify_same_file_identity(&lock_path, pre, &handle_meta)?;
     }
     set_private_file_handle_mode(&lock_path, &file)?;
-    file.lock()
-        .map_err(|e| io_err(&lock_path, &format!("exclusive lock failed: {e}")))?;
+    match access {
+        DirLockAccess::Exclusive => file
+            .lock()
+            .map_err(|e| io_err(&lock_path, &format!("exclusive lock failed: {e}")))?,
+        DirLockAccess::Shared => file
+            .lock_shared()
+            .map_err(|e| io_err(&lock_path, &format!("shared lock failed: {e}")))?,
+    }
     Ok(StateDirLock { _file: file })
 }
 
@@ -162,7 +203,7 @@ pub(super) fn is_valid_os_root_alias_ancestor(
 
 pub fn reject_symlinks_on_existing_prefixes(path: &Path) -> Result<(), FsSafeError> {
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
+        return Err(FsSafeError::ParentDirForbidden(path.display().to_string()));
     }
     let mut acc = PathBuf::new();
     let mut comps = path.components().peekable();
@@ -618,7 +659,7 @@ pub(crate) mod tests {
         fs::write(&secret, b"super-secret-value").unwrap();
         assert!(matches!(
             reject_symlinks_on_existing_prefixes(&base.join("missing/../token.secret")),
-            Err(FsSafeError::SymlinkForbidden(_))
+            Err(FsSafeError::ParentDirForbidden(_))
         ));
         #[cfg(unix)]
         {

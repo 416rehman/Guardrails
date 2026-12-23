@@ -9,10 +9,10 @@ use std::collections::VecDeque;
 use std::sync::LazyLock;
 
 use grdr_model::{
-    ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, Grant, GrantScope, InstallProfile,
-    KeyPurpose, KillScope, KillSwitchState, Mode, SignatureStatus, keys_for, verify_grant,
+    ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile, KeyPurpose, KillScope,
+    KillSwitchState, Mode, SignatureStatus, keys_for, verify_grant,
 };
-use grdr_wire::messages::{DecideRequestFrame, WireActionClass, WireControlPoint};
+use grdr_wire::messages::{DecideRequestFrame, WireActionClass};
 use jiff::Timestamp;
 
 use crate::approval_ops::{
@@ -354,15 +354,20 @@ pub(crate) fn consume_grant(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn verify_matching_active_grant(
     guard: &DaemonData,
     grant_id: &str,
     req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
     rule_id: &str,
     now: Timestamp,
     origin: DecisionOrigin,
     caller: Option<&CallerPrincipal>,
 ) -> Option<String> {
+    if resolved.is_some_and(|res| res.claim_mismatch) {
+        return None;
+    }
     let trimmed = grant_id.trim();
     if trimmed.is_empty() || guard.revoked_grant_ids.iter().any(|r| r == trimmed) {
         return None;
@@ -372,6 +377,7 @@ pub(crate) fn verify_matching_active_grant(
         guard,
         grant,
         req,
+        resolved,
         origin,
         caller,
         &approval_action_digest(req),
@@ -393,43 +399,22 @@ pub(crate) fn verify_matching_active_grant(
     }
     let action_class =
         WireActionClass::from_wire_i32(req.action_class).and_then(WireActionClass::to_model)?;
-    let control_point = WireControlPoint::from_wire_i32(req.control_point)
-        .and_then(WireControlPoint::to_model)
-        .unwrap_or(ControlPoint::Hook);
-    let resolved_target = grdr_wire::messages::decision_target(
-        action_class,
-        &req.target,
-        &req.command_line,
-        &req.summary,
-    )
-    .to_owned();
-    let attempt = ActionAttempt {
-        id: req.request_id.clone(),
-        session_id: if req.session_id.is_empty() {
-            "default".to_string()
-        } else {
-            req.session_id.clone()
-        },
-        device_id: guard.device_id.clone(),
-        device_name: guard.hostname.clone(),
-        agent_name: req.agent.clone(),
-        action_class,
-        control_point,
-        target: resolved_target,
-        summary: req.summary.clone(),
-        timestamp: now,
-        ..ActionAttempt::default()
-    };
+    let attempt =
+        crate::session_claims::build_grant_attempt(guard, req, resolved, origin, action_class, now);
     grant.matches(&attempt, now).then(|| trimmed.to_string())
 }
 
 pub(crate) fn eligible_grant_ids(
     guard: &DaemonData,
     req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
     origin: DecisionOrigin,
     caller: Option<&CallerPrincipal>,
     now: Timestamp,
 ) -> Vec<String> {
+    if resolved.is_some_and(|r| r.claim_mismatch) {
+        return Vec::new();
+    }
     let digest = (!guard.local_grant_owners.is_empty()).then(|| approval_action_digest(req));
     guard
         .grants
@@ -440,6 +425,7 @@ pub(crate) fn eligible_grant_ids(
                     guard,
                     grant,
                     req,
+                    resolved,
                     origin,
                     caller,
                     digest.as_deref().unwrap_or_default(),
@@ -453,31 +439,60 @@ fn grant_applies_to_caller(
     guard: &DaemonData,
     grant: &Grant,
     req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
     origin: DecisionOrigin,
     caller: Option<&CallerPrincipal>,
     digest: &str,
 ) -> bool {
+    if !crate::session_claims::grant_lineage_allows(grant, resolved) {
+        return false;
+    }
     if grant.grant_id.starts_with(Grant::LOCAL_APPROVAL_PREFIX) {
         return origin == DecisionOrigin::Interactive
             && caller.is_some_and(|caller| {
                 crate::approvals::matches_grant(guard, &grant.grant_id, req, caller, origin)
             });
     }
-    if origin == DecisionOrigin::ExternalSensor
-        && (grant.scope == GrantScope::Once || grant.remaining_uses.is_some())
+    if origin == DecisionOrigin::SupervisedProxy
+        && !crate::decision::proxy_payload_is_mediated(origin, req)
     {
         return false;
     }
+    if !matches!(
+        origin,
+        DecisionOrigin::Interactive | DecisionOrigin::SupervisedProxy
+    ) && (grant.scope == GrantScope::Once || grant.remaining_uses.is_some())
+    {
+        return false;
+    }
+    let effective_caller = crate::session_owners::resolve_grant_caller(guard, req, origin, caller);
     match guard.local_grant_owners.get(&grant.grant_id) {
         Some(owner) => {
-            caller.is_some_and(|caller| caller.may_use_grants_of(owner))
-                && grant_action_digest(grant).is_ok_and(|bound| bound == digest)
+            effective_caller.as_ref().is_some_and(|c| {
+                c.may_use_grants_of(owner)
+                    && guard
+                        .session_owners
+                        .principal_of(&grant.session_id)
+                        .is_none_or(|so| c.may_use_grants_of(so))
+            }) && grant_action_digest(grant).is_ok_and(|bound| bound == digest)
         }
-        // A fleet Grant names a session: interactively, only the session's owner may use it.
-        None => {
-            origin != DecisionOrigin::Interactive
-                || caller.is_some_and(|c| guard.session_owners.owned_by(&grant.session_id, c))
-        }
+        None => match origin {
+            DecisionOrigin::BuiltInSensor | DecisionOrigin::ExternalSensor => true,
+            DecisionOrigin::Interactive => {
+                caller.is_some_and(|c| guard.session_owners.owned_by(&grant.session_id, c))
+            }
+            DecisionOrigin::SupervisedProxy => effective_caller.as_ref().is_some_and(|eff| {
+                if guard
+                    .session_owners
+                    .principal_of(&grant.session_id)
+                    .is_some()
+                {
+                    guard.session_owners.owned_by(&grant.session_id, eff)
+                } else {
+                    !grant.session_id.is_empty() && grant.session_id == req.session_id
+                }
+            }),
+        },
     }
 }
 
@@ -491,4 +506,699 @@ pub(crate) fn restore_revoked_grant_ids(
     }
     grants.retain(|g| !ring.iter().any(|rev| rev == &g.grant_id));
     ring
+}
+
+#[cfg(test)]
+mod tests {
+    use grdr_crypto::SigningKeypair;
+    use grdr_model::{
+        ActionAttempt, ApprovalGrade, ControlPoint, Grant, GrantScope, InstallProfile, KeyPurpose,
+        Mode, PolicyPack, PolicyRule, ProvenanceSource, RuleMatch, SigningKeypairExt as _,
+    };
+    use grdr_wire::approval::{ApprovalStatement, StepUpNote};
+    use grdr_wire::messages::{DecideRequestFrame, WireActionClass, WireControlPoint};
+    use jiff::{SignedDuration, Timestamp};
+
+    use super::*;
+    use crate::approval_ops::approval_action_digest;
+    use crate::approval_ops::tests::{install_approver, signed_note};
+    use crate::session_owners::claim_session;
+    use crate::state::DaemonState;
+    use crate::types::{CallerPrincipal, Containment, DecisionOrigin};
+
+    fn test_rule_pack(rule_id: &str) -> PolicyPack {
+        PolicyPack {
+            id: "pack.proxy-grant-test".to_owned(),
+            name: "Proxy grant test".to_owned(),
+            description: String::new(),
+            version: "1".to_owned(),
+            channel: "custom".to_owned(),
+            rules: vec![PolicyRule {
+                id: rule_id.to_owned(),
+                title: "Ask on LLM request".to_owned(),
+                description: String::new(),
+                mode: Mode::Ask,
+                min_grade: ApprovalGrade::G0,
+                enabled: true,
+                locked: false,
+                matcher: RuleMatch {
+                    action_classes: vec![ActionClass::LlmRequest],
+                    target_prefixes: vec!["https://api.example.com/".to_owned()],
+                    target_contains: vec![],
+                    agents: vec![],
+                },
+                hits: 0,
+                would_ask_hits: 0,
+                would_block_hits: 0,
+                reason_template: "Approval needed".to_owned(),
+                cedar: None,
+            }],
+            declared_reads: Default::default(),
+            key_id: None,
+            signature: None,
+        }
+    }
+
+    fn mediated_proxy_request(
+        session_id: &str,
+        provenance: ProvenanceSource,
+        owner_uid: Option<u32>,
+        now: Timestamp,
+    ) -> DecideRequestFrame {
+        let attempt = ActionAttempt {
+            id: format!("att-{session_id}"),
+            session_id: session_id.to_owned(),
+            device_id: "dev-test".to_owned(),
+            device_name: "host-test".to_owned(),
+            agent_name: "codex".to_owned(),
+            action_class: ActionClass::LlmRequest,
+            control_point: ControlPoint::Proxy,
+            target: "https://api.example.com/v1/messages".to_owned(),
+            summary: "proxy llm".to_owned(),
+            timestamp: now,
+            provenance,
+            ..Default::default()
+        };
+        DecideRequestFrame {
+            request_id: format!("req-{session_id}"),
+            session_id: session_id.to_owned(),
+            agent: "codex".to_owned(),
+            control_point: WireControlPoint::Proxy as i32,
+            action_class: WireActionClass::LlmRequest as i32,
+            target: "https://api.example.com/v1/messages".to_owned(),
+            summary: "proxy llm".to_owned(),
+            raw_payload: serde_json::to_vec(&attempt).expect("serialize attempt"),
+            session_owner_uid: owner_uid,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn protected_proxy_grants_require_matching_user_principal_and_isolate_accounts() {
+        let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-grant-ops-protected-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let state = DaemonState::initialize_unprivileged_for_test(
+            root.join("data"),
+            root.join("state"),
+            InstallProfile::Protected,
+        )
+        .expect("init Protected daemon");
+        let now = Timestamp::now();
+        let proxy_service = CallerPrincipal {
+            uid: Some(999),
+            windows_sid: None,
+            containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
+        };
+        let alice = CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+            containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
+        };
+        let alice_contained = CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+            containment: Containment::Contained,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
+        };
+        let bob = CallerPrincipal {
+            uid: Some(1001),
+            windows_sid: None,
+            containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
+        };
+
+        let rule_id = "proxy.test.ask";
+        let base_req = mediated_proxy_request("sess-alice", ProvenanceSource::Mediated, None, now);
+        let fleet_key = SigningKeypair::generate().expect("fleet key");
+
+        let mut guard = state.inner.lock().expect("lock");
+        guard.packs.push(test_rule_pack(rule_id));
+        guard
+            .trusted_keys
+            .push(fleet_key.public_info_for(&[KeyPurpose::Grant]));
+        let approver = install_approver(&mut guard, ApprovalGrade::G1);
+
+        claim_session(&mut guard, "sess-alice", &alice, now);
+        claim_session(&mut guard, "sess-contained", &alice_contained, now);
+
+        let mut local_grant = Grant {
+            grant_id: "local-proxy-alice".to_owned(),
+            rule_id: rule_id.to_owned(),
+            session_id: "sess-alice".to_owned(),
+            device_id: guard.device_id.clone(),
+            action_class: ActionClass::LlmRequest,
+            target_pattern: grdr_model::receipt_target_fingerprint(
+                "https://api.example.com/v1/messages",
+            ),
+            scope: GrantScope::Once,
+            grade: ApprovalGrade::G1,
+            granted_at: now,
+            expires_at: now.checked_add(SignedDuration::from_secs(60)).ok(),
+            remaining_uses: Some(1),
+            note: String::new(),
+            key_id: None,
+            signature: None,
+        };
+        let unsigned_note = StepUpNote {
+            summary: "Allow proxy LLM request".to_owned(),
+            action_digest: approval_action_digest(&base_req),
+            receipt_id: "rcpt-alice-proxy".to_owned(),
+            daemon_challenge: String::new(),
+            statement: None,
+            proof: None,
+        };
+        let statement = ApprovalStatement::for_grant(&local_grant, &unsigned_note);
+        let signed = signed_note(&mut guard, &statement, &approver, &alice, now);
+        local_grant.note = serde_json::to_string(&signed).expect("encode note");
+        validate_and_insert_grant(&mut guard, local_grant.clone(), now, Some(&alice))
+            .expect("insert Alice signed local grant");
+
+        let mut fleet_once = Grant {
+            grant_id: "fleet-proxy-alice".to_owned(),
+            rule_id: rule_id.to_owned(),
+            session_id: "sess-alice".to_owned(),
+            device_id: guard.device_id.clone(),
+            action_class: ActionClass::LlmRequest,
+            target_pattern: "https://api.example.com/v1/messages".to_owned(),
+            scope: GrantScope::Once,
+            grade: ApprovalGrade::G1,
+            granted_at: now,
+            expires_at: now.checked_add(SignedDuration::from_secs(25)).ok(),
+            remaining_uses: Some(1),
+            note: String::new(),
+            key_id: None,
+            signature: None,
+        };
+        fleet_key.sign_grant(&mut fleet_once).expect("sign fleet");
+        guard.grants.push(fleet_once.clone());
+
+        let mut fleet_one_hour = Grant {
+            grant_id: "fleet-onehour-alice".to_owned(),
+            rule_id: rule_id.to_owned(),
+            session_id: "sess-alice".to_owned(),
+            device_id: guard.device_id.clone(),
+            action_class: ActionClass::LlmRequest,
+            target_pattern: "https://api.example.com/v1/messages".to_owned(),
+            scope: GrantScope::OneHour,
+            grade: ApprovalGrade::G1,
+            granted_at: now,
+            expires_at: now.checked_add(SignedDuration::from_secs(600)).ok(),
+            remaining_uses: None,
+            note: String::new(),
+            key_id: None,
+            signature: None,
+        };
+        fleet_key
+            .sign_grant(&mut fleet_one_hour)
+            .expect("sign 1h fleet");
+        guard.grants.push(fleet_one_hour.clone());
+
+        // 1. Missing attribution under Protected matches neither local nor fleet grants.
+        let unattributed =
+            mediated_proxy_request("sess-alice", ProvenanceSource::Mediated, None, now);
+        assert!(
+            eligible_grant_ids(
+                &guard,
+                &unattributed,
+                None,
+                DecisionOrigin::SupervisedProxy,
+                Some(&proxy_service),
+                now,
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            verify_matching_active_grant(
+                &guard,
+                &local_grant.grant_id,
+                &unattributed,
+                None,
+                rule_id,
+                now,
+                DecisionOrigin::SupervisedProxy,
+                Some(&proxy_service),
+            ),
+            None
+        );
+        assert_eq!(
+            verify_matching_active_grant(
+                &guard,
+                &fleet_once.grant_id,
+                &unattributed,
+                None,
+                rule_id,
+                now,
+                DecisionOrigin::SupervisedProxy,
+                Some(&proxy_service),
+            ),
+            None
+        );
+
+        // 2. Wrong user principal attribution (Bob) cannot use Alice's grants or session.
+        let bob_attributed =
+            mediated_proxy_request("sess-alice", ProvenanceSource::Mediated, bob.uid, now);
+        assert!(
+            eligible_grant_ids(
+                &guard,
+                &bob_attributed,
+                None,
+                DecisionOrigin::SupervisedProxy,
+                Some(&proxy_service),
+                now,
+            )
+            .is_empty()
+        );
+
+        // 3. Matching user principal (Alice) matches via separate-principal proxy peer under Protected.
+        let alice_attributed =
+            mediated_proxy_request("sess-alice", ProvenanceSource::Mediated, alice.uid, now);
+        let eligible = eligible_grant_ids(
+            &guard,
+            &alice_attributed,
+            None,
+            DecisionOrigin::SupervisedProxy,
+            Some(&proxy_service),
+            now,
+        );
+        assert!(eligible.contains(&local_grant.grant_id), "{eligible:?}");
+        assert!(eligible.contains(&fleet_once.grant_id), "{eligible:?}");
+        assert_eq!(
+            verify_matching_active_grant(
+                &guard,
+                &local_grant.grant_id,
+                &alice_attributed,
+                None,
+                rule_id,
+                now,
+                DecisionOrigin::SupervisedProxy,
+                Some(&proxy_service),
+            )
+            .as_deref(),
+            Some(local_grant.grant_id.as_str())
+        );
+        assert_eq!(
+            verify_matching_active_grant(
+                &guard,
+                &fleet_once.grant_id,
+                &alice_attributed,
+                None,
+                rule_id,
+                now,
+                DecisionOrigin::SupervisedProxy,
+                Some(&proxy_service),
+            )
+            .as_deref(),
+            Some(fleet_once.grant_id.as_str())
+        );
+
+        // 4. Cross-session OneHour fleet grant still respects Alice's session ownership and isolates Bob.
+        let alice_other_sess =
+            mediated_proxy_request("sess-alice-2", ProvenanceSource::Mediated, alice.uid, now);
+        assert_eq!(
+            verify_matching_active_grant(
+                &guard,
+                &fleet_one_hour.grant_id,
+                &alice_other_sess,
+                None,
+                rule_id,
+                now,
+                DecisionOrigin::SupervisedProxy,
+                Some(&proxy_service),
+            )
+            .as_deref(),
+            Some(fleet_one_hour.grant_id.as_str())
+        );
+        let bob_other_sess =
+            mediated_proxy_request("sess-bob", ProvenanceSource::Mediated, bob.uid, now);
+        assert_eq!(
+            verify_matching_active_grant(
+                &guard,
+                &fleet_one_hour.grant_id,
+                &bob_other_sess,
+                None,
+                rule_id,
+                now,
+                DecisionOrigin::SupervisedProxy,
+                Some(&proxy_service),
+            ),
+            None
+        );
+
+        // 5. Claimed payload is always excluded even with matching user attribution.
+        let claimed =
+            mediated_proxy_request("sess-alice", ProvenanceSource::Claimed, alice.uid, now);
+        assert!(
+            eligible_grant_ids(
+                &guard,
+                &claimed,
+                None,
+                DecisionOrigin::SupervisedProxy,
+                Some(&proxy_service),
+                now,
+            )
+            .is_empty()
+        );
+
+        // 6. Contained session cannot spend Alice's Standard-containment OneHour or local grant.
+        let alice_contained_req =
+            mediated_proxy_request("sess-contained", ProvenanceSource::Mediated, alice.uid, now);
+        assert!(
+            eligible_grant_ids(
+                &guard,
+                &alice_contained_req,
+                None,
+                DecisionOrigin::SupervisedProxy,
+                Some(&proxy_service),
+                now,
+            )
+            .is_empty()
+        );
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn interactive_mediated_broker_and_gateway_follow_interactive_grant_boundaries() {
+        let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-grant-ops-mediated-cp-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let state = DaemonState::initialize_unprivileged_for_test(
+            root.join("data"),
+            root.join("state"),
+            InstallProfile::Protected,
+        )
+        .expect("init Protected daemon");
+        let now = Timestamp::now();
+        let expiry = now
+            .checked_add(SignedDuration::from_secs(300))
+            .expect("expiry");
+        let proxy_service = CallerPrincipal {
+            uid: Some(999),
+            windows_sid: None,
+            containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
+        };
+        let alice = CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+            containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
+        };
+        let bob = CallerPrincipal {
+            uid: Some(1001),
+            windows_sid: None,
+            containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
+        };
+        let rule_id = "proxy.test.ask";
+        let fleet_key = SigningKeypair::generate().expect("fleet key");
+
+        let make_frame = |session_id: &str,
+                          wire_cp: WireControlPoint,
+                          model_cp: ControlPoint,
+                          prov: ProvenanceSource,
+                          owner_uid: Option<u32>| {
+            let attempt = ActionAttempt {
+                id: format!("att-{session_id}"),
+                session_id: session_id.to_owned(),
+                device_id: "dev-test".to_owned(),
+                device_name: "host-test".to_owned(),
+                agent_name: "codex".to_owned(),
+                action_class: ActionClass::LlmRequest,
+                control_point: model_cp,
+                target: "https://api.example.com/v1/messages".to_owned(),
+                summary: "mediated mcp/gateway".to_owned(),
+                timestamp: now,
+                provenance: prov,
+                ..Default::default()
+            };
+            DecideRequestFrame {
+                request_id: format!("req-{session_id}"),
+                session_id: session_id.to_owned(),
+                agent: "codex".to_owned(),
+                control_point: wire_cp as i32,
+                action_class: WireActionClass::LlmRequest as i32,
+                target: "https://api.example.com/v1/messages".to_owned(),
+                summary: "mediated mcp/gateway".to_owned(),
+                raw_payload: serde_json::to_vec(&attempt).expect("serialize attempt"),
+                session_owner_uid: owner_uid,
+                ..Default::default()
+            }
+        };
+
+        let mut guard = state.inner.lock().expect("lock");
+        guard.packs.push(test_rule_pack(rule_id));
+        guard
+            .trusted_keys
+            .push(fleet_key.public_info_for(&[KeyPurpose::Grant]));
+        claim_session(&mut guard, "sess-alice", &alice, now);
+
+        let mut once_broker = Grant {
+            grant_id: "fleet-once-broker".to_owned(),
+            rule_id: rule_id.to_owned(),
+            session_id: "sess-alice".to_owned(),
+            device_id: guard.device_id.clone(),
+            action_class: ActionClass::LlmRequest,
+            target_pattern: "https://api.example.com/v1/messages".to_owned(),
+            scope: GrantScope::Once,
+            grade: ApprovalGrade::G1,
+            granted_at: now,
+            expires_at: Some(expiry),
+            remaining_uses: Some(1),
+            note: String::new(),
+            key_id: None,
+            signature: None,
+        };
+        fleet_key.sign_grant(&mut once_broker).expect("sign");
+        guard.grants.push(once_broker.clone());
+
+        let mut unclaimed_grant = Grant {
+            grant_id: "fleet-unclaimed-gateway".to_owned(),
+            session_id: "sess-unclaimed".to_owned(),
+            scope: GrantScope::OneHour,
+            remaining_uses: None,
+            ..once_broker.clone()
+        };
+        fleet_key.sign_grant(&mut unclaimed_grant).expect("sign");
+        guard.grants.push(unclaimed_grant.clone());
+
+        for (wire_cp, model_cp) in [
+            (WireControlPoint::McpBroker, ControlPoint::McpBroker),
+            (WireControlPoint::Gateway, ControlPoint::Gateway),
+        ] {
+            let unowned_interactive = make_frame(
+                "sess-unclaimed",
+                wire_cp,
+                model_cp,
+                ProvenanceSource::Mediated,
+                None,
+            );
+            assert!(
+                eligible_grant_ids(
+                    &guard,
+                    &unowned_interactive,
+                    None,
+                    DecisionOrigin::Interactive,
+                    Some(&bob),
+                    now,
+                )
+                .is_empty(),
+                "Interactive caller must not match unclaimed session fleet grant via Mediated payload"
+            );
+            assert!(
+                verify_matching_active_grant(
+                    &guard,
+                    &unclaimed_grant.grant_id,
+                    &unowned_interactive,
+                    None,
+                    rule_id,
+                    now,
+                    DecisionOrigin::Interactive,
+                    Some(&bob),
+                )
+                .is_none()
+            );
+
+            let cross_account_interactive = make_frame(
+                "sess-alice",
+                wire_cp,
+                model_cp,
+                ProvenanceSource::Mediated,
+                None,
+            );
+            assert!(
+                eligible_grant_ids(
+                    &guard,
+                    &cross_account_interactive,
+                    None,
+                    DecisionOrigin::Interactive,
+                    Some(&bob),
+                    now,
+                )
+                .is_empty(),
+                "Interactive Bob must not spend Alice's grant via Mediated payload"
+            );
+            assert!(
+                crate::session_owners::resolve_grant_caller(
+                    &guard,
+                    &cross_account_interactive,
+                    DecisionOrigin::Interactive,
+                    Some(&bob),
+                )
+                .is_some_and(|resolved| resolved.same_principal(&bob))
+            );
+        }
+
+        let proxy_broker = make_frame(
+            "sess-alice",
+            WireControlPoint::McpBroker,
+            ControlPoint::McpBroker,
+            ProvenanceSource::Mediated,
+            alice.uid,
+        );
+        assert!(crate::decision::origin_may_spend_grants(
+            DecisionOrigin::SupervisedProxy,
+            &proxy_broker
+        ));
+        let eligible = eligible_grant_ids(
+            &guard,
+            &proxy_broker,
+            None,
+            DecisionOrigin::SupervisedProxy,
+            Some(&proxy_service),
+            now,
+        );
+        assert!(eligible.contains(&once_broker.grant_id), "{eligible:?}");
+        assert_eq!(
+            verify_matching_active_grant(
+                &guard,
+                &once_broker.grant_id,
+                &proxy_broker,
+                None,
+                rule_id,
+                now,
+                DecisionOrigin::SupervisedProxy,
+                Some(&proxy_service),
+            )
+            .as_deref(),
+            Some(once_broker.grant_id.as_str())
+        );
+
+        let proxy_out = crate::decision_outcome::EngineOutcome {
+            verdict: grdr_wire::messages::WireVerdict::Allow,
+            rule_id: rule_id.to_owned(),
+            reason: "approved".to_owned(),
+            labels: Vec::new(),
+            floor_fallback: false,
+            degraded_reason: String::new(),
+            consumed_grant_ids: vec![once_broker.grant_id.clone()],
+            authored_records: Vec::new(),
+            approval: None,
+            approval_denied: false,
+        };
+        let (verdict, spent) = crate::decision::commit_outcome_and_queue(
+            &mut guard,
+            "att-proxy-broker",
+            &proxy_broker,
+            proxy_out,
+            now,
+            alice.clone(),
+            DecisionOrigin::SupervisedProxy,
+            None,
+        )
+        .expect("commit supervised proxy broker spend");
+        assert!(spent);
+        let receipt = guard
+            .recent_receipts
+            .iter()
+            .find(|r| r.receipt_id == verdict.receipt_id)
+            .expect("proxy receipt");
+        assert_eq!(receipt.control_point, ControlPoint::McpBroker);
+
+        let mut once_interactive = Grant {
+            grant_id: "fleet-once-interactive".to_owned(),
+            ..once_broker
+        };
+        fleet_key.sign_grant(&mut once_interactive).expect("sign");
+        guard.grants.push(once_interactive.clone());
+
+        let interactive_gateway = make_frame(
+            "sess-alice",
+            WireControlPoint::Gateway,
+            ControlPoint::Gateway,
+            ProvenanceSource::Mediated,
+            None,
+        );
+        assert!(crate::decision::origin_may_spend_grants(
+            DecisionOrigin::Interactive,
+            &interactive_gateway
+        ));
+        assert_eq!(
+            verify_matching_active_grant(
+                &guard,
+                &once_interactive.grant_id,
+                &interactive_gateway,
+                None,
+                rule_id,
+                now,
+                DecisionOrigin::Interactive,
+                Some(&alice),
+            )
+            .as_deref(),
+            Some(once_interactive.grant_id.as_str())
+        );
+        let int_out = crate::decision_outcome::EngineOutcome {
+            verdict: grdr_wire::messages::WireVerdict::Allow,
+            rule_id: rule_id.to_owned(),
+            reason: "approved".to_owned(),
+            labels: Vec::new(),
+            floor_fallback: false,
+            degraded_reason: String::new(),
+            consumed_grant_ids: vec![once_interactive.grant_id],
+            authored_records: Vec::new(),
+            approval: None,
+            approval_denied: false,
+        };
+        let (int_verdict, int_spent) = crate::decision::commit_outcome_and_queue(
+            &mut guard,
+            "att-int-gateway",
+            &interactive_gateway,
+            int_out,
+            now,
+            alice,
+            DecisionOrigin::Interactive,
+            None,
+        )
+        .expect("commit interactive gateway spend");
+        assert!(int_spent);
+        let int_receipt = guard
+            .recent_receipts
+            .iter()
+            .find(|r| r.receipt_id == int_verdict.receipt_id)
+            .expect("interactive receipt");
+        assert_eq!(int_receipt.control_point, ControlPoint::Hook);
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

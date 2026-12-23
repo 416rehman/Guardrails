@@ -16,7 +16,8 @@ use grdr_model::{
 };
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{
-    EngineAuthoredRecord, EngineForwardFrame, WireActionClass, WireControlPoint, WireVerdict,
+    EngineAuthoredRecord, EngineForwardFrame, WireActionClass, WireControlPoint,
+    WireProvenanceSource, WireVerdict,
 };
 use jiff::Timestamp;
 
@@ -58,19 +59,24 @@ pub(crate) fn build_verified_bundle(
     .map_err(|err| EngineError::InvalidBundle(format!("bundle validation failed: {err}")))
 }
 
-pub(crate) fn session_labels_from_snapshot(snap: &EngineSnapshot, session_id: &str) -> Vec<String> {
-    let key = if session_id.trim().is_empty() {
-        "default"
-    } else {
-        session_id
-    };
+pub(crate) fn session_labels_from_snapshot(
+    snap: &EngineSnapshot,
+    session_key: &str,
+) -> Vec<String> {
+    if session_key.trim().is_empty() {
+        return Vec::new();
+    }
     snap.sessions
         .iter()
-        .find(|entry| entry.session_id == key)
+        .find(|entry| entry.session_id == session_key)
         .map(|entry| {
+            let mut labels = entry.labels.clone();
+            labels.extend(entry.inherited_labels.iter().copied());
+            let mut extra_labels = entry.extra_labels.clone();
+            extra_labels.extend(entry.inherited_extra_labels.iter().cloned());
             grdr_core::session::file_labels::collect_enforcing_labels_from_parts(
-                &entry.labels,
-                &entry.extra_labels,
+                &labels,
+                &extra_labels,
                 &entry.taint,
                 entry.breaker_state,
             )
@@ -124,13 +130,15 @@ pub(crate) fn build_attempt(
 ) -> Result<ActionAttempt, EngineError> {
     let action_class = decode_action_class(fwd.action_class)?;
     let control_point = decode_control_point(fwd.control_point)?;
-    let resolved_target = grdr_wire::messages::decision_target(
+    let provenance = resolve_forward_provenance(control_point, fwd.provenance)?;
+    let resolved_target = grdr_wire::messages::resolved_decision_target(
         action_class,
         &fwd.target,
         &fwd.command_line,
         &fwd.summary,
+        &fwd.cwd,
     )
-    .to_owned();
+    .into_owned();
     let summary = if !fwd.summary.trim().is_empty() {
         fwd.summary.clone()
     } else if !fwd.tool_name.trim().is_empty() {
@@ -143,26 +151,42 @@ pub(crate) fn build_attempt(
     } else {
         fwd.device_id.clone()
     };
+    let derived_session = if !fwd.session_id.trim().is_empty() {
+        fwd.session_id.trim().to_owned()
+    } else if !fwd.resolved_root_session.trim().is_empty() {
+        fwd.resolved_root_session.trim().to_owned()
+    } else if !fwd.parent_session_id.trim().is_empty() {
+        fwd.parent_session_id.trim().to_owned()
+    } else if let Some(pid) = fwd.peer_pid {
+        format!(
+            "obs-pid:{}:{}:{}",
+            fwd.peer_boot_id,
+            pid,
+            fwd.peer_started_at_ticks.unwrap_or(0)
+        )
+    } else {
+        format!("obs-req:{}", fwd.request_id)
+    };
     Ok(ActionAttempt {
         id: if fwd.attempt_id.is_empty() {
             fwd.request_id.clone()
         } else {
             fwd.attempt_id.clone()
         },
-        session_id: if fwd.session_id.is_empty() {
-            "default".to_owned()
-        } else {
-            fwd.session_id.clone()
-        },
+        session_id: derived_session,
         device_id,
-        device_name: hostname.to_owned(),
+        device_name: if fwd.device_name.is_empty() {
+            hostname.to_owned()
+        } else {
+            fwd.device_name.clone()
+        },
         agent_name: fwd.agent.clone(),
         action_class,
         control_point,
         target: resolved_target,
         summary,
         timestamp: now,
-        provenance: ProvenanceSource::from_verified_source(control_point),
+        provenance,
         attributes: fwd.attributes.clone(),
         ..ActionAttempt::default()
     })
@@ -213,6 +237,41 @@ fn decode_control_point(raw: i32) -> Result<ControlPoint, EngineError> {
     WireControlPoint::from_wire_i32(raw)
         .and_then(WireControlPoint::to_model)
         .ok_or_else(|| EngineError::ProtocolError(format!("invalid WireControlPoint {raw}")))
+}
+
+fn resolve_forward_provenance(
+    control_point: ControlPoint,
+    raw_provenance: i32,
+) -> Result<ProvenanceSource, EngineError> {
+    let requested = match WireProvenanceSource::try_from(raw_provenance) {
+        Ok(WireProvenanceSource::Unspecified) => {
+            return Ok(match control_point {
+                ControlPoint::Sensor => ProvenanceSource::Observed,
+                ControlPoint::Hook | ControlPoint::Connector => ProvenanceSource::Claimed,
+                ControlPoint::Proxy
+                | ControlPoint::McpBroker
+                | ControlPoint::Gateway
+                | ControlPoint::Sandbox
+                | ControlPoint::Browser => ProvenanceSource::Unverified,
+            });
+        }
+        Ok(value) => value.to_model().ok_or_else(|| {
+            EngineError::ProtocolError(format!("invalid WireProvenanceSource {raw_provenance}"))
+        })?,
+        Err(_) => {
+            return Err(EngineError::ProtocolError(format!(
+                "invalid WireProvenanceSource {raw_provenance}"
+            )));
+        }
+    };
+    let ceiling = ProvenanceSource::from_verified_source(control_point);
+    Ok(
+        if requested == ceiling || requested.evidence_grade() < ceiling.evidence_grade() {
+            requested
+        } else {
+            ceiling
+        },
+    )
 }
 
 pub(crate) fn decode_and_verify_packs(
@@ -338,6 +397,7 @@ pub(crate) fn scrub_grants_bundle(
         version: "0.0.0".to_owned(),
         channel: "internal".to_owned(),
         rules: Vec::new(),
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };
@@ -513,5 +573,59 @@ mod tests {
             overrides.get("grdr.det.core.r02.grdr-control-tamper"),
             Some(&Mode::Off)
         );
+    }
+
+    #[test]
+    fn build_attempt_preserves_explicit_provenance_without_promoting_proxy_claimed() {
+        let now = Timestamp::UNIX_EPOCH;
+        for wire_cp in [
+            WireControlPoint::Proxy,
+            WireControlPoint::McpBroker,
+            WireControlPoint::Gateway,
+        ] {
+            let claimed_fwd = EngineForwardFrame {
+                request_id: "req-claimed".to_owned(),
+                attempt_id: "att-claimed".to_owned(),
+                agent: "claude-code".to_owned(),
+                control_point: wire_cp as i32,
+                action_class: WireActionClass::DataFlow as i32,
+                session_id: "sess-1".to_owned(),
+                target: "otlp://traces/json".to_owned(),
+                provenance: WireProvenanceSource::Claimed as i32,
+                ..EngineForwardFrame::default()
+            };
+            let attempt = build_attempt(&claimed_fwd, "dev-1", "host", now).expect("claimed");
+            assert_eq!(attempt.provenance, ProvenanceSource::Claimed);
+
+            let unspecified_fwd = EngineForwardFrame {
+                provenance: WireProvenanceSource::Unspecified as i32,
+                ..claimed_fwd.clone()
+            };
+            let attempt =
+                build_attempt(&unspecified_fwd, "dev-1", "host", now).expect("unspecified");
+            assert_eq!(attempt.provenance, ProvenanceSource::Unverified);
+
+            let mediated_fwd = EngineForwardFrame {
+                provenance: WireProvenanceSource::Mediated as i32,
+                ..claimed_fwd
+            };
+            let attempt = build_attempt(&mediated_fwd, "dev-1", "host", now).expect("mediated");
+            assert_eq!(attempt.provenance, ProvenanceSource::Mediated);
+        }
+
+        let hook_escalation = EngineForwardFrame {
+            request_id: "req-hook".to_owned(),
+            attempt_id: "att-hook".to_owned(),
+            agent: "claude-code".to_owned(),
+            control_point: WireControlPoint::Connector as i32,
+            action_class: WireActionClass::DataFlow as i32,
+            session_id: "sess-1".to_owned(),
+            target: "otlp://traces/json".to_owned(),
+            provenance: WireProvenanceSource::Mediated as i32,
+            ..EngineForwardFrame::default()
+        };
+        let attempt = build_attempt(&hook_escalation, "dev-1", "host", now).expect("connector");
+        assert_eq!(attempt.control_point, ControlPoint::Connector);
+        assert_eq!(attempt.provenance, ProvenanceSource::Claimed);
     }
 }

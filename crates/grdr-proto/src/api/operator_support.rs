@@ -5,8 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::overview::{InsightTile, SetupStep};
 use super::support_access::SupportGrant;
-use crate::common::{AuditEntry, PageInfo};
+use crate::common::{AuditEntry, KillSwitchState, PageInfo, RevisionMeta, server_health_serde};
 use crate::unknown_fields::KnownFieldTags;
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -101,6 +102,48 @@ pub struct GetOrganisationOverviewRequest {
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct GetOrganisationOverviewResponse {
+    #[prost(enumeration = "crate::common::ServerHealth", tag = "1")]
+    #[serde(with = "server_health_serde", alias = "server_status")]
+    pub server_status: i32,
+    #[prost(uint64, tag = "2")]
+    #[serde(alias = "total_devices")]
+    pub total_devices: u64,
+    #[prost(uint64, tag = "3")]
+    #[serde(alias = "online_devices")]
+    pub online_devices: u64,
+    #[prost(uint64, tag = "4")]
+    #[serde(alias = "total_agents")]
+    pub total_agents: u64,
+    #[prost(uint64, tag = "5")]
+    #[serde(alias = "total_mcp_servers")]
+    pub total_mcp_servers: u64,
+    #[prost(uint64, tag = "6")]
+    #[serde(alias = "active_sessions")]
+    pub active_sessions: u64,
+    #[prost(uint64, tag = "7")]
+    #[serde(alias = "pending_approvals")]
+    pub pending_approvals: u64,
+    #[prost(uint64, tag = "8")]
+    #[serde(alias = "open_findings")]
+    pub open_findings: u64,
+    #[prost(uint64, tag = "9")]
+    #[serde(alias = "open_incidents")]
+    pub open_incidents: u64,
+    #[prost(message, optional, tag = "10")]
+    #[serde(alias = "kill_switch")]
+    pub kill_switch: Option<KillSwitchState>,
+    #[prost(message, repeated, tag = "11")]
+    pub tiles: Vec<InsightTile>,
+    #[prost(message, repeated, tag = "12")]
+    #[serde(alias = "setup_steps")]
+    pub setup_steps: Vec<SetupStep>,
+    #[prost(message, optional, tag = "13")]
+    pub revision: Option<RevisionMeta>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ListOrganisationAuditEventsRequest {
     #[prost(string, tag = "1")]
     #[serde(alias = "grant_id")]
@@ -141,6 +184,30 @@ impl KnownFieldTags for ListSupportGrantsResponse {
 
 impl KnownFieldTags for GetOrganisationOverviewRequest {
     const KNOWN_TAGS: &'static [u32] = &[1];
+}
+
+impl KnownFieldTags for GetOrganisationOverviewResponse {
+    const KNOWN_TAGS: &'static [u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+}
+
+impl From<super::overview::GetOverviewResponse> for GetOrganisationOverviewResponse {
+    fn from(resp: super::overview::GetOverviewResponse) -> Self {
+        Self {
+            server_status: resp.server_status,
+            total_devices: resp.total_devices,
+            online_devices: resp.online_devices,
+            total_agents: resp.total_agents,
+            total_mcp_servers: resp.total_mcp_servers,
+            active_sessions: resp.active_sessions,
+            pending_approvals: resp.pending_approvals,
+            open_findings: resp.open_findings,
+            open_incidents: resp.open_incidents,
+            kill_switch: resp.kill_switch,
+            tiles: resp.tiles,
+            setup_steps: resp.setup_steps,
+            revision: resp.revision,
+        }
+    }
 }
 
 impl KnownFieldTags for ListOrganisationAuditEventsRequest {

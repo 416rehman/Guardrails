@@ -9,9 +9,14 @@
 
 mod codec;
 mod detections;
+mod discovery;
 mod infer_client;
 mod intel_match;
 mod pipeline;
+#[cfg(test)]
+mod pipeline_mcp_tests;
+mod reply_fit;
+mod step_counters;
 mod types;
 
 use std::path::PathBuf;
@@ -35,14 +40,19 @@ use grdr_wire::peer_auth::{
     Evidence, OsPeerClaims, Profile, Refusal, ServerIdentityPolicy, accept,
 };
 
+use crate::discovery::DiscoveryState;
 use crate::pipeline::StatelessEngine;
+use crate::reply_fit::fit_engine_result;
 use crate::types::{
     Args, BindWorkspaceBaselineEnvelope, CREDIT_REPLENISH_BATCH, DAEMON_HEARTBEAT_TIMEOUT_MS,
-    ERROR_CODE_INVALID_BUNDLE, EngineError, IntelPacksSyncEnvelope, LOCAL_CMD_BIND_BASELINE,
-    LOCAL_CMD_INTEL_PACKS_SYNC, LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT, LOCAL_CMD_SNAPSHOT_EXPORT,
-    LOCAL_CMD_SNAPSHOT_SYNC, LOCAL_CMD_SPAWN_QUARANTINED_CHILD, LOCAL_CMD_TRUST_KEYS_SYNC,
-    RECORD_TYPE_COMPILED_DOWN, SnapshotRestoreEnvelope, SpawnQuarantinedChildEnvelope,
+    ERROR_CODE_INVALID_BUNDLE, ERROR_CODE_INVALID_DISCOVERY, EngineError, IntelPacksSyncEnvelope,
+    LOCAL_CMD_BIND_BASELINE, LOCAL_CMD_CATALOGUE_PACKS_SYNC, LOCAL_CMD_DISCOVER,
+    LOCAL_CMD_INTEL_PACKS_SYNC, LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT,
+    LOCAL_CMD_RECORD_MCP_OBSERVATION, LOCAL_CMD_SNAPSHOT_EXPORT, LOCAL_CMD_SNAPSHOT_SYNC,
+    LOCAL_CMD_SPAWN_QUARANTINED_CHILD, LOCAL_CMD_TRUST_KEYS_SYNC, RECORD_TYPE_COMPILED_DOWN,
+    RecordMcpObservationEnvelope, SnapshotRestoreEnvelope, SpawnQuarantinedChildEnvelope,
     TrustKeysSyncEnvelope, parse_install_profile, resolve_default_detect_mode,
+    resolve_max_sessions,
 };
 
 fn main() -> ExitCode {
@@ -50,25 +60,40 @@ fn main() -> ExitCode {
         eprintln!("grdr-engine: cannot set the process name: {err}");
     }
     let args = Args::parse();
-    let profile = match parse_install_profile(&args.profile) {
+    let max_sessions = match resolve_max_sessions(args.max_sessions) {
+        Ok(cap) => cap,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let defaults = match grdr_wire::defaults::load_effective_defaults() {
+        Ok(d) => d,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let profile = match parse_install_profile(args.profile.as_deref(), &defaults) {
         Ok(p) => p,
         Err(err) => {
             eprintln!("{err}");
             return ExitCode::FAILURE;
         }
     };
-    let detect_mode = match resolve_default_detect_mode(profile, args.detect_mode.as_deref()) {
-        Ok(m) => m,
-        Err(err) => {
-            eprintln!("{err}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let detect_mode =
+        match resolve_default_detect_mode(profile, args.detect_mode.as_deref(), &defaults) {
+            Ok(m) => m,
+            Err(err) => {
+                eprintln!("{err}");
+                return ExitCode::FAILURE;
+            }
+        };
 
     if args.self_test {
         return match run_self_test(
             &args.device_id,
-            args.max_sessions,
+            max_sessions,
             profile,
             detect_mode,
             args.infer_bin,
@@ -83,7 +108,7 @@ fn main() -> ExitCode {
 
     match run_inherited_loop(
         &args.device_id,
-        args.max_sessions,
+        max_sessions,
         profile,
         detect_mode,
         args.infer_bin,
@@ -178,15 +203,6 @@ fn run_inherited_loop(
     };
     let pending = accept(stream, &OsPeerClaims::Inherited, 0, &policy)
         .map_err(|err| EngineError::PeerRejected(err.to_string()))?;
-    let (mut chan, _hello) = pending
-        .first_frame(
-            EndpointServiceKind::ProviderEngine,
-            "",
-            1,
-            HandoverStage::Normal,
-            max_frame_bytes,
-        )
-        .map_err(|err| EngineError::PeerRejected(err.to_string()))?;
 
     let clock = SystemClock::new();
     let initial_mono = mono_ms_checked(&clock)?;
@@ -202,6 +218,20 @@ fn run_inherited_loop(
         detect_mode,
         infer_bin,
     )?;
+    let mut discovery = DiscoveryState::new()?;
+
+    // Send ReadyFrame only after engine initialization completes so the daemon's
+    // post-handshake request budget never expires while rules compile on loaded hosts.
+    let (mut chan, _hello) = pending
+        .first_frame(
+            EndpointServiceKind::ProviderEngine,
+            "",
+            1,
+            HandoverStage::Normal,
+            max_frame_bytes,
+        )
+        .map_err(|err| EngineError::PeerRejected(err.to_string()))?;
+    engine.last_daemon_hb_mono_ms = mono_ms_checked(&clock)?;
 
     loop {
         let now_mono = mono_ms_checked(&clock)?;
@@ -263,7 +293,7 @@ fn run_inherited_loop(
             Some(WirePayload::LocalRequest(req)) => {
                 engine.last_daemon_hb_mono_ms = mono_ms_checked(&clock)?;
                 let (ok, error_code, message, payload) =
-                    match handle_control_request(&mut engine, &req, now_wall) {
+                    match handle_control_request(&mut engine, &mut discovery, &req, now_wall) {
                         Ok((message, payload)) => (true, String::new(), message, payload),
                         Err(err) if req.argument == LOCAL_CMD_INTEL_PACKS_SYNC => (
                             false,
@@ -271,6 +301,19 @@ fn run_inherited_loop(
                             err.to_string(),
                             Vec::new(),
                         ),
+                        Err(err)
+                            if matches!(
+                                req.argument.as_str(),
+                                LOCAL_CMD_CATALOGUE_PACKS_SYNC | LOCAL_CMD_DISCOVER
+                            ) =>
+                        {
+                            (
+                                false,
+                                ERROR_CODE_INVALID_DISCOVERY.to_owned(),
+                                err.to_string(),
+                                Vec::new(),
+                            )
+                        }
                         Err(err) => return Err(err),
                     };
                 let reply = WireFrame::with_payload(
@@ -290,8 +333,7 @@ fn run_inherited_loop(
             Some(WirePayload::EngineForward(fwd)) => {
                 engine.last_daemon_hb_mono_ms = mono_ms_checked(&clock)?;
                 let res = engine.evaluate_forward(&fwd, now_wall)?;
-                let reply =
-                    WireFrame::with_payload(frame.stream_id, 0, WirePayload::EngineResult(res));
+                let reply = fit_engine_result(frame.stream_id, res, max_frame_bytes);
                 send_with_credit_grant(&mut chan, reply)?;
             }
             Some(_) => {
@@ -309,6 +351,7 @@ fn run_inherited_loop(
 
 fn handle_control_request(
     engine: &mut StatelessEngine,
+    discovery: &mut DiscoveryState,
     req: &LocalRequestFrame,
     now_wall: jiff::Timestamp,
 ) -> Result<(String, Vec<u8>), EngineError> {
@@ -331,6 +374,8 @@ fn handle_control_request(
             Ok((engine.sync_trust_keys(env), Vec::new()))
         }
         LOCAL_CMD_INTEL_PACKS_SYNC => sync_intel_packs(engine, &req.payload),
+        LOCAL_CMD_CATALOGUE_PACKS_SYNC => discovery::sync_catalogue_packs(discovery, &req.payload),
+        LOCAL_CMD_DISCOVER => discovery::discover(discovery, &req.payload),
         LOCAL_CMD_SPAWN_QUARANTINED_CHILD => {
             let env: SpawnQuarantinedChildEnvelope =
                 serde_json::from_slice(&req.payload).map_err(|e| {
@@ -368,6 +413,24 @@ fn handle_control_request(
                 })?;
             Ok((
                 engine.issue_declassification_grant(grant, now_wall)?,
+                Vec::new(),
+            ))
+        }
+        LOCAL_CMD_RECORD_MCP_OBSERVATION => {
+            let env: RecordMcpObservationEnvelope =
+                serde_json::from_slice(&req.payload).map_err(|e| {
+                    EngineError::InvalidBundle(format!(
+                        "decode control record_mcp_observation: {e}"
+                    ))
+                })?;
+            Ok((
+                engine.record_mcp_observation(
+                    env.session_id,
+                    env.caller_principal,
+                    env.os_logon_session_id,
+                    env.labels,
+                    now_wall,
+                )?,
                 Vec::new(),
             ))
         }

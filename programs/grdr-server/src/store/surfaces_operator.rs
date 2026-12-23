@@ -4,12 +4,14 @@
 use jiff::Timestamp;
 
 use grdr_compat::load_embedded_lifecycle_contract;
-use grdr_comply::{PrivacyCeilingProfile, resolve_deployment_retention_default};
+use grdr_comply::{
+    parse_privacy_profile, parse_retention_preset,
+    resolve_deployment_retention_default_with_defaults,
+};
 use grdr_model::CodedError;
-use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
+use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_proto::api::operator::{
-    ConfigRevisionEntry, GetOperatorStateResponse, OperatorRuntimeConfig,
-    StageConfigRevisionRequest,
+    ConfigRevisionEntry, GetOperatorStateResponse, StageConfigRevisionRequest,
 };
 use grdr_proto::common::RevisionMeta;
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
@@ -18,16 +20,22 @@ use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 
 use super::AppState;
-use super::operator_ceiling::OperatorCeiling;
-use super::operator_realm::{OperatorAuditSpec, OperatorPrecondition, operator_state_revision};
-use super::surfaces_comply_helpers::profile_str;
-use super::surfaces_operator_helpers::{
-    compute_config_diff, config_to_proto, is_revision_widening, parse_op_preset, revision_to_proto,
-    validate_operator_text_len,
+use super::defaults_source::{
+    config_options_to_proto, operator_setting_sources_proto, validate_option_value,
 };
-use super::surfaces_operator_ops::{compute_compat_matrix, drill_to_proto, target_to_proto};
-use super::surfaces_types::{ConfigRevLifecycle, OperatorConfigSnapshot, OperatorRevisionRecord};
-use grdr_proto::common::CollectionKind;
+use super::operator_realm::{
+    Mutated, OperatorAuditSpec, OperatorPrecondition, operator_state_revision,
+};
+use super::surfaces_comply_helpers::{comply_to_coded, profile_str};
+use super::surfaces_operator_helpers::{
+    compute_config_diff, config_to_proto, revision_to_proto, validate_operator_text_len,
+};
+use super::surfaces_operator_ops::{
+    compute_compat_matrix, drill_to_proto, refused_target_row, target_to_proto,
+};
+use super::surfaces_types::{
+    ConfigRevLifecycle, OperatorConfigSnapshot, OperatorGovernanceState, OperatorRevisionRecord,
+};
 
 pub(crate) enum OperatorView {
     Configuration,
@@ -43,17 +51,37 @@ fn prune_revisions(revisions: &mut Vec<OperatorRevisionRecord>, max_keep: usize)
                 ConfigRevLifecycle::Validated | ConfigRevLifecycle::Draft
             )
         });
+        let keep_applying = revisions
+            .iter()
+            .position(|r| r.state == ConfigRevLifecycle::Applying);
         let keep_applied = revisions
             .iter()
             .position(|r| r.state == ConfigRevLifecycle::Applied);
-        let keep_rollback = revisions.iter().position(|r| {
-            matches!(
-                r.state,
-                ConfigRevLifecycle::Superseded | ConfigRevLifecycle::RolledBack
-            )
-        });
+        let keep_rollback = keep_applying
+            .and_then(|idx| revisions.get(idx))
+            .and_then(|applying| {
+                super::surfaces_operator_rollout::find_previous_revision_index(revisions, applying)
+            })
+            .or_else(|| {
+                revisions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| {
+                        matches!(
+                            r.state,
+                            ConfigRevLifecycle::Superseded | ConfigRevLifecycle::RolledBack
+                        )
+                    })
+                    .max_by_key(|(_, r)| {
+                        super::surfaces_operator_rollout::parse_timestamp(r.applied_at.as_deref())
+                    })
+                    .map(|(idx, _)| idx)
+            });
         let protected = |idx: usize| {
-            Some(idx) == keep_staged || Some(idx) == keep_applied || Some(idx) == keep_rollback
+            Some(idx) == keep_staged
+                || Some(idx) == keep_applying
+                || Some(idx) == keep_applied
+                || Some(idx) == keep_rollback
         };
         let drop_idx = revisions
             .iter()
@@ -73,29 +101,6 @@ fn prune_revisions(revisions: &mut Vec<OperatorRevisionRecord>, max_keep: usize)
 }
 
 impl AppState {
-    /// Loads the applied operator revision as the tenant-plane ceiling. Tenant collections whose
-    /// effective view it narrows or widens get a new revision so cached reads refresh; nothing is
-    /// written to tenant rows or the tenant audit log.
-    pub(crate) async fn refresh_operator_ceiling(&self, current: &OperatorConfigSnapshot) {
-        let ceiling = OperatorCeiling::from_snapshot(current);
-        let changed = {
-            let mut guard = self.inner.write().await;
-            let changed = guard.operator_ceiling != ceiling;
-            guard.operator_ceiling = ceiling;
-            changed
-        };
-        if changed {
-            for kind in [
-                CollectionKind::PrivacyConfig,
-                CollectionKind::ComplianceWorkspace,
-                CollectionKind::Users,
-                CollectionKind::ConnectConfig,
-            ] {
-                self.bump_revision(kind);
-            }
-        }
-    }
-
     pub(crate) async fn get_operator_state(
         &self,
         view: OperatorView,
@@ -107,17 +112,23 @@ impl AppState {
             runtime_config: Some(config_to_proto(&op.current)),
             revisions: op.revisions.iter().map(revision_to_proto).collect(),
             revision: Some(rev.clone()),
+            config_options: Some(config_options_to_proto(&self.defaults.config.options)),
+            default_residency_zone: self.defaults.config.install.default_residency_zone.clone(),
+            setting_sources: operator_setting_sources_proto(&op.current, &self.defaults),
             ..Default::default()
         };
         if matches!(view, OperatorView::Configuration) {
             return Ok((response, rev));
         }
-        let target_ver = op.target_upgrade_version.clone();
-        let (preflight_matrix, overall_compatible) = compute_compat_matrix(&op, &target_ver)?;
-
-        response.preflight_matrix = preflight_matrix;
-        response.target_version = target_ver;
-        response.overall_compatible = overall_compatible;
+        if !op.target_upgrade_version.is_empty() {
+            let target_ver = op.target_upgrade_version.clone();
+            let inputs = self.preflight_inputs().await?;
+            let (matrix, compatible) = compute_compat_matrix(&op, &target_ver, &inputs)
+                .unwrap_or_else(|err| (vec![refused_target_row(&target_ver, &err)], false));
+            response.preflight_matrix = matrix;
+            response.overall_compatible = compatible;
+            response.target_version = target_ver;
+        }
         response.targets = op.targets.iter().map(target_to_proto).collect();
         response.drills = op.drills.iter().map(drill_to_proto).collect();
         Ok((response, rev))
@@ -128,34 +139,15 @@ impl AppState {
         req: StageConfigRevisionRequest,
         auth: &AuthContext,
         if_match: Option<&str>,
-    ) -> Result<ConfigRevisionEntry, ApiError> {
+    ) -> Result<(ConfigRevisionEntry, RevisionMeta), ApiError> {
         let now = Timestamp::now();
-        let capture = match req.capture_level.trim().to_ascii_lowercase().as_str() {
-            "metadata-only" => "metadata-only".to_owned(),
-            "metadata-and-signals" => "metadata-and-signals".to_owned(),
-            "content-grant-only" => "content-grant-only".to_owned(),
-            _ => {
-                return Err(CodedError::new(
-                    CODE_INVALID_INPUT,
-                    format!("Invalid capture level `{}`.", req.capture_level),
-                    "Use `metadata-only`, `metadata-and-signals` or `content-grant-only`.",
-                )
-                .into());
-            }
-        };
-        let profile = match req.privacy_profile.trim().to_ascii_lowercase().as_str() {
-            "standard" => PrivacyCeilingProfile::Standard,
-            "works-council" | "works_council" => PrivacyCeilingProfile::WorksCouncil,
-            _ => {
-                return Err(CodedError::new(
-                    CODE_INVALID_INPUT,
-                    format!("Invalid privacy profile `{}`.", req.privacy_profile),
-                    "Use `standard` or `works-council`.",
-                )
-                .into());
-            }
-        };
-        let preset = parse_op_preset(&req.retention_preset)?;
+        let capture = validate_option_value(
+            &self.defaults.config.options.operator_capture_levels,
+            &req.capture_level,
+            "capture level",
+        )?;
+        let profile = parse_privacy_profile(&req.privacy_profile).map_err(comply_to_coded)?;
+        let preset = parse_retention_preset(&req.retention_preset).map_err(comply_to_coded)?;
         let lifecycle = load_embedded_lifecycle_contract().map_err(|err| {
             CodedError::new(
                 CODE_INVALID_INPUT,
@@ -163,7 +155,7 @@ impl AppState {
                 "Restore a valid lifecycle.toml release contract.",
             )
         })?;
-        let Some(channel) = lifecycle.resolve_channel(&req.release_channel) else {
+        let Some(canonical_channel) = lifecycle.resolve_channel(&req.release_channel) else {
             return Err(CodedError::new(
                 CODE_INVALID_INPUT,
                 format!("Unsupported release channel `{}`.", req.release_channel),
@@ -171,9 +163,18 @@ impl AppState {
             )
             .into());
         };
-        let channel = channel.to_owned();
+        let channel = validate_option_value(
+            &self.defaults.config.options.release_channels,
+            canonical_channel,
+            "release channel",
+        )?;
 
-        let policy = resolve_deployment_retention_default(&[preset], profile).map_err(|e| {
+        let policy = resolve_deployment_retention_default_with_defaults(
+            &[preset],
+            profile,
+            &self.defaults.config.retention,
+        )
+        .map_err(|e| {
             CodedError::new(
                 CODE_INVALID_INPUT,
                 e.to_string(),
@@ -241,6 +242,8 @@ impl AppState {
                     summary: summary_clean.clone(),
                     created_at: now.to_string(),
                     applied_at: None,
+                    previous_revision_id: None,
+                    apply_deadline_at: None,
                     diff_lines,
                     config: next_cfg,
                 };
@@ -249,212 +252,50 @@ impl AppState {
                 let spec = OperatorAuditSpec {
                     actor: actor.clone(),
                     kind: "operator.config.staged".to_owned(),
-                    summary: format!("Staged operator revision {rev_id} (v{next_ver})"),
+                    summary: auth.with_confirm_note(format!(
+                        "Staged operator revision {rev_id} (v{next_ver})"
+                    )),
                     target: rev_id,
                 };
                 Ok((revision_to_proto(&entry), spec))
             })
             .await
-            .map(|(entry, _)| entry)
+            .map(|m| {
+                auth.mark_confirm_audit_recorded();
+                (
+                    m.outcome,
+                    operator_state_revision(&auth.tenant_id, m.version),
+                )
+            })
     }
 
-    pub async fn apply_config_revision(
+    pub(super) async fn mutate_governance_with_ceiling<F, R>(
         &self,
-        revision_id: &str,
-        auth: &AuthContext,
-        if_match: Option<&str>,
-    ) -> Result<(OperatorRuntimeConfig, ConfigRevisionEntry), ApiError> {
-        let now = Timestamp::now();
-        let target_id = revision_id.trim();
-        if target_id.is_empty() {
-            return Err(CodedError::new(
-                CODE_INVALID_INPUT,
-                "Revision identifier is required.",
-                "Select a validated staged revision.",
+        precondition: Option<OperatorPrecondition<'_>>,
+        mutate: F,
+    ) -> Result<Mutated<R>, ApiError>
+    where
+        F: FnMut(&mut OperatorGovernanceState) -> Result<(R, OperatorAuditSpec), ApiError>,
+    {
+        self.operator_realm
+            .mutate_with_audit_with_hooks(
+                &self.operator_kv,
+                precondition,
+                || self.ceiling_snapshot(),
+                mutate,
+                |before_put, mutated| {
+                    let version = mutated.version;
+                    let current = mutated.governance.current.clone();
+                    let snapshots = self.runtime_snapshots.clone();
+                    let governance = mutated.governance.clone();
+                    async move {
+                        snapshots.record_async(&governance).await;
+                        self.refresh_operator_ceiling_after_commit(before_put, version, &current)
+                            .await;
+                    }
+                },
             )
-            .into());
-        }
-        let precondition = Some(OperatorPrecondition {
-            tenant_id: &auth.tenant_id,
-            if_match,
-        });
-
-        let (applied_record, governance) = self
-            .operator_realm
-            .mutate_with_audit(&self.operator_kv, precondition, |op| {
-                let idx = op
-                    .revisions
-                    .iter()
-                    .position(|r| r.revision_id == target_id)
-                    .ok_or_else(|| {
-                        CodedError::new(
-                            CODE_NOT_FOUND,
-                            format!("Revision `{target_id}` was not found."),
-                            "Stage a revision first.",
-                        )
-                    })?;
-
-                let target_state = op.revisions.get(idx).map(|r| r.state);
-                if !matches!(
-                    target_state,
-                    Some(ConfigRevLifecycle::Validated | ConfigRevLifecycle::Draft)
-                ) {
-                    return Err(CodedError::new(
-                        CODE_INVALID_INPUT,
-                        format!("Revision `{target_id}` is not awaiting staged apply."),
-                        "Stage a new draft or select a validated revision.",
-                    )
-                    .into());
-                }
-
-                let widening = op
-                    .revisions
-                    .get(idx)
-                    .is_some_and(|r| is_revision_widening(&op.current, &r.config));
-                if widening {
-                    crate::step_up::require_step_up(auth)?;
-                }
-
-                for rev in &mut op.revisions {
-                    if rev.state == ConfigRevLifecycle::Applied {
-                        rev.state = ConfigRevLifecycle::Superseded;
-                    }
-                }
-                let Some(slot) = op.revisions.get_mut(idx) else {
-                    return Err(
-                        CodedError::new(CODE_NOT_FOUND, "Revision missing.", "Reload.").into(),
-                    );
-                };
-                slot.state = ConfigRevLifecycle::Applied;
-                slot.applied_at = Some(now.to_string());
-                op.current = slot.config.clone();
-                let spec = OperatorAuditSpec {
-                    actor: auth.principal_id.clone(),
-                    kind: "operator.config.applied".to_owned(),
-                    summary: format!("Applied operator configuration revision {target_id}"),
-                    target: target_id.to_owned(),
-                };
-                Ok((slot.clone(), spec))
-            })
-            .await?;
-
-        self.refresh_operator_ceiling(&governance.current).await;
-        Ok((
-            config_to_proto(&applied_record.config),
-            revision_to_proto(&applied_record),
-        ))
-    }
-
-    pub async fn rollback_config_revision(
-        &self,
-        target_revision_id: Option<&str>,
-        reason: &str,
-        auth: &AuthContext,
-        if_match: Option<&str>,
-    ) -> Result<(OperatorRuntimeConfig, ConfigRevisionEntry), ApiError> {
-        let now = Timestamp::now();
-        let reason_clean = validate_operator_text_len(
-            &sanitize_inert_text(reason.trim()),
-            self.limits.server.operator.max_operator_note_chars,
-            "reason",
-        )?;
-        if reason_clean.is_empty() {
-            return Err(CodedError::new(
-                CODE_INVALID_INPUT,
-                "Rollback reason is required for operator audit trail.",
-                "Provide a concise reason before rolling back.",
-            )
-            .into());
-        }
-
-        let explicit_target = target_revision_id.map(str::trim).filter(|s| !s.is_empty());
-        let precondition = Some(OperatorPrecondition {
-            tenant_id: &auth.tenant_id,
-            if_match,
-        });
-        let (restored_record, governance) = self
-            .operator_realm
-            .mutate_with_audit(&self.operator_kv, precondition, |op| {
-                let restore_idx = if let Some(tid) = explicit_target {
-                    let idx = op
-                        .revisions
-                        .iter()
-                        .position(|r| r.revision_id == tid)
-                        .ok_or_else(|| {
-                            CodedError::new(
-                                CODE_NOT_FOUND,
-                                format!("Revision `{tid}` was not found."),
-                                "Select a superseded or rolled-back configuration revision.",
-                            )
-                        })?;
-                    let state = op.revisions.get(idx).map(|r| r.state);
-                    if !matches!(
-                        state,
-                        Some(ConfigRevLifecycle::Superseded | ConfigRevLifecycle::RolledBack)
-                    ) {
-                        return Err(CodedError::new(
-                            CODE_INVALID_INPUT,
-                            format!("Revision `{tid}` cannot be used as a rollback target."),
-                            "Select a superseded or previously rolled-back revision.",
-                        )
-                        .into());
-                    }
-                    idx
-                } else {
-                    op.revisions
-                        .iter()
-                        .position(|r| r.state == ConfigRevLifecycle::Superseded)
-                        .ok_or_else(|| {
-                            CodedError::new(
-                                CODE_NOT_FOUND,
-                                "No superseded prior configuration revision available to restore.",
-                                "Apply a second revision before testing rollback.",
-                            )
-                        })?
-                };
-
-                let widening = op
-                    .revisions
-                    .get(restore_idx)
-                    .is_some_and(|r| is_revision_widening(&op.current, &r.config));
-                if widening {
-                    crate::step_up::require_step_up(auth)?;
-                }
-
-                for rev in &mut op.revisions {
-                    if rev.state == ConfigRevLifecycle::Applied {
-                        rev.state = ConfigRevLifecycle::RolledBack;
-                    }
-                }
-                let Some(slot) = op.revisions.get_mut(restore_idx) else {
-                    return Err(CodedError::new(
-                        CODE_NOT_FOUND,
-                        "Target revision missing.",
-                        "Reload.",
-                    )
-                    .into());
-                };
-                slot.state = ConfigRevLifecycle::Applied;
-                slot.applied_at = Some(now.to_string());
-                op.current = slot.config.clone();
-                let spec = OperatorAuditSpec {
-                    actor: auth.principal_id.clone(),
-                    kind: "operator.config.rolled_back".to_owned(),
-                    summary: format!(
-                        "Rolled back operator config to {}: {reason_clean}",
-                        slot.revision_id
-                    ),
-                    target: slot.revision_id.clone(),
-                };
-                Ok((slot.clone(), spec))
-            })
-            .await?;
-
-        self.refresh_operator_ceiling(&governance.current).await;
-        Ok((
-            config_to_proto(&restored_record.config),
-            revision_to_proto(&restored_record),
-        ))
+            .await
     }
 }
 
@@ -471,6 +312,8 @@ mod tests {
             summary: format!("rev {id}"),
             created_at: "2026-01-01T00:00:00Z".to_owned(),
             applied_at: None,
+            previous_revision_id: None,
+            apply_deadline_at: None,
             diff_lines: Vec::new(),
             config: OperatorConfigSnapshot {
                 revision_id: id.to_owned(),
@@ -506,5 +349,25 @@ mod tests {
         prune_revisions(&mut revs, 3);
         let ids_after: Vec<&str> = revs.iter().map(|r| r.revision_id.as_str()).collect();
         assert_eq!(ids_after, vec!["cfg-rev-5", "cfg-rev-2", "cfg-rev-1"]);
+    }
+
+    #[test]
+    fn prune_revisions_preserves_applying_and_its_previous_revision() {
+        let mut applying = mk_rev("cfg-rev-4", 4, ConfigRevLifecycle::Applying);
+        applying.previous_revision_id = Some("cfg-rev-1".to_owned());
+        let mut old_superseded = mk_rev("cfg-rev-1", 1, ConfigRevLifecycle::Superseded);
+        old_superseded.applied_at = Some("2026-01-01T00:00:00Z".to_owned());
+        let mut newer_superseded = mk_rev("cfg-rev-2", 2, ConfigRevLifecycle::Superseded);
+        newer_superseded.applied_at = Some("2026-01-02T00:00:00Z".to_owned());
+        let mut revs = vec![
+            mk_rev("cfg-rev-5", 5, ConfigRevLifecycle::Validated),
+            applying,
+            newer_superseded,
+            old_superseded,
+            mk_rev("cfg-rev-3", 3, ConfigRevLifecycle::Discarded),
+        ];
+        prune_revisions(&mut revs, 2);
+        let ids: Vec<&str> = revs.iter().map(|r| r.revision_id.as_str()).collect();
+        assert_eq!(ids, vec!["cfg-rev-5", "cfg-rev-4", "cfg-rev-1"]);
     }
 }

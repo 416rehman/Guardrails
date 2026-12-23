@@ -19,7 +19,7 @@ use crate::connect_error::{
     ApiError, ApiErrorInner, CODE_API_INTERNAL, ConnectCode, REQUEST_ID_HEADER, WireEncoding,
     encode_connect_error,
 };
-use crate::rpc::access::record_sensitive_read;
+use crate::rpc::activity_reads::record_sensitive_read_with_access_audit;
 use crate::store::AppState;
 use crate::store::access_audit::AccessChannel;
 
@@ -98,7 +98,7 @@ async fn record_or_abort(
         let err = audit_internal_err("Response payload could not be decoded for access audit.");
         return encode_connect_error(WireEncoding::Json, request_id, &err);
     };
-    if let Err(err) = record_sensitive_read(
+    if let Err(err) = record_sensitive_read_with_access_audit(
         app,
         desc,
         auth,
@@ -106,7 +106,9 @@ async fn record_or_abort(
         AccessChannel::Api,
         audit_request,
         &resp_json,
-    ) {
+    )
+    .await
+    {
         return encode_connect_error(WireEncoding::Json, request_id, &err);
     }
     Response::from_parts(parts, Body::from(bytes))
@@ -222,7 +224,7 @@ mod tests {
     #[test]
     fn camel_and_snake_aliases_of_declared_path_params_are_skipped() {
         let snake_manifest = parse_manifest(
-            r#"{"schema_version":1,"endpoints":[{"operation_id":"switch_org","method":"post","path":"/orgs/{org_id}","summary":"Switch org","rpc_method":"/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg"}]}"#,
+            r#"{"schema_version":1,"endpoints":[{"operation_id":"switch_org","method":"post","path":"/orgs/{org_id}","summary":"Switch org","permission":"delegation.use","rpc_method":"/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg"}]}"#,
         )
         .unwrap();
         let snake_ep = &snake_manifest[0];
@@ -243,11 +245,14 @@ mod tests {
             principal_id: "admin@alpha.example".into(),
             tenant_id: "org-alpha".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::Person,
+            roles: vec!["owner".into()],
+            token_scopes: None,
+            sponsor: None,
             confirmation: ConfirmAssertion::ConfirmedIntent,
         };
         let desc = snake_ep.method_descriptor().unwrap();
-        record_sensitive_read(
+        crate::rpc::access::record_sensitive_read(
             &state,
             desc,
             &auth,
@@ -262,7 +267,7 @@ mod tests {
         assert_eq!(records[0].target, "org-actual");
 
         let camel_manifest = parse_manifest(
-            r#"{"schema_version":1,"endpoints":[{"operation_id":"switch_org_camel","method":"post","path":"/orgs/{orgId}","summary":"Switch org","rpc_method":"/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg"}]}"#,
+            r#"{"schema_version":1,"endpoints":[{"operation_id":"switch_org_camel","method":"post","path":"/orgs/{orgId}","summary":"Switch org","permission":"delegation.use","rpc_method":"/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg"}]}"#,
         )
         .unwrap();
         let camel_ep = &camel_manifest[0];

@@ -9,7 +9,7 @@ use std::net::IpAddr;
 
 use grdr_wire::WireError;
 use grdr_wire::checkin_reply::verify_checkin_reply;
-use grdr_wire::device_request::INGEST_PATH;
+use grdr_wire::device_request::{INGEST_PATH, PENDING_COMMANDS_PATH, REPORT_UPDATE_PATH};
 use grdr_wire::messages::UplinkCommandFrame;
 
 use crate::auth::{
@@ -23,14 +23,10 @@ use crate::tls_pin::{TlsPinPolicy, TlsTransportOptions, TlsVersionPolicy};
 use crate::watermark::WatermarkTracker;
 use crate::worker_connect::apply_connect_ingest_ack;
 use crate::worker_pool::WorkerHttpPool;
-use crate::worker_verify::{
-    CheckInDirective, check_and_record_replay, prevalidate_checkin_directive,
-    verify_egress_and_directive,
-};
+use crate::worker_verify::{CheckInDirective, check_and_record_replay};
 use crate::worker_wire::{
     anchor_to_trusted_keys, append_rpc_path, build_bound_request_headers,
-    build_ingest_batch_request, extract_body_sig_b64, extract_checkin_sig_b64,
-    extract_signed_response_headers, merge_directive_pins,
+    build_ingest_batch_request, extract_checkin_sig_b64, extract_signed_response_headers,
 };
 
 /// What every live fleet request needs besides the pool and the mutable verification state.
@@ -122,11 +118,14 @@ pub(crate) fn validate_worker_config(
     Ok(())
 }
 
-fn ensure_live_egress_allowed(
+pub(crate) fn ensure_live_egress_allowed(
     env: &LiveEnv<'_>,
     verifier: Option<&ResponseVerifier>,
     missing_auth_msg: &str,
 ) -> Result<(), UplinkError> {
+    if let Some(v) = verifier {
+        v.ensure_deployment_root_ready(env.now_mono_ms, env.now_wall_s)?;
+    }
     if env.protected {
         if matches!(
             env.tls_options.version_policy,
@@ -155,138 +154,16 @@ fn ensure_live_egress_allowed(
     Ok(())
 }
 
-pub(crate) fn process_checkin_command(
-    pool: &mut WorkerHttpPool,
-    cmd: &UplinkCommandFrame,
-    default_server_url: Option<&str>,
-    env: LiveEnv<'_>,
-    verifier: Option<&mut ResponseVerifier>,
-    seen_digests: &mut VecDeque<String>,
-) -> Result<LiveCheckInOutcome, UplinkError> {
-    let LiveEnv {
-        network_mode,
-        tls_pins,
-        pinned_anchor,
-        device_id: expected_device_id,
-        now_wall_s,
-        now_mono_ms,
-        ..
-    } = env;
-    let mut directive = parse_checkin_command(cmd, default_server_url)?;
-    if directive.server_url.trim().is_empty()
-        && let Some(srv) = default_server_url
-    {
-        directive.server_url = srv.to_string();
-    }
-    if env.protected {
-        ensure_live_egress_allowed(&env, verifier.as_deref(), "")?;
-    }
-    let effective_pins = merge_directive_pins(tls_pins, &directive.spki_pins, env.protected)?;
-    effective_pins.validate()?;
-
-    let has_prefetched_response =
-        !directive.response_payload.is_empty() || !directive.signature.trim().is_empty();
-    if has_prefetched_response {
-        verify_egress_and_directive(
-            pool.runtime(),
-            network_mode,
-            &effective_pins,
-            pinned_anchor,
-            verifier,
-            seen_digests,
-            expected_device_id,
-            &directive,
-            now_wall_s,
-            now_mono_ms,
-        )?;
-        let sig = if !directive.checkin_signature_b64.trim().is_empty() {
-            directive.checkin_signature_b64.trim().to_string()
-        } else {
-            extract_body_sig_b64(&directive.response_payload)
-        };
-        let response_cert_b64 = match directive.response_cert.as_ref() {
-            Some(cert) => cert.to_header_b64().map_err(checkin_unverified)?,
-            None => String::new(),
-        };
-        if !sig.is_empty()
-            && let Some(anchor) = pinned_anchor
-        {
-            let cert = directive
-                .response_cert
-                .as_ref()
-                .ok_or_else(missing_response_cert)?;
-            let trusted = anchor_to_trusted_keys(anchor);
-            verify_checkin_reply(&trusted, &directive.response_payload, &sig, cert)
-                .map_err(checkin_unverified)?;
-        }
-        return Ok(LiveCheckInOutcome {
-            server_url: directive.server_url,
-            proof: CheckInProof {
-                signature_b64: sig,
-                response_cert_b64,
-            },
-            response_body: directive.response_payload,
-        });
-    }
-
-    prevalidate_checkin_directive(pinned_anchor, expected_device_id, &directive)?;
-    let reply = execute_live_checkin(
-        pool,
-        LiveEnv {
-            tls_pins: &effective_pins,
-            ..env
-        },
-        verifier,
-        seen_digests,
-        &directive,
-        default_server_url,
-    )?;
-    Ok(LiveCheckInOutcome {
-        server_url: reply.server_url,
-        proof: reply.proof,
-        response_body: reply.body,
-    })
-}
-
 pub(crate) fn checkin_unverified(err: WireError) -> UplinkError {
     UplinkError::AckUnverified {
         reason: err.to_string(),
     }
 }
 
-fn missing_response_cert() -> UplinkError {
+pub(crate) fn missing_response_cert() -> UplinkError {
     UplinkError::AckUnverified {
         reason: "check-in reply carries no response key certificate".to_string(),
     }
-}
-
-fn parse_checkin_command(
-    cmd: &UplinkCommandFrame,
-    default_server_url: Option<&str>,
-) -> Result<CheckInDirective, UplinkError> {
-    if let Ok(req) = serde_json::from_slice::<grdr_model::DeviceCheckinRequest>(&cmd.payload) {
-        if req.hostname.trim().is_empty() && req.os.trim().is_empty() {
-            return Err(UplinkError::InvalidEndpoint {
-                detail: "invalid check_in directive payload".to_string(),
-            });
-        }
-        let lane_url = cmd.lane.trim();
-        let server_url = if lane_url.starts_with("https://") {
-            lane_url.to_string()
-        } else {
-            default_server_url.unwrap_or_default().to_string()
-        };
-        return Ok(CheckInDirective {
-            server_url,
-            request_json: cmd.payload.clone(),
-            ..CheckInDirective::default()
-        });
-    }
-    serde_json::from_slice::<CheckInDirective>(&cmd.payload).map_err(|_| {
-        UplinkError::InvalidEndpoint {
-            detail: "invalid check_in directive payload".to_string(),
-        }
-    })
 }
 
 pub(crate) fn execute_live_checkin(
@@ -463,6 +340,179 @@ pub(crate) fn execute_live_flush_batch(
     apply_connect_ingest_ack(watermarks, lane, batch.max_seq, expected_count, &body)
 }
 
+#[derive(serde::Deserialize)]
+pub(crate) struct ReportUpdateDirective {
+    pub(crate) server_url: Option<String>,
+    #[serde(default)]
+    pub(crate) resolved_ips: Vec<IpAddr>,
+    pub(crate) report: grdr_model::update::UpdateReport,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct FetchCommandsDirective {
+    pub(crate) server_url: Option<String>,
+    #[serde(default)]
+    pub(crate) resolved_ips: Vec<IpAddr>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn post_signed_fleet_json(
+    pool: &mut WorkerHttpPool,
+    env: LiveEnv<'_>,
+    verifier: Option<&mut ResponseVerifier>,
+    seen_digests: &mut VecDeque<String>,
+    server_url: &str,
+    resolved_ips: &[IpAddr],
+    rpc_path: &str,
+    req_kind: RequestKind,
+    req_bytes: &[u8],
+) -> Result<Vec<u8>, UplinkError> {
+    ensure_live_egress_allowed(
+        &env,
+        verifier.as_deref(),
+        "offline-queued: awaiting pinned fleet trust anchor or credentials",
+    )?;
+    let verifier = verifier.ok_or_else(|| UplinkError::AckUnverified {
+        reason: "offline-queued: awaiting pinned fleet trust anchor".to_owned(),
+    })?;
+    let client = pool.client_for_target(
+        env.network_mode,
+        env.proxy,
+        server_url,
+        resolved_ips,
+        DialPurpose::FleetControl,
+        env.tls_pins,
+        env.tls_options,
+        env.now_mono_ms,
+    )?;
+    let target_url = append_rpc_path(server_url, rpc_path)?;
+    let req_headers = build_bound_request_headers(
+        None,
+        env.signer,
+        req_kind,
+        &target_url,
+        req_bytes,
+        env.now_wall_s,
+    )?;
+    let (headers, body) = pool.post_bounded_json(
+        &client,
+        &target_url,
+        req_bytes,
+        &req_headers,
+        env.outbound_auth,
+    )?;
+    let proof = extract_signed_response_headers(&headers)?;
+    verifier.verify_response(
+        &req_headers,
+        &SignedResponse {
+            content_digest: &proof.content_digest,
+            signature_input: &proof.signature_input,
+            signature: &proof.signature,
+            response_cert: proof.response_cert.as_ref(),
+            server_time_unix_s: proof.server_time_unix_s,
+            body: &body,
+        },
+        env.now_wall_s,
+        env.now_mono_ms,
+    )?;
+    check_and_record_replay(seen_digests, &req_headers.request_sig_digest_b64)?;
+    Ok(body)
+}
+
+pub(crate) fn execute_live_report_update(
+    pool: &mut WorkerHttpPool,
+    env: LiveEnv<'_>,
+    verifier: Option<&mut ResponseVerifier>,
+    seen_digests: &mut VecDeque<String>,
+    default_server_url: Option<&str>,
+    cmd: &UplinkCommandFrame,
+) -> Result<Vec<u8>, UplinkError> {
+    let dir: ReportUpdateDirective =
+        serde_json::from_slice(&cmd.payload).map_err(|e| UplinkError::InvalidEndpoint {
+            detail: format!("invalid report_update JSON: {e}"),
+        })?;
+    let server_url = dir
+        .server_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(default_server_url)
+        .ok_or_else(|| UplinkError::InvalidEndpoint {
+            detail: "report_update missing enrolled server_url".to_owned(),
+        })?;
+    let proto_req = grdr_model::proto_conv::update_report_to_proto(&dir.report);
+    let req_bytes = serde_json::to_vec(&proto_req).map_err(|e| UplinkError::Transport {
+        detail: format!("encode UpdateReport JSON: {e}"),
+    })?;
+    let body = post_signed_fleet_json(
+        pool,
+        env,
+        verifier,
+        seen_digests,
+        server_url,
+        &dir.resolved_ips,
+        REPORT_UPDATE_PATH,
+        RequestKind::PushBatch,
+        &req_bytes,
+    )?;
+    let ack: grdr_proto::canonical::fleet::ReportUpdateResponse = serde_json::from_slice(&body)
+        .map_err(|e| UplinkError::AckUnverified {
+            reason: format!("invalid ReportUpdateResponse JSON: {e}"),
+        })?;
+    if !ack.accepted {
+        return Err(UplinkError::AckUnverified {
+            reason: "server rejected UpdateReport".to_owned(),
+        });
+    }
+    Ok(body)
+}
+
+pub(crate) fn execute_live_fetch_commands(
+    pool: &mut WorkerHttpPool,
+    env: LiveEnv<'_>,
+    verifier: Option<&mut ResponseVerifier>,
+    seen_digests: &mut VecDeque<String>,
+    default_server_url: Option<&str>,
+    cmd: &UplinkCommandFrame,
+) -> Result<Vec<u8>, UplinkError> {
+    let dir: FetchCommandsDirective = if cmd.payload.is_empty() {
+        FetchCommandsDirective {
+            server_url: None,
+            resolved_ips: Vec::new(),
+        }
+    } else {
+        serde_json::from_slice(&cmd.payload).map_err(|e| UplinkError::InvalidEndpoint {
+            detail: format!("invalid fetch_commands JSON: {e}"),
+        })?
+    };
+    let server_url = dir
+        .server_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(default_server_url)
+        .ok_or_else(|| UplinkError::InvalidEndpoint {
+            detail: "fetch_commands missing enrolled server_url".to_owned(),
+        })?;
+    let proto_req = grdr_proto::canonical::fleet::PendingCommandsRequest {
+        device_id: env.device_id.to_owned(),
+    };
+    let req_bytes = serde_json::to_vec(&proto_req).map_err(|e| UplinkError::Transport {
+        detail: format!("encode PendingCommandsRequest JSON: {e}"),
+    })?;
+    post_signed_fleet_json(
+        pool,
+        env,
+        verifier,
+        seen_digests,
+        server_url,
+        &dir.resolved_ips,
+        PENDING_COMMANDS_PATH,
+        RequestKind::CommandPoll,
+        &req_bytes,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,6 +559,8 @@ mod tests {
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         };
         let payload = serde_json::to_vec(&receipt).expect("serialize receipt");
         let rec = QueuedRecord {

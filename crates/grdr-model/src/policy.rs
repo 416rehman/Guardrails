@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-pub use crate::trace::{ActionAttempt, ProvenanceSource, SecondaryAction, SpanKind};
+pub use crate::trace::{ActionAttempt, ProvenanceSource, SecondaryAction, SpanKind, Workload};
 
 use crate::domain::{
     ActionClass, ApprovalGrade, ApprovalState, ControlPoint, FindingClass, FindingLifecycle,
@@ -54,6 +54,8 @@ pub struct PolicyPack {
     pub version: String,
     pub channel: String,
     pub rules: Vec<PolicyRule>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub declared_reads: BTreeSet<String>,
     #[serde(default)]
     pub key_id: Option<String>,
     #[serde(default)]
@@ -95,6 +97,10 @@ pub struct DecisionReceipt {
     pub signature: Option<String>,
     #[serde(default)]
     pub signature_verified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,6 +148,16 @@ pub struct LocalApproval {
     pub retry_token: String,
     pub binding_code: String,
     pub click_approval: LocalClickApproval,
+    #[serde(default)]
+    pub requested_by: RequesterContainment,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequesterContainment {
+    #[default]
+    Standard,
+    Contained,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -455,7 +471,8 @@ impl Grant {
             || self.session_id == attempt.session_id;
         self.is_active(now)
             && self.action_class == attempt.action_class
-            && (self.device_id == "*" || self.device_id == attempt.device_id)
+            && (self.device_id == "*"
+                || (!attempt.device_id.is_empty() && self.device_id == attempt.device_id))
             && session_ok
             && if self.target_pattern.starts_with("sha256:") {
                 self.target_pattern == crate::receipt_target_fingerprint(&attempt.target)

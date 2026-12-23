@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_crypto::verify_bytes;
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
@@ -14,9 +14,10 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
+use crate::store::RuleAuthor;
 use crate::store::kv::etag_mismatch;
 use crate::store::policy_ops::policy_subject_required;
-use crate::store::{AppState, MAX_RETAINED_EVENTS, OperatorAuditRecord};
+use crate::store::{AppState, OperatorAuditRecord};
 
 use super::audit::PolicyApplyAudit;
 use super::diff::{compute_effective_hash, is_reserved_base_pack, validate_candidate_rule};
@@ -32,9 +33,12 @@ pub const OPERATOR_GITOPS_ACTOR: &str = "operator:gitops";
 /// Who changed the policy packs, and what each audit log records about it.
 #[derive(Debug, Clone, Copy)]
 pub enum PackChange<'a> {
-    /// A console PolicyChange: tenant audit entries naming the console proposer and approver.
+    /// A console PolicyChange: tenant audit entries naming the proposer, author, and approver.
     Console {
+        org_id: &'a str,
         actor: &'a str,
+        author: &'a str,
+        author_sponsor: Option<&'a str>,
         approver: Option<&'a str>,
         source: PolicyAuditSource,
         source_ref: Option<&'a str>,
@@ -74,10 +78,24 @@ pub(crate) fn verify_bundle_envelope(
     signers: &[TrustedKeyInfo],
     bundle: &GitopsBundle,
 ) -> Result<(), ApiError> {
-    if bundle.repo_url != binding.repo_url || bundle.commit.trim().is_empty() {
+    let missing: Vec<&str> = [("repoUrl", &bundle.repo_url), ("commit", &bundle.commit)]
+        .into_iter()
+        .filter(|(_, value)| value.trim().is_empty())
+        .map(|(field, _)| field)
+        .collect();
+    if !missing.is_empty() {
+        return Err(failed_precondition(
+            "BUNDLE_SOURCE_MISSING",
+            &format!(
+                "The bundle does not name its {}. The Console export leaves them empty: the pipeline that signs the bundle sets the bound repository and the commit it built from.",
+                missing.join(" and ")
+            ),
+        ));
+    }
+    if bundle.repo_url != binding.repo_url {
         return Err(failed_precondition(
             "BUNDLE_BINDING_MISMATCH",
-            "Bundle repository or commit does not match the GitOps binding.",
+            "Bundle repository does not match the GitOps binding.",
         ));
     }
     if bundle.version <= binding.bundle_version {
@@ -207,7 +225,15 @@ pub async fn apply_packs_to_store(
         _ => {}
     }
     let mut store = app_state.inner.write().await;
-    let before = compute_effective_hash(&store.packs)?;
+    let console_org = match &change {
+        PackChange::Console { org_id, .. } => Some((*org_id).to_owned()),
+        PackChange::Operator { .. } => None,
+    };
+    let before_packs = match console_org.as_deref() {
+        Some(org_id) => store.packs_for(org_id).to_vec(),
+        None => store.packs.clone(),
+    };
+    let before = compute_effective_hash(&before_packs)?;
     if let Some(expected) = expected_before
         && before != expected
     {
@@ -220,13 +246,16 @@ pub async fn apply_packs_to_store(
     }
     let audit_spec = match &change {
         PackChange::Console {
+            org_id,
             actor,
             approver,
             source,
             source_ref,
             change_id,
             summary,
+            ..
         } => PolicyApplyAudit {
+            org_id: Some(org_id),
             actor,
             approver: *approver,
             source: *source,
@@ -241,6 +270,7 @@ pub async fn apply_packs_to_store(
             tenant_summary,
             ..
         } => PolicyApplyAudit {
+            org_id: None,
             actor: OPERATOR_GITOPS_ACTOR,
             approver: None,
             source: *source,
@@ -249,12 +279,11 @@ pub async fn apply_packs_to_store(
             summary: tenant_summary,
         },
     };
-    let mut entries = audit_spec.entries(&store.packs, &next_packs)?;
+    let mut entries = audit_spec.entries(&before_packs, &next_packs)?;
     if entries.is_empty() {
         entries.push(audit_spec.fallback_entry("policy"));
     }
-    let removed_pack_ids: Vec<String> = store
-        .packs
+    let removed_pack_ids: Vec<String> = before_packs
         .iter()
         .filter(|old| !next_packs.iter().any(|pack| pack.id == old.id))
         .map(|pack| pack.id.clone())
@@ -281,21 +310,61 @@ pub async fn apply_packs_to_store(
     };
     let drift = matches!(change, PackChange::Operator { bypass: true, .. });
     let maybe_finding = drift.then(|| drift_finding(&after));
-    let previous_packs = std::mem::replace(&mut store.packs, next_packs);
+    let previous_authors = store.rule_authors.clone();
+    update_rule_authors_from_pack_change(
+        &before_packs,
+        &next_packs,
+        console_org.is_none(),
+        &change,
+        &mut store.rule_authors,
+    );
     let previous_audit = store.audit.clone();
     let previous_findings = drift.then(|| store.findings.clone());
+    let prev_rule_hits = store.rule_hits_by_org.clone();
     store.audit.splice(..0, entries);
-    store.audit.truncate(MAX_RETAINED_EVENTS);
+    crate::store::device_audit::keep_within_budgets(&mut store.audit);
     if let Some(finding) = &maybe_finding {
         store.findings.insert(0, finding.clone());
     }
-    if let Err(err) = app_state.persist_policy_audit(
-        &store.packs,
-        &removed_pack_refs,
-        &store.audit,
-        maybe_finding.as_ref(),
-    ) {
-        store.packs = previous_packs;
+    let persisted = if let Some(org_id) = console_org.as_deref() {
+        let prev_by_org = store.packs_by_org.clone();
+        *store.org_packs_mut(org_id) = next_packs;
+        store.prune_stale_rule_hits_for(org_id);
+        let res = app_state.persist_org_policy_audit(
+            &store.packs_by_org,
+            Some(&store.rule_hits_by_org),
+            Some(&store.rule_authors),
+            &store.audit,
+            maybe_finding.as_ref(),
+        );
+        if res.is_err() {
+            store.packs_by_org = prev_by_org;
+        }
+        res
+    } else {
+        let previous_packs = std::mem::replace(&mut store.packs, next_packs);
+        let prev_by_org = std::mem::take(&mut store.packs_by_org);
+        store.prune_all_stale_rule_hits();
+        let res = app_state.persist_policy_audit(
+            &store.packs,
+            &removed_pack_refs,
+            crate::store::PolicyAuditKv {
+                packs_by_org: Some(&store.packs_by_org),
+                rule_hits_by_org: Some(&store.rule_hits_by_org),
+                rule_authors: Some(&store.rule_authors),
+            },
+            &store.audit,
+            maybe_finding.as_ref(),
+        );
+        if res.is_err() {
+            store.packs = previous_packs;
+            store.packs_by_org = prev_by_org;
+        }
+        res
+    };
+    if let Err(err) = persisted {
+        store.rule_authors = previous_authors;
+        store.rule_hits_by_org = prev_rule_hits;
         store.audit = previous_audit;
         if let Some(findings) = previous_findings {
             store.findings = findings;
@@ -314,6 +383,53 @@ pub async fn apply_packs_to_store(
         app_state.bump_revision(CollectionKind::Findings);
     }
     Ok(())
+}
+
+fn update_rule_authors_from_pack_change(
+    previous_packs: &[PolicyPack],
+    next_packs: &[PolicyPack],
+    global_replace: bool,
+    change: &PackChange<'_>,
+    rule_authors: &mut BTreeMap<String, RuleAuthor>,
+) {
+    let prev_rules: BTreeMap<&str, &PolicyRule> = previous_packs
+        .iter()
+        .flat_map(|p| p.rules.iter())
+        .map(|r| (r.id.as_str(), r))
+        .collect();
+    let next_ids: BTreeSet<&str> = next_packs
+        .iter()
+        .flat_map(|p| p.rules.iter())
+        .map(|r| r.id.as_str())
+        .collect();
+    if global_replace {
+        rule_authors.retain(|id, _| next_ids.contains(id.as_str()));
+    } else {
+        for id in prev_rules.keys() {
+            if !next_ids.contains(id) {
+                rule_authors.remove(*id);
+            }
+        }
+    }
+    let PackChange::Console {
+        author,
+        author_sponsor,
+        ..
+    } = change
+    else {
+        return;
+    };
+    for rule in next_packs.iter().flat_map(|p| p.rules.iter()) {
+        if prev_rules.get(rule.id.as_str()) != Some(&rule) {
+            rule_authors.insert(
+                rule.id.clone(),
+                RuleAuthor {
+                    author: (*author).to_owned(),
+                    author_sponsor: author_sponsor.map(str::to_owned),
+                },
+            );
+        }
+    }
 }
 
 /// A High tamper Finding for a two-operator EditAnyway bypass, so the tenant sees that its
@@ -382,4 +498,44 @@ pub(crate) fn invalid_arg(reason: &str, message: &str) -> ApiError {
         message,
         "Check request fields and try again.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bundle(repo_url: &str, commit: &str) -> GitopsBundle {
+        GitopsBundle {
+            schema: "grdr.gitops.bundle".into(),
+            version: 2,
+            repo_url: repo_url.into(),
+            commit: commit.into(),
+            effective_hash: String::new(),
+            source_ref: String::new(),
+            key_id: String::new(),
+            signature_b64: String::new(),
+            packs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_unfilled_console_export_is_refused_with_the_fields_it_lacks() {
+        let binding = GitopsBinding {
+            repo_url: "https://git.example/security-policy".into(),
+            ..GitopsBinding::default()
+        };
+        let err = verify_bundle_envelope(&binding, &[], &bundle("", "")).unwrap_err();
+        assert_eq!(err.reason(), "BUNDLE_SOURCE_MISSING");
+        let debug = format!("{err:?}");
+        assert!(debug.contains("repoUrl and commit"), "{debug}");
+        assert!(!debug.contains("  "), "no stray whitespace: {debug}");
+
+        let err = verify_bundle_envelope(
+            &binding,
+            &[],
+            &bundle("https://git.example/other", "c0ffee"),
+        )
+        .unwrap_err();
+        assert_eq!(err.reason(), "BUNDLE_BINDING_MISMATCH");
+    }
 }

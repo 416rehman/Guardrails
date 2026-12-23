@@ -1,422 +1,354 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use axum::Json;
-use axum::extract::{Extension, Path, Query, State};
-use grdr_identity::standards_adapters::{
-    SecurityEventKind, SetSubjectIdentifier, build_security_event_token,
-};
+use axum::Extension;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::AuthContext;
 
-use super::runtime::{
-    OrphanOutcome, api_bad_request, api_conflict, api_not_found, auth_actor,
-    orphan_sponsor_instances, push_bounded_ssf_event, require_console_scope,
-    update_tenant_persisted,
+use super::runtime::{OrphanOutcome, auth_actor, update_tenant_persisted};
+use super::scim_deprovision::{
+    UserLifecycle, cascade_sponsor_deprovision, record_user_lifecycle, revoke_planned,
 };
-use super::scim_resources::{
-    ScimListQuery, ScimListResponse, ScimUserWire, paginate_cursor, to_scim_user_wire,
+use super::scim_filter::{matches_scim_filter, parse_scim_filter};
+use super::scim_patch_common::{ScimPatchRequest, validate_bounded_text};
+use super::scim_patch_user::{apply_user_patch, normalize_emails, validate_name_value};
+use super::scim_protocol::{
+    ScimError, ScimJson, ScimJsonBody, ScimListResponse, scim_caller, scim_contract,
 };
-use super::types::{FedError, FederationState, ScimUserRecord, TenantFederationState};
+use super::scim_wire::{
+    ScimListQuery, ScimUserWire, ScimUserWriteInput, WireView, identity_mode, paginate_cursor,
+    to_scim_user_wire,
+};
+use super::types::{
+    FederationState, ScimEmailValue, ScimNameValue, ScimUserRecord, TenantFederationState,
+};
 
-#[derive(Debug, Deserialize)]
-pub struct ScimEmailInput {
-    pub value: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ScimUserCreateInput {
-    #[serde(rename = "externalId")]
-    pub external_id: Option<String>,
-    #[serde(rename = "userName")]
-    pub user_name: String,
-    #[serde(rename = "displayName")]
-    pub display_name: Option<String>,
-    #[serde(default)]
-    pub emails: Vec<ScimEmailInput>,
-    pub active: Option<bool>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ScimPatchOperation {
-    pub op: String,
-    pub path: Option<String>,
-    pub value: serde_json::Value,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ScimPatchRequest {
-    #[serde(rename = "Operations", default)]
-    pub operations: Vec<ScimPatchOperation>,
-    pub active: Option<bool>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ScimDeprovisionResult {
-    pub user_id: String,
-    pub active: bool,
-    pub orphaned_instances: Vec<String>,
-    pub revoked_jtis: Vec<String>,
+struct PreparedUserFields {
+    external_id: Option<String>,
+    user_name: String,
+    display_name: Option<String>,
+    name: Option<ScimNameValue>,
+    emails: Vec<ScimEmailValue>,
+    active: bool,
 }
 
 pub async fn list_scim_users(
     State(st): State<FederationState>,
     auth: Option<Extension<AuthContext>>,
     Query(q): Query<ScimListQuery>,
-) -> Result<Json<ScimListResponse<ScimUserWire>>, FedError> {
+) -> Result<ScimJson<ScimListResponse<ScimUserWire>>, ScimError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:read")?;
-    let identity_mode = st.app.inner.read().await.effective_privacy().identity_mode;
+    let ctx = scim_caller(auth.as_deref())?;
+    let filter = q
+        .filter
+        .as_deref()
+        .map(|raw| parse_scim_filter("User", raw))
+        .transpose()?;
+    let mode = identity_mode(&st, &ctx.tenant_id).await;
     let rt = st.runtime.read().await;
-    let org_key = *rt.org_hmac_key;
-    let dev_key = *rt.device_hmac_key;
-    let all: Vec<ScimUserWire> = rt
+    let view = WireView::new(mode, &rt);
+    let mut users = rt
         .tenant(&ctx.tenant_id)
-        .map(|t| {
-            t.scim_users
+        .map(|tenant| {
+            tenant
+                .scim_users
                 .values()
-                .map(|u| to_scim_user_wire(u, identity_mode, &org_key, &dev_key))
-                .collect()
+                .map(|user| to_scim_user_wire(user, &view))
+                .collect::<Result<Vec<_>, _>>()
         })
+        .transpose()?
         .unwrap_or_default();
-    Ok(Json(paginate_cursor(all, &q)?))
+    if let Some(expr) = filter.as_ref() {
+        users.retain(|user| matches_scim_filter(expr, user));
+    }
+    Ok(ScimJson::ok(paginate_cursor(users, &q)?))
 }
 
 pub async fn create_scim_user(
     State(st): State<FederationState>,
     auth: Option<Extension<AuthContext>>,
-    Json(req): Json<ScimUserCreateInput>,
-) -> Result<Json<ScimUserWire>, FedError> {
+    ScimJsonBody(req): ScimJsonBody<ScimUserWriteInput>,
+) -> Result<ScimJson<ScimUserWire>, ScimError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
-    if req.user_name.trim().is_empty() {
-        return Err(api_bad_request("SCIM userName is required"));
-    }
-    let id = req
-        .external_id
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("usr_{}", Uuid::now_v7().simple()));
-    let email = req
-        .emails
-        .first()
-        .map(|e| e.value.clone())
-        .unwrap_or_else(|| req.user_name.clone());
+    let ctx = scim_caller(auth.as_deref())?;
+    let max_id_chars = st.app.limits.server.integrations.identifier_max_chars;
+    let max_items = st.app.limits.server.rest.managed_resources_per_collection;
+    let prepared = prepare_user_fields(req, max_id_chars)?;
+    let id = format!("usr_{}", Uuid::now_v7().simple());
+    let now = Timestamp::now();
     let rec = ScimUserRecord {
         id: id.clone(),
-        external_id: req.external_id,
-        user_name: req.user_name.trim().to_owned(),
-        display_name: req
-            .display_name
-            .unwrap_or_else(|| req.user_name.trim().to_owned()),
-        email,
-        active: req.active.unwrap_or(true),
-        updated_at: Timestamp::now(),
+        external_id: prepared.external_id,
+        user_name: prepared.user_name,
+        display_name: prepared.display_name,
+        name: prepared.name,
+        emails: prepared.emails,
+        active: prepared.active,
+        created_at: now,
+        updated_at: now,
     };
-    let identity_mode = st.app.inner.read().await.effective_privacy().identity_mode;
+    let mode = identity_mode(&st, &ctx.tenant_id).await;
     let mut rt = st.runtime.write().await;
-    let org_key = *rt.org_hmac_key;
-    let dev_key = *rt.device_hmac_key;
-    let wire = to_scim_user_wire(&rec, identity_mode, &org_key, &dev_key);
-    {
-        let tenant = rt.tenant_mut(&ctx.tenant_id);
-        if tenant.scim_users.contains_key(&id) {
-            return Err(api_conflict(&format!("SCIM user `{id}` already exists")));
+    let view = WireView::new(mode, &rt);
+    let wire = update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
+        if tenant.scim_users.len() >= max_items {
+            return Err(ScimError::forbidden("tenant SCIM user capacity reached"));
         }
+        ensure_unique_user_name(tenant, &rec.user_name, None)?;
+        let wire = to_scim_user_wire(&rec, &view)?;
         tenant.scim_users.insert(id.clone(), rec);
-    }
-    st.persist_runtime(&rt)?;
+        Ok(wire)
+    })?;
     drop(rt);
     st.append_audit(
+        &ctx.tenant_id,
         "scim.user.provisioned",
         auth_actor(auth.as_deref()),
-        format!("Provisioned SCIM sponsor `{}`", wire.user_name),
+        format!("Provisioned SCIM user `{id}`"),
         id,
     )
     .await?;
-    Ok(Json(wire))
+    let location = wire.meta.location.clone();
+    Ok(ScimJson::created(location, wire))
 }
 
 pub async fn get_scim_user(
     State(st): State<FederationState>,
     auth: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
-) -> Result<Json<ScimUserWire>, FedError> {
+) -> Result<ScimJson<ScimUserWire>, ScimError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:read")?;
-    let identity_mode = st.app.inner.read().await.effective_privacy().identity_mode;
+    let ctx = scim_caller(auth.as_deref())?;
+    let mode = identity_mode(&st, &ctx.tenant_id).await;
     let rt = st.runtime.read().await;
-    let org_key = *rt.org_hmac_key;
-    let dev_key = *rt.device_hmac_key;
+    let view = WireView::new(mode, &rt);
     let user = rt
         .tenant(&ctx.tenant_id)
-        .and_then(|t| t.scim_users.get(&id))
-        .ok_or_else(|| api_not_found("SCIM user not found"))?;
-    Ok(Json(to_scim_user_wire(
-        user,
-        identity_mode,
-        &org_key,
-        &dev_key,
-    )))
+        .and_then(|tenant| tenant.scim_users.get(&id))
+        .ok_or_else(|| ScimError::not_found("SCIM user not found"))?;
+    Ok(ScimJson::ok(to_scim_user_wire(user, &view)?))
+}
+
+pub async fn put_scim_user(
+    State(st): State<FederationState>,
+    auth: Option<Extension<AuthContext>>,
+    Path(id): Path<String>,
+    ScimJsonBody(req): ScimJsonBody<ScimUserWriteInput>,
+) -> Result<ScimJson<ScimUserWire>, ScimError> {
+    st.ensure_healthy()?;
+    let ctx = scim_caller(auth.as_deref())?;
+    if req.id.as_deref().is_some_and(|body_id| body_id != id) {
+        return Err(ScimError::mutability("SCIM id attribute is immutable"));
+    }
+    let max_id_chars = st.app.limits.server.integrations.identifier_max_chars;
+    let prepared = prepare_user_fields(req, max_id_chars)?;
+    let wire = update_user(&st, auth.as_deref(), ctx, &id, |existing| {
+        Ok(ScimUserRecord {
+            id: existing.id.clone(),
+            external_id: prepared.external_id.clone(),
+            user_name: prepared.user_name.clone(),
+            display_name: prepared.display_name.clone(),
+            name: prepared.name.clone(),
+            emails: prepared.emails.clone(),
+            active: prepared.active,
+            created_at: existing.created_at,
+            updated_at: existing.updated_at,
+        })
+    })
+    .await?;
+    Ok(ScimJson::ok(wire))
 }
 
 pub async fn patch_scim_user(
     State(st): State<FederationState>,
     auth: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
-    Json(patch): Json<ScimPatchRequest>,
-) -> Result<Json<ScimDeprovisionResult>, FedError> {
+    ScimJsonBody(patch): ScimJsonBody<ScimPatchRequest>,
+) -> Result<ScimJson<ScimUserWire>, ScimError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
-    let next_active = resolve_patch_active(&patch)
-        .ok_or_else(|| api_bad_request("SCIM PATCH requires active boolean change"))?;
-    let now = Timestamp::now();
-    let plan = if !next_active {
-        let rt = st.runtime.read().await;
-        let issuer_url = rt.issuer_url.clone();
-        let max_ssf_events = rt.limits.federation.max_ssf_events;
-        let mut tenant = rt
-            .tenant(&ctx.tenant_id)
-            .ok_or_else(|| api_not_found("SCIM user not found"))?
-            .clone();
-        let user = tenant
-            .scim_users
-            .get(&id)
-            .ok_or_else(|| api_not_found("SCIM user not found"))?
-            .clone();
-        cascade_sponsor_deprovision(
-            &mut tenant,
-            &issuer_url,
-            max_ssf_events,
-            &user.id,
-            &user.user_name,
-            now,
-        )?
-    } else {
-        OrphanOutcome::default()
-    };
-    if !next_active {
-        st.ledger
-            .revoke(
-                &ctx.tenant_id,
-                &plan.revoked,
-                &plan.targets,
-                now.as_second(),
-            )
-            .await?;
-    }
-    let outcome = {
-        let mut rt = st.runtime.write().await;
-        let issuer_url = rt.issuer_url.clone();
-        let max_ssf_events = rt.limits.federation.max_ssf_events;
-        update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
-            let (user_name, existing_id) = {
-                let user = tenant
-                    .scim_users
-                    .get_mut(&id)
-                    .ok_or_else(|| api_not_found("SCIM user not found"))?;
-                user.active = next_active;
-                user.updated_at = now;
-                (user.user_name.clone(), user.id.clone())
-            };
-            if !next_active {
-                cascade_sponsor_deprovision(
-                    tenant,
-                    &issuer_url,
-                    max_ssf_events,
-                    &existing_id,
-                    &user_name,
-                    now,
-                )
-            } else {
-                Ok(OrphanOutcome::default())
-            }
-        })?
-    };
-    let orphaned = outcome.orphaned_agis;
-    let revoked: Vec<String> = outcome.revoked.into_iter().map(|(jti, _)| jti).collect();
-    st.append_audit(
-        if next_active {
-            "scim.user.activated"
-        } else {
-            "scim.user.deprovisioned"
-        },
-        auth_actor(auth.as_deref()),
-        format!(
-            "SCIM user `{id}` active={next_active}, orphaned={}",
-            orphaned.len()
-        ),
-        id.clone(),
-    )
+    let ctx = scim_caller(auth.as_deref())?;
+    let max_id_chars = st.app.limits.server.integrations.identifier_max_chars;
+    let wire = update_user(&st, auth.as_deref(), ctx, &id, |existing| {
+        let mut updated = existing.clone();
+        apply_user_patch(&mut updated, &patch, max_id_chars)?;
+        Ok(updated)
+    })
     .await?;
-    if !orphaned.is_empty() || !revoked.is_empty() {
-        st.app.emit_live(
-            &ctx.tenant_id,
-            "identity:read",
-            "scim.sponsor.deprovisioned",
-            format!(
-                "Deprovisioned `{id}`; orphaned {} instances",
-                orphaned.len()
-            ),
-            None,
-        );
-    }
-
-    Ok(Json(ScimDeprovisionResult {
-        user_id: id,
-        active: next_active,
-        orphaned_instances: orphaned,
-        revoked_jtis: revoked,
-    }))
+    Ok(ScimJson::ok(wire))
 }
 
 pub async fn delete_scim_user(
     State(st): State<FederationState>,
     auth: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
-) -> Result<Json<ScimDeprovisionResult>, FedError> {
+) -> Result<StatusCode, ScimError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
+    let ctx = scim_caller(auth.as_deref())?;
     let now = Timestamp::now();
-    let plan = {
+    let existing = {
         let rt = st.runtime.read().await;
-        let issuer_url = rt.issuer_url.clone();
-        let max_ssf_events = rt.limits.federation.max_ssf_events;
-        let mut tenant = rt
-            .tenant(&ctx.tenant_id)
-            .ok_or_else(|| api_not_found("SCIM user not found"))?
-            .clone();
+        rt.tenant(&ctx.tenant_id)
+            .and_then(|tenant| tenant.scim_users.get(&id))
+            .cloned()
+            .ok_or_else(|| ScimError::not_found("SCIM user not found"))?
+    };
+    revoke_planned(&st, &ctx.tenant_id, &existing, now).await?;
+    let mut rt = st.runtime.write().await;
+    let issuer_url = rt.issuer_url.clone();
+    let max_ssf_events = rt.limits.federation.max_ssf_events;
+    let outcome = update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
         let removed = tenant
             .scim_users
             .remove(&id)
-            .ok_or_else(|| api_not_found("SCIM user not found"))?;
-        cascade_sponsor_deprovision(
-            &mut tenant,
-            &issuer_url,
-            max_ssf_events,
-            &removed.id,
-            &removed.user_name,
-            now,
-        )?
-    };
-    st.ledger
-        .revoke(
-            &ctx.tenant_id,
-            &plan.revoked,
-            &plan.targets,
-            now.as_second(),
-        )
-        .await?;
-    let outcome = {
-        let mut rt = st.runtime.write().await;
-        let issuer_url = rt.issuer_url.clone();
-        let max_ssf_events = rt.limits.federation.max_ssf_events;
-        update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
-            let removed = tenant
-                .scim_users
-                .remove(&id)
-                .ok_or_else(|| api_not_found("SCIM user not found"))?;
-            cascade_sponsor_deprovision(
-                tenant,
-                &issuer_url,
-                max_ssf_events,
-                &removed.id,
-                &removed.user_name,
-                now,
-            )
-        })?
-    };
-    let orphaned = outcome.orphaned_agis;
-    let revoked: Vec<String> = outcome.revoked.into_iter().map(|(jti, _)| jti).collect();
-    st.append_audit(
-        "scim.user.deleted",
-        auth_actor(auth.as_deref()),
-        format!(
-            "Deleted SCIM sponsor `{id}`, orphaned {} instances",
-            orphaned.len()
-        ),
-        id.clone(),
+            .ok_or_else(|| ScimError::not_found("SCIM user not found"))?;
+        for group in tenant.scim_groups.values_mut() {
+            let before = group.members.len();
+            group.members.retain(|member| member.value != removed.id);
+            if group.members.len() != before {
+                group.updated_at = now;
+            }
+        }
+        cascade_sponsor_deprovision(tenant, &issuer_url, max_ssf_events, &removed, now)
+    })?;
+    drop(rt);
+    record_user_lifecycle(
+        &st,
+        auth.as_deref(),
+        &ctx.tenant_id,
+        &id,
+        UserLifecycle::Deleted,
+        &outcome,
     )
     .await?;
-
-    Ok(Json(ScimDeprovisionResult {
-        user_id: id,
-        active: false,
-        orphaned_instances: orphaned,
-        revoked_jtis: revoked,
-    }))
+    Ok(StatusCode::NO_CONTENT)
 }
 
-fn cascade_sponsor_deprovision(
-    tenant: &mut TenantFederationState,
-    issuer_url: &str,
-    max_ssf_events: usize,
-    user_id: &str,
+/// Replaces a user through `change`, which runs once against a snapshot to plan any
+/// deprovisioning and again against the current record under the write lock.
+async fn update_user(
+    st: &FederationState,
+    auth: Option<&AuthContext>,
+    ctx: &AuthContext,
+    id: &str,
+    change: impl Fn(&ScimUserRecord) -> Result<ScimUserRecord, ScimError>,
+) -> Result<ScimUserWire, ScimError> {
+    let now = Timestamp::now();
+    let mode = identity_mode(st, &ctx.tenant_id).await;
+    let planned_deactivation = {
+        let rt = st.runtime.read().await;
+        let existing = rt
+            .tenant(&ctx.tenant_id)
+            .and_then(|tenant| tenant.scim_users.get(id))
+            .ok_or_else(|| ScimError::not_found("SCIM user not found"))?;
+        let updated = change(existing)?;
+        (existing.active && !updated.active).then(|| existing.clone())
+    };
+    if let Some(existing) = &planned_deactivation {
+        revoke_planned(st, &ctx.tenant_id, existing, now).await?;
+    }
+    let mut rt = st.runtime.write().await;
+    let view = WireView::new(mode, &rt);
+    let issuer_url = rt.issuer_url.clone();
+    let max_ssf_events = rt.limits.federation.max_ssf_events;
+    let (wire, lifecycle, outcome) =
+        update_tenant_persisted(st, &mut rt, &ctx.tenant_id, |tenant| {
+            let existing = tenant
+                .scim_users
+                .get(id)
+                .cloned()
+                .ok_or_else(|| ScimError::not_found("SCIM user not found"))?;
+            let mut updated = change(&existing)?;
+            updated.updated_at = now;
+            ensure_unique_user_name(tenant, &updated.user_name, Some(id))?;
+            let wire = to_scim_user_wire(&updated, &view)?;
+            let (lifecycle, outcome) = match (existing.active, updated.active) {
+                (true, false) => (
+                    Some(UserLifecycle::Deactivated),
+                    cascade_sponsor_deprovision(
+                        tenant,
+                        &issuer_url,
+                        max_ssf_events,
+                        &existing,
+                        now,
+                    )?,
+                ),
+                (false, true) => (Some(UserLifecycle::Activated), OrphanOutcome::default()),
+                _ => (None, OrphanOutcome::default()),
+            };
+            tenant.scim_users.insert(id.to_owned(), updated);
+            Ok::<_, ScimError>((wire, lifecycle, outcome))
+        })?;
+    drop(rt);
+    if let Some(lifecycle) = lifecycle {
+        record_user_lifecycle(st, auth, &ctx.tenant_id, id, lifecycle, &outcome).await?;
+    }
+    Ok(wire)
+}
+
+fn prepare_user_fields(
+    req: ScimUserWriteInput,
+    max_id_chars: usize,
+) -> Result<PreparedUserFields, ScimError> {
+    let contract = scim_contract()?;
+    if !req.schemas.is_empty()
+        && !req
+            .schemas
+            .iter()
+            .any(|s| s == &contract.protocol.schemas.core_user)
+    {
+        return Err(ScimError::invalid_value(format!(
+            "User schemas must include `{}`",
+            contract.protocol.schemas.core_user
+        )));
+    }
+    let max_text = max_id_chars.saturating_mul(4);
+    let user_name = validate_bounded_text(&req.user_name, "userName", max_text, false)?;
+    let external_id = optional_text(req.external_id, "externalId", max_id_chars)?;
+    let display_name = optional_text(req.display_name, "displayName", max_text)?;
+    let name = req
+        .name
+        .map(|n| validate_name_value(n, max_id_chars))
+        .transpose()?;
+    let emails = normalize_emails(req.emails, max_id_chars)?;
+    Ok(PreparedUserFields {
+        external_id,
+        user_name,
+        display_name,
+        name,
+        emails,
+        active: req.active.unwrap_or(true),
+    })
+}
+
+fn optional_text(
+    raw: Option<String>,
+    field: &str,
+    max_chars: usize,
+) -> Result<Option<String>, ScimError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let clean = validate_bounded_text(&raw, field, max_chars, true)?;
+    Ok((!clean.is_empty()).then_some(clean))
+}
+
+fn ensure_unique_user_name(
+    tenant: &TenantFederationState,
     user_name: &str,
-    now: Timestamp,
-) -> Result<OrphanOutcome, FedError> {
-    let mut outcome = orphan_sponsor_instances(tenant, user_id, now)?;
-    if user_name != user_id {
-        let more = orphan_sponsor_instances(tenant, user_name, now)?;
-        for agi in more.orphaned_agis {
-            if !outcome.orphaned_agis.contains(&agi) {
-                outcome.orphaned_agis.push(agi);
-            }
-        }
-        for target in more.targets {
-            if !outcome.targets.contains(&target) {
-                outcome.targets.push(target);
-            }
-        }
-        for (jti, exp) in more.revoked {
-            if let Some(existing) = outcome.revoked.iter_mut().find(|(seen, _)| seen == &jti) {
-                existing.1 = existing.1.max(exp);
-            } else {
-                outcome.revoked.push((jti, exp));
-            }
-        }
+    exclude_id: Option<&str>,
+) -> Result<(), ScimError> {
+    if tenant
+        .scim_users
+        .values()
+        .any(|u| exclude_id != Some(u.id.as_str()) && u.user_name.eq_ignore_ascii_case(user_name))
+    {
+        return Err(ScimError::uniqueness(format!(
+            "SCIM user `{user_name}` already exists"
+        )));
     }
-    if !outcome.orphaned_agis.is_empty() || !outcome.revoked.is_empty() {
-        let subject = SetSubjectIdentifier {
-            format: "iss_sub".to_string(),
-            iss: Some(issuer_url.to_owned()),
-            sub: user_id.to_owned(),
-        };
-        let event = build_security_event_token(
-            issuer_url,
-            tenant.ssf_stream.audience(issuer_url),
-            &format!("set_{}", Uuid::now_v7().simple()),
-            SecurityEventKind::CaepSessionRevoked,
-            &subject,
-            None,
-            now,
-        );
-        push_bounded_ssf_event(&mut tenant.ssf_events, max_ssf_events, event);
-    }
-    Ok(outcome)
-}
-
-fn resolve_patch_active(patch: &ScimPatchRequest) -> Option<bool> {
-    if let Some(active) = patch.active {
-        return Some(active);
-    }
-    for op in &patch.operations {
-        if !op.op.eq_ignore_ascii_case("replace") {
-            continue;
-        }
-        if op.path.as_deref() == Some("active")
-            && let Some(b) = op.value.as_bool()
-        {
-            return Some(b);
-        }
-        if op.path.is_none()
-            && let Some(b) = op.value.get("active").and_then(|v| v.as_bool())
-        {
-            return Some(b);
-        }
-    }
-    None
+    Ok(())
 }

@@ -3,6 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import {
   api,
+  ConnectApiError,
   type ActionAttempt,
   type ActionClass,
   type Device,
@@ -28,6 +29,8 @@ import type { ConsoleSearchParams } from "../searchSchema";
 import { BrowserPoliciesSection } from "./BrowserPoliciesSection";
 import { RuleHistoryDialog } from "./RuleHistoryDialog";
 import { CedarProjectionPanel, ReplayImpactCard, RuleEditorCard } from "./ProtectRuleViews";
+import { RuleTunablesCard } from "./RuleTunablesCard";
+import { ProtectDeleteDialog, type DeleteRuleResult } from "./ProtectDeleteDialog";
 
 type EditorViewMode = (typeof CONSOLE_ROUTES)["protect.rules"]["views"][number];
 
@@ -42,7 +45,7 @@ type RuleDialogState =
   | { kind: "idle" }
   | { kind: "creating" }
   | { kind: "editing"; ruleId: string }
-  | { kind: "confirmingDelete"; ruleId: string };
+  | { kind: "confirmingDelete"; ruleId: string; phrase: string };
 
 type ReplayState =
   | { kind: "idle" }
@@ -105,6 +108,7 @@ export function ProtectPage({
   const isFormOpen = dialog.kind === "creating" || dialog.kind === "editing";
   const editingRuleId = dialog.kind === "editing" ? dialog.ruleId : null;
   const confirmDeleteId = dialog.kind === "confirmingDelete" ? dialog.ruleId : null;
+  const confirmDeletePhrase = dialog.kind === "confirmingDelete" ? dialog.phrase : "";
 
   useEffect(() => {
     if (prefillAttempt) {
@@ -200,14 +204,24 @@ export function ProtectPage({
     setDialog({ kind: "editing", ruleId: rule.id });
   }
 
-  async function handleDeleteRule(ruleId: string) {
+  async function handleDeleteRule(ruleId: string, typedText: string): Promise<DeleteRuleResult> {
     setFeedback({ kind: "none" });
     try {
-      await api.deleteRule(ruleId);
+      await api.deleteRule(ruleId, typedText);
       setDialog({ kind: "idle" });
       onUpdated();
+      return { ok: true };
     } catch (err) {
-      setFeedback({ kind: "error", message: (err as Error).message });
+      const message = err instanceof Error ? err.message : "Failed deleting policy rule.";
+      const keepDialog =
+        err instanceof ConnectApiError &&
+        (err.grdrCode === "GRDR-AUTH-0011" || err.grdrCode === "GRDR-AUTH-0012");
+      if (!keepDialog) {
+        setDialog({ kind: "idle" });
+        setFeedback({ kind: "error", message });
+        return { ok: true };
+      }
+      return { ok: false, error: message };
     }
   }
 
@@ -410,22 +424,6 @@ export function ProtectPage({
                               Floor locked
                             </Text>
                           </div>
-                        ) : confirmDeleteId === rule.id ? (
-                          <div style={{ minWidth: 164, display: "flex", justifyContent: "flex-end" }}>
-                            <HStack gap={1}>
-                              <Button
-                                variant="destructive"
-                                size="sm"
-                                label="Confirm delete"
-                                onClick={() => void handleDeleteRule(rule.id)}
-                              />
-                              <Button
-                                size="sm"
-                                label="Cancel"
-                                onClick={() => setDialog({ kind: "idle" })}
-                              />
-                            </HStack>
-                          </div>
                         ) : (
                           <div style={{ minWidth: 164, display: "flex", justifyContent: "flex-end" }}>
                             <HStack gap={1}>
@@ -441,7 +439,14 @@ export function ProtectPage({
                                 label="Delete"
                                 aria-label={`Delete rule ${rule.title}`}
                                 icon={<GrdrIcon name="trash" size={13} />}
-                                onClick={() => setDialog({ kind: "confirmingDelete", ruleId: rule.id })}
+                                onClick={() => {
+                                  setFeedback({ kind: "none" });
+                                  setDialog({
+                                    kind: "confirmingDelete",
+                                    ruleId: rule.id,
+                                    phrase: "",
+                                  });
+                                }}
                               />
                             </HStack>
                           </div>
@@ -453,8 +458,20 @@ export function ProtectPage({
               </div>
             </section>
           ))}
+          <RuleTunablesCard onOpenEntity={onOpenEntity} />
         </>
       )}
+      <ProtectDeleteDialog
+        ruleId={confirmDeleteId}
+        phrase={confirmDeletePhrase}
+        onChangePhrase={(phrase) => {
+          if (dialog.kind === "confirmingDelete") {
+            setDialog({ ...dialog, phrase });
+          }
+        }}
+        onClose={() => setDialog({ kind: "idle" })}
+        onConfirm={(id, typedText) => handleDeleteRule(id, typedText)}
+      />
       {historyRule && (
         <RuleHistoryDialog key={historyRule.id} rule={historyRule} onClose={() => setHistoryRule(null)} />
       )}

@@ -1,0 +1,524 @@
+openapi: 3.1.0
+info:
+  title: grdr.api.tenancy.v1alpha1
+  description: API documentation for grdr.api.tenancy.v1alpha1
+  version: 1.0.0
+paths:
+  /grdr.api.tenancy.v1alpha1.RoleService/CreateRole:
+    post:
+      tags:
+        - grdr.api.tenancy.v1alpha1.RoleService
+      summary: CreateRole
+      description: Creates a custom role from catalogue permissions.
+      operationId: grdr.api.tenancy.v1alpha1.RoleService.CreateRole
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.CreateRoleRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.CreateRoleResponse'
+  /grdr.api.tenancy.v1alpha1.RoleService/DeleteRole:
+    post:
+      tags:
+        - grdr.api.tenancy.v1alpha1.RoleService
+      summary: DeleteRole
+      description: Deletes a custom role.
+      operationId: grdr.api.tenancy.v1alpha1.RoleService.DeleteRole
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.DeleteRoleRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.DeleteRoleResponse'
+  /grdr.api.tenancy.v1alpha1.RoleService/ListRoles:
+    get:
+      tags:
+        - grdr.api.tenancy.v1alpha1.RoleService
+      summary: ListRoles
+      description: Lists built-in and custom roles with the permission catalogue.
+      operationId: grdr.api.tenancy.v1alpha1.RoleService.ListRoles.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListRolesRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListRolesResponse'
+    post:
+      tags:
+        - grdr.api.tenancy.v1alpha1.RoleService
+      summary: ListRoles
+      description: Lists built-in and custom roles with the permission catalogue.
+      operationId: grdr.api.tenancy.v1alpha1.RoleService.ListRoles
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListRolesRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListRolesResponse'
+  /grdr.api.tenancy.v1alpha1.RoleService/UpdateRole:
+    post:
+      tags:
+        - grdr.api.tenancy.v1alpha1.RoleService
+      summary: UpdateRole
+      description: Replaces a custom role's name, summary and permissions.
+      operationId: grdr.api.tenancy.v1alpha1.RoleService.UpdateRole
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.UpdateRoleRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.UpdateRoleResponse'
+components:
+  schemas:
+    base64:
+      type: boolean
+      examples:
+        - false
+      title: base64
+      description: Specifies if the message query param is base64 encoded, which may be required for binary data
+    compression:
+      examples:
+        - gzip
+      title: compression
+      enum:
+        - identity
+        - gzip
+        - br
+      description: Which compression algorithm to use for this request
+    connect:
+      examples:
+        - v1
+      title: connect
+      enum:
+        - v1
+      description: Define the version of the Connect protocol
+    connect-protocol-version:
+      type: number
+      examples:
+        - 1
+      title: Connect-Protocol-Version
+      description: Define the version of the Connect protocol
+      const: 1
+    connect-timeout-header:
+      type: number
+      examples:
+        - 1000
+      title: Connect-Timeout-Ms
+      description: Define the timeout, in ms
+    connect.error:
+      type: object
+      properties:
+        code:
+          type: string
+          examples:
+            - not_found
+          enum:
+            - canceled
+            - unknown
+            - invalid_argument
+            - deadline_exceeded
+            - not_found
+            - already_exists
+            - permission_denied
+            - resource_exhausted
+            - failed_precondition
+            - aborted
+            - out_of_range
+            - unimplemented
+            - internal
+            - unavailable
+            - data_loss
+            - unauthenticated
+          description: The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code].
+        message:
+          type: string
+          description: A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/connect.error_details.Any'
+          description: A list of messages that carry the error details. There is no limit on the number of messages.
+      title: Connect Error
+      additionalProperties: true
+      description: 'Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation'
+    connect.error_details.Any:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`.'
+        value:
+          type: string
+          format: byte
+          description: The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field.
+        debug:
+          type: object
+          title: Debug
+          additionalProperties: true
+          description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+      additionalProperties: true
+      description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    encoding:
+      examples:
+        - json
+      title: encoding
+      enum:
+        - proto
+        - json
+      description: Define which encoding or 'Message-Codec' to use
+    grdr.api.tenancy.v1alpha1.CataloguePermission:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Stable permission id, such as `policy.change.approve`.
+        resourceType:
+          type: string
+          title: resource_type
+          description: Cedar resource type the permission acts on.
+        kind:
+          type: string
+          title: kind
+          description: '`read`, `propose` or `write`.'
+        widens:
+          type: boolean
+          title: widens
+          description: Whether exercising it can loosen protection or reach more data.
+        summary:
+          type: string
+          title: summary
+          description: One-line description of what it allows.
+      title: CataloguePermission
+      additionalProperties: false
+      description: One entry of the permission catalogue.
+    grdr.api.tenancy.v1alpha1.CreateRoleRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: 'New role id: lowercase words joined by hyphens, unique in the organisation.'
+        name:
+          type: string
+          title: name
+          description: Display name.
+        summary:
+          type: string
+          title: summary
+          description: What the role is for.
+        permissions:
+          type: array
+          items:
+            type: string
+          title: permissions
+          description: Permission ids from the Console catalogue.
+      title: CreateRoleRequest
+      additionalProperties: false
+      description: Request for CreateRole.
+    grdr.api.tenancy.v1alpha1.CreateRoleResponse:
+      type: object
+      properties:
+        role:
+          title: role
+          description: The stored role.
+          $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.Role'
+      title: CreateRoleResponse
+      additionalProperties: false
+      description: Response for CreateRole.
+    grdr.api.tenancy.v1alpha1.DeleteRoleRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Custom role id.
+      title: DeleteRoleRequest
+      additionalProperties: false
+      description: Request for DeleteRole.
+    grdr.api.tenancy.v1alpha1.DeleteRoleResponse:
+      type: object
+      title: DeleteRoleResponse
+      additionalProperties: false
+      description: Response for DeleteRole.
+    grdr.api.tenancy.v1alpha1.ListRolesRequest:
+      type: object
+      title: ListRolesRequest
+      additionalProperties: false
+      description: Request for ListRoles.
+    grdr.api.tenancy.v1alpha1.ListRolesResponse:
+      type: object
+      properties:
+        roles:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.Role'
+          title: roles
+          description: Built-in roles followed by the organisation's custom roles.
+        permissions:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.CataloguePermission'
+          title: permissions
+          description: The Console permission catalogue roles are built from.
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListRolesResponse
+      additionalProperties: false
+      description: Response for ListRoles.
+    grdr.api.tenancy.v1alpha1.Role:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Role id, such as `policy-author`.
+        name:
+          type: string
+          title: name
+          description: Display name.
+        summary:
+          type: string
+          title: summary
+          description: What the role is for.
+        builtIn:
+          type: boolean
+          title: built_in
+          description: True for roles shipped with the release; they cannot be changed.
+        permissions:
+          type: array
+          items:
+            type: string
+          title: permissions
+          description: Permission ids the role grants.
+        version:
+          type: string
+          title: version
+          format: int64
+          description: Custom role version, for optimistic concurrency; 0 for built-in roles.
+        boundPrincipals:
+          type: array
+          items:
+            type: string
+          title: bound_principals
+          description: Configured principals bound to the role now, so a change shows whom it affects.
+      title: Role
+      additionalProperties: false
+      description: 'A role: a named set of catalogue permissions.'
+    grdr.api.tenancy.v1alpha1.UpdateRoleRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Custom role id.
+        name:
+          type: string
+          title: name
+          description: Display name.
+        summary:
+          type: string
+          title: summary
+          description: What the role is for.
+        permissions:
+          type: array
+          items:
+            type: string
+          title: permissions
+          description: Permission ids from the Console catalogue; replaces the current set.
+        version:
+          type: string
+          title: version
+          format: int64
+          description: Version the change was based on; a newer stored version refuses the update.
+      title: UpdateRoleRequest
+      additionalProperties: false
+      description: Request for UpdateRole.
+    grdr.api.tenancy.v1alpha1.UpdateRoleResponse:
+      type: object
+      properties:
+        role:
+          title: role
+          description: The stored role.
+          $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.Role'
+      title: UpdateRoleResponse
+      additionalProperties: false
+      description: Response for UpdateRole.
+    grdr.common.v1alpha1.RevisionMeta:
+      type: object
+      properties:
+        etag:
+          type: string
+          title: etag
+          description: Strong or weak ETag value computed from collection revision, filter, and order.
+        highWaterMark:
+          type: string
+          title: high_water_mark
+          format: int64
+          description: Monotonic collection high-water mark sequence number.
+      title: RevisionMeta
+      additionalProperties: false
+      description: Revision and caching metadata for conditional GET and optimistic updates.
+security: []
+tags:
+  - name: grdr.api.tenancy.v1alpha1.RoleService
+    description: Built-in and custom roles of the organisation.

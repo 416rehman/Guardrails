@@ -1,0 +1,121 @@
+schema: grdr.hook-classification/v1alpha1
+classification:
+  mcp_prefixes:
+    - "mcp__"
+  mcp_events:
+    - beforeMCPExecution
+    - pre_mcp_tool_use
+  prompt_events:
+    - beforeSubmitPrompt
+    - PromptSubmit
+    - UserPromptSubmit
+    - BeforeAgent
+  session_start_events:
+    - SessionStart
+    - sessionStart
+    - TaskStart
+    - SubagentStart
+  session_end_events:
+    - SessionEnd
+    - sessionEnd
+  post_event_prefixes:
+    - Post
+    - post
+    - after
+    - After
+  exec_exact:
+    - exec
+    - sh
+    - cmd
+    - pwsh
+    - powershell
+  exec_substrings:
+    - bash
+    - shell
+    - command
+  exec_events:
+    - beforeShellExecution
+    - pre_run_command
+  delete_exact:
+    - unlink
+  delete_substrings:
+    - delete
+    - remove
+  write_exact:
+    - create_file
+    - save_file
+  write_substrings:
+    - write
+    - edit
+    - patch
+    - replace_file
+    - replace_in
+  write_events:
+    - afterFileEdit
+    - pre_write_code
+  read_exact:
+    - grep
+    - glob
+    - ls
+    - find_by_name
+    - grep_search
+    - list_dir
+  read_substrings:
+    - read
+    - view
+    - list_files
+    - search_files
+  read_events:
+    - beforeReadFile
+    - pre_read_code
+  spawn_exact:
+    - task
+    - subagent
+    - agent
+  skill_exact:
+    - skill
+  # Passive lifecycle events observed without entering tool-call enforcement.
+  non_tool_events:
+    - ConfigChange
+  net_substrings:
+    - fetch
+    - web
+    - http
+  mcp_substrings:
+    - mcp
+fields:
+  tool_input:
+    root: [tool_input, toolInput, toolArgs, tool_args, arguments, args, tool_info, preToolUse]
+    tool_input: [parameters]
+  event:
+    root: [hook_event_name, hookEventName, event_name, eventName, agent_action_name, hookName]
+  fallback_event:
+    root: [event]
+  tool:
+    root: [tool_name, toolName, tool]
+    tool_input: [toolName, mcp_tool_name]
+  mcp_server:
+    tool_input: [mcp_server_name, server_name]
+  session:
+    root: [session_id, sessionId]
+  command:
+    root: [command, cmd, CommandLine, command_line]
+    tool_input: [command, cmd, CommandLine, script, command_line]
+  file_path:
+    root: [file_path, filePath, path, TargetFile, target_file, AbsolutePath]
+    tool_input: [file_path, filePath, path, TargetFile, target_file, AbsolutePath, target]
+  url:
+    root: [url, uri, ServerUrl, Url]
+    tool_input: [url, uri, ServerUrl, Url]
+  cwd:
+    root: [cwd, working_directory]
+    tool_input: [cwd, working_directory]
+  prompt:
+    root: [prompt]
+    tool_input: [prompt]
+  search_glob:
+    tool_input: [glob, globs, include, includes, filter]
+  search_exclude:
+    tool_input: [exclude, excludes]
+  search_hidden:
+    tool_input: [hidden, include_hidden]

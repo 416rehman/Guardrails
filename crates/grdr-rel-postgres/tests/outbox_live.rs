@@ -353,3 +353,94 @@ fn outbox_pruning_advances_acknowledged_cursors_past_an_expired_gap() {
         cursor
     );
 }
+
+#[test]
+#[ignore = "requires GRDR_TEST_POSTGRES_DSN pointing to a disposable PostgreSQL database"]
+fn sealed_outbox_import_keeps_the_port_contract() {
+    let db = std::sync::Arc::new(runtime_store().unwrap());
+    let import = grdr_rel_postgres::SealedOutboxImport::new(
+        db,
+        grdr_rel_postgres::OutboxSeal::new(grdr_crypto::AeadKey::from_bytes([3; 32])),
+    );
+    let ticks = jiff::Timestamp::now().as_nanosecond();
+    grdr_ports_testkit::assert_outbox_import_port_contract(
+        &import,
+        &format!("org-pg-import-a-{ticks}"),
+        &format!("org-pg-import-b-{ticks}"),
+    )
+    .unwrap();
+}
+
+#[test]
+#[ignore = "requires GRDR_TEST_POSTGRES_DSN pointing to a disposable PostgreSQL database no server has started on"]
+fn the_delivery_signer_opens_under_exactly_one_outbox_key() {
+    use grdr_ports::{OutboxDeliveryKey, OutboxImportPort as _};
+    let db = std::sync::Arc::new(runtime_store().unwrap());
+    let import = |byte| {
+        grdr_rel_postgres::SealedOutboxImport::new(
+            std::sync::Arc::clone(&db),
+            grdr_rel_postgres::OutboxSeal::new(grdr_crypto::AeadKey::from_bytes([byte; 32])),
+        )
+    };
+    let OutboxDeliveryKey::Opened(first) = import(3).delivery_signer().unwrap() else {
+        panic!("the database already holds a delivery signing key; use a fresh database");
+    };
+    assert_eq!(
+        import(4).delivery_signer().unwrap(),
+        OutboxDeliveryKey::SealedByAnotherKey
+    );
+    assert_eq!(
+        import(3).delivery_signer().unwrap(),
+        OutboxDeliveryKey::Opened(first)
+    );
+}
+
+#[test]
+#[ignore = "requires GRDR_TEST_POSTGRES_DSN pointing to a disposable PostgreSQL database"]
+fn suppressed_addresses_belong_to_one_organisation_and_clear_on_request() {
+    const ADDRESS: &str = "alerts@example.com";
+    let db = runtime_store().unwrap();
+    let ticks = jiff::Timestamp::now().as_nanosecond();
+    let org_a = SingleCtx::new(OrgId::new(format!("org-pg-suppress-a-{ticks}")).unwrap());
+    let org_b = SingleCtx::new(OrgId::new(format!("org-pg-suppress-b-{ticks}")).unwrap());
+
+    db.suppress_outbox_address(&org_a, ADDRESS, "bounced", 1_700_000_000_000)
+        .unwrap();
+    db.suppress_outbox_address(&org_a, ADDRESS, "complained", 1_700_000_001_000)
+        .unwrap();
+
+    assert!(db.outbox_address_suppressed(&org_a, ADDRESS).unwrap());
+    assert!(!db.outbox_address_suppressed(&org_b, ADDRESS).unwrap());
+    assert!(db.outbox_suppressed_addresses(&org_b).unwrap().is_empty());
+    let listed = db.outbox_suppressed_addresses(&org_a).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].reason, "complained");
+    assert_eq!(listed[0].suppressed_at_ms, 1_700_000_000_000);
+
+    assert!(
+        db.clear_outbox_suppressed_address(&org_b, ADDRESS)
+            .unwrap()
+            .is_none()
+    );
+    let cleared = db
+        .clear_outbox_suppressed_address(&org_a, ADDRESS)
+        .unwrap()
+        .expect("deleted row");
+    assert_eq!(cleared.address, ADDRESS);
+    assert_eq!(cleared.reason, "complained");
+    assert_eq!(cleared.suppressed_at_ms, 1_700_000_000_000);
+    db.restore_outbox_suppressed_address(&org_a, ADDRESS, "bounced", 1_699_999_999_000)
+        .unwrap();
+    db.restore_outbox_suppressed_address(&org_a, ADDRESS, "complained", 1_700_000_001_000)
+        .unwrap();
+    let restored = db.outbox_suppressed_addresses(&org_a).unwrap();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].reason, "bounced");
+    assert_eq!(restored[0].suppressed_at_ms, 1_699_999_999_000);
+    assert!(
+        db.clear_outbox_suppressed_address(&org_a, ADDRESS)
+            .unwrap()
+            .is_some()
+    );
+    assert!(!db.outbox_address_suppressed(&org_a, ADDRESS).unwrap());
+}

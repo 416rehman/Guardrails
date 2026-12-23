@@ -15,13 +15,13 @@ use grdr_peer_os::fs_open::{
     verify_open_dir_trust, verify_open_file_trust,
 };
 
-use crate::json_scan::HookCodecError;
 pub use crate::provider_index::{
     MAX_COMMAND_HOOK_TIMEOUT_MS, MAX_PROVIDER_INDEX_BYTES, ProviderFailureMode,
     ProviderHookOutcome, ProviderIndexEntry, evaluate_command_hook_outcome, failure_mode_outcome,
     lookup_provider_index, parse_provider_index_entry, verify_signed_provider_index,
 };
 use crate::provider_proc::ContainedChild;
+use grdr_hook_capture::HookCodecError;
 
 pub const MAX_PROVIDER_STDOUT_BYTES: usize = 64 * 1024;
 
@@ -103,7 +103,26 @@ pub fn execute_command_hook(
             entry.timeout_ms.clamp(1, MAX_COMMAND_HOOK_TIMEOUT_MS),
         ))
         .ok_or_else(|| "provider deadline overflow".to_string())?;
+    execute_command_hook_until(entry, stdin_payload, protected, deadline)
+}
+
+/// Runs one re-hosted provider bounded by `min(now + entry.timeout_ms, hard_deadline)`.
+pub fn execute_command_hook_until(
+    entry: &ProviderIndexEntry,
+    stdin_payload: &[u8],
+    protected: bool,
+    hard_deadline: Instant,
+) -> Result<CommandHookOutput, String> {
+    let entry_deadline = Instant::now()
+        .checked_add(Duration::from_millis(
+            entry.timeout_ms.clamp(1, MAX_COMMAND_HOOK_TIMEOUT_MS),
+        ))
+        .ok_or_else(|| "provider deadline overflow".to_string())?;
+    let deadline = entry_deadline.min(hard_deadline);
     let canon_cmd = resolve_canonical_executable(Path::new(&entry.command), protected)?;
+    if Instant::now() >= deadline {
+        return Ok(timed_out_output(entry));
+    }
     let mut cmd = Command::new(&canon_cmd);
     cmd.args(&entry.args)
         .env_clear()
@@ -123,8 +142,13 @@ pub fn execute_command_hook(
     let exit_code = loop {
         match proc.child_mut().try_wait() {
             Ok(Some(status)) => break Some(status.code().unwrap_or(1)),
-            Ok(None) if Instant::now() >= deadline => break None,
-            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Ok(None) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break None;
+                }
+                std::thread::sleep(left.min(Duration::from_millis(5)));
+            }
             Err(err) => {
                 proc.terminate();
                 return Err(format!(

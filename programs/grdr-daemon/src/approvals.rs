@@ -5,9 +5,10 @@
 use grdr_crypto::{encode_lower_hex, random_bytes_16, sha256_hex};
 use grdr_model::{
     ApprovalGrade, ApprovalRequest, ApprovalState, Grant, GrantScope, InstallProfile,
-    LocalApproval, LocalClickApproval, receipt_target_fingerprint, sanitize_log_fragment,
+    LocalApproval, LocalClickApproval, RequesterContainment, receipt_target_fingerprint,
+    sanitize_log_fragment,
 };
-use grdr_store_local::StoredLocalApproval;
+use grdr_store_local::{StoredContainment, StoredLocalApproval};
 use grdr_wire::approval_frames::{
     APPROVAL_BINDING_CODE_LENGTH, QueuedApprovalProof, is_retry_token,
 };
@@ -181,7 +182,8 @@ pub(crate) fn queue(
                 || availability != existing.approval.click_approval;
             existing.approval.request.required_grade = grade;
             existing.approval.click_approval = availability;
-            let approval = existing.approval.clone();
+            let mut approval = existing.approval.clone();
+            approval.requested_by = requester_containment(existing.owner.containment);
             if changed {
                 if persist {
                     save_approvals(data, approvals, data.approval_streaks.clone(), now)?;
@@ -236,6 +238,7 @@ pub(crate) fn queue(
         binding_code,
         retry_token,
         click_approval,
+        requested_by: RequesterContainment::Standard,
     };
     let entry = StoredLocalApproval {
         approval: approval.clone(),
@@ -243,6 +246,8 @@ pub(crate) fn queue(
         policy_context: requirement.policy_context,
         target_fingerprint: receipt_target_fingerprint(target),
     };
+    let mut visible = approval;
+    visible.requested_by = requester_containment(entry.owner.containment);
     let mut streaks = data.approval_streaks.clone();
     evict_for_capacity(
         &mut approvals,
@@ -264,8 +269,15 @@ pub(crate) fn queue(
     } else {
         stage_approvals_in_memory(data, approvals, streaks, now);
     }
-    remember_target(data, &approval, target);
-    Ok(approval)
+    remember_target(data, &visible, target);
+    Ok(visible)
+}
+
+fn requester_containment(containment: StoredContainment) -> RequesterContainment {
+    match containment {
+        StoredContainment::Standard => RequesterContainment::Standard,
+        StoredContainment::Contained => RequesterContainment::Contained,
+    }
 }
 
 fn remember_target(data: &mut DaemonData, approval: &LocalApproval, target: &str) {
@@ -278,6 +290,7 @@ fn remember_target(data: &mut DaemonData, approval: &LocalApproval, target: &str
 
 fn visible_approval(data: &DaemonData, entry: &StoredLocalApproval) -> LocalApproval {
     let mut approval = entry.approval.clone();
+    approval.requested_by = requester_containment(entry.owner.containment);
     if pending(&approval.request.state)
         && approval.click_approval == LocalClickApproval::RequiresUserPresence
         && crate::queued_proofs::approval_target(data, entry).is_none()
@@ -309,7 +322,9 @@ fn answer(
     match request.state {
         ApprovalState::Pending { expires_at } if now < expires_at => {}
         ApprovalState::Denied { .. } if decision == ApprovalAnswer::Deny => {
-            return Ok(entry.approval.clone());
+            let mut denied = entry.approval.clone();
+            denied.requested_by = requester_containment(entry.owner.containment);
+            return Ok(denied);
         }
         _ => return Err("This approval is no longer waiting.".to_owned()),
     }
@@ -347,7 +362,8 @@ fn answer(
             }
         }
     };
-    let updated = entry.approval.clone();
+    let mut updated = entry.approval.clone();
+    updated.requested_by = requester_containment(entry.owner.containment);
     record_outcome(&mut streaks, entry, now);
     if let Err(err) = save_approvals(data, approvals, streaks, now) {
         if let Some(before) = previous_grant_state {
@@ -502,7 +518,7 @@ pub(crate) mod tests {
         now: Timestamp,
         origin: DecisionOrigin,
     ) -> Vec<String> {
-        crate::grant_ops::eligible_grant_ids(data, req, origin, Some(caller), now)
+        crate::grant_ops::eligible_grant_ids(data, req, None, origin, Some(caller), now)
     }
 
     pub(crate) fn prove(
@@ -597,6 +613,7 @@ pub(crate) mod tests {
                 reason_template: String::new(),
                 cedar: None,
             }],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         });
@@ -650,6 +667,9 @@ pub(crate) mod tests {
             uid: Some(101),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let req = DecideRequestFrame {
             session_id: "review-files".into(),
@@ -717,11 +737,17 @@ pub(crate) mod tests {
             uid: Some(101),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let other = CallerPrincipal {
             uid: Some(102),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let now = now_wall_checked().unwrap();
         let mut req = DecideRequestFrame {
@@ -791,6 +817,7 @@ pub(crate) mod tests {
                     reason_template: String::new(),
                     cedar: None,
                 }],
+                declared_reads: Default::default(),
                 key_id: None,
                 signature: None,
             });
@@ -1118,6 +1145,153 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_approved_relative_read_matches_its_resolved_retry() {
+        let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-approval-relative-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let state =
+            DaemonState::initialize(base.join("data"), base.join("state"), InstallProfile::User)
+                .unwrap();
+        let principal = CallerPrincipal {
+            uid: Some(101),
+            windows_sid: None,
+            containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
+        };
+        let resolved_target = "/srv/vault/release-notes.txt";
+        let relative = DecideRequestFrame {
+            request_id: "relative-read".into(),
+            agent: "test-agent".into(),
+            session_id: "session-relative".into(),
+            target: "../vault/release-notes.txt".into(),
+            cwd: "/srv/app".into(),
+            control_point: WireControlPoint::Hook as i32,
+            action_class: WireActionClass::FileRead as i32,
+            ..DecideRequestFrame::default()
+        };
+        let rule_id = "local.vault-read";
+        {
+            let mut data = state.inner.lock().unwrap();
+            data.floor.doc.rules.push(FloorRuleRecord {
+                action_class: FastActionClass::FileRead,
+                verdict: FastVerdict::StepUp,
+                match_kind: FloorMatchKind::Prefix,
+                rule_id: rule_id.into(),
+                pattern: "/srv/vault/".into(),
+                agents: vec![],
+            });
+            data.packs.push(PolicyPack {
+                id: "local.vault".into(),
+                name: "Vault review".into(),
+                description: String::new(),
+                version: "1".into(),
+                channel: "local".into(),
+                rules: vec![PolicyRule {
+                    id: rule_id.into(),
+                    title: "Review vault reads".into(),
+                    description: String::new(),
+                    mode: Mode::Ask,
+                    min_grade: ApprovalGrade::G0,
+                    enabled: true,
+                    locked: false,
+                    matcher: RuleMatch {
+                        action_classes: vec![ActionClass::FileRead],
+                        target_prefixes: vec!["/srv/vault/".into()],
+                        target_contains: vec![],
+                        agents: vec![],
+                    },
+                    hits: 0,
+                    would_ask_hits: 0,
+                    would_block_hits: 0,
+                    reason_template: String::new(),
+                    cedar: None,
+                }],
+                declared_reads: Default::default(),
+                key_id: None,
+                signature: None,
+            });
+        }
+        let first = state.decide_request(&relative, Some(&principal)).unwrap();
+        assert_eq!(
+            (first.verdict, first.rule_id.as_str()),
+            (WireVerdict::Ask as i32, rule_id)
+        );
+        let mut data = state.inner.lock().unwrap();
+        let shown = data
+            .approvals
+            .iter()
+            .find(|entry| Some(&entry.approval.request.id) == first.approval_request_id.as_ref())
+            .unwrap();
+        assert_eq!(shown.approval.request.target, resolved_target);
+
+        let resolved = relative.with_resolved_target().into_owned();
+        assert_eq!(resolved.target, resolved_target);
+        let key = crate::approval_ops::tests::install_approver(&mut data, ApprovalGrade::G1);
+        let now = now_wall_checked().unwrap();
+        let eligible = queue(
+            &mut data,
+            &resolved,
+            &DecideVerdictFrame {
+                verdict: WireVerdict::Ask as i32,
+                rule_id: rule_id.into(),
+                receipt_id: "rcp-relative".into(),
+                ..DecideVerdictFrame::default()
+            },
+            &principal,
+            ApprovalRequirement {
+                min_grade: Some(ApprovalGrade::G0),
+                policy_context: Some("b".repeat(64)),
+                ..ApprovalRequirement::default()
+            },
+            now,
+        )
+        .unwrap();
+        let id = eligible.request.id;
+        let proof = prove(&mut data, &id, &principal, resolved_target, &key, now);
+        let index = data
+            .approvals
+            .iter()
+            .position(|entry| entry.approval.request.id == id)
+            .unwrap();
+        answer(
+            &mut data,
+            index,
+            ApprovalAnswer::ApproveOnce,
+            Some(proof),
+            &principal,
+            now,
+        )
+        .unwrap();
+
+        let retry = DecideRequestFrame {
+            request_id: "relative-read-retry".into(),
+            ..relative.clone()
+        };
+        let resolved_retry = retry.with_resolved_target();
+        assert_eq!(
+            eligible_grants(
+                &data,
+                &resolved_retry,
+                &principal,
+                now,
+                DecisionOrigin::Interactive
+            ),
+            vec![id.clone()],
+            "the Grant from approving the resolved path covers the retried relative read"
+        );
+        assert!(
+            eligible_grants(&data, &retry, &principal, now, DecisionOrigin::Interactive).is_empty(),
+            "the unresolved text alone is a different action"
+        );
+        drop(data);
+        drop(state);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn all_grants_for_one_action_are_spent_before_return_and_ownership_survives_restart() {
         let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
             "grdr-approval-spend-{}",
@@ -1132,11 +1306,17 @@ pub(crate) mod tests {
             uid: Some(10),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let other = CallerPrincipal {
             uid: Some(11),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let now = now_wall_checked().unwrap();
         let req = DecideRequestFrame {
@@ -1267,11 +1447,17 @@ pub(crate) mod tests {
             uid: Some(10),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let other = CallerPrincipal {
             uid: Some(11),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let now = now_wall_checked().unwrap();
         let old = now
@@ -1337,6 +1523,9 @@ pub(crate) mod tests {
             uid: Some(201),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let now = now_wall_checked().unwrap();
         let mut req_a = DecideRequestFrame {
@@ -1391,6 +1580,7 @@ pub(crate) mod tests {
                     reason_template: String::new(),
                     cedar: None,
                 }],
+                declared_reads: Default::default(),
                 key_id: None,
                 signature: None,
             });
@@ -1593,11 +1783,17 @@ pub(crate) mod tests {
             uid: Some(301),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let victim = CallerPrincipal {
             uid: Some(302),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let now = now_wall_checked().unwrap();
         let limits = embedded_limits().unwrap();
@@ -1835,11 +2031,17 @@ pub(crate) mod tests {
             uid: Some(401),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let other = CallerPrincipal {
             uid: Some(402),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let now = now_wall_checked().unwrap();
 
@@ -1872,6 +2074,7 @@ pub(crate) mod tests {
                     reason_template: String::new(),
                     cedar: None,
                 }],
+                declared_reads: Default::default(),
                 key_id: None,
                 signature: None,
             });
@@ -2056,6 +2259,7 @@ pub(crate) mod tests {
                         "@id(\"local.sub.child\")\nforbid(principal, action, resource);".into(),
                     ),
                 }],
+                declared_reads: Default::default(),
                 key_id: None,
                 signature: None,
             };
@@ -2147,6 +2351,9 @@ pub(crate) mod tests {
             uid: Some(501),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let payload = approvable(&state, &caller);
         let t0 = now_wall_checked().expect("clock");
@@ -2211,6 +2418,9 @@ pub(crate) mod tests {
             uid: Some(502),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let payload = approvable(&state, &caller);
 

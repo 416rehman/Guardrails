@@ -9,7 +9,7 @@ import { relativeDestinations } from './markdown-links.mjs';
 import { parseSimpleToml } from './toml-parse.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
-const MANIFEST = 'docs/readme-folders.toml';
+export const MANIFEST = 'scripts/readme-folders.toml';
 const ALLOWED_MANIFEST_KEYS = new Set(['folders', 'parent_readme_folders']);
 const SKIPPED_WILDCARD_DIRS = new Set(['.git', 'node_modules', 'target']);
 const MISSING_PATH_CODES = new Set(['ENOENT', 'ENOTDIR', 'ELOOP', 'EINVAL', 'ENAMETOOLONG']);

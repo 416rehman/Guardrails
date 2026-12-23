@@ -2,6 +2,15 @@
   "about": "Per-area gates for build-pool verify. A changed file belongs to the first area whose `match` regex matches it (unless `ignore` does). `{1}` is the first capture group and the commands run once per distinct capture; `{pkg}` is the `name` in the `package` manifest; the root web suite (`web/tsconfig.json`, `web/tests/**`) imports every package and app through aliases, so package and app areas also run the root `tsc` and `vitest`; an area whose `requires` file is missing is skipped. An argument with `*` in its file name expands to the matching files; `onlyWhen` keeps a file out of that expansion unless a changed path matches its regex. The root Rust workspace crates, cargo deny and the architecture check stay in build-pool.mjs because they read Cargo metadata.",
   "areas": [
     {
+      "name": "proto",
+      "match": "^contracts/proto/",
+      "ignore": "\\.md$",
+      "kind": "light",
+      "commands": [
+        ["node", "scripts/dev/proto-gate.mjs"]
+      ]
+    },
+    {
       "name": "desktop",
       "match": "^desktop/grdr-desktop/",
       "ignore": "\\.md$",
@@ -31,9 +40,9 @@
       "kind": "pnpm",
       "commands": [
         ["pnpm", "--dir", "web", "--filter", "...{pkg}", "run", "--if-present", "typecheck"],
-        ["pnpm", "--dir", "web", "exec", "tsc", "--noEmit"],
+        ["pnpm", "--dir", "web", "run", "typecheck"],
         ["pnpm", "--dir", "web", "--filter", "{pkg}", "run", "--if-present", "test"],
-        ["pnpm", "--dir", "web", "exec", "vitest", "run"]
+        ["pnpm", "--dir", "web", "run", "test"]
       ]
     },
     {
@@ -44,8 +53,8 @@
       "kind": "pnpm",
       "commands": [
         ["pnpm", "--dir", "web", "--filter", "{pkg}", "run", "typecheck"],
-        ["pnpm", "--dir", "web", "exec", "tsc", "--noEmit"],
-        ["pnpm", "--dir", "web", "exec", "vitest", "run"]
+        ["pnpm", "--dir", "web", "run", "typecheck"],
+        ["pnpm", "--dir", "web", "run", "test"]
       ]
     },
     {
@@ -64,7 +73,7 @@
       "ignore": "\\.md$",
       "kind": "rust",
       "commands": [
-        ["cargo", "test", "--locked", "-p", "grdr-core", "-p", "grdr-export", "-p", "grdr-integrations", "-p", "grdr-conformance", "-p", "grdr-identity"]
+        ["cargo", "test", "--locked", "-p", "grdr-core", "-p", "grdr-export", "-p", "grdr-integrations", "-p", "grdr-conformance", "-p", "grdr-identity", "-p", "grdr-hook-capture"]
       ]
     },
     {
@@ -76,6 +85,14 @@
       "onlyWhen": {
         ".claude/hooks/security-audit-check.test.mjs": "^\\.claude/hooks/security-audit|^security/trust-core\\.paths$"
       }
+    },
+    {
+      "name": "docs",
+      "match": "^(?:resources/docs/|contracts/interface/docs-rules\\.json$|scripts/docs-rules(?:\\.test)?\\.mjs$|scripts/check-docs-gen\\.mjs$)",
+      "ignore": "^resources/docs/(?:node_modules|dist(?:-pages)?|\\.output|\\.source|\\.tanstack|test-results|playwright-report|blob-report)/",
+      "requires": "resources/docs/package.json",
+      "kind": "pnpm",
+      "commands": [["node", "--test", "scripts/docs-rules.test.mjs"], ["pnpm", "--dir", "resources/docs", "run", "check"]]
     },
     {
       "name": "dev-scripts",

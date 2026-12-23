@@ -21,6 +21,7 @@ import {
   type ConsoleRouteId,
   type ConsoleWebScreenId,
 } from "@grdr/i18n";
+import { retainedSearchMiddleware } from "./activitySearch";
 import { ConsoleShell } from "./ConsoleShell";
 import { useConsoleWorkspace } from "./ConsoleContext";
 import { CompliancePage } from "./pages/CompliancePage";
@@ -220,6 +221,7 @@ function FirstRunRouteView() {
       devices={snapshot.devices}
       onOpenEntity={onOpenEntity}
       onNavigateCompliance={() => onNavigateRoute("settings.frameworks")}
+      onNavigate={onNavigateRoute}
       onChanged={invalidateAll}
     />
   );
@@ -272,13 +274,8 @@ function CoverageRouteView() {
 }
 
 function TesterRouteView() {
-  const { invalidateAll, onOpenEntity } = useConsoleWorkspace();
-  return (
-    <TesterPage
-      onEvaluated={() => void invalidateAll()}
-      onOpenEntity={onOpenEntity}
-    />
-  );
+  const { onOpenEntity } = useConsoleWorkspace();
+  return <TesterPage onOpenEntity={onOpenEntity} />;
 }
 
 /** One screen per web-rendered registry row. A row without one fails `tsc`. */
@@ -332,6 +329,7 @@ function registryRoute(id: ConsoleRouteId): AnyRoute | null {
       getParentRoute: () => rootRoute,
       path: def.path,
       validateSearch: (raw: Record<string, unknown>) => validateRouteSearch(def, raw),
+      search: { middlewares: retainedSearchMiddleware(def.search) },
       component: routeComponents[id],
     });
   }

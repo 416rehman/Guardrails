@@ -12,6 +12,8 @@ mod config_toml;
 mod config_toml_lex;
 pub mod corr;
 pub mod engine;
+mod engine_load;
+pub mod engine_tuning;
 pub mod eval;
 pub(crate) mod json_strict;
 pub mod kill_switch;
@@ -24,9 +26,11 @@ mod pack_trust;
 pub mod response;
 pub mod sigma;
 mod sigma_fields;
+pub mod suppression;
+mod suppression_norm;
+pub mod tunables;
+mod tunables_parse;
 pub mod types;
-pub mod yaml;
-pub mod yaml_scalar;
 
 use std::collections::BTreeMap;
 

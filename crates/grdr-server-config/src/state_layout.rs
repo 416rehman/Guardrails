@@ -10,12 +10,27 @@ use std::path::{Component, Path, PathBuf};
 use grdr_model::CodedError;
 use grdr_ports::{JobPort, LeaseState};
 
+/// The organisation that owns installation-wide state in the key-value store.
+pub const EMBEDDED_ORG_ID: &str = "org-embedded";
 pub const RELATIONAL_FILE: &str = "relational.sqlite3";
 pub const BUS_FILE: &str = "bus.sqlite3";
 pub const BLOBS_DIR: &str = "blobs";
 pub const SIGNING_KEY_FILE: &str = "signing.key";
 pub const LAKE_KEK_FILE: &str = "lake.kek";
 pub const DEPLOYMENT_ID_FILE: &str = "deployment.id";
+/// The signed high-water mark of the operator audit ledger, kept apart from the database
+/// that holds the ledger so rolling the database back cannot also roll the mark back.
+pub const OPERATOR_AUDIT_ANCHOR_FILE: &str = "operator-audit.anchor";
+/// The secret enrolment keys are stored as keyed digests under, apart from the fleet key.
+pub const ENROLMENT_DIGEST_KEY_FILE: &str = "enrolment-digest.key";
+/// The online deployment keys, sealed under a KEK the Keys back end wraps.
+pub const DEPLOYMENT_KEYS_FILE: &str = "deployment-keys.json";
+/// Locked while placing or rewrapping [`DEPLOYMENT_KEYS_FILE`].
+pub const DEPLOYMENT_KEYS_LOCK_FILE: &str = "deployment-keys.lock";
+/// The `local` Keys back end's root key file when no other is configured.
+pub const ROOT_KEY_FILE: &str = "root.key";
+/// Locked by the `local` Keys back end while it rotates [`ROOT_KEY_FILE`].
+pub const ROOT_KEY_LOCK_FILE: &str = "root.key.lock";
 pub const FEDERATION_FILE: &str = "federation.json";
 pub const RESPOND_FILE: &str = "respond-ops.json";
 pub const LAKE_CATALOGUE_FILE: &str = "lake-catalogue.sqlite3";
@@ -24,9 +39,6 @@ pub const OUTBOX_JOBS_FILE: &str = "outbox-jobs.sqlite3";
 pub const OUTBOX_SECRETS_DIR: &str = "outbox-secrets";
 /// Locked by the running server ([`crate::dir_lock::DirLock`]).
 pub const SERVER_LOCK_FILE: &str = "server.lock";
-/// Outbox tables holding operator state that a cluster outbox cannot take over yet.
-pub const OUTBOX_OPERATOR_TABLES: &[&str] =
-    &["outbox_destination", "outbox_dlq", "outbox_org_egress"];
 /// Subdirectories of `server.data_dir` when no object-store directory is configured.
 pub const CLUSTER_STATE_SUBDIR: &str = "state";
 pub const CLUSTER_OBJECTS_SUBDIR: &str = "blobs";
@@ -45,6 +57,8 @@ const SQLITE_SIDECAR_SUFFIXES: &[&str] = &["-wal", "-shm", "-journal"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
     File,
+    /// Owner-only key material, read and written only with the key-file permission checks.
+    KeyFile,
     Sqlite,
     Dir,
 }
@@ -68,9 +82,13 @@ pub enum Migration {
     /// The log bus: copied into the state directory for `ha`, its unconsumed tail replayed
     /// onto NATS JetStream for `distributed`.
     Bus,
-    /// The export outbox; clusters keep it in PostgreSQL, so it must hold no destinations,
-    /// dead letters or egress settings to move.
+    /// The export outbox: destinations, dead letters and egress settings move into the
+    /// cluster's PostgreSQL outbox, sealed under its outbox key. Queued exports and
+    /// destinations naming a `keystore` secret refuse the migration.
     Outbox,
+    /// A server secret: imported into the cluster's Keys back end, where every replica opens
+    /// it, and never written into a cluster directory.
+    Keys,
     /// Secrets sealed to this host's keystore; they cannot be opened on another machine.
     HostBound,
     /// Jobs and their steps, copied through the job port into the cluster database, whose
@@ -87,22 +105,50 @@ pub struct LayoutEntry {
     pub migration: Migration,
 }
 
+/// The object-store and state directories of an `ha` or `distributed` server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClusterDirs {
+    pub object_store_dir: PathBuf,
+    pub state_dir: PathBuf,
+}
 /// Everything an embedded server keeps in `server.data_dir`.
 pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
     entry(RELATIONAL_FILE, EntryKind::Sqlite, Migration::Rows),
     entry(BUS_FILE, EntryKind::Sqlite, Migration::Bus),
     entry(BLOBS_DIR, EntryKind::Dir, Migration::Objects),
-    entry(
-        SIGNING_KEY_FILE,
-        EntryKind::File,
-        state(ClusterHome::StateDir),
-    ),
-    entry(LAKE_KEK_FILE, EntryKind::File, state(ClusterHome::StateDir)),
+    entry(SIGNING_KEY_FILE, EntryKind::KeyFile, Migration::Keys),
+    entry(LAKE_KEK_FILE, EntryKind::KeyFile, Migration::Keys),
     entry(
         DEPLOYMENT_ID_FILE,
         EntryKind::File,
         state(ClusterHome::StateDir),
     ),
+    entry(
+        OPERATOR_AUDIT_ANCHOR_FILE,
+        EntryKind::KeyFile,
+        state(ClusterHome::StateDir),
+    ),
+    entry(
+        ENROLMENT_DIGEST_KEY_FILE,
+        EntryKind::File,
+        state(ClusterHome::StateDir),
+    ),
+    entry(
+        DEPLOYMENT_KEYS_FILE,
+        EntryKind::KeyFile,
+        state(ClusterHome::StateDir),
+    ),
+    entry(
+        DEPLOYMENT_KEYS_LOCK_FILE,
+        EntryKind::File,
+        Migration::Runtime,
+    ),
+    entry(
+        ROOT_KEY_FILE,
+        EntryKind::KeyFile,
+        state(ClusterHome::StateDir),
+    ),
+    entry(ROOT_KEY_LOCK_FILE, EntryKind::File, Migration::Runtime),
     entry(
         FEDERATION_FILE,
         EntryKind::File,
@@ -161,13 +207,6 @@ pub fn refuse_unfinished_import<J: JobPort + ?Sized>(
         )),
         LeaseState::Vacant | LeaseState::Expired { .. } => Ok(()),
     }
-}
-
-/// The object-store and state directories of an `ha` or `distributed` server.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClusterDirs {
-    pub object_store_dir: PathBuf,
-    pub state_dir: PathBuf,
 }
 
 /// Resolves the cluster directories from `server.data_dir` and `storage.object_store.dir`
@@ -330,7 +369,11 @@ mod tests {
         );
         assert_eq!(
             embedded_entry_for(SIGNING_KEY_FILE).map(|e| e.migration),
-            Some(Migration::Copy(ClusterHome::StateDir))
+            Some(Migration::Keys)
+        );
+        assert_eq!(
+            embedded_entry_for(LAKE_KEK_FILE).map(|e| e.migration),
+            Some(Migration::Keys)
         );
         assert!(embedded_entry_for("signing.key-wal").is_none());
         assert!(embedded_entry_for("federation.json.tmp").is_none());

@@ -2,22 +2,21 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::BTreeSet;
-use std::fs;
-use std::path::Path;
 
-use crate::loader_extra::ensure_not_symlink;
 use crate::model::{GenError, InterfaceBundle};
 use crate::validate_extra::{
     validate_contrast, validate_css_safety, validate_messages_and_translations,
     validate_registry_uniqueness,
 };
+use crate::validate_health::validate_health_tokens;
 
-pub fn validate_bundle(bundle: &InterfaceBundle, repo_root: &Path) -> Result<(), GenError> {
+pub fn validate_bundle(bundle: &InterfaceBundle) -> Result<(), GenError> {
     validate_css_safety(bundle)?;
     validate_brand_alignment(bundle)?;
     validate_contrast(bundle)?;
     validate_messages_and_translations(bundle)?;
     validate_registry_uniqueness(bundle)?;
+    validate_health_tokens(bundle)?;
 
     let icon_keys: BTreeSet<&str> = bundle.icons.iter().map(|i| i.key.as_str()).collect();
     let msg_keys: BTreeSet<&str> = bundle.messages.iter().map(|m| m.id.as_str()).collect();
@@ -130,14 +129,13 @@ pub fn validate_bundle(bundle: &InterfaceBundle, repo_root: &Path) -> Result<(),
         }
     }
 
-    validate_p14_catalogue_parity(bundle, repo_root)?;
     Ok(())
 }
 
 fn validate_brand_alignment(bundle: &InterfaceBundle) -> Result<(), GenError> {
     if bundle.brand.product_name != bundle.vocabulary.brand_name {
         return Err(GenError::Validation {
-            file: "contracts/interface/brand/brand.toml".to_owned(),
+            file: grdr_schema::brand::MANIFEST_PATH.to_owned(),
             detail: format!(
                 "brand product_name '{}' mismatches vocabulary '{}'",
                 bundle.brand.product_name, bundle.vocabulary.brand_name
@@ -148,7 +146,7 @@ fn validate_brand_alignment(bundle: &InterfaceBundle) -> Result<(), GenError> {
         || bundle.brand.font_mono != bundle.tokens.base.typography.mono
     {
         return Err(GenError::Validation {
-            file: "contracts/interface/brand/brand.toml".to_owned(),
+            file: grdr_schema::brand::MANIFEST_PATH.to_owned(),
             detail: "brand typography tokens drift from contracts/interface/tokens.json".to_owned(),
         });
     }
@@ -179,68 +177,12 @@ fn validate_brand_alignment(bundle: &InterfaceBundle) -> Result<(), GenError> {
             && !actual.eq_ignore_ascii_case(expected)
         {
             return Err(GenError::Validation {
-                file: "contracts/interface/brand/brand.toml".to_owned(),
+                file: grdr_schema::brand::MANIFEST_PATH.to_owned(),
                 detail: format!("brand.{field} '{actual}' drifts from tokens.json '{expected}'"),
             });
         }
     }
     Ok(())
-}
-
-fn validate_p14_catalogue_parity(
-    bundle: &InterfaceBundle,
-    repo_root: &Path,
-) -> Result<(), GenError> {
-    let agents_dir = repo_root.join("packs").join("catalogue").join("agents");
-    ensure_not_symlink(&agents_dir, "packs/catalogue/agents")?;
-    if !agents_dir.is_dir() {
-        return Ok(());
-    }
-    let mut keys = BTreeSet::new();
-    for entry in &bundle.harness_icons {
-        keys.insert(entry.id.to_ascii_lowercase());
-        for alias in &entry.aliases {
-            keys.insert(alias.to_ascii_lowercase());
-        }
-    }
-    let read_dir = fs::read_dir(&agents_dir).map_err(|source| GenError::Io {
-        path: agents_dir.clone(),
-        source,
-    })?;
-    for item in read_dir {
-        let item = item.map_err(|source| GenError::Io {
-            path: agents_dir.clone(),
-            source,
-        })?;
-        let path = item.path();
-        ensure_not_symlink(&path, "packs/catalogue/agents")?;
-        if path.extension().and_then(|e| e.to_str()) != Some("yaml") {
-            continue;
-        }
-        let text = fs::read_to_string(&path).map_err(|source| GenError::Io {
-            path: path.clone(),
-            source,
-        })?;
-        if let Some(id) = extract_yaml_scalar(&text, "id:")
-            && !keys.contains(&id.to_ascii_lowercase())
-        {
-            return Err(GenError::Validation {
-                file: "contracts/interface/icons.toml".to_owned(),
-                detail: format!("missing P14 [[harness_icon]] entry for catalogue agent '{id}'"),
-            });
-        }
-    }
-    Ok(())
-}
-
-fn extract_yaml_scalar(text: &str, prefix: &str) -> Option<String> {
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
-            return Some(rest.trim().trim_matches('"').trim_matches('\'').to_owned());
-        }
-    }
-    None
 }
 
 fn contains_word_ci(haystack: &str, needle: &str) -> bool {

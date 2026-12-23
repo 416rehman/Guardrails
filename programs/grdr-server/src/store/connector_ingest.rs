@@ -11,7 +11,9 @@ use grdr_model::{
 use jiff::Timestamp;
 
 use super::decision_state::trim_retained;
+use super::rule_tunables::tuned_session_rules;
 use super::surfaces_holds::push_compliance_audit;
+use super::surfaces_suppressions::finding_is_suppressed;
 use super::{AppState, MAX_RETAINED_EVENTS};
 use crate::auth::DEFAULT_TENANT;
 
@@ -48,12 +50,17 @@ impl AppState {
                     .remove(&attempt.session_id)
                     .unwrap_or_else(|| session::SessionRuleState::new(attempt.session_id.clone()));
                 let judged = {
-                    let data = &mut *guard;
+                    let org_id = guard
+                        .org_for_record(&attempt.session_id, &attempt.device_id)
+                        .to_owned();
+                    state.tuned_rules = tuned_session_rules(&guard, &org_id, &attempt.device_id);
+                    let packs = guard.packs_for(&org_id).to_vec();
+                    let kill_switch = guard.kill_switch_for(&org_id).clone();
                     policy::evaluate_with_session(
                         &attempt,
-                        &data.packs,
+                        &packs,
                         &mut [],
-                        &data.kill_switch,
+                        &kill_switch,
                         &mut state,
                         now,
                     )
@@ -62,9 +69,14 @@ impl AppState {
                 if let Some(finding) = detect::finding_from_receipt(&judged, &attempt.device_name)
                     && !guard.findings.iter().any(|f| f.id == finding.id)
                 {
-                    let mut finding = finding;
-                    finding.title = format!("{OBSERVED_TITLE_PREFIX}{}", finding.title);
-                    guard.findings.insert(0, finding);
+                    let org_id = guard
+                        .org_for_record(&attempt.session_id, &attempt.device_id)
+                        .to_owned();
+                    if !finding_is_suppressed(&mut guard, &org_id, &finding, now) {
+                        let mut finding = finding;
+                        finding.title = format!("{OBSERVED_TITLE_PREFIX}{}", finding.title);
+                        guard.findings.insert(0, finding);
+                    }
                 }
                 let mut receipt = judged;
                 keep_as_observed(&mut receipt);
@@ -102,9 +114,7 @@ impl AppState {
         }
         let mut guard = self.inner.write().await;
         let Some(conn) = guard
-            .surfaces
-            .compliance
-            .as_mut()
+            .compliance_mut(organisation_id)
             .and_then(|comp| comp.connectors.iter_mut().find(|c| c.id == source_id))
         else {
             return;
@@ -125,6 +135,7 @@ impl AppState {
     /// trail and in every audit export.
     pub(crate) async fn record_feed_audit(
         &self,
+        org_id: &str,
         kind: &str,
         source_id: &str,
         summary: String,
@@ -132,6 +143,7 @@ impl AppState {
         let mut guard = self.inner.write().await;
         push_compliance_audit(
             &mut guard,
+            org_id,
             Timestamp::now(),
             kind,
             source_id.to_owned(),

@@ -2,17 +2,14 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_crypto::sha256_hex;
+use grdr_export::codecs::format_sentinel_logs_ingestion;
 use grdr_export::codecs::{StreamExportEnvelope, build_stream_envelope};
-use grdr_export::mapping::{
-    MappingSchemaRef, find_mapping_manifest, receipt_to_ocsf19_with_identity,
-};
-use grdr_export::redaction::{
-    RedactionPolicy, embedded_brand_identity, export_field_max_chars, redact_untrusted_text,
-    strip_control_and_bidi,
-};
+use grdr_export::mapping::MappingSchemaRef;
+use grdr_export::redaction::{RedactionPolicy, embedded_brand_identity};
 use grdr_export::{
-    format_cef_line, format_chronicle_udm_batch, format_elastic_bulk_ndjson,
-    format_object_storage_key, format_syslog_message,
+    OcsfSubject, format_cef_line, format_chronicle_udm_batch, format_elastic_bulk_ndjson,
+    format_leef_line, format_object_storage_key, format_syslog_message, map_ocsf, native_manifest,
+    ocsf_manifest, sanitize_native_record,
 };
 use grdr_integrations::outbox::ExportStream;
 use grdr_model::error::CODE_INVALID_INPUT;
@@ -23,18 +20,14 @@ use std::collections::BTreeMap;
 use super::alert::notification_for;
 use super::email::mail_for;
 use super::record::{FeedEvent, FeedRecord};
-use crate::store::outbox::dispatch::{
-    OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind,
-};
+use crate::store::export_download::{export_failure, ocsf_context};
+use crate::store::outbox::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload};
+use crate::store::outbox::sink_manifest::{Batching, Codec, FeedPreferences, SinkManifest};
+use crate::store::outbox::sink_spec::SinkSettings;
 
-const POLICY: RedactionPolicy = RedactionPolicy::StrictP8;
-const TARGET_FIELD: &str = "target";
 const OBJECT_HOUR_FORMAT: &str = "%Y%m%d%H";
 const OBJECT_EXTENSION: &str = "ndjson.zst";
 const OBJECT_RANGE_HEX_CHARS: usize = 16;
-const NATIVE_DIALECT: &str = "native";
-const NATIVE_VERSION: &str = "1";
-const NATIVE_MAPPING_REV: &str = "native@r1";
 const SYSLOG_LOCAL0_FACILITY: u8 = 16;
 const SYSLOG_NOTICE: u8 = 5;
 const SYSLOG_ERROR: u8 = 3;
@@ -64,37 +57,42 @@ pub(crate) fn render_for_destination(
     if wanted.is_empty() {
         return Ok(Vec::new());
     }
-    if let (OutboxSinkKind::Notification { .. }, Some(notify)) =
-        (&dest.sink_kind, &dest.feed.notify)
-    {
-        return Ok(wanted
-            .iter()
-            .filter_map(|event| {
-                notification_for(event, notify, console_base_url).map(|payload| Rendered {
-                    dedup_key: format!("notify:{}", event.dedup_key()),
-                    payload,
-                })
-            })
-            .collect());
-    }
-    if let (OutboxSinkKind::SmtpSmartHost { .. }, Some(prefs)) = (&dest.sink_kind, &dest.feed.email)
-    {
-        return wanted
-            .iter()
-            .filter_map(|event| {
-                mail_for(event, prefs, console_base_url)
-                    .transpose()
-                    .map(|mail| {
-                        mail.map(|payload| Rendered {
-                            dedup_key: format!("mail:{}", event.dedup_key()),
-                            payload,
-                        })
+    let manifest = dest.sink_kind.manifest()?;
+    match (
+        manifest.feed_preferences,
+        &dest.feed.notify,
+        &dest.feed.email,
+    ) {
+        (FeedPreferences::Notify, Some(notify), _) => {
+            return Ok(wanted
+                .iter()
+                .filter_map(|event| {
+                    notification_for(event, notify, console_base_url).map(|payload| Rendered {
+                        dedup_key: format!("notify:{}", event.dedup_key()),
+                        payload,
                     })
-            })
-            .collect();
+                })
+                .collect());
+        }
+        (FeedPreferences::Email, _, Some(prefs)) => {
+            return wanted
+                .iter()
+                .filter_map(|event| {
+                    mail_for(event, prefs, console_base_url)
+                        .transpose()
+                        .map(|mail| {
+                            mail.map(|payload| Rendered {
+                                dedup_key: format!("mail:{}", event.dedup_key()),
+                                payload,
+                            })
+                        })
+                })
+                .collect();
+        }
+        _ => {}
     }
     let mut groups: Vec<Vec<&FeedEvent>> = Vec::new();
-    if matches!(dest.sink_kind, OutboxSinkKind::ObjectStorage { .. }) {
+    if manifest.batching == Batching::PerStream {
         let mut by_stream: BTreeMap<ExportStream, Vec<&FeedEvent>> = BTreeMap::new();
         for event in wanted {
             by_stream.entry(event.stream).or_default().push(event);
@@ -106,42 +104,59 @@ pub(crate) fn render_for_destination(
     groups
         .iter()
         .flat_map(|group| group.chunks(batch_max.max(1)))
-        .map(|chunk| render_batch(&dest.sink_kind, organisation, chunk))
+        .map(|chunk| render_batch(&manifest, &dest.sink_kind.settings, organisation, chunk))
         .collect()
 }
 
 fn render_batch(
-    sink: &OutboxSinkKind,
+    manifest: &SinkManifest,
+    settings: &SinkSettings,
     organisation: &str,
     batch: &[&FeedEvent],
 ) -> Result<Rendered, CodedError> {
     let dedup_key = batch_dedup_key(batch);
-    let payload = match sink {
-        OutboxSinkKind::WebhookEd25519
-        | OutboxSinkKind::SplunkHec { .. }
-        | OutboxSinkKind::OtlpHttpJson
-        | OutboxSinkKind::OtlpHttpProtobuf => OutboxDispatchPayload::ExportEnvelopes {
-            envelopes: envelopes(organisation, batch)?,
-        },
-        OutboxSinkKind::ElasticBulk { index } => OutboxDispatchPayload::ElasticBulk {
-            ndjson_body: format_elastic_bulk_ndjson(index, &receipts(batch), POLICY)
+    let codec = manifest.codec.ok_or_else(|| {
+        invalid(format!(
+            "A `{}` destination has no batch rendering.",
+            manifest.kind
+        ))
+    })?;
+    let payload = match codec {
+        Codec::StandardWebhook | Codec::SplunkHec | Codec::OtlpJson | Codec::OtlpProtobuf => {
+            OutboxDispatchPayload::ExportEnvelopes {
+                envelopes: envelopes(organisation, batch)?,
+            }
+        }
+        Codec::ElasticBulk => {
+            let index = settings.index.as_deref().ok_or_else(|| {
+                invalid(format!(
+                    "A `{}` destination needs the `index` setting.",
+                    manifest.kind
+                ))
+            })?;
+            OutboxDispatchPayload::ElasticBulk {
+                ndjson_body: format_elastic_bulk_ndjson(
+                    index,
+                    &receipts(batch),
+                    batch_policy(batch),
+                )
                 .map_err(export_failure)?,
-        },
-        OutboxSinkKind::ChronicleUdm { .. } => OutboxDispatchPayload::ChronicleBatch {
-            body_json: format_chronicle_udm_batch(&receipts(batch), POLICY)
+            }
+        }
+        Codec::ChronicleUdm => OutboxDispatchPayload::JsonBatch {
+            body_json: format_chronicle_udm_batch(&receipts(batch), batch_policy(batch))
                 .map_err(export_failure)?
                 .to_string(),
         },
-        OutboxSinkKind::SyslogRfc5425 { .. } => OutboxDispatchPayload::SyslogLines {
-            rfc5424_lines: syslog_lines(organisation, batch)?,
+        Codec::SentinelLogs => OutboxDispatchPayload::JsonBatch {
+            body_json: format_sentinel_logs_ingestion(&receipts(batch), batch_policy(batch))
+                .map_err(export_failure)?
+                .to_string(),
         },
-        OutboxSinkKind::ObjectStorage { .. } => object_batch(organisation, batch, &dedup_key)?,
-        OutboxSinkKind::Notification { .. } | OutboxSinkKind::SmtpSmartHost { .. } => {
-            return Err(invalid(format!(
-                "A `{}` destination has no batch rendering.",
-                sink.label()
-            )));
-        }
+        Codec::SyslogCef | Codec::SyslogLeef => OutboxDispatchPayload::SyslogLines {
+            rfc5424_lines: syslog_lines(codec, organisation, batch)?,
+        },
+        Codec::ObjectNdjsonZstd => object_batch(organisation, batch, &dedup_key)?,
     };
     Ok(Rendered { dedup_key, payload })
 }
@@ -190,10 +205,22 @@ fn receipts(batch: &[&FeedEvent]) -> Vec<DecisionReceipt> {
     batch
         .iter()
         .filter_map(|event| match &event.record {
-            FeedRecord::Decision(receipt) => Some(receipt.clone()),
+            FeedRecord::Decision { receipt, .. } => Some(receipt.clone()),
             _ => None,
         })
         .collect()
+}
+
+/// A batch leaves under the strictest policy any of its records was written with.
+fn batch_policy(batch: &[&FeedEvent]) -> RedactionPolicy {
+    if batch
+        .iter()
+        .any(|event| event.redaction == RedactionPolicy::MetadataOnly)
+    {
+        RedactionPolicy::MetadataOnly
+    } else {
+        RedactionPolicy::StrictP8
+    }
 }
 
 fn envelopes(
@@ -210,7 +237,7 @@ pub(crate) fn envelope(
     organisation: &str,
     event: &FeedEvent,
 ) -> Result<StreamExportEnvelope, CodedError> {
-    let (schema, record) = record_json(&event.record)?;
+    let (schema, record) = record_json(event)?;
     Ok(build_stream_envelope(
         event.stream.as_str(),
         &event.record_id,
@@ -223,66 +250,55 @@ pub(crate) fn envelope(
     ))
 }
 
-fn record_json(record: &FeedRecord) -> Result<(MappingSchemaRef, Value), CodedError> {
-    match record {
-        FeedRecord::Decision(receipt) => {
-            let schema = find_mapping_manifest("ocsf", Some("1.9"))
-                .map(|m| m.schema_ref())
-                .ok_or_else(|| invalid("The OCSF 1.9 mapping manifest is missing.".to_owned()))?;
-            Ok((
-                schema,
-                receipt_to_ocsf19_with_identity(receipt, POLICY, embedded_brand_identity()),
-            ))
-        }
-        FeedRecord::Finding(finding) => native(finding),
-        FeedRecord::Approval { request, .. } => native(request),
-        FeedRecord::Audit(entry) => native(entry),
-    }
+/// Decisions, Findings and audit entries leave as OCSF through the one mapping, the same one the
+/// console download uses. Approvals have no OCSF class and leave in the native form.
+fn record_json(event: &FeedEvent) -> Result<(MappingSchemaRef, Value), CodedError> {
+    let subject = match &event.record {
+        FeedRecord::Decision {
+            receipt,
+            action: Some(action),
+        } => OcsfSubject::Action {
+            action,
+            receipt: Some(receipt),
+        },
+        FeedRecord::Decision {
+            receipt,
+            action: None,
+        } => OcsfSubject::Decision(receipt),
+        FeedRecord::Finding(finding) => OcsfSubject::Finding(finding),
+        FeedRecord::Audit(entry) => OcsfSubject::Audit(entry),
+        FeedRecord::Approval { request, .. } => return native(request, event.redaction),
+    };
+    let record = map_ocsf(&subject, &ocsf_context(event.redaction)).map_err(export_failure)?;
+    let schema = ocsf_manifest().map_err(export_failure)?.schema_ref();
+    Ok((schema, record))
 }
 
-fn native<T: serde::Serialize>(record: &T) -> Result<(MappingSchemaRef, Value), CodedError> {
+fn native<T: serde::Serialize>(
+    record: &T,
+    redaction: RedactionPolicy,
+) -> Result<(MappingSchemaRef, Value), CodedError> {
     let mut value = serde_json::to_value(record)
         .map_err(|e| invalid(format!("A record could not be encoded for export: {e}")))?;
-    sanitize_strings(&mut value, export_field_max_chars());
-    Ok((
-        MappingSchemaRef {
-            dialect: NATIVE_DIALECT.to_owned(),
-            version: NATIVE_VERSION.to_owned(),
-            mapping_rev: NATIVE_MAPPING_REV.to_owned(),
-        },
-        value,
-    ))
+    sanitize_native_record(&mut value, redaction).map_err(export_failure)?;
+    let schema = native_manifest().map_err(export_failure)?.schema_ref();
+    Ok((schema, value))
 }
 
-/// Text in a record may come from an agent. Control and bidirectional characters never leave,
-/// and the action target, which is what the agent touched, leaves only as a digest (P8).
-fn sanitize_strings(value: &mut Value, max_chars: usize) {
-    match value {
-        Value::String(text) => *text = strip_control_and_bidi(text, max_chars),
-        Value::Array(items) => items
-            .iter_mut()
-            .for_each(|v| sanitize_strings(v, max_chars)),
-        Value::Object(fields) => {
-            for (name, field) in fields.iter_mut() {
-                match field {
-                    Value::String(text) if name == TARGET_FIELD => {
-                        *text = redact_untrusted_text(text, POLICY);
-                    }
-                    other => sanitize_strings(other, max_chars),
-                }
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
-}
-
-fn syslog_lines(organisation: &str, batch: &[&FeedEvent]) -> Result<Vec<String>, CodedError> {
+fn syslog_lines(
+    codec: Codec,
+    organisation: &str,
+    batch: &[&FeedEvent],
+) -> Result<Vec<String>, CodedError> {
     batch
         .iter()
         .map(|event| {
             let body = match &event.record {
-                FeedRecord::Decision(receipt) => {
-                    format_cef_line(receipt, POLICY, embedded_brand_identity())
+                FeedRecord::Decision { receipt, .. } if codec == Codec::SyslogLeef => {
+                    format_leef_line(receipt, event.redaction, embedded_brand_identity())
+                }
+                FeedRecord::Decision { receipt, .. } => {
+                    format_cef_line(receipt, event.redaction, embedded_brand_identity())
                 }
                 _ => serde_json::to_string(&envelope(organisation, event)?)
                     .map_err(|e| invalid(format!("A record could not be encoded: {e}")))?,
@@ -308,10 +324,6 @@ fn syslog_priority(severity: Option<FindingSeverity>) -> u8 {
     SYSLOG_LOCAL0_FACILITY
         .saturating_mul(SYSLOG_FACILITY_STRIDE)
         .saturating_add(level)
-}
-
-fn export_failure(err: grdr_export::ExportError) -> CodedError {
-    invalid(err.to_string())
 }
 
 fn invalid(message: String) -> CodedError {

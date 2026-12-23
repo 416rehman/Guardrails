@@ -11,63 +11,47 @@ use grdr_model::{
     CheckinRefusal, DeviceCheckinRequest, DeviceCheckinResponse, KeyPurpose, SignatureStatus,
     SigningKeypairExt as _, TrustedKeyInfo, verify_grant, verify_pack,
 };
-use grdr_store_local::daemon_codecs::encode_checkin_request_json;
-use grdr_wire::WireError;
 use grdr_wire::checkin_reply::open_checkin_reply;
 use grdr_wire::fleet_response::ResponseKeyCertificate;
 use grdr_wire::limits::embedded_limits;
+pub(crate) use grdr_wire::messages::CheckinIntent;
+use grdr_wire::messages::UplinkCheckinCommand;
 use jiff::Timestamp;
 
 use crate::receipt_audit::now_wall_checked;
 use crate::state::{DaemonData, DaemonState, UplinkState};
 
+#[path = "uplink_rejected.rs"]
+mod rejected;
+pub use rejected::CheckinRejected;
+
 const MAX_CHECKIN_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-const CODE_DAEMON_CHECKIN: &str = "GRDR-DAEM-0002";
-const CODE_DAEMON_CHECKIN_KEY_PURPOSE: &str = "GRDR-DAEM-0009";
 /// Uplink codes for a reply that failed verification or carried an invalid certificate.
-const WORKER_REFUSAL_CODES: [&str; 2] = ["GRDR-UPLINK-0006", "GRDR-UPLINK-0007"];
-
-/// A check-in reply the daemon refused, with the registered code that says why.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CheckinRejected {
-    pub code: &'static str,
-    pub reason: String,
-}
-
-impl CheckinRejected {
-    fn local(detail: impl std::fmt::Display) -> Self {
-        Self {
-            code: CODE_DAEMON_CHECKIN,
-            reason: format!("{CODE_DAEMON_CHECKIN}: {detail}"),
-        }
-    }
-
-    fn key_purpose(signer: &str, purpose: KeyPurpose, what: &str, key_id_max_chars: usize) -> Self {
-        let signer: String = signer.chars().take(key_id_max_chars).collect();
-        Self {
-            code: CODE_DAEMON_CHECKIN_KEY_PURPOSE,
-            reason: format!(
-                "{CODE_DAEMON_CHECKIN_KEY_PURPOSE}: check-in {what} is signed by `{signer}`, which is not trusted for {name}; add {name} to the purposes of its --pinned-key",
-                name = purpose.name()
-            ),
-        }
-    }
-
-    fn wire(err: &WireError) -> Self {
-        Self {
-            code: err.code(),
-            reason: err.to_string(),
-        }
-    }
-}
+const WORKER_REFUSAL_CODES: [&str; 3] =
+    ["GRDR-UPLINK-0006", "GRDR-UPLINK-0007", "GRDR-UPLINK-0018"];
 
 pub fn build_checkin_payload(state: &DaemonState) -> Result<Vec<u8>, String> {
-    let guard = state
+    build_checkin_payload_for(state, CheckinIntent::Routine)
+}
+
+pub(crate) fn build_checkin_payload_for(
+    state: &DaemonState,
+    intent: CheckinIntent,
+) -> Result<Vec<u8>, String> {
+    let mut guard = state
         .inner
         .lock()
         .map_err(|_| "daemon state lock poisoned".to_string())?;
-    let req = build_checkin_request(&guard);
-    encode_checkin_request_json(&req).map_err(|e| e.to_string())
+    let mut request = build_checkin_request(&guard);
+    request.leaving = intent == CheckinIntent::Leave;
+    let now = now_wall_checked().map_err(|err| err.to_string())?;
+    crate::inventory::shape_checkin_inventory(
+        &mut request,
+        &mut guard.inventory,
+        intent,
+        now.as_second(),
+    );
+    serde_json::to_vec(&UplinkCheckinCommand { intent, request }).map_err(|e| e.to_string())
 }
 
 pub fn apply_checkin_reply(
@@ -77,23 +61,45 @@ pub fn apply_checkin_reply(
     signature_b64: &str,
     response_cert_b64: &str,
 ) -> Result<(), String> {
+    apply_checkin_reply_coded(
+        state,
+        server_url,
+        response_json,
+        signature_b64,
+        response_cert_b64,
+    )
+    .map_err(|rejected| rejected.reason)
+}
+
+/// [`apply_checkin_reply`] with the registered code of a refusal and whether a retry can fix it.
+pub(crate) fn apply_checkin_reply_coded(
+    state: &DaemonState,
+    server_url: &str,
+    response_json: &[u8],
+    signature_b64: &str,
+    response_cert_b64: &str,
+) -> Result<(), CheckinRejected> {
     let order = state.bundle_order();
-    let now = now_wall_checked()?;
+    let now = now_wall_checked().map_err(CheckinRejected::local)?;
+    let record_err = crate::enrol_files::current_record(state).err();
     let outcome = {
         let mut guard = state
             .inner
             .lock()
-            .map_err(|_| "daemon state lock poisoned".to_string())?;
+            .map_err(|_| CheckinRejected::local("daemon state lock poisoned"))?;
         let pinned = guard.trusted_keys.clone();
         let backup = crate::state::RuleStateBackup::capture(&guard);
-        let res = apply_verified_checkin(
-            &mut guard,
-            response_json,
-            &pinned,
-            signature_b64,
-            response_cert_b64,
-            now,
-        );
+        let res = match record_err {
+            Some(reason) => Err(CheckinRejected::enrolment_record(reason)),
+            None => apply_verified_checkin(
+                &mut guard,
+                response_json,
+                &pinned,
+                signature_b64,
+                response_cert_b64,
+                now,
+            ),
+        };
         match res {
             Ok(()) => {
                 if let Err(err) = state.prepare_engine_bundle_from_data(&mut guard) {
@@ -101,7 +107,7 @@ pub fn apply_checkin_reply(
                     guard.uplink = UplinkState::Degraded {
                         reason: err.clone(),
                     };
-                    Err(err)
+                    Err(CheckinRejected::local(err))
                 } else {
                     guard.last_refusal = None;
                     guard.uplink = UplinkState::Connected {
@@ -118,17 +124,15 @@ pub fn apply_checkin_reply(
                 guard.uplink = UplinkState::Degraded {
                     reason: rejected.reason.clone(),
                 };
-                Err(rejected.reason)
+                Err(rejected)
             }
         }
     };
-    match outcome {
-        Ok(()) => {
-            store_published_server_pins(state);
-            state.push_checkin_bundle_in_order(&order)
-        }
-        Err(reason) => Err(reason),
-    }
+    outcome?;
+    store_published_server_pins(state);
+    state
+        .push_checkin_bundle_in_order(&order)
+        .map_err(CheckinRejected::push_error)
 }
 
 /// Keeps the server certificate pins of the reply for the next uplink start, which follows the
@@ -155,14 +159,15 @@ fn store_published_server_pins(state: &DaemonState) {
     }
 }
 
-/// Record a refusal that the uplink worker made before it ever handed over a reply. Failures that
-/// are not refusals, such as an unreachable server, are left alone. Only the code is stored: the
-/// worker's text carries server-supplied values.
-pub fn record_worker_refusal(state: &DaemonState, degraded_reason: &str) {
+/// Record a refusal that the uplink worker made before it ever handed over a reply, by the
+/// registered code the worker reported. Failures that are not refusals, such as an unreachable
+/// server, are left alone. Only the code is stored: the worker's text carries server-supplied
+/// values.
+pub fn record_worker_refusal(state: &DaemonState, error_code: &str) {
     let Some(code) = WORKER_REFUSAL_CODES
         .iter()
         .copied()
-        .find(|code| degraded_reason.contains(code))
+        .find(|code| *code == error_code)
     else {
         return;
     };
@@ -186,7 +191,7 @@ pub fn build_checkin_request(data: &DaemonData) -> DeviceCheckinRequest {
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
         install_profile: data.install_profile,
-        daemon_version: env!("CARGO_PKG_VERSION").to_string(),
+        daemon_version: crate::state_health::DAEMON_VERSION.to_owned(),
         hook_effective: true,
         agents: data.discovery.agents.clone(),
         mcp_servers: data.discovery.mcp_servers.clone(),
@@ -200,6 +205,8 @@ pub fn build_checkin_request(data: &DaemonData) -> DeviceCheckinRequest {
         ),
         last_refusal: data.last_refusal.clone(),
         server_tls: data.server_pins.report.clone(),
+        leaving: false,
+        inventory_delta: None,
     }
 }
 
@@ -226,6 +233,8 @@ pub fn apply_verified_checkin(
     }
     let response_cert = ResponseKeyCertificate::from_header_b64(response_cert_b64)
         .map_err(|e| CheckinRejected::wire(&e))?;
+    crate::fleet_root::verify_fleet_key_for_data(data, pinned_keys, &response_cert, now)
+        .map_err(CheckinRejected::fleet_root)?;
     let resp = open_checkin_reply(
         pinned_keys,
         raw_response_json,
@@ -233,6 +242,15 @@ pub fn apply_verified_checkin(
         &response_cert,
     )
     .map_err(|e| CheckinRejected::wire(&e))?;
+    if resp.server_time > now {
+        crate::fleet_root::verify_fleet_key_for_data(
+            data,
+            pinned_keys,
+            &response_cert,
+            resp.server_time,
+        )
+        .map_err(CheckinRejected::fleet_root)?;
+    }
     let fleet_key_purposes = pinned_keys
         .iter()
         .find(|key| {
@@ -391,7 +409,27 @@ fn apply_validated_checkin_response(
     }
 
     data.last_checkin_server_s = Some(server_s);
+    data.inventory.note_server_copy(&resp.device);
     data.server_pins.published = Some(resp.tls_pins);
+    let admitted = resp
+        .enrolment
+        .as_ref()
+        .is_some_and(|terms| terms.admission == grdr_model::enrolment::DeviceAdmission::Admitted);
+    if let Some(terms) = resp.enrolment.clone() {
+        let held_org = data
+            .server_enrolment
+            .org_id()
+            .or(data.enrolled_org_id.as_deref());
+        if held_org.is_some_and(|held| held != terms.org_id) {
+            data.org_intel_watermarks.clear();
+        }
+        data.server_enrolment.observe(terms);
+    }
+    data.org_intel_packs = if admitted {
+        resp.org_intel_packs
+    } else {
+        Vec::new()
+    };
     if let Some(adopted) = adopted {
         data.trusted_keys = adopted;
     }
@@ -422,6 +460,7 @@ mod tests {
     use super::*;
     use crate::state::DaemonState;
     use grdr_crypto::SigningKeypair;
+    use grdr_model::enrolment::DeviceAdmission;
     use grdr_model::{Device, Grant, InstallProfile, KillScope, KillSwitchState, PolicyPack};
     use grdr_wire::checkin_reply::{checkin_reply_to_proto, sign_checkin_reply};
 
@@ -605,6 +644,8 @@ mod tests {
             server_time: at,
             trusted_keys: Vec::new(),
             tls_pins: Vec::new(),
+            enrolment: None,
+            org_intel_packs: Vec::new(),
         }
     }
 
@@ -620,6 +661,7 @@ mod tests {
             version: "1.0.0".to_owned(),
             channel: "test".to_owned(),
             rules: Vec::new(),
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -672,6 +714,7 @@ mod tests {
             version: "1.0.0".to_owned(),
             channel: "test".to_owned(),
             rules: Vec::new(),
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         }];
@@ -959,10 +1002,13 @@ mod tests {
         let link =
             crate::enrolment_record::FleetLink::Enrolled(crate::enrolment_record::EnrolledLink {
                 server_url: server.to_owned(),
+                server_org_id: None,
                 trust: grdr_model::enrolment::FleetTrust {
                     spki_pins: vec!["a".repeat(64)],
                     ..Default::default()
                 },
+                deployment_root_fingerprint: None,
+                joined_at: None,
             });
         let state_dir = state.inner.lock().expect("lock").state_dir.clone();
         let (_, pin_state) = crate::server_pins::with_published_pins(&state_dir, link.clone(), &[]);
@@ -998,7 +1044,14 @@ mod tests {
         let now = Timestamp::now();
         let chain = Chain::new(now);
         let (state, base) = pinned_state("accept", &chain);
-        let reply = full_reply(&state, &chain, now);
+        let mut reply = full_reply(&state, &chain, now);
+        let terms = grdr_model::DeviceEnrolment {
+            org_id: "org_b".into(),
+            admission: grdr_model::enrolment::DeviceAdmission::Pending,
+            readers: vec!["Security team".into()],
+            locked_rules: Vec::new(),
+        };
+        reply.enrolment = Some(terms.clone());
         let bytes = reply_json(&reply);
         let sig = chain.sign(&bytes);
 
@@ -1017,6 +1070,11 @@ mod tests {
         assert_eq!(guard.kill_switch, reply.kill_switch);
         assert_eq!(guard.trusted_keys, reply.trusted_keys);
         assert!(matches!(guard.uplink, UplinkState::Connected { .. }));
+        assert_eq!(
+            guard.server_enrolment,
+            crate::types::ServerEnrolment::Unapplied(terms),
+            "the signed terms wait for the service to write them into the record"
+        );
         let persisted = guard
             .local_store
             .load_snapshot()
@@ -1125,25 +1183,29 @@ mod tests {
     #[test]
     fn worker_refusals_are_recorded_by_code_and_other_failures_are_not() {
         let (state, base) = private_state("worker");
-        record_worker_refusal(
-            &state,
-            "[GRDR-UPLINK-0013] transport execution failed: timeout",
-        );
-        assert_eq!(
-            build_checkin_request(&state.inner.lock().expect("lock")).last_refusal,
-            None
-        );
-        record_worker_refusal(
-            &state,
-            "[GRDR-UPLINK-0006] server ack failed: key \"<b>x</b>\"",
-        );
+        // A tokenless 404 (the server does not know the device yet) reaches the daemon as a
+        // transport failure, and a 401 as a clock or credential problem: neither is a refusal.
+        for code in [
+            "GRDR-UPLINK-0013",
+            "GRDR-UPLINK-0017",
+            "",
+            "GRDR-UPLINK-0006 ",
+        ] {
+            record_worker_refusal(&state, code);
+            assert_eq!(
+                build_checkin_request(&state.inner.lock().expect("lock")).last_refusal,
+                None,
+                "{code:?}"
+            );
+        }
+        record_worker_refusal(&state, "GRDR-UPLINK-0006");
         let guard = state.inner.lock().expect("lock");
         assert_eq!(
             build_checkin_request(&guard).last_refusal.map(|r| r.code),
             Some("GRDR-UPLINK-0006".to_owned())
         );
         assert!(
-            matches!(&guard.uplink, UplinkState::Degraded { reason } if !reason.contains("<b>"))
+            matches!(&guard.uplink, UplinkState::Degraded { reason } if reason.starts_with("GRDR-UPLINK-0006"))
         );
         drop(guard);
         let _ = std::fs::remove_dir_all(&base);
@@ -1186,6 +1248,297 @@ mod tests {
         assert!(
             refused_at >= released_at,
             "refused_at {refused_at} must be read after bundle_order released at {released_at}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_verified_reply_records_the_inventory_the_server_holds() {
+        use grdr_model::{
+            AssuranceLevel, AssuranceRecord, ControlStrength, DiscoveredAgent, OnFailure,
+            TamperGrade, Visibility,
+        };
+
+        let (state, base) = private_state("inventory-echo");
+        let mut data = state.inner.lock().expect("lock");
+        let now = Timestamp::from_second(NOW_S).expect("ts");
+        let chain = Chain::new(now);
+        let mut reply = reply_for(&data, now);
+        reply.device.agents = vec![DiscoveredAgent {
+            id: "agent-held".to_owned(),
+            name: "Held".to_owned(),
+            kind: "held".to_owned(),
+            config_path: "~/.held".to_owned(),
+            hook_installed: false,
+            mcp_count: 0,
+            assurance: AssuranceRecord {
+                visibility: Visibility::Observed,
+                control: ControlStrength::None,
+                on_failure: OnFailure::Open,
+                tamper: TamperGrade::User,
+            },
+            assurance_level: AssuranceLevel::Al1Observed,
+            sponsor: None,
+            detected_at: now,
+        }];
+        let bytes = reply_json(&reply);
+        let sig = chain.sign(&bytes);
+        assert!(matches!(
+            data.inventory.server_held,
+            crate::inventory::ServerHeld::Unknown
+        ));
+        apply_verified_checkin(
+            &mut data,
+            &bytes,
+            &chain.pinned(),
+            &sig,
+            &chain.cert_b64,
+            now,
+        )
+        .expect("verified reply");
+        assert!(matches!(
+            &data.inventory.server_held,
+            crate::inventory::ServerHeld::Echoed(held) if held.len() == 1
+        ));
+        drop(data);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn checkin_delivers_org_intel_packs_and_backup_restores_on_bundle_failure() {
+        let now = Timestamp::now();
+        let chain = Chain::new(now);
+        let (state, base) = pinned_state("org-intel-backup", &chain);
+        let exp = now
+            .checked_add(jiff::SignedDuration::from_secs(3600))
+            .expect("exp");
+        let sample =
+            include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
+
+        let pack_v1 = grdr_intel::sign_org_intel_pack(
+            &chain.fleet,
+            grdr_intel::OrgIntelPackDraft {
+                id: "org.checkin.v1",
+                version: 1,
+                expires_at: exp,
+                mode: grdr_model::Mode::Ask,
+                signer_role: grdr_intel::OrgIntelSignerRole::Deployment,
+                pack: sample,
+            },
+        )
+        .expect("sign org intel v1");
+
+        let mut reply_ok = full_reply(&state, &chain, now);
+        reply_ok.enrolment = Some(terms("org_a", DeviceAdmission::Admitted));
+        reply_ok.org_intel_packs = vec![pack_v1.clone()];
+        reply_ok.tls_pins = vec!["a".repeat(64)];
+        let bytes_ok = reply_json(&reply_ok);
+        apply_checkin_reply(
+            &state,
+            "https://fleet.example.test",
+            &bytes_ok,
+            &chain.sign(&bytes_ok),
+            &chain.cert_b64,
+        )
+        .expect("check-in with org_intel_packs succeeds");
+        {
+            let guard = state.inner.lock().expect("lock");
+            assert_eq!(guard.org_intel_packs, vec![pack_v1.clone()]);
+            assert!(guard.server_pins.published.is_none());
+        }
+
+        // Seed pending server_pins.published and force prepare_engine_bundle_from_data to fail via SafeRecovery.
+        let pack_v2 = grdr_intel::sign_org_intel_pack(
+            &chain.fleet,
+            grdr_intel::OrgIntelPackDraft {
+                id: "org.checkin.v2",
+                version: 2,
+                expires_at: exp,
+                mode: grdr_model::Mode::Watch,
+                signer_role: grdr_intel::OrgIntelSignerRole::Deployment,
+                pack: sample,
+            },
+        )
+        .expect("sign org intel v2");
+        let later = now
+            .checked_add(jiff::SignedDuration::from_secs(10))
+            .expect("later");
+        let mut reply_fail = full_reply(&state, &chain, later);
+        reply_fail.enrolment = Some(terms("org_a", DeviceAdmission::Admitted));
+        reply_fail.org_intel_packs = vec![pack_v2];
+        reply_fail.tls_pins = vec!["b".repeat(64)];
+        let bytes_fail = reply_json(&reply_fail);
+
+        {
+            let mut guard = state.inner.lock().expect("lock");
+            guard.server_pins.published = Some(vec!["a".repeat(64)]);
+            guard.lifecycle = crate::types::DaemonLifecycle::SafeRecovery {
+                code: "GRDR-DAEM-0001",
+                snapshot_code: "GRDR-DAEM-0001",
+                detail: "simulated bundle preparation failure".to_owned(),
+            };
+        }
+        let err = apply_checkin_reply(
+            &state,
+            "https://fleet.example.test",
+            &bytes_fail,
+            &chain.sign(&bytes_fail),
+            &chain.cert_b64,
+        )
+        .expect_err("bundle failure triggers rollback");
+        assert!(
+            err.contains("simulated bundle preparation failure"),
+            "{err}"
+        );
+        {
+            let guard = state.inner.lock().expect("lock");
+            assert_eq!(
+                guard.org_intel_packs,
+                vec![pack_v1],
+                "RuleStateBackup::restore must restore prior org_intel_packs"
+            );
+            assert_eq!(
+                guard.server_pins.published,
+                Some(vec!["a".repeat(64)]),
+                "RuleStateBackup::restore must restore prior server_pins.published"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn terms(org: &str, admission: DeviceAdmission) -> grdr_model::DeviceEnrolment {
+        grdr_model::DeviceEnrolment {
+            org_id: org.into(),
+            admission,
+            readers: Vec::new(),
+            locked_rules: Vec::new(),
+        }
+    }
+
+    fn intel_pack(
+        chain: &Chain,
+        id: &str,
+        version: u64,
+        now: Timestamp,
+    ) -> grdr_intel::SignedOrgIntelPack {
+        grdr_intel::sign_org_intel_pack(
+            &chain.fleet,
+            grdr_intel::OrgIntelPackDraft {
+                id,
+                version,
+                expires_at: now
+                    .checked_add(jiff::SignedDuration::from_secs(3600))
+                    .expect("exp"),
+                mode: grdr_model::Mode::Ask,
+                signer_role: grdr_intel::OrgIntelSignerRole::Deployment,
+                pack: include_str!(
+                    "../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json"
+                ),
+            },
+        )
+        .expect("sign org intel")
+    }
+
+    #[test]
+    fn a_reply_that_does_not_admit_the_machine_delivers_no_org_intel() {
+        let now = Timestamp::now();
+        let chain = Chain::new(now);
+        let (state, base) = pinned_state("org-intel-not-admitted", &chain);
+        for admission in [DeviceAdmission::Pending, DeviceAdmission::Released] {
+            let mut reply = full_reply(&state, &chain, now);
+            reply.enrolment = Some(terms("org_a", admission));
+            reply.org_intel_packs = vec![intel_pack(&chain, "org.pending", 1, now)];
+            let bytes = reply_json(&reply);
+            apply_checkin_reply(
+                &state,
+                "https://fleet.example.test",
+                &bytes,
+                &chain.sign(&bytes),
+                &chain.cert_b64,
+            )
+            .expect("check-in");
+            assert!(
+                state.inner.lock().expect("lock").org_intel_packs.is_empty(),
+                "{admission:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_new_organisation_does_not_inherit_the_org_intel_watermarks_of_the_old_one() {
+        let now = Timestamp::now();
+        let chain = Chain::new(now);
+        let (state, base) = pinned_state("org-intel-org-change", &chain);
+        let pack = intel_pack(&chain, "org.shared-id", 9, now);
+        state
+            .inner
+            .lock()
+            .expect("lock")
+            .org_intel_watermarks
+            .insert(
+                pack.id.clone(),
+                grdr_intel::OrgIntelWatermark::active(&pack),
+            );
+        for (org, expect_cleared) in [("org_a", false), ("org_b", true)] {
+            let mut reply = full_reply(&state, &chain, now);
+            reply.enrolment = Some(terms(org, DeviceAdmission::Admitted));
+            let bytes = reply_json(&reply);
+            apply_checkin_reply(
+                &state,
+                "https://fleet.example.test",
+                &bytes,
+                &chain.sign(&bytes),
+                &chain.cert_b64,
+            )
+            .expect("check-in");
+            let cleared = state
+                .inner
+                .lock()
+                .expect("lock")
+                .org_intel_watermarks
+                .is_empty();
+            assert_eq!(cleared, expect_cleared, "{org}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn after_a_restart_a_new_organisation_does_not_inherit_the_old_watermarks() {
+        let now = Timestamp::now();
+        let chain = Chain::new(now);
+        let (state, base) = pinned_state("org-intel-org-change-restart", &chain);
+        let pack = intel_pack(&chain, "org.shared-id", 9, now);
+        {
+            let mut guard = state.inner.lock().expect("lock");
+            guard.enrolled_org_id = Some("org_a".to_owned());
+            assert_eq!(
+                guard.server_enrolment,
+                crate::types::ServerEnrolment::Unknown
+            );
+            guard.org_intel_watermarks.insert(
+                pack.id.clone(),
+                grdr_intel::OrgIntelWatermark::active(&pack),
+            );
+        }
+        let mut reply = full_reply(&state, &chain, now);
+        reply.enrolment = Some(terms("org_b", DeviceAdmission::Admitted));
+        let bytes = reply_json(&reply);
+        apply_checkin_reply(
+            &state,
+            "https://fleet.example.test",
+            &bytes,
+            &chain.sign(&bytes),
+            &chain.cert_b64,
+        )
+        .expect("check-in");
+        assert!(
+            state
+                .inner
+                .lock()
+                .expect("lock")
+                .org_intel_watermarks
+                .is_empty()
         );
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -10,11 +10,13 @@ use grdr_wire::peer_auth::UnixPeerClaims;
 
 pub use crate::unix_path::{
     current_effective_ids, inspect_unix_directory_live, inspect_unix_path_live,
-    refresh_unix_directory_post_check, refresh_unix_path_post_connect,
+    lookup_unix_group_gid, refresh_unix_directory_post_check, refresh_unix_path_post_connect,
 };
 
 use crate::PeerError;
 pub use crate::unix_peer_hold::UnixPeerHold;
+#[cfg(unix)]
+pub use crate::unix_peer_ids::read_unix_socket_peer_ids;
 
 /// When the peer connected. Linux compares the peer start against `boot_uptime_ms`; macOS
 /// measures the peer's age on the Mach continuous clock and expresses its start relative to

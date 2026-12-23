@@ -29,7 +29,7 @@ Keep `edition`, `version` and `license` consistent with the sibling crates; read
 
 ## 3. Source and tests
 
-- `src/lib.rs` starts with `#![forbid(unsafe_code)]` unless the crate is an OS adapter crate or `grdr-ffi`.
+- `src/lib.rs` starts with `#![forbid(unsafe_code)]` unless the crate is an OS adapter crate.
 - The error enum, with codes `GRDR-<AREA>-<NNNN>`. The codes are registered in `grdr-schema` (step 5 of `SKILL.md`).
 - `tests/` for integration tests. One real test that exercises the crate's first behaviour; no placeholder test that asserts nothing.
 

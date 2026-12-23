@@ -4,7 +4,7 @@
 
 //! Core shared data structures for `grdr-daemon`.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -27,6 +27,7 @@ use crate::supervisor::{RestartSpec, SupervisedChild};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecisionOrigin {
     Interactive,
+    SupervisedProxy,
     BuiltInSensor,
     ExternalSensor,
 }
@@ -36,6 +37,19 @@ impl DecisionOrigin {
     pub const fn is_sensor(self) -> bool {
         matches!(self, Self::BuiltInSensor | Self::ExternalSensor)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessIdentity {
+    pub pid: u32,
+    pub started_at_ticks: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SupervisedProxyIdentity {
+    #[default]
+    Inactive,
+    Running(ProcessIdentity),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +87,9 @@ pub struct CallerPrincipal {
     pub uid: Option<u32>,
     pub windows_sid: Option<String>,
     pub containment: Containment,
+    pub process_key: Option<grdr_peer_os::decision::ProcessKey>,
+    pub logon_session: Option<u32>,
+    pub peer_hold: Option<Arc<grdr_peer_os::peer_hold::PeerProcessHold>>,
 }
 
 /// Whether the caller runs contained (an AppContainer or Low integrity), which only a Protected
@@ -94,8 +111,8 @@ pub enum LocalAccess {
 #[derive(Debug, Clone)]
 pub struct AuthenticatedClientInfo {
     pub principal: CallerPrincipal,
-    pub peer_pid: Option<u32>,
     pub local_access: LocalAccess,
+    pub decide_origin: DecisionOrigin,
 }
 
 pub struct ChildSlot {
@@ -118,11 +135,18 @@ pub struct DaemonData {
     pub(crate) dir_trust: crate::dir_guard::DirTrust,
     pub uplink: UplinkState,
     pub fleet: FleetEnrollment,
+    pub(crate) enrolled_deployment_id: Option<String>,
+    pub(crate) enrolled_org_id: Option<String>,
     pub lifecycle: DaemonLifecycle,
     pub degraded_reason: String,
     pub sandbox_partial_reason: Option<String>,
     pub org_intel_degraded_reason: String,
+    pub org_intel_packs: Vec<grdr_intel::SignedOrgIntelPack>,
+    pub org_intel_watermarks: std::collections::BTreeMap<String, grdr_intel::OrgIntelWatermark>,
+    pub org_intel_finding_keys: BTreeSet<String>,
+    pub org_intel_active_on_engine: bool,
     pub discovery: DiscoveryReport,
+    pub(crate) inventory: crate::inventory::InventoryState,
     pub packs: Vec<PolicyPack>,
     pub grants: Vec<Grant>,
     pub approvals: Vec<grdr_store_local::StoredLocalApproval>,
@@ -168,6 +192,62 @@ pub struct DaemonData {
     pub sensors: Vec<SensorReport>,
     pub recorded_sensor_gaps: Vec<SensorReport>,
     pub endpoint_gaps: Vec<SensorReport>,
+    /// The join `grdr join` asked for, while it runs and after it settles.
+    pub(crate) join: Option<crate::enrol_join::JoinAttempt>,
+    /// The enrolment terms of the latest verified check-in reply.
+    pub(crate) server_enrolment: ServerEnrolment,
+    /// The enrolment record as the service last verified or wrote it.
+    pub(crate) verified_record: crate::enrol_files::VerifiedRecord,
+    /// Why the record on disk was last refused while the service kept `verified_record`.
+    pub(crate) record_refusal: Option<String>,
+    /// Incremented whenever enrolment auth changes on disk so cached uplink leases re-sync.
+    pub(crate) enrolment_auth_epoch: u64,
+    pub(crate) peer_reader: Arc<dyn grdr_peer_os::PeerReader>,
+    pub(crate) process_sessions: crate::session_lineage::ProcessSessionTracker,
+    pub(crate) reconciler: crate::reconcile::SessionReconciler,
+    pub update_authority: grdr_model::UpdateAuthority,
+    pub update_status: Option<grdr_wire::update_ipc::UpdateStatusSnapshot>,
+    pub update_missing_root_reason: Option<String>,
+    pub pending_update_reports: VecDeque<grdr_model::UpdateReport>,
+    pub executed_command_ids: BTreeMap<String, i64>,
+    pub(crate) seen_browser_events: crate::browser_host::BrowserEventDedup,
+    pub handover_consumed: bool,
+}
+
+/// The enrolment terms the server signed in its latest verified reply, and whether the enrolment
+/// record holds them yet. Only the service writes them into the record.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum ServerEnrolment {
+    #[default]
+    Unknown,
+    Unapplied(grdr_model::DeviceEnrolment),
+    Applied(grdr_model::DeviceEnrolment),
+}
+
+impl ServerEnrolment {
+    /// The organisation the held terms name.
+    pub(crate) fn org_id(&self) -> Option<&str> {
+        match self {
+            Self::Unknown => None,
+            Self::Unapplied(terms) | Self::Applied(terms) => Some(terms.org_id.as_str()),
+        }
+    }
+
+    /// Takes the terms of a verified reply; terms the record already holds stay applied.
+    pub(crate) fn observe(&mut self, terms: grdr_model::DeviceEnrolment) {
+        if !matches!(self, Self::Applied(held) if *held == terms) {
+            *self = Self::Unapplied(terms);
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FastFloorMeta {
+    inner: std::sync::Arc<std::sync::RwLock<(String, u64)>>,
+}
+
+pub(crate) struct InteractiveDecideGuard {
+    pub(crate) counter: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl DaemonLifecycle {
@@ -215,15 +295,6 @@ impl DaemonLifecycle {
 }
 
 impl CallerPrincipal {
-    #[must_use]
-    pub fn from_peer(peer: &VerifiedPeer) -> Self {
-        Self {
-            uid: peer.uid(),
-            windows_sid: peer.windows_sid().map(ToOwned::to_owned),
-            containment: Containment::from_integrity_rid(peer.integrity_rid()),
-        }
-    }
-
     /// An unattributed caller principal (neither UID nor Windows SID).
     #[must_use]
     pub const fn unidentified() -> Self {
@@ -231,6 +302,9 @@ impl CallerPrincipal {
             uid: None,
             windows_sid: None,
             containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         }
     }
 
@@ -256,6 +330,39 @@ impl CallerPrincipal {
             } else {
                 Containment::Standard
             },
+            ..Self::unidentified()
+        }
+    }
+
+    #[must_use]
+    pub fn from_peer_with_hold(
+        peer: &VerifiedPeer,
+        peer_hold: Option<Arc<grdr_peer_os::peer_hold::PeerProcessHold>>,
+    ) -> Self {
+        let process_key = peer_hold.as_ref().map(|h| h.process_key()).or_else(|| {
+            peer.pid().map(|pid| grdr_peer_os::decision::ProcessKey {
+                pid,
+                started_at_ticks: peer.started_at_ticks().unwrap_or(0),
+            })
+        });
+        Self {
+            uid: peer.uid(),
+            windows_sid: peer.windows_sid().map(ToOwned::to_owned),
+            containment: Containment::from_integrity_rid(peer.integrity_rid()),
+            process_key,
+            logon_session: peer.logon_session(),
+            peer_hold,
+        }
+    }
+
+    /// Canonical non-PII key for scoping per-principal engine and daemon state.
+    #[must_use]
+    pub fn scope_key(&self) -> String {
+        match (self.uid, self.windows_sid.as_deref()) {
+            (Some(uid), Some(sid)) => format!("uid:{uid}|sid:{sid}"),
+            (Some(uid), None) => format!("uid:{uid}"),
+            (None, Some(sid)) => format!("sid:{sid}"),
+            (None, None) => "anon".to_owned(),
         }
     }
 
@@ -275,6 +382,19 @@ impl CallerPrincipal {
     #[must_use]
     pub fn same_principal(&self, other: &Self) -> bool {
         self.same_account(other) && self.containment == other.containment
+    }
+
+    /// A stable key naming this caller's OS account, under which its records are stored; `None`
+    /// for an unidentified caller, who owns nothing.
+    #[must_use]
+    pub fn account_key(&self) -> Option<String> {
+        self.identified().then(|| {
+            format!(
+                "uid={};sid={}",
+                self.uid.map(|u| u.to_string()).unwrap_or_default(),
+                self.windows_sid.as_deref().unwrap_or_default()
+            )
+        })
     }
 
     #[must_use]
@@ -318,6 +438,9 @@ impl CallerPrincipal {
             uid: stored.uid,
             windows_sid: stored.windows_sid,
             containment: stored.containment.into(),
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         }
     }
 }
@@ -368,5 +491,54 @@ impl ChildSlot {
             retry_not_before_s: 0,
             last_ladder_rung: LadderRung::Normal,
         }
+    }
+}
+
+impl SupervisedProxyIdentity {
+    #[must_use]
+    pub fn matches(self, pid: Option<u32>, started_at_ticks: Option<u64>) -> bool {
+        let (Some(pid), Some(started_at_ticks)) = (pid, started_at_ticks) else {
+            return false;
+        };
+        if pid == 0 || started_at_ticks == 0 {
+            return false;
+        }
+        matches!(
+            self,
+            Self::Running(ident)
+                if ident.pid == pid && ident.started_at_ticks == started_at_ticks
+        )
+    }
+}
+
+impl FastFloorMeta {
+    pub(crate) fn new(digest_hex: String, epoch: u64) -> Self {
+        Self {
+            inner: std::sync::Arc::new(std::sync::RwLock::new((digest_hex, epoch))),
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> (String, u64) {
+        self.inner
+            .read()
+            .map_or_else(|e| e.into_inner().clone(), |g| g.clone())
+    }
+
+    pub(crate) fn epoch(&self) -> u64 {
+        self.inner.read().map_or_else(|e| e.into_inner().1, |g| g.1)
+    }
+
+    pub(crate) fn sync(&self, digest_hex: &str, epoch: u64) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.0.clear();
+        guard.0.push_str(digest_hex);
+        guard.1 = epoch;
+    }
+}
+
+impl Drop for InteractiveDecideGuard {
+    fn drop(&mut self) {
+        self.counter
+            .fetch_sub(1, std::sync::atomic::Ordering::Release);
     }
 }

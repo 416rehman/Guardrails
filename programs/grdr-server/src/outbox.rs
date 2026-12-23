@@ -19,6 +19,8 @@ pub mod egress;
 mod engine;
 #[path = "outbox_enqueue.rs"]
 mod enqueue;
+#[path = "outbox_env_grants.rs"]
+mod env_grants;
 #[path = "outbox_feed_log.rs"]
 pub mod feed_log;
 #[cfg(test)]
@@ -27,11 +29,17 @@ mod ha_tests;
 #[path = "outbox_ops.rs"]
 mod ops;
 #[cfg(test)]
+#[path = "outbox_alert_retry_tests.rs"]
+mod outbox_alert_retry_tests;
+#[cfg(test)]
 #[path = "outbox_capacity_tests.rs"]
 mod outbox_capacity_tests;
 #[cfg(test)]
 #[path = "outbox_egress_tests.rs"]
 mod outbox_egress_tests;
+#[cfg(test)]
+#[path = "outbox_migrate_tests.rs"]
+mod outbox_migrate_tests;
 #[cfg(test)]
 #[path = "outbox_retry_tests.rs"]
 mod outbox_retry_tests;
@@ -52,8 +60,25 @@ pub(crate) mod secret_api;
 mod secrets;
 #[path = "outbox_settlement.rs"]
 mod settlement;
+#[path = "outbox_sink_auth.rs"]
+pub mod sink_auth;
+#[path = "outbox_sink_http.rs"]
+mod sink_http;
+#[path = "outbox_sink_manifest.rs"]
+pub mod sink_manifest;
+#[path = "outbox_sink_registry.rs"]
+pub mod sink_registry;
+#[path = "outbox_sink_signing.rs"]
+mod sink_signing;
+#[path = "outbox_sink_spec.rs"]
+pub mod sink_spec;
+#[cfg(test)]
+#[path = "outbox_sink_tests.rs"]
+mod sink_tests;
 #[path = "outbox_store.rs"]
 pub mod store;
+#[path = "outbox_suppression.rs"]
+pub(crate) mod suppression;
 #[path = "outbox_tuning.rs"]
 pub(crate) mod tuning;
 
@@ -65,7 +90,6 @@ use std::time::Duration;
 use grdr_crypto::SigningKeypair;
 use grdr_identity::keystore::OsKeystore;
 use grdr_identity::openbao_store::OpenBaoSecretStore;
-use grdr_integrations::mailer::AddressSuppressionLedger;
 use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::{JobPort, OrgId, SingleCtx};
@@ -81,6 +105,7 @@ use self::dispatch::{
     DestinationRuntimeSnapshot, OutboxDestinationSpec, OutboxDrainSummary, empty_snapshot,
 };
 use self::engine::OutboxEngineState;
+use self::env_grants::EnvSecretGrants;
 use self::store::OutboxStore;
 use self::tuning::tuning;
 use crate::store::AppState;
@@ -97,9 +122,9 @@ pub struct OutboxWorker {
     pub(crate) signing_key: SigningKeypair,
     engine: Arc<Mutex<OutboxEngineState>>,
     drain_lock: AsyncMutex<()>,
-    pub(crate) mail_ledger: Arc<AddressSuppressionLedger>,
     keystore: Option<Arc<OsKeystore>>,
     openbao: Option<Arc<OpenBaoSecretStore>>,
+    env_grants: EnvSecretGrants,
     wake_notify: Arc<Notify>,
     pub(crate) loop_started: AtomicBool,
     keystore_usable: AtomicBool,
@@ -117,6 +142,7 @@ impl OutboxWorker {
     pub(crate) fn serving_declaration(state: &AppState) -> Result<DeclaredOutbox, CodedError> {
         if state.outbox_mode() == OutboxMode::Shared {
             bootstrap::check_shared_serving_config()?;
+            sink_registry::load_declared_sinks()?;
             return Ok(DeclaredOutbox::default());
         }
         declared_outbox()
@@ -166,6 +192,7 @@ impl OutboxWorker {
             store,
             engine,
             openbao,
+            env_grants,
             declared,
         } = open()?;
         let mut built = Self::with_loaded(
@@ -177,6 +204,7 @@ impl OutboxWorker {
         )?;
         built.keystore = secrets::open_keystore(&state.backend);
         built.openbao = openbao;
+        built.env_grants = env_grants;
         built.declared_egress = declared.organisations;
         let worker = Arc::new(built);
         for (org_id, spec) in declared.destinations {
@@ -223,9 +251,9 @@ impl OutboxWorker {
             signing_key,
             engine: Arc::new(Mutex::new(loaded)),
             drain_lock: AsyncMutex::new(()),
-            mail_ledger: Arc::new(AddressSuppressionLedger::default()),
             keystore: None,
             openbao: None,
+            env_grants: EnvSecretGrants::default(),
             wake_notify: Arc::new(Notify::new()),
             loop_started: AtomicBool::new(false),
             keystore_usable: AtomicBool::new(true),
@@ -277,8 +305,8 @@ impl OutboxWorker {
         org_id: &OrgId,
         spec: OutboxDestinationSpec,
     ) -> Result<(), CodedError> {
-        secrets::validate_secret_refs(&spec)?;
-        spec.feed.validate(&spec.sink_kind)?;
+        spec.validate()?;
+        secrets::check_env_refs(org_id, &spec, &self.env_grants)?;
         if self.store.postgres().is_some() && !spec.feed.streams.is_empty() {
             return Err(CodedError::new(
                 grdr_model::error::CODE_INVALID_INPUT,

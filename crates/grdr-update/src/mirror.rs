@@ -176,17 +176,111 @@ pub fn consistent_target_path(rel_path: &str, sha256: &str) -> Result<String, Up
     })
 }
 
+/// Validate a relative path read from signed metadata, a delta, or IPC staging before
+/// joining it under a staging or cache directory.
+pub fn validate_staged_rel_path(path: &str) -> Result<(), UpdateError> {
+    if path.is_empty()
+        || path.len() > 250
+        || path.starts_with('/')
+        || path.contains(['\\', ':'])
+        || path.chars().any(char::is_control)
+        || !path.split('/').all(is_safe_path_segment)
+    {
+        return Err(UpdateError::MalformedMetadata(format!(
+            "unsafe staged relative path `{path}`"
+        )));
+    }
+    Ok(())
+}
+
+fn is_symlink_or_reparse_meta(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+fn check_non_symlink_dir(
+    path: &std::path::Path,
+    meta: &std::fs::Metadata,
+) -> Result<(), UpdateError> {
+    if is_symlink_or_reparse_meta(meta) || !meta.is_dir() {
+        return Err(UpdateError::MalformedMetadata(format!(
+            "refusing symlink or non-directory staging component `{}`",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn verify_non_symlink_dir(path: &std::path::Path) -> Result<(), UpdateError> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| {
+        UpdateError::MalformedMetadata(format!("stat staging dir `{}`: {e}", path.display()))
+    })?;
+    check_non_symlink_dir(path, &meta)
+}
+
+/// Validates `rel` and creates parent directories under `root` component-by-component,
+/// checking `symlink_metadata` on `root` and every segment before creating or descending.
+pub fn ensure_staged_rel_parent_dir(root: &std::path::Path, rel: &str) -> Result<(), UpdateError> {
+    validate_staged_rel_path(rel)?;
+    verify_non_symlink_dir(root)?;
+    let mut segments: Vec<&str> = rel.split('/').collect();
+    segments.pop();
+    let mut cur = root.to_path_buf();
+    for seg in segments {
+        cur.push(seg);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) => check_non_symlink_dir(&cur, &meta)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match std::fs::create_dir(&cur) {
+                Ok(()) => {
+                    verify_non_symlink_dir(&cur)?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt as _;
+                        std::fs::set_permissions(&cur, std::fs::Permissions::from_mode(0o700))
+                            .map_err(|pe| {
+                                UpdateError::MalformedMetadata(format!(
+                                    "chmod staging dir `{}`: {pe}",
+                                    cur.display()
+                                ))
+                            })?;
+                    }
+                }
+                Err(ce) if ce.kind() == std::io::ErrorKind::AlreadyExists => {
+                    verify_non_symlink_dir(&cur)?;
+                }
+                Err(ce) => {
+                    return Err(UpdateError::MalformedMetadata(format!(
+                        "create staging dir `{}`: {ce}",
+                        cur.display()
+                    )));
+                }
+            },
+            Err(e) => {
+                return Err(UpdateError::MalformedMetadata(format!(
+                    "stat staging dir `{}`: {e}",
+                    cur.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The one rule for a path that is read from signed metadata or an archive and joined under a
 /// directory: relative, forward slashes, no empty, `.` or `..` segment, no drive, no control byte,
 /// no trailing dot/space, and no Windows reserved device name.
 #[must_use]
 pub fn is_safe_relative_path(path: &str) -> bool {
-    !path.is_empty()
-        && path.len() <= 250
-        && !path.starts_with('/')
-        && !path.contains(['\\', ':'])
-        && !path.chars().any(char::is_control)
-        && path.split('/').all(is_safe_path_segment)
+    validate_staged_rel_path(path).is_ok()
 }
 
 fn is_safe_path_segment(segment: &str) -> bool {

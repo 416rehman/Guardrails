@@ -1,802 +1,123 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-"""Release config, support.toml matrix drift, TUF/Sigstore roots, manifest, and SBOM CLI."""
+"""Release CLI entrypoint and public facade over cohesive release tooling modules."""
 
 from __future__ import annotations
 
 import argparse
-import base64
-from datetime import datetime, timedelta, timezone
-import hashlib
 import json
 from pathlib import Path
-import re
-import shutil
 import subprocess
 import sys
 import tomllib
-from typing import Any
 
 _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from archive_tools import (
-    check_release_bundle_completeness,
-    pack_release_assets,
-    stage_release_dist,
-    verify_rebuilder_pairs,
+    check_release_bundle_completeness as check_release_bundle_completeness,
+    pack_release_assets as pack_release_assets,
+    stage_release_dist as stage_release_dist,
+    verify_rebuilder_pairs as verify_rebuilder_pairs,
 )
+from asset_kind_tools import (
+    binaries_target_component as binaries_target_component,
+    validate_binaries_targets as validate_binaries_targets,
+)
+from chart_tools import stamp_chart_digests as stamp_chart_digests
 from component_tools import (
-    bundle_tag_for_version,
-    classify_artefact_name,
+    REPO_SLUG_RE as REPO_SLUG_RE,
+    ROOT as ROOT,
+    bundle_tag_for_version as bundle_tag_for_version,
+    classify_artefact_name as classify_artefact_name,
     confine_repo_path as _confine_repo_path,
-    list_archive_sbom_targets,
-    list_packages_for,
-    list_standalone_entries,
-    load_components_config,
-    release_uri_for_asset,
-    sha256_file,
-    validate_components_config,
+    list_archive_sbom_targets as list_archive_sbom_targets,
+    list_packages_for as list_packages_for,
+    list_standalone_entries as list_standalone_entries,
+    load_components_config as load_components_config,
+    release_uri_for_asset as release_uri_for_asset,
+    sha256_file as sha256_file,
+    support_triple_map as support_triple_map,
+    validate_components_config as validate_components_config,
+)
+from config_tools import (
+    AGENT_SUPPORT_REL as AGENT_SUPPORT_REL,
+    CARGO_DEP_SECTIONS as CARGO_DEP_SECTIONS,
+    COMMIT_SHA_RE as COMMIT_SHA_RE,
+    SEMVER_RE as SEMVER_RE,
+    _cargo_lock_package_version as _cargo_lock_package_version,
+    _check_cargo_self_dependencies as _check_cargo_self_dependencies,
+    _collect_cargo_manifests as _collect_cargo_manifests,
+    _expand_workspace_paths as _expand_workspace_paths,
+    _iter_cargo_dep_tables as _iter_cargo_dep_tables,
+    _parse_prerelease_token as _parse_prerelease_token,
+    check_lifecycle_and_support_drift as check_lifecycle_and_support_drift,
+    check_release_configs as check_release_configs,
+    compare_semver as compare_semver,
+    load_lifecycle_contract as load_lifecycle_contract,
+    load_support_contract as load_support_contract,
+    parse_semver as parse_semver,
+    tier1_agents as tier1_agents,
+)
+from dist_tools import dist_source_origin as dist_source_origin
+import msix_build
+import msix_tools
+from manifest_tools import (
+    build_release_manifest as build_release_manifest,
+    build_support_matrix as build_support_matrix,
+    build_upgrade_path_doc as build_upgrade_path_doc,
+    check_workflow_matrix_coverage as check_workflow_matrix_coverage,
+    collect_release_artefacts as collect_release_artefacts,
+    compute_upgrade_hops as compute_upgrade_hops,
 )
 from sbom_tools import (
-    check_fuzz_targets_parity,
-    check_grype_report,
-    cross_check_sbom,
-    generate_workspace_sbom,
-    install_grype_verified,
-    load_fips_policy,
-    validate_fips_sbom_document,
-    verify_binary_architecture,
-    verify_containerfile_hardening,
+    cross_check_sbom as cross_check_sbom,
+    generate_workspace_sbom as generate_workspace_sbom,
+    load_fips_policy as load_fips_policy,
+    validate_fips_sbom_document as validate_fips_sbom_document,
 )
-
-ROOT = Path(__file__).resolve().parents[2]
-SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z")
-HEX64_RE = re.compile(r"^[0-9a-f]{64}\Z")
-SHA256_PREFIX_RE = re.compile(r"^sha256:[0-9a-f]{64}\Z")
-COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}\Z")
-KID_RE = re.compile(r"^kid_[0-9a-f]{16}\Z")
-REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
-TUF_ROLE_ORDER = (
-    "root",
-    "timestamp",
-    "snapshot",
-    "targets",
-    "binaries",
-    "content",
-    "content_detection",
-    "content_policy",
-    "content_adapters",
-    "content_dictionary",
-    "intel_base",
-    "intel_rapid",
-    "rollout",
-    "fleet",
-    "post_quantum",
-    "mirror",
+from security_tools import (
+    check_fuzz_targets_parity as check_fuzz_targets_parity,
+    check_grype_report as check_grype_report,
+    install_grype_verified as install_grype_verified,
+    verify_binary_architecture as verify_binary_architecture,
+    verify_containerfile_hardening as verify_containerfile_hardening,
 )
-ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
-
-
-def _canonical_root_signed_message(signed: dict[str, Any]) -> bytes:
-    keys = signed.get("keys", {})
-    roles = signed.get("roles", {})
-    unknown_roles = set(roles) - set(TUF_ROLE_ORDER)
-    if unknown_roles:
-        raise ValueError(f"unknown TUF role(s) in root: {sorted(unknown_roles)}")
-    canonical_keys: dict[str, Any] = {}
-    for kid in sorted(keys):
-        key_obj = keys[kid]
-        entry: dict[str, Any] = {
-            "key_id": str(key_obj["key_id"]),
-            "public_key_b64": str(key_obj["public_key_b64"]),
-        }
-        if key_obj.get("purposes"):
-            entry["purposes"] = list(key_obj["purposes"])
-        canonical_keys[kid] = entry
-    canonical_roles: dict[str, Any] = {}
-    for role_name in TUF_ROLE_ORDER:
-        if role_name in roles:
-            role_obj = roles[role_name]
-            canonical_roles[role_name] = {
-                "key_ids": list(role_obj["key_ids"]),
-                "threshold": int(role_obj["threshold"]),
-            }
-    canonical_signed = {
-        "root_kind": str(signed["root_kind"]),
-        "version": int(signed["version"]),
-        "expires": str(signed["expires"]),
-        "keys": canonical_keys,
-        "roles": canonical_roles,
-    }
-    raw = json.dumps(canonical_signed, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    return b"grdr.sig.v1\x00tuf.metadata.v1\x00" + raw
-
-
-def _verify_ed25519_signature(pub_bytes: bytes, message: bytes, sig_bytes: bytes) -> bool:
-    try:
-        from cryptography.exceptions import InvalidSignature
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-    except ImportError:
-        node_bin = shutil.which("node")
-        if not node_bin:
-            raise RuntimeError("Ed25519 signature verification requires Python cryptography or Node.js")
-        spki_der = ED25519_SPKI_PREFIX + pub_bytes
-        payload = json.dumps({
-            "spki_b64": base64.b64encode(spki_der).decode("ascii"),
-            "msg_b64": base64.b64encode(message).decode("ascii"),
-            "sig_b64": base64.b64encode(sig_bytes).decode("ascii"),
-        })
-        js = (
-            "const c=require('crypto'),fs=require('fs');"
-            "const d=JSON.parse(fs.readFileSync(0,'utf8'));"
-            "const k=c.createPublicKey({key:Buffer.from(d.spki_b64,'base64'),format:'der',type:'spki'});"
-            "process.exit(c.verify(null,Buffer.from(d.msg_b64,'base64'),k,Buffer.from(d.sig_b64,'base64'))?0:2);"
-        )
-        proc = subprocess.run(
-            [node_bin, "-e", js],
-            input=payload,
-            text=True,
-            capture_output=True,
-            timeout=10,
-            check=False,
-        )
-        if proc.returncode == 0:
-            return True
-        if proc.returncode == 2:
-            return False
-        raise RuntimeError(
-            f"Node.js Ed25519 verification failed (exit {proc.returncode}): {(proc.stderr or '').strip()}"
-        )
-    try:
-        Ed25519PublicKey.from_public_bytes(pub_bytes).verify(sig_bytes, message)
-        return True
-    except (InvalidSignature, ValueError):
-        return False
-
-
-def _parse_prerelease_token(tok: str) -> tuple[int, int | str]:
-    return (0, int(tok)) if tok.isdigit() else (1, tok)
-
-
-def parse_semver(ver: str) -> tuple[int, int, int]:
-    if not SEMVER_RE.match(ver):
-        raise ValueError(f"invalid SemVer: {ver}")
-    core = ver.split("-", 1)[0]
-    parts = core.split(".")
-    return (int(parts[0]), int(parts[1]), int(parts[2]))
-
-
-def compare_semver(a: str, b: str) -> int:
-    if not SEMVER_RE.match(a) or not SEMVER_RE.match(b):
-        raise ValueError(f"invalid SemVer comparison: {a!r} vs {b!r}")
-    a_core, _, a_pre = a.partition("-")
-    b_core, _, b_pre = b.partition("-")
-    a_nums = tuple(int(x) for x in a_core.split("."))
-    b_nums = tuple(int(x) for x in b_core.split("."))
-    if a_nums != b_nums:
-        return -1 if a_nums < b_nums else 1
-    if not a_pre and not b_pre:
-        return 0
-    if not a_pre:
-        return 1
-    if not b_pre:
-        return -1
-    a_ids = [_parse_prerelease_token(t) for t in a_pre.split(".")]
-    b_ids = [_parse_prerelease_token(t) for t in b_pre.split(".")]
-    for ai, bi in zip(a_ids, b_ids):
-        if ai != bi:
-            return -1 if ai < bi else 1
-    return -1 if len(a_ids) < len(b_ids) else (1 if len(a_ids) > len(b_ids) else 0)
-
-
-def format_utc_now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def parse_utc_timestamp(value: str) -> datetime:
-    normalized = value.strip()
-    if normalized.endswith("Z"):
-        normalized = normalized[:-1] + "+00:00"
-    dt = datetime.fromisoformat(normalized)
-    if dt.tzinfo is None:
-        raise ValueError(f"timestamp missing UTC timezone: {value}")
-    return dt.astimezone(timezone.utc)
-
-
-def load_lifecycle_contract(root: Path = ROOT) -> dict[str, Any]:
-    return tomllib.loads((root / "lifecycle.toml").read_text("utf-8"))
-
-
-def load_support_contract(root: Path = ROOT) -> dict[str, Any]:
-    return tomllib.loads((root / "contracts" / "support.toml").read_text("utf-8"))
-
-
-def _cargo_lock_package_version(root: Path, pkg_name: str) -> str:
-    lock_path = root / "Cargo.lock"
-    if not lock_path.is_file():
-        raise FileNotFoundError(f"missing Cargo.lock at {lock_path}")
-    in_pkg = False
-    cur_name: str | None = None
-    cur_ver: str | None = None
-    for raw in lock_path.read_text("utf-8").splitlines():
-        line = raw.strip()
-        if line == "[[package]]":
-            if in_pkg and cur_name == pkg_name and cur_ver:
-                return cur_ver
-            in_pkg = True
-            cur_name = None
-            cur_ver = None
-            continue
-        if not in_pkg:
-            continue
-        if line.startswith("name = "):
-            cur_name = line.split("=", 1)[1].strip().strip('"')
-        elif line.startswith("version = "):
-            cur_ver = line.split("=", 1)[1].strip().strip('"')
-    if in_pkg and cur_name == pkg_name and cur_ver:
-        return cur_ver
-    raise ValueError(f"package `{pkg_name}` not found in Cargo.lock")
-
-
-def check_lifecycle_and_support_drift(root: Path = ROOT) -> None:
-    version_file = (root / "deploy" / "release" / "VERSION").read_text("utf-8").strip()
-    lifecycle = load_lifecycle_contract(root)
-    support = load_support_contract(root)
-    dist = tomllib.loads((root / "deploy" / "release" / "dist.toml").read_text("utf-8"))
-
-    if support.get("lifecycle_contract") != "lifecycle.toml":
-        raise ValueError("contracts/support.toml lifecycle_contract must equal 'lifecycle.toml'")
-    if lifecycle.get("support_contract") != "contracts/support.toml":
-        raise ValueError("lifecycle.toml support_contract must equal 'contracts/support.toml'")
-    if lifecycle.get("upgrade_path_contract") != "contracts/upgrade-path.json":
-        raise ValueError("lifecycle.toml upgrade_path_contract must equal 'contracts/upgrade-path.json'")
-    if "release_policy" in support:
-        raise ValueError("contracts/support.toml must not define [release_policy] (moved to lifecycle.toml)")
-
-    lc_cur = lifecycle["current"]
-    sup_cm = support["compatibility_matrix"]
-    if "sensor_skew_behind" in sup_cm or "sensor_skew_ahead" in sup_cm:
-        raise ValueError("contracts/support.toml must not define sensor_skew_* (moved to lifecycle.toml)")
-    if lc_cur["version"] != version_file:
-        raise ValueError(f"lifecycle.toml [current].version ({lc_cur['version']}) != VERSION ({version_file})")
-    if int(lc_cur["wire_major"]) != int(sup_cm["wire_major"]):
-        raise ValueError("lifecycle.toml wire_major diverges from contracts/support.toml")
-    if int(lc_cur["schema_rev"]) != int(sup_cm["schema_rev"]):
-        raise ValueError("lifecycle.toml schema_rev diverges from contracts/support.toml")
-
-    channels = lifecycle["channels"]
-    allowed_channels = list(channels["allowed"])
-    default_channel = str(channels["default"])
-    if default_channel not in allowed_channels:
-        raise ValueError(f"lifecycle.toml default channel {default_channel!r} not in allowed {allowed_channels}")
-    if dist.get("channel_default") != default_channel:
-        raise ValueError(f"deploy/release/dist.toml channel_default ({dist.get('channel_default')!r}) != lifecycle.toml ({default_channel!r})")
-
-    links = dist.get("links", {})
-    if links.get("compatibility_matrix") != "contracts/support.toml":
-        raise ValueError("deploy/release/dist.toml [links].compatibility_matrix must be 'contracts/support.toml'")
-    manifest_schema_rel = str(links.get("release_manifest_schema", ""))
-    if support.get("manifest_schema") != manifest_schema_rel:
-        raise ValueError(
-            f"contracts/support.toml manifest_schema ({support.get('manifest_schema')!r}) != dist.toml ({manifest_schema_rel!r})"
-        )
-
-    schema_doc = json.loads(_confine_repo_path(root, manifest_schema_rel).read_text("utf-8"))
-    schema_channels = schema_doc.get("properties", {}).get("channel", {}).get("enum", [])
-    if list(schema_channels) != allowed_channels:
-        raise ValueError(
-            f"release-manifest.schema.json channel enum {schema_channels} != lifecycle.toml {allowed_channels}"
-        )
-
-    rusqlite_ver = _cargo_lock_package_version(root, "rusqlite")
-    expected_sqlite = f"rusqlite-{rusqlite_ver}"
-    actual_sqlite = str(support["platform"]["databases"].get("sqlite_embedded_via", ""))
-    if actual_sqlite != expected_sqlite:
-        raise ValueError(
-            f"contracts/support.toml sqlite_embedded_via ({actual_sqlite!r}) != Cargo.lock ({expected_sqlite!r})"
-        )
-
-    if (root / "upgrade-path.json").exists():
-        raise ValueError("root upgrade-path.json must not exist; single source is contracts/upgrade-path.json")
-    up_path = root / "contracts" / "upgrade-path.json"
-    if not up_path.is_file():
-        raise ValueError("missing contracts/upgrade-path.json")
-    up_doc = json.loads(up_path.read_text("utf-8"))
-    lc_pol = lifecycle["policy"]
-    lc_skew = lifecycle["sensor_skew"]
-    if (
-        up_doc.get("schema") != "grdr.upgrade-path.v1"
-        or up_doc.get("generated_from") != "lifecycle.toml"
-        or up_doc.get("current_version") != lc_cur["version"]
-        or up_doc.get("current_line") != lc_cur["release_line"]
-        or int(up_doc.get("max_upgrade_minor_hop", -1)) != int(lc_pol["max_upgrade_minor_hop"])
-        or int(up_doc.get("rollback_window_minors", -1)) != int(lc_pol["rollback_window_minors"])
-        or int(up_doc.get("lts_interval_minors", -1)) != int(lc_pol["lts_interval_minors"])
-        or up_doc.get("default_channel") != default_channel
-        or up_doc.get("channels") != allowed_channels
-        or up_doc.get("sensor_skew") != {"behind_minors": int(lc_skew["behind_minors"]), "ahead_minors": int(lc_skew["ahead_minors"])}
-    ):
-        raise ValueError("contracts/upgrade-path.json diverges from lifecycle.toml")
-
-    op_fmt = root / "web" / "apps" / "operator" / "src" / "operatorFormat.ts"
-    if op_fmt.is_file():
-        text = op_fmt.read_text("utf-8")
-        m = re.search(r"export const RELEASE_CHANNEL_OPTIONS[^=]*=\s*\[(.*?)\];", text, re.S)
-        if not m:
-            raise ValueError("missing RELEASE_CHANNEL_OPTIONS in web/apps/operator/src/operatorFormat.ts")
-        ui_channels = re.findall(r'value:\s*"([a-z0-9_-]+)"', m.group(1))
-        if ui_channels != allowed_channels:
-            raise ValueError(
-                f"Operator UI RELEASE_CHANNEL_OPTIONS {ui_channels} != lifecycle.toml {allowed_channels}"
-            )
-
-
-def build_support_matrix(root: Path = ROOT) -> dict[str, Any]:
-    support = load_support_contract(root)
-    os_section = support["os"]
-    cells: list[dict[str, str]] = []
-    for os_name in ("linux", "windows", "macos"):
-        spec = os_section[os_name]
-        for target in spec.get("architectures", []):
-            cells.append({"tier": f"tier{spec['tier']}", "os": os_name, "target": target})
-    platform = support["platform"]
-    contracts = {c["name"]: c["version"] for c in support["compatibility_matrix"]["contracts"]}
-    return {
-        "schema_version": "grdr.support-matrix.v1",
-        "support_schema": support["schema"],
-        "tier1_cells": cells,
-        "object_stores_tier1": platform["object_stores"]["tier1"],
-        "kubernetes_supported": platform["kubernetes"]["supported_versions"],
-        "helm_minimum": platform["kubernetes"]["helm_min_v3"],
-        "postgresql_major": platform["databases"]["postgresql_major"],
-        "nats_minimum": platform["bus"]["distributed"],
-        "contracts": contracts,
-    }
-
-
-def check_workflow_matrix_coverage(
-    matrix: dict[str, Any], workflow_paths: list[Path]
-) -> list[str]:
-    targets_in_matrix: set[str] = set()
-    has_unconditional_target_flag = False
-    for p in workflow_paths:
-        lines = p.read_text("utf-8").splitlines()
-        in_matrix_include = False
-        has_target_cmd = False
-        conditional_target = False
-        for line in lines:
-            stripped = line.strip()
-            if stripped.startswith("#"):
-                continue
-            if stripped == "matrix:":
-                in_matrix_include = True
-            elif in_matrix_include and re.match(r"^(?:-\s+)?target:\s*([A-Za-z0-9_.-]+)\s*$", stripped):
-                m = re.match(r"^(?:-\s+)?target:\s*([A-Za-z0-9_.-]+)\s*$", stripped)
-                if m:
-                    targets_in_matrix.add(m.group(1))
-            elif in_matrix_include and stripped in ("steps:", "runs-on:"):
-                in_matrix_include = False
-            if re.search(r"cargo\s+build\b.*--target\b", line):
-                has_target_cmd = True
-            if 'OS_KIND" = "linux"' in line and 'ARCH_KIND" = "x86_64"' in line:
-                conditional_target = True
-        if has_target_cmd and not conditional_target:
-            has_unconditional_target_flag = True
-
-    missing: list[str] = []
-    for cell in matrix["tier1_cells"]:
-        target = cell["target"]
-        if target not in targets_in_matrix:
-            missing.append(f"Tier 1 target missing from release/verify CI matrix include: {target}")
-    if not has_unconditional_target_flag:
-        missing.append("build-binaries must pass --target unconditionally for every matrix cell")
-    return missing
-
-
-def compute_upgrade_hops(
-    from_ver: str, to_ver: str, lts_versions: list[str] | None = None
-) -> list[str]:
-    cmp = compare_semver(from_ver, to_ver)
-    if cmp > 0:
-        raise ValueError(f"downgrade not permitted: {from_ver} -> {to_ver}")
-    if cmp == 0:
-        return [to_ver]
-
-    f_maj, f_min, _ = parse_semver(from_ver)
-    t_maj, t_min, _ = parse_semver(to_ver)
-    if f_maj != t_maj:
-        raise ValueError(f"cross-major direct hop requires explicit major boundary plan: {from_ver} -> {to_ver}")
-
-    lts_set = set(lts_versions or [])
-    hops: list[str] = []
-    cur_min = f_min
-    while cur_min < t_min:
-        next_min = min(cur_min + 2, t_min)
-        for cand_min in range(cur_min + 1, next_min + 1):
-            cand_str = f"{t_maj}.{cand_min}.0"
-            if cand_str in lts_set and cand_min < next_min:
-                next_min = cand_min
-                break
-        hop_ver = to_ver if next_min == t_min else f"{t_maj}.{next_min}.0"
-        hops.append(hop_ver)
-        cur_min = next_min
-    if not hops:
-        hops.append(to_ver)
-    return hops
-
-
-def max_root_expires_days(root: Path = ROOT) -> int:
-    limits = tomllib.loads((root / "contracts" / "limits.toml").read_text("utf-8"))
-    value = limits.get("airgap", {}).get("max_root_expires_days")
-    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-        raise ValueError("contracts/limits.toml: airgap.max_root_expires_days must be a positive integer")
-    return value
-
-
-def validate_tuf_root_doc(
-    tuf_doc: dict[str, Any],
-    now: datetime | None = None,
-    max_expires_days: int | None = None,
-) -> None:
-    if "signed" not in tuf_doc or "signatures" not in tuf_doc:
-        raise ValueError("TUF root must contain 'signed' and 'signatures'")
-    signed = tuf_doc["signed"]
-    if signed.get("root_kind") != "project":
-        raise ValueError("deploy/release/tuf/1.root.json must have root_kind='project'")
-    if int(signed.get("version", 0)) < 1:
-        raise ValueError("TUF root version must be >= 1")
-    expires_raw = signed.get("expires")
-    if not isinstance(expires_raw, str) or not expires_raw.strip():
-        raise ValueError("TUF root missing 'expires'")
-    expires = parse_utc_timestamp(expires_raw)
-    ref_now = now or datetime.now(timezone.utc)
-    if expires <= ref_now:
-        raise ValueError(f"TUF root expired at {expires_raw}")
-    cap_days = max_expires_days if max_expires_days is not None else max_root_expires_days()
-    if isinstance(cap_days, bool) or not isinstance(cap_days, int) or cap_days < 1:
-        raise ValueError("TUF root max_expires_days must be a positive integer")
-    max_expires = ref_now + timedelta(days=cap_days)
-    if expires > max_expires:
-        raise ValueError(f"TUF root expiry {expires_raw} exceeds max lifetime {cap_days} days from {ref_now.isoformat()}")
-
-    keys = signed.get("keys", {})
-    roles = signed.get("roles", {})
-    if "fleet" in roles:
-        raise ValueError("D-37 project root must not contain deployment 'fleet' role")
-
-    decoded_keys: dict[str, bytes] = {}
-    for kid, key_obj in keys.items():
-        if not KID_RE.match(kid) or key_obj.get("key_id") != kid:
-            raise ValueError(f"malformed TUF key entry '{kid}'")
-        pub_raw = base64.b64decode(str(key_obj.get("public_key_b64", "")), validate=True)
-        if len(pub_raw) != 32:
-            raise ValueError(f"TUF Ed25519 public key '{kid}' must decode to 32 bytes")
-        expected_kid = f"kid_{hashlib.sha256(pub_raw).hexdigest()[:16]}"
-        if kid != expected_kid:
-            raise ValueError(f"TUF key_id '{kid}' does not match public key SHA-256 ({expected_kid})")
-        decoded_keys[kid] = pub_raw
-
-    for critical_role in ("root", "targets", "binaries"):
-        role = roles.get(critical_role)
-        if not role or int(role.get("threshold", 0)) < 2:
-            raise ValueError(f"TUF role '{critical_role}' must enforce threshold >= 2")
-        kids = role.get("key_ids", [])
-        if len(set(kids)) < int(role["threshold"]):
-            raise ValueError(f"TUF role '{critical_role}' distinct key_ids below threshold")
-        for kid in kids:
-            if kid not in keys:
-                raise ValueError(f"TUF role '{critical_role}' references missing key '{kid}'")
-
-    root_kids = set(roles["root"]["key_ids"])
-    pipeline_kids = set(roles["targets"]["key_ids"]) | set(roles["binaries"]["key_ids"])
-    if root_kids & pipeline_kids:
-        raise ValueError("offline 'root' keys must remain separate from targets/binaries keys")
-
-    seen_online_kids: set[str] = set()
-    for online_role in ("timestamp", "snapshot", "content", "rollout"):
-        role = roles.get(online_role)
-        if not role or int(role.get("threshold", 0)) < 1 or not role.get("key_ids"):
-            raise ValueError(f"TUF online role '{online_role}' missing key_ids or threshold")
-        for kid in role["key_ids"]:
-            if kid not in keys:
-                raise ValueError(f"TUF online role '{online_role}' references missing key '{kid}'")
-            if kid in root_kids or kid in pipeline_kids:
-                raise ValueError(f"TUF online role '{online_role}' reused offline/pipeline key '{kid}'")
-            if kid in seen_online_kids:
-                raise ValueError(f"TUF online role '{online_role}' reused another online role key '{kid}'")
-            seen_online_kids.add(kid)
-
-    root_role = roles["root"]
-    signed_msg = _canonical_root_signed_message(signed)
-    valid_kids: set[str] = set()
-    valid_pubkeys: set[bytes] = set()
-    for sig in tuf_doc["signatures"]:
-        kid = sig.get("keyid")
-        if kid in root_kids and kid not in valid_kids and sig.get("sig"):
-            sig_bytes = base64.b64decode(str(sig["sig"]), validate=True)
-            if len(sig_bytes) != 64:
-                raise ValueError(f"TUF signature for '{kid}' must decode to 64 bytes")
-            pub_bytes = decoded_keys[kid]
-            if pub_bytes in valid_pubkeys:
-                continue
-            if _verify_ed25519_signature(pub_bytes, signed_msg, sig_bytes):
-                valid_kids.add(kid)
-                valid_pubkeys.add(pub_bytes)
-    if len(valid_pubkeys) < int(root_role["threshold"]):
-        raise ValueError("TUF root signatures count below root role threshold")
-
-
-def validate_sigstore_trusted_root(doc: dict[str, Any]) -> None:
-    if doc.get("mediaType") != "application/vnd.dev.sigstore.trustedroot+json;version=0.1":
-        raise ValueError("unexpected sigstore trusted_root mediaType")
-    for log_section in ("tlogs", "ctlogs"):
-        entries = doc.get(log_section)
-        if not isinstance(entries, list) or not entries:
-            raise ValueError(f"sigstore trusted_root missing non-empty '{log_section}'")
-        for idx, entry in enumerate(entries):
-            raw_b64 = entry.get("publicKey", {}).get("rawBytes", "")
-            spki_der = base64.b64decode(str(raw_b64), validate=True) if raw_b64 else b""
-            if len(spki_der) < 44 or spki_der[0] != 0x30:
-                raise ValueError(f"sigstore '{log_section}[{idx}].publicKey.rawBytes' must be non-empty ASN.1 DER SPKI")
-            kid_b64 = entry.get("logId", {}).get("keyId", "")
-            kid_raw = base64.b64decode(str(kid_b64), validate=True) if kid_b64 else b""
-            if len(kid_raw) != 32:
-                raise ValueError(f"sigstore '{log_section}[{idx}].logId.keyId' must decode to 32 bytes")
-            base_url = str(entry.get("baseUrl", ""))
-            if (log_section == "ctlogs" or base_url == "https://rekor.sigstore.dev") and kid_raw != hashlib.sha256(spki_der).digest():
-                raise ValueError(f"sigstore '{log_section}[{idx}].logId.keyId' must equal base64 SHA-256(SPKI)")
-
-    for auth_section in ("certificateAuthorities", "timestampAuthorities"):
-        entries = doc.get(auth_section)
-        if not isinstance(entries, list) or not entries:
-            raise ValueError(f"sigstore trusted_root missing non-empty '{auth_section}'")
-        for idx, entry in enumerate(entries):
-            certs = entry.get("certChain", {}).get("certificates", [])
-            if not isinstance(certs, list) or not certs:
-                raise ValueError(f"sigstore '{auth_section}[{idx}].certChain.certificates' must not be empty")
-            for c_idx, cert in enumerate(certs):
-                cert_b64 = cert.get("rawBytes", "")
-                cert_der = base64.b64decode(str(cert_b64), validate=True) if cert_b64 else b""
-                if len(cert_der) < 100 or cert_der[0] != 0x30:
-                    raise ValueError(
-                        f"sigstore '{auth_section}[{idx}].certChain.certificates[{c_idx}].rawBytes' invalid DER X.509 cert"
-                    )
-
-
-def _extract_dist_oidc(dist: dict[str, Any], root: Path | None = None) -> dict[str, str]:
-    signing = dist.get("signing")
-    if not isinstance(signing, dict):
-        raise ValueError("deploy/release/dist.toml missing [signing] section")
-    fields = ("sigstore_oidc_issuer", "workflow_repository", "workflow_path", "source_ref")
-    values: dict[str, str] = {}
-    for field in fields:
-        val = str(signing.get(field, "")).strip()
-        if not val:
-            raise ValueError(f"deploy/release/dist.toml [signing].{field} must be non-empty")
-        values[field] = val
-    if not values["sigstore_oidc_issuer"].startswith("https://"):
-        raise ValueError("deploy/release/dist.toml [signing].sigstore_oidc_issuer must use https://")
-    if root is not None:
-        wf_path = _confine_repo_path(root, values["workflow_path"])
-        if not wf_path.is_file():
-            raise ValueError(
-                f"deploy/release/dist.toml [signing].workflow_path not found: {values['workflow_path']}"
-            )
-    return {
-        "issuer": values["sigstore_oidc_issuer"],
-        "repository": values["workflow_repository"],
-        "workflow_path": values["workflow_path"],
-        "source_ref": values["source_ref"],
-    }
-
-
-def check_release_configs(root: Path = ROOT) -> dict[str, Any]:
-    version_file = (root / "deploy" / "release" / "VERSION").read_text("utf-8").strip()
-    if not SEMVER_RE.match(version_file):
-        raise ValueError(f"invalid deploy/release/VERSION: {version_file}")
-
-    rp_cfg = json.loads((root / "deploy" / "release" / "release-please-config.json").read_text("utf-8"))
-    rp_manifest = json.loads((root / "deploy" / "release" / ".release-please-manifest.json").read_text("utf-8"))
-
-    packages = rp_cfg.get("packages", {})
-    if not packages or "." not in packages:
-        raise ValueError("release-please-config.json must configure root '.' and workspace packages")
-    if packages["."].get("version-file") != "deploy/release/VERSION":
-        raise ValueError("release-please-config.json root '.' must set version-file='deploy/release/VERSION'")
-    if rp_manifest.get(".") != version_file:
-        raise ValueError(f".release-please-manifest.json['.'] ({rp_manifest.get('.')}) != VERSION ({version_file})")
-
-    surfaces = tomllib.loads((root / "contracts" / "surfaces.toml").read_text("utf-8")).get("crates", {})
-    for pkg_path in packages:
-        if pkg_path not in rp_manifest:
-            raise ValueError(f"package '{pkg_path}' missing from .release-please-manifest.json")
-        full = _confine_repo_path(root, pkg_path)
-        if not full.exists():
-            raise ValueError(f"configured release-please package path does not exist: {pkg_path}")
-        if pkg_path.startswith("crates/"):
-            crate_name = pkg_path.split("/", 1)[1]
-            meta = surfaces.get(crate_name, {})
-            if meta.get("publish") is False or not meta:
-                raise ValueError(f"unpublished/internal crate '{pkg_path}' must not be in release-please-config.json")
-
-    dist = tomllib.loads((root / "deploy" / "release" / "dist.toml").read_text("utf-8"))
-    _extract_dist_oidc(dist, root=root)
-    tuf_path = _confine_repo_path(root, dist["trust"]["initial_root_path"])
-    sigstore_path = _confine_repo_path(root, dist["trust"]["trusted_root_path"])
-    validate_tuf_root_doc(
-        json.loads(tuf_path.read_text("utf-8")),
-        max_expires_days=max_root_expires_days(root),
-    )
-    validate_sigstore_trusted_root(json.loads(sigstore_path.read_text("utf-8")))
-
-    checklist = tomllib.loads((root / "deploy" / "release" / "checklist.toml").read_text("utf-8"))
-    if checklist.get("gates", {}).get("fips", {}).get("forbid_macos_fips_claim") is not True:
-        raise ValueError("checklist.toml must forbid macOS FIPS claim")
-
-    fips = load_fips_policy(root)
-    if fips["platforms"]["macos"]["fips_supported"] is not False:
-        raise ValueError("security/fips-policy.toml must mark macOS fips_supported = false")
-    if fips["platforms"]["macos"]["cmvp_certificate"]:
-        raise ValueError("security/fips-policy.toml must not specify macOS CMVP certificate")
-
-    check_lifecycle_and_support_drift(root)
-    comp_summary = validate_components_config(root=root)
-
-    return {
-        "bundle_version": version_file,
-        "package_count": len(packages),
-        "component_count": comp_summary["component_count"],
-        "tuf_root_sha256": sha256_file(tuf_path),
-        "sigstore_trusted_root_sha256": sha256_file(sigstore_path),
-    }
-
-
-def build_release_manifest(
-    bundle_version: str,
-    commit_sha: str,
-    channel: str,
-    artefacts: list[dict[str, Any]],
-    root: Path = ROOT,
-) -> dict[str, Any]:
-    lifecycle = load_lifecycle_contract(root)
-    allowed_channels = lifecycle["channels"]["allowed"]
-    if not COMMIT_SHA_RE.match(commit_sha):
-        raise ValueError(f"commit must be 40-char lowercase hex: {commit_sha}")
-    if channel not in allowed_channels:
-        raise ValueError(f"invalid release channel {channel!r}; expected one of {allowed_channels}")
-    if not artefacts:
-        raise ValueError("release manifest requires at least one artefact")
-
-    support = load_support_contract(root)
-    dist = tomllib.loads((root / "deploy" / "release" / "dist.toml").read_text("utf-8"))
-    fips = load_fips_policy(root)
-    tuf_path = _confine_repo_path(root, dist["trust"]["initial_root_path"])
-    sigstore_path = _confine_repo_path(root, dist["trust"]["trusted_root_path"])
-    tuf_doc = json.loads(tuf_path.read_text("utf-8"))
-
-    contracts_map = {
-        c["name"]: {"min": c["version"], "max": c["version"]}
-        for c in support["compatibility_matrix"]["contracts"]
-    }
-    digest_pairs = "\n".join(
-        f"{a['name']}:{a['sha256']}" for a in sorted(artefacts, key=lambda item: str(item["name"]))
-    )
-    bundle_sha256 = hashlib.sha256(digest_pairs.encode("utf-8")).hexdigest()
-
-    cmvp_claimed = bool(fips.get("cmvp_validation_claimed", False))
-    platforms_cfg = fips.get("platforms", {}) if isinstance(fips.get("platforms"), dict) else {}
-    linux_plat = platforms_cfg.get("linux") if isinstance(platforms_cfg.get("linux"), dict) else {}
-    active_platforms = [
-        p
-        for p in ("linux", "windows")
-        if isinstance(platforms_cfg.get(p), dict) and platforms_cfg[p].get("cmvp_active") is True
-    ]
-    fips_module = (
-        {
-            "name": str(linux_plat["module_name"]),
-            "certificate": str(linux_plat["cmvp_certificate"]),
-            "platforms": active_platforms,
-        }
-        if cmvp_claimed and active_platforms and linux_plat.get("module_name") and linux_plat.get("cmvp_certificate")
-        else None
-    )
-
-    max_hop = int(lifecycle["policy"]["max_upgrade_minor_hop"])
-    t_maj, t_min, _ = parse_semver(bundle_version)
-    min_upgrade_from = f"{t_maj}.{max(0, t_min - max_hop)}.0"
-    oidc = _extract_dist_oidc(dist)
-
-    return {
-        "schema_version": "grdr.release-manifest.v1",
-        "bundle_version": bundle_version,
-        "commit": commit_sha,
-        "released_at": format_utc_now(),
-        "channel": channel,
-        "avoid": False,
-        "platform_signed": all(bool(a.get("platform_signature_present")) for a in artefacts),
-        "wire_major": 1,
-        "schema_rev": 1,
-        "fips_module": fips_module,
-        "fips_status": "validated" if fips_module else "unvalidated-pending-sp-24-2",
-        "trusted_root": {
-            "tuf_root_version": int(tuf_doc["signed"]["version"]),
-            "tuf_root_sha256": sha256_file(tuf_path),
-            "sigstore_trusted_root_sha256": sha256_file(sigstore_path),
-        },
-        "oidc": oidc,
-        "compat": {
-            "contracts": contracts_map,
-            "min_upgrade_from": min_upgrade_from,
-            "required_stops": [],
-            "postgresql_major": int(support["platform"]["databases"]["postgresql_major"]),
-            "kubernetes_min": str(support["platform"]["kubernetes"]["supported_versions"][0]),
-            "helm_min": str(support["platform"]["kubernetes"]["helm_min_v3"]),
-        },
-        "components": {
-            "grdr-bundle": {
-                "version": bundle_version,
-                "sha256": bundle_sha256,
-                "signed": all(bool(a.get("sigstore_bundle")) for a in artefacts),
-            }
-        },
-        "artefacts": artefacts,
-        "upgrade_paths": [
-            {
-                "from_version": min_upgrade_from,
-                "to_version": bundle_version,
-                "hops": compute_upgrade_hops(min_upgrade_from, bundle_version),
-                "rollback_supported": True,
-            }
-        ],
-    }
-
-
-def collect_release_artefacts(
-    dist_dir: Path,
-    bundle_version: str,
-    repo: str,
-    out_file: Path | None = None,
-    root: Path = ROOT,
-) -> list[dict[str, Any]]:
-    parse_semver(bundle_version)
-    if not REPO_SLUG_RE.match(repo):
-        raise ValueError(f"invalid repository slug: {repo!r}")
-    if not dist_dir.is_dir():
-        raise FileNotFoundError(f"release artefact directory missing: {dist_dir}")
-
-    cfg = load_components_config(root)
-    items: list[dict[str, Any]] = []
-    for path in sorted(dist_dir.iterdir()):
-        name = path.name
-        if not path.is_file():
-            continue
-        classified = classify_artefact_name(name, bundle_version, root=root, components_cfg=cfg)
-        if classified is None:
-            continue
-        kind, os_kind, arch_kind = classified
-        digest = sha256_file(path)
-        sig_path = path.with_name(f"{name}.sigstore.json")
-        entry: dict[str, Any] = {
-            "name": name,
-            "kind": kind,
-            "os": os_kind,
-            "arch": arch_kind,
-            "uri": release_uri_for_asset(name, bundle_version, repo, root=root, components_cfg=cfg),
-            "sha256": digest,
-            "size_bytes": max(1, path.stat().st_size),
-            "platform_signature_present": False,
-        }
-        if sig_path.is_file():
-            entry["sigstore_bundle"] = sig_path.name
-        items.append(entry)
-
-    if out_file is not None:
-        out_file.parent.mkdir(parents=True, exist_ok=True)
-        out_file.write_text(json.dumps(items, indent=2) + "\n", "utf-8")
-    return items
+from template_tools import (
+    DEFAULT_BRAND_REL as DEFAULT_BRAND_REL,
+    DEFAULT_BRAND_TOML as DEFAULT_BRAND_TOML,
+    DEFAULT_DIST_REL as DEFAULT_DIST_REL,
+    DEFAULT_DIST_TOML as DEFAULT_DIST_TOML,
+    DEFAULT_HOMEBREW_TEMPLATE as DEFAULT_HOMEBREW_TEMPLATE,
+    HEX64_RE as HEX64_RE,
+    PLACEHOLDER_TOKEN_RE as PLACEHOLDER_TOKEN_RE,
+    _escape_identity_regex as _escape_identity_regex,
+    _escape_ruby_string as _escape_ruby_string,
+    _render_token_template as _render_token_template,
+    _resolve_homebrew_archive_entry as _resolve_homebrew_archive_entry,
+    _ruby_formula_class as _ruby_formula_class,
+    _sh_single_quote as _sh_single_quote,
+    _sh_write_file_body as _sh_write_file_body,
+    homebrew_tap_github_repo as homebrew_tap_github_repo,
+    render_default_install_config as render_default_install_config,
+    render_homebrew_formula as render_homebrew_formula,
+    render_user_install as render_user_install,
+)
+from trust_tools import (
+    ED25519_SPKI_PREFIX as ED25519_SPKI_PREFIX,
+    KID_RE as KID_RE,
+    TUF_ROLE_ORDER as TUF_ROLE_ORDER,
+    _canonical_root_signed_message as _canonical_root_signed_message,
+    _extract_dist_oidc as _extract_dist_oidc,
+    _verify_ed25519_signature as _verify_ed25519_signature,
+    format_utc_now as format_utc_now,
+    max_root_expires_days as max_root_expires_days,
+    parse_utc_timestamp as parse_utc_timestamp,
+    validate_sigstore_trusted_root as validate_sigstore_trusted_root,
+    validate_tuf_root_doc as validate_tuf_root_doc,
+)
 
 
 def _ensure_rust_target(target_triple: str, root: Path = ROOT) -> None:
@@ -807,9 +128,7 @@ def _ensure_rust_target(target_triple: str, root: Path = ROOT) -> None:
         raise RuntimeError(f"failed adding pinned target {target_triple} on toolchain {pinned_channel}")
 
 
-def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(newline="\n")
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Guardrails ADR release pipeline utilities")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check-config")
@@ -830,6 +149,10 @@ def main(argv: list[str] | None = None) -> int:
     rm.add_argument("--artefacts-json", type=Path, required=True)
     rm.add_argument("--out-manifest", type=Path, required=True)
     rm.add_argument("--out-upgrade-path", type=Path, required=True)
+    rm.add_argument("--component-digest", action="append", default=[], metavar="COMPONENT=SHA256")
+
+    sc = sub.add_parser("stamp-chart-digests")
+    sc.add_argument("--manifest", type=Path, required=True)
 
     ca = sub.add_parser("collect-artefacts")
     ca.add_argument("--dist-dir", type=Path, required=True)
@@ -888,6 +211,7 @@ def main(argv: list[str] | None = None) -> int:
 
     vr = sub.add_parser("verify-rebuilder")
     vr.add_argument("--version", required=True)
+    vr.add_argument("--source-date-epoch", type=int, required=True)
     vr.add_argument("--pair", action="append", required=True)
     vr.add_argument("--out", type=Path, required=True)
 
@@ -907,6 +231,16 @@ def main(argv: list[str] | None = None) -> int:
     vc = sub.add_parser("verify-containerfile")
     vc.add_argument("--path", type=Path, action="append", required=True)
 
+    ru = sub.add_parser("render-user-install")
+    ru.add_argument("--manifest", type=Path, required=True)
+    ru.add_argument("--out", type=Path, required=True)
+    ru.add_argument("--brand", type=Path)
+    ru.add_argument("--dist", type=Path)
+
+    rdc = sub.add_parser("render-default-install-config")
+    rdc.add_argument("--dist", type=Path, default=DEFAULT_DIST_TOML)
+    rdc.add_argument("--out", type=Path)
+
     fp = sub.add_parser("check-fuzz-parity")
     fp.add_argument("--targets", type=Path, default=ROOT / "security" / "fuzz-targets.toml")
     fp.add_argument("--build-script", type=Path, default=ROOT / ".clusterfuzzlite" / "build.sh")
@@ -918,50 +252,126 @@ def main(argv: list[str] | None = None) -> int:
     cg = sub.add_parser("check-grype-report")
     cg.add_argument("--report", type=Path, required=True)
 
-    args = parser.parse_args(argv)
+    dv = sub.add_parser("dist-value", help="print one string of dist.toml, named by its dotted key")
+    dv.add_argument("--key", required=True)
+
+    dso = sub.add_parser("dist-source-origin", help="print the highest-priority [[updates.sources]] URI for a role")
+    dso.add_argument("--role", required=True)
+
+    hf = sub.add_parser("homebrew-formula")
+    hf.add_argument("--manifest", type=Path, required=True)
+    hf.add_argument("--out", type=Path, required=True)
+    hf.add_argument("--dist", type=Path, default=DEFAULT_DIST_TOML)
+    hf.add_argument("--brand", type=Path, default=DEFAULT_BRAND_TOML)
+    hf.add_argument("--template", type=Path, default=DEFAULT_HOMEBREW_TEMPLATE)
+    hf.add_argument("--json", action="store_true")
+    msix_tools.add_parsers(sub)
+    msix_build.add_parsers(sub)
+    return parser
+
+
+def _cmd_support_matrix(args: argparse.Namespace) -> int:
+    matrix = build_support_matrix()
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(matrix, indent=2) + "\n", "utf-8")
+    if args.check_workflow:
+        missing = check_workflow_matrix_coverage(matrix, args.check_workflow)
+        if missing:
+            for item in missing:
+                print(f"ERROR: {item}", file=sys.stderr)
+            return 1
+    print(f"support-matrix PASS ({len(matrix['tier1_cells'])} Tier 1 targets verified)")
+    return 0
+
+
+def _cmd_build_manifest(args: argparse.Namespace) -> int:
+    artefacts = json.loads(args.artefacts_json.read_text("utf-8"))
+    component_digests: dict[str, str] = {}
+    for raw in args.component_digest:
+        if "=" not in raw:
+            raise ValueError(f"--component-digest must be COMPONENT=SHA256, got {raw!r}")
+        comp, digest = raw.split("=", 1)
+        if not comp or comp != comp.strip():
+            raise ValueError(f"--component-digest component name must not be empty or whitespace-padded: {comp!r}")
+        if comp in component_digests:
+            raise ValueError(f"duplicate --component-digest for component {comp!r}")
+        component_digests[comp] = digest
+    manifest = build_release_manifest(
+        args.version,
+        args.commit,
+        args.channel,
+        artefacts,
+        component_digests=component_digests or None,
+    )
+    args.out_manifest.parent.mkdir(parents=True, exist_ok=True)
+    args.out_manifest.write_text(json.dumps(manifest, indent=2) + "\n", "utf-8")
+    upgrade_path = build_upgrade_path_doc(args.version, manifest)
+    args.out_upgrade_path.parent.mkdir(parents=True, exist_ok=True)
+    args.out_upgrade_path.write_text(json.dumps(upgrade_path, indent=2) + "\n", "utf-8")
+    print(f"release-manifest PASS ({args.out_manifest})")
+    return 0
+
+
+def _cmd_homebrew_formula(args: argparse.Namespace) -> int:
+    rendered = render_homebrew_formula(
+        args.manifest,
+        args.out,
+        dist_path=args.dist,
+        brand_path=args.brand,
+        template_path=args.template,
+    )
+    dist = tomllib.loads(args.dist.read_text("utf-8"))
+    brand = tomllib.loads(args.brand.read_text("utf-8"))
+    manifest_doc = json.loads(args.manifest.read_text("utf-8"))
+    tap_slug = str(dist["registries"]["homebrew_tap"]).strip()
+    formula_name = str(brand["identity"]["namespace"]).strip()
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "formula_name": formula_name,
+                    "formula_path": str(args.out),
+                    "version": str(manifest_doc["bundle_version"]),
+                    "tap_slug": tap_slug,
+                    "tap_repo": homebrew_tap_github_repo(tap_slug),
+                    "bytes": len(rendered.encode("utf-8")),
+                }
+            )
+        )
+    else:
+        print(f"homebrew-formula PASS ({formula_name} {manifest_doc['bundle_version']} -> {args.out})")
+    return 0
+
+
+def dist_value(dotted_key: str) -> str:
+    """The string at `dotted_key` of dist.toml, so a workflow never spells an origin or a path."""
+    node: object = tomllib.loads(DEFAULT_DIST_TOML.read_text("utf-8"))
+    for part in dotted_key.split("."):
+        if not isinstance(node, dict) or part not in node:
+            raise ValueError(f"dist.toml has no `{dotted_key}`")
+        node = node[part]
+    if not isinstance(node, str) or not node:
+        raise ValueError(f"dist.toml `{dotted_key}` is not a non-empty string")
+    return node
+
+
+def _dispatch(args: argparse.Namespace) -> int:
     if args.cmd == "check-config":
         summary = check_release_configs()
         print(f"release config PASS (version={summary['bundle_version']}, packages={summary['package_count']})")
         return 0
     if args.cmd == "support-matrix":
-        matrix = build_support_matrix()
-        if args.out is not None:
-            args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(json.dumps(matrix, indent=2) + "\n", "utf-8")
-        if args.check_workflow:
-            missing = check_workflow_matrix_coverage(matrix, args.check_workflow)
-            if missing:
-                for item in missing:
-                    print(f"ERROR: {item}", file=sys.stderr)
-                return 1
-        print(f"support-matrix PASS ({len(matrix['tier1_cells'])} Tier 1 targets verified)")
-        return 0
+        return _cmd_support_matrix(args)
     if args.cmd == "validate-fips-sbom":
         validate_fips_sbom_document(json.loads(args.sbom.read_text("utf-8")), args.os, args.fips)
         print(f"fips-sbom PASS (os={args.os}, fips={args.fips})")
         return 0
     if args.cmd == "build-manifest":
-        artefacts = json.loads(args.artefacts_json.read_text("utf-8"))
-        support = load_support_contract()
-        manifest = build_release_manifest(args.version, args.commit, args.channel, artefacts)
-        args.out_manifest.parent.mkdir(parents=True, exist_ok=True)
-        args.out_manifest.write_text(json.dumps(manifest, indent=2) + "\n", "utf-8")
-        upgrade_path = {
-            "version": args.version,
-            "from": manifest["upgrade_paths"],
-            "required_stops": manifest["compat"]["required_stops"],
-            "min_backup_age_h": 24,
-            "tested": {
-                "kubernetes": support["platform"]["kubernetes"]["supported_versions"],
-                "postgresql_major": manifest["compat"]["postgresql_major"],
-                "nats": support["platform"]["bus"]["distributed"],
-                "object_stores": support["platform"]["object_stores"]["tier1"],
-                "helm_min": manifest["compat"]["helm_min"],
-            },
-        }
-        args.out_upgrade_path.parent.mkdir(parents=True, exist_ok=True)
-        args.out_upgrade_path.write_text(json.dumps(upgrade_path, indent=2) + "\n", "utf-8")
-        print(f"release-manifest PASS ({args.out_manifest})")
+        return _cmd_build_manifest(args)
+    if args.cmd == "stamp-chart-digests":
+        stamped = stamp_chart_digests(args.manifest)
+        print(f"stamp-chart-digests PASS ({len(stamped)} charts)")
         return 0
     if args.cmd == "collect-artefacts":
         items = collect_release_artefacts(args.dist_dir, args.version, args.repo, args.out)
@@ -1044,7 +454,9 @@ def main(argv: list[str] | None = None) -> int:
             if len(parts) != 3 or parts[1] not in ("true", "false"):
                 raise ValueError(f"invalid --pair {raw!r}; expected <triple>:<true|false>:<dir>")
             parsed_pairs.append((parts[0], parts[1] == "true", Path(parts[2])))
-        verify_rebuilder_pairs(args.version, parsed_pairs, out_file=args.out)
+        verify_rebuilder_pairs(
+            args.version, parsed_pairs, source_date_epoch=args.source_date_epoch, out_file=args.out
+        )
         print(f"verify-rebuilder PASS ({len(parsed_pairs)} targets -> {args.out})")
         return 0
     if args.cmd == "stage-release-dist":
@@ -1081,7 +493,44 @@ def main(argv: list[str] | None = None) -> int:
         total = check_grype_report(json.loads(args.report.read_text("utf-8")))
         print(f"check-grype-report PASS ({total} matches checked, 0 KEV/High/Critical)")
         return 0
+    if args.cmd == "homebrew-formula":
+        return _cmd_homebrew_formula(args)
+    if args.cmd == "render-msix-manifest":
+        return msix_tools.run_render_msix_manifest(args)
+    if args.cmd == "render-install-notes":
+        return msix_tools.run_render_install_notes(args)
+    if args.cmd == "build-msix-bundle":
+        return msix_build.run_build_msix_bundle(args)
+    if args.cmd == "dist-value":
+        print(dist_value(args.key))
+        return 0
+    if args.cmd == "dist-source-origin":
+        print(dist_source_origin(tomllib.loads(DEFAULT_DIST_TOML.read_text("utf-8")), args.role))
+        return 0
+    if args.cmd == "render-user-install":
+        script_out, unit_out = render_user_install(
+            args.manifest,
+            args.out,
+            brand_path=args.brand,
+            dist_path=args.dist,
+        )
+        print(f"render-user-install PASS ({script_out}, {unit_out})")
+        return 0
+    if args.cmd == "render-default-install-config":
+        rendered = render_default_install_config(dist_path=args.dist, out_path=args.out)
+        if args.out is None:
+            sys.stdout.write(rendered)
+        else:
+            print(f"render-default-install-config PASS ({args.out})")
+        return 0
     return 2
+
+
+def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(newline="\n")
+    args = _build_parser().parse_args(argv)
+    return _dispatch(args)
 
 
 if __name__ == "__main__":

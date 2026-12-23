@@ -5,6 +5,10 @@ name: Aider
 vendor: Aider
 kind: coding-agent
 catalogue_tier: B
+support_tier: tier2
+icon:
+  lucide: terminal
+  tone: accent
 surfaces: [cli]
 declared_action_classes: [exec, file.read, file.write, net.request, llm.request]
 containment_default: monitored
@@ -27,14 +31,15 @@ routes:
   artifacts:
     skills: []
     plugins: []
-    rules: [.aider.conf.yml, $WORKSPACE/CONVENTIONS.md]
+    rules:
+      - {path: .aider.conf.yml, mode: file}
+      - {path: $WORKSPACE/CONVENTIONS.md, mode: file}
     commands: []
     subagents: []
     transcripts: [.aider.chat.history.md]
   autonomy_flags: [--yes-always, --yes]
 hook:
   supported: false
-  dialect: aider
   config_rel: ""
   config_format: none
   root_key: ""
@@ -44,3 +49,14 @@ hook:
   timeout_ms: 250
   fail_mode: open
   mdm_ids: {}
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child

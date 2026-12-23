@@ -2,40 +2,43 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Trusted sibling binary discovery, `grdr-proxy` supervision, and jittered
+//! `grdr-proxy` supervision, and jittered
 //! scheduler ticks for discovery, uplink check-in, spool flush, offline hook spool ingest, and
 //! updater handover.
 
-use std::path::PathBuf;
-use std::process::{Child, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use grdr_crypto::{encode_lower_hex, sha256_hex};
-use grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir;
 use grdr_store_local::spool_io::SpoolLane;
 use grdr_wire::frame::WirePayload;
-use grdr_wire::messages::{UpdaterCommandFrame, UplinkCommandFrame};
+use grdr_wire::messages::UplinkCommandFrame;
 use serde::Serialize;
 
-use crate::catalogue_guard::discover_installed_agents;
-use crate::child_loop::minimal_child_env;
-use crate::child_loop::pinned_binary::verify_binary_ancestors_and_file;
+use crate::inventory_scan::{ScanOutcome, ScanSchedule};
 use crate::state::{DaemonState, UplinkState, now_wall};
 use crate::supervisor::child_link::ChildLink;
-use crate::uplink::{apply_checkin_reply, build_checkin_payload, record_worker_refusal};
+use crate::uplink::{
+    CheckinIntent, apply_checkin_reply_coded, build_checkin_payload_for, record_worker_refusal,
+};
 use crate::uplink_transport::UplinkSession;
 
 mod hook_spool_ingest;
+mod proxy_slot;
 mod worker_discovery;
 
-pub(crate) use self::worker_discovery::{WorkerOverrides, resolve_worker_bins};
+pub(crate) use self::proxy_slot::{ProxyProcessSlot, ProxyRestartSpec};
+pub(crate) use self::worker_discovery::{
+    WorkerOverrides, discover_trusted_worker_for_dirs, discover_trusted_worker_for_state_dir,
+    resolve_effective_update_authority, resolve_worker_bins,
+};
 
-const DISCOVERY_CADENCE_SECS: u64 = 15;
 const CHECKIN_BASE_CADENCE_SECS: u64 = 30;
 const FLUSH_BASE_CADENCE_SECS: u64 = 15;
 const UPDATER_CHECK_CADENCE_SECS: u64 = 60;
 const MAX_FLUSH_BATCH_RECORDS: usize = 32;
 const MAX_FLUSH_BATCH_BYTES: usize = 256 * 1024;
-const MAX_HOOK_SPOOL_BATCHES_PER_TICK: usize = 32;
+const CODE_CHECKIN: &str = "GRDR-DAEM-0002";
 
 #[derive(Debug, Serialize)]
 struct FlushRecordWire {
@@ -51,83 +54,82 @@ struct FlushSpoolWire<'a> {
     resolved_ips: Vec<String>,
 }
 
-pub(crate) struct ProxyProcessSlot {
-    pub(crate) spec: Option<ProxyRestartSpec>,
-    pub(crate) child: Option<Child>,
-    pub(crate) retry_not_before_s: i64,
+struct BackgroundSlot<T = ()> {
+    name: &'static str,
+    handle: Option<std::thread::JoinHandle<T>>,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct ProxyRestartSpec {
-    pub(crate) bin_path: PathBuf,
-    pub(crate) protected_profile: bool,
-    pub(crate) decide_endpoint: Option<String>,
-    pub(crate) local_endpoint: Option<String>,
-    pub(crate) state_dir: PathBuf,
-}
+impl<T: Send + 'static> BackgroundSlot<T> {
+    const fn empty(name: &'static str) -> Self {
+        Self { name, handle: None }
+    }
 
+    fn is_running(&self) -> bool {
+        self.handle.as_ref().is_some_and(|h| !h.is_finished())
+    }
+
+    fn spawn_if_idle(&mut self, task: impl FnOnce() -> T + Send + 'static) {
+        if self.is_running() {
+            return;
+        }
+        self.finish();
+        match std::thread::Builder::new()
+            .name(self.name.into())
+            .spawn(task)
+        {
+            Ok(handle) => self.handle = Some(handle),
+            Err(err) => {
+                tracing::warn!(worker = self.name, error = %err, "could not start scheduler worker")
+            }
+        }
+    }
+
+    fn finish(&mut self) -> Option<T> {
+        let handle = self.handle.take()?;
+        match handle.join() {
+            Ok(val) => Some(val),
+            Err(_) => {
+                tracing::warn!(worker = self.name, "scheduler worker ended abnormally");
+                None
+            }
+        }
+    }
+}
 pub(crate) struct SchedulerCadence {
     device_jitter_s: u64,
-    next_discovery_tick: u64,
+    scan_schedule: ScanSchedule,
     next_checkin_tick: u64,
     next_flush_tick: u64,
     next_updater_tick: u64,
     next_hook_spool_tick: u64,
+    hook_spool_cursor: hook_spool_ingest::DropboxScanCursor,
     pub(crate) handover_requested: bool,
-    checkin_worker: Option<std::thread::JoinHandle<()>>,
+    handover_flag: Arc<AtomicBool>,
+    discovery_worker: BackgroundSlot<ScanOutcome>,
+    checkin_worker: BackgroundSlot,
+    flush_worker: BackgroundSlot,
+    hook_spool_worker: BackgroundSlot<hook_spool_ingest::DropboxScanCursor>,
+    updater_worker: BackgroundSlot,
 }
 
-impl ProxyProcessSlot {
-    pub(crate) const fn empty() -> Self {
+/// A check-in that did not deliver a verified reply: the registered code, the text for the
+/// operator, and whether a retry can fix it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CheckinFailure {
+    pub(crate) code: String,
+    pub(crate) reason: String,
+    pub(crate) refusal_final: bool,
+}
+
+impl CheckinFailure {
+    fn local(reason: impl Into<String>) -> Self {
         Self {
-            spec: None,
-            child: None,
-            retry_not_before_s: 0,
-        }
-    }
-
-    pub(crate) fn start_or_supervise(&mut self, now_s: i64) {
-        let Some(ref spec) = self.spec else {
-            return;
-        };
-        if let Some(child) = self.child.as_mut() {
-            match child.try_wait() {
-                Ok(None) => return,
-                Ok(Some(status)) => {
-                    tracing::warn!(%status, "grdr-proxy exited; scheduling restart");
-                    self.child = None;
-                    self.retry_not_before_s = now_s.saturating_add(2);
-                }
-                Err(err) => {
-                    tracing::warn!(error = %err, "failed checking grdr-proxy status");
-                    self.child = None;
-                    self.retry_not_before_s = now_s.saturating_add(2);
-                }
-            }
-        }
-        if now_s < self.retry_not_before_s {
-            return;
-        }
-        match spawn_proxy_child(spec) {
-            Ok(proc_child) => {
-                self.child = Some(proc_child);
-                self.retry_not_before_s = 0;
-            }
-            Err(err) => {
-                tracing::warn!(error = %err, "failed spawning grdr-proxy");
-                self.retry_not_before_s = now_s.saturating_add(5);
-            }
-        }
-    }
-
-    pub(crate) fn kill_and_wait(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            code: CODE_CHECKIN.to_owned(),
+            reason: reason.into(),
+            refusal_final: false,
         }
     }
 }
-
 impl SchedulerCadence {
     pub(crate) fn new(device_id: &str) -> Self {
         let hash = sha256_hex(device_id.as_bytes());
@@ -140,72 +142,96 @@ impl SchedulerCadence {
         let jitter = first_byte % 7;
         Self {
             device_jitter_s: jitter,
-            next_discovery_tick: DISCOVERY_CADENCE_SECS,
+            scan_schedule: ScanSchedule::new(),
             next_checkin_tick: 2u64.saturating_add(jitter),
             next_flush_tick: 5u64.saturating_add(jitter),
             next_updater_tick: 10u64.saturating_add(jitter),
             next_hook_spool_tick: 1,
+            hook_spool_cursor: hook_spool_ingest::DropboxScanCursor::default(),
             handover_requested: false,
-            checkin_worker: None,
+            handover_flag: Arc::new(AtomicBool::new(false)),
+            discovery_worker: BackgroundSlot::empty("agent-discovery"),
+            checkin_worker: BackgroundSlot::empty("uplink-checkin"),
+            flush_worker: BackgroundSlot::empty("uplink-flush"),
+            hook_spool_worker: BackgroundSlot::empty("hook-spool-ingest"),
+            updater_worker: BackgroundSlot::empty("updater-handover"),
         }
     }
 
     pub(crate) fn tick(&mut self, seq: u64, state: &DaemonState, state_dir: &std::path::Path) {
-        if seq >= self.next_discovery_tick {
-            self.next_discovery_tick = seq.saturating_add(DISCOVERY_CADENCE_SECS);
-            refresh_state_discovery(state);
+        if self.handover_flag.load(Ordering::Acquire) {
+            self.handover_requested = true;
+        }
+        if !self.discovery_worker.is_running() {
+            if let Some(outcome) = self.discovery_worker.finish() {
+                self.scan_schedule.record_outcome(seq, outcome, state);
+                if outcome == ScanOutcome::Changed {
+                    self.next_checkin_tick = seq;
+                }
+            }
+            if let Some(cycle) = self.scan_schedule.begin_cycle(seq, state) {
+                let state = state.clone();
+                self.discovery_worker
+                    .spawn_if_idle(move || cycle.run(&state));
+            }
         }
         if seq >= self.next_checkin_tick {
             self.next_checkin_tick = seq
                 .saturating_add(CHECKIN_BASE_CADENCE_SECS)
                 .saturating_add(self.device_jitter_s);
-            self.start_checkin_tick(seq, state);
+            let state = state.clone();
+            self.checkin_worker
+                .spawn_if_idle(move || run_uplink_checkin_tick(seq, &state));
         }
         if seq >= self.next_flush_tick {
             self.next_flush_tick = seq
                 .saturating_add(FLUSH_BASE_CADENCE_SECS)
                 .saturating_add(self.device_jitter_s);
-            run_uplink_flush_tick(seq, state);
+            let state = state.clone();
+            self.flush_worker
+                .spawn_if_idle(move || run_uplink_flush_tick(seq, &state));
         }
         if seq >= self.next_hook_spool_tick {
             self.next_hook_spool_tick = seq.saturating_add(hook_spool_ingest_cadence_secs());
-            run_hook_spool_ingest(state, state_dir);
+            if !self.hook_spool_worker.is_running() {
+                self.finish_hook_spool_ingest();
+                let state = state.clone();
+                let dir = state_dir.to_path_buf();
+                let cursor = std::mem::take(&mut self.hook_spool_cursor);
+                self.hook_spool_worker
+                    .spawn_if_idle(move || run_hook_spool_ingest(&state, &dir, cursor));
+            }
         }
         if seq >= self.next_updater_tick {
             self.next_updater_tick = seq
                 .saturating_add(UPDATER_CHECK_CADENCE_SECS)
                 .saturating_add(self.device_jitter_s);
-            if run_updater_tick(seq, state, state_dir) {
-                self.handover_requested = true;
-            }
+            let state = state.clone();
+            let dir = state_dir.to_path_buf();
+            let handover_flag = Arc::clone(&self.handover_flag);
+            self.updater_worker.spawn_if_idle(move || {
+                if run_updater_tick(seq, &state, &dir) {
+                    handover_flag.store(true, Ordering::Release);
+                }
+            });
+        }
+        if self.handover_flag.load(Ordering::Acquire) {
+            self.handover_requested = true;
         }
     }
 
-    pub(crate) fn finish_checkin(&mut self) {
-        if let Some(handle) = self.checkin_worker.take()
-            && handle.join().is_err()
-        {
-            tracing::warn!("scheduled check-in worker ended abnormally");
+    pub(crate) fn finish_hook_spool_ingest(&mut self) {
+        if let Some(cursor) = self.hook_spool_worker.finish() {
+            self.hook_spool_cursor = cursor;
         }
     }
 
-    fn start_checkin_tick(&mut self, seq: u64, state: &DaemonState) {
-        if self
-            .checkin_worker
-            .as_ref()
-            .is_some_and(|running| !running.is_finished())
-        {
-            return;
-        }
-        self.finish_checkin();
-        let state = state.clone();
-        match std::thread::Builder::new()
-            .name("uplink-checkin".into())
-            .spawn(move || run_uplink_checkin_tick(seq, &state))
-        {
-            Ok(handle) => self.checkin_worker = Some(handle),
-            Err(err) => tracing::warn!(error = %err, "could not start scheduled check-in"),
-        }
+    pub(crate) fn finish(&mut self) {
+        self.discovery_worker.finish();
+        self.checkin_worker.finish();
+        self.flush_worker.finish();
+        self.finish_hook_spool_ingest();
+        self.updater_worker.finish();
     }
 }
 
@@ -217,57 +243,32 @@ fn hook_spool_ingest_cadence_secs() -> u64 {
 
 /// Seals pending offline hook spool batches on the first tick after start and then on a cadence; a
 /// failure keeps the batch on disk for the next pass, which resumes without repeating a record.
-fn run_hook_spool_ingest(state: &DaemonState, state_dir: &std::path::Path) {
-    for _ in 0..MAX_HOOK_SPOOL_BATCHES_PER_TICK {
-        match hook_spool_ingest::ingest_hook_offline_spool(state, state_dir) {
-            Ok(report) if report.is_quiet() => break,
-            Ok(report) => {
-                tracing::info!(
-                    sealed = report.sealed,
-                    remaining = report.remaining,
-                    malformed = report.malformed,
-                    dropped_by_shim = report.dropped_by_shim,
-                    rejected = report.rejected.map(|r| r.as_str()),
-                    "offline hook spool sealed into the audit spool"
-                );
-                if report.remaining > 0 {
-                    break;
-                }
-            }
-            Err(error) => {
-                tracing::warn!(%error, "offline hook spool ingest deferred");
-                break;
-            }
+fn run_hook_spool_ingest(
+    state: &DaemonState,
+    state_dir: &std::path::Path,
+    mut cursor: hook_spool_ingest::DropboxScanCursor,
+) -> hook_spool_ingest::DropboxScanCursor {
+    match hook_spool_ingest::ingest_hook_offline_sweep_with_cursor(state, state_dir, &mut cursor) {
+        Ok(report) if report.is_quiet() => {}
+        Ok(report) => {
+            tracing::info!(
+                sealed = report.sealed,
+                remaining = report.remaining,
+                malformed = report.malformed,
+                dropped_by_shim = report.dropped_by_shim,
+                rejected = report.rejected.map(|r| r.as_str()),
+                "offline hook spool sealed into the audit spool"
+            );
+        }
+        Err(error) => {
+            tracing::warn!(%error, "offline hook spool ingest deferred");
         }
     }
-}
-
-fn spawn_proxy_child(spec: &ProxyRestartSpec) -> Result<Child, String> {
-    let binary = verify_binary_ancestors_and_file(&spec.bin_path, spec.protected_profile)?;
-    let mut cmd = binary.command()?;
-    cmd.env_clear();
-    for (k, v) in minimal_child_env() {
-        cmd.env(k, v);
-    }
-    if spec.protected_profile {
-        cmd.arg("--protected");
-    } else {
-        if let Some(ref decide_ep) = spec.decide_endpoint {
-            cmd.args(["--daemon-endpoint", decide_ep]);
-        }
-        if let Some(ref local_ep) = spec.local_endpoint {
-            cmd.args(["--local-endpoint", local_ep]);
-        }
-        cmd.args(["--state-dir", &spec.state_dir.display().to_string()]);
-    }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit());
-    binary.spawn(&mut cmd)
+    cursor
 }
 
 /// Refreshes the uplink transport key outside the slot lock and returns the link to send on.
-fn ready_uplink_link(state: &DaemonState) -> Option<ChildLink> {
+pub(crate) fn ready_uplink_link(state: &DaemonState) -> Option<ChildLink> {
     let session = UplinkSession::from_slot(&state.uplink_child)?;
     session
         .ready_link(state)
@@ -275,54 +276,89 @@ fn ready_uplink_link(state: &DaemonState) -> Option<ChildLink> {
         .ok()
 }
 
-fn refresh_state_discovery(state: &DaemonState) {
-    let (hostname, profile) = {
-        let Ok(guard) = state.inner.lock() else {
-            return;
-        };
-        (guard.hostname.clone(), guard.install_profile)
-    };
-    let report = discover_installed_agents(&hostname, profile, now_wall());
-    if let Ok(mut guard) = state.inner.lock() {
-        guard.discovery = report;
+fn run_uplink_checkin_tick(seq: u64, state: &DaemonState) {
+    if state.inner.lock().is_ok_and(|guard| {
+        guard.join.as_ref().is_some_and(|attempt| {
+            matches!(
+                attempt.progress,
+                grdr_model::enrolment_join::JoinProgress::Joining { .. }
+            )
+        })
+    }) {
+        return;
+    }
+    if let Err(err) = check_in_now(
+        format!("sched-checkin-{seq}"),
+        state,
+        CheckinIntent::Routine,
+    ) {
+        tracing::debug!(code = %err.code, error = %err.reason, "scheduled check-in skipped");
     }
 }
 
-fn run_uplink_checkin_tick(seq: u64, state: &DaemonState) {
-    let payload = match build_checkin_payload(state) {
-        Ok(p) => p,
-        Err(err) => {
-            tracing::debug!(error = %err, "build uplink check-in payload skipped");
-            return;
+/// Runs one check-in through the uplink and applies the verified reply, and keeps what happened
+/// for `grdr status`. A failure carries the uplink's or the daemon's registered code and whether
+/// the server or the reply was refused.
+pub(crate) fn check_in_now(
+    command_id: String,
+    state: &DaemonState,
+    intent: CheckinIntent,
+) -> Result<(), CheckinFailure> {
+    let result = deliver_checkin(command_id, state, intent);
+    let at_unix_s = now_wall().as_second();
+    if let Ok(mut guard) = state.inner.lock() {
+        match &result {
+            Ok(()) => guard.inventory.record_checkin_delivered(at_unix_s),
+            Err(failure) => {
+                guard
+                    .inventory
+                    .record_checkin_failure(at_unix_s, &failure.code, &failure.reason)
+            }
         }
-    };
-    let Some(link) = ready_uplink_link(state) else {
-        return;
-    };
-    let reply = link.send_uplink_command(UplinkCommandFrame {
-        command_id: format!("sched-checkin-{seq}"),
-        action: "check_in".to_owned(),
-        lane: "decision".to_owned(),
-        seq_hint: 0,
-        payload,
-    });
-    let Ok(frame) = reply else {
-        return;
-    };
+    }
+    result
+}
+
+fn deliver_checkin(
+    command_id: String,
+    state: &DaemonState,
+    intent: CheckinIntent,
+) -> Result<(), CheckinFailure> {
+    let payload = build_checkin_payload_for(state, intent).map_err(CheckinFailure::local)?;
+    let link = ready_uplink_link(state)
+        .ok_or_else(|| CheckinFailure::local("the uplink is not running yet"))?;
+    let frame = link
+        .send_uplink_command(UplinkCommandFrame {
+            command_id,
+            action: "check_in".to_owned(),
+            lane: "decision".to_owned(),
+            seq_hint: 0,
+            payload,
+        })
+        .map_err(|err| CheckinFailure::local(err.to_string()))?;
     let Some(WirePayload::UplinkEvent(ev)) = frame.payload else {
-        return;
+        return Err(CheckinFailure::local("the uplink sent no check-in reply"));
     };
     if ev.checkin_blob.is_empty() {
-        record_worker_refusal(state, &ev.degraded_reason);
-    } else if let Err(err) = apply_checkin_reply(
+        record_worker_refusal(state, &ev.error_code);
+        return Err(CheckinFailure {
+            code: ev.error_code,
+            reason: ev.degraded_reason,
+            refusal_final: ev.refusal_final,
+        });
+    }
+    apply_checkin_reply_coded(
         state,
         &ev.ack_lane,
         &ev.checkin_blob,
         &ev.checkin_signature_b64,
         &ev.checkin_response_cert_b64,
-    ) {
-        tracing::debug!(error = %err, "scheduled check-in apply skipped");
-    }
+    )
+    .map_err(|rejected| CheckinFailure {
+        code: rejected.code.to_owned(),
+        reason: rejected.reason,
+        refusal_final: rejected.refusal_final,
+    })
 }
 
 fn run_uplink_flush_tick(seq: u64, state: &DaemonState) {
@@ -394,33 +430,5 @@ fn run_uplink_flush_tick(seq: u64, state: &DaemonState) {
 }
 
 fn run_updater_tick(seq: u64, state: &DaemonState, state_dir: &std::path::Path) -> bool {
-    let Some(link) = crate::child_loop::live_link(&state.updater_child) else {
-        return false;
-    };
-    let reply = link.send_updater_command(UpdaterCommandFrame {
-        command_id: format!("sched-updater-{seq}"),
-        action: "prepare_handover".to_owned(),
-        security_floor: 0,
-        payload: Vec::new(),
-    });
-    if let Ok(frame) = reply
-        && let Some(WirePayload::UpdaterEvent(ev)) = frame.payload
-        && ev.handover_active
-    {
-        let marker = format!(
-            "slot={};version={};floor={}\n",
-            ev.active_slot, ev.active_version, ev.security_floor
-        );
-        return match atomic_write_private_in_verified_dir(
-            &state_dir.join("handover.stage"),
-            marker.as_bytes(),
-        ) {
-            Ok(()) => true,
-            Err(err) => {
-                tracing::warn!(error = %err, "handover stage marker write failed");
-                false
-            }
-        };
-    }
-    false
+    crate::update_ops::run_scheduled_updater_cycle(seq, state, state_dir)
 }

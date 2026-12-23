@@ -6,6 +6,30 @@ name: fuzz
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "fuzz/**"
+      - ".clusterfuzzlite/**"
+      - "security/**"
+      - "crates/**"
+      - "programs/**"
+      - "packs/**"
+      - "contracts/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - "lifecycle.toml"
+      - "deploy/release/**"
+      - "deploy/packaging/uninstall.toml"
+      - "deploy/packaging/wix/package.wxs"
+      - "deploy/packaging/windows/grdr-services.json"
+      - "bpf/grdr-sensor-linux-bpf/src/hooks_inventory.rs"
+      - "spec/hook-broker/secret-indicators.yaml"
+      - ".github/actions/ci-scope/**"
+      - ".github/actions/install-tool/**"
+      - ".github/actions/tree-paths/**"
+      - ".github/workflows/fuzz.yml"
   schedule:
     - cron: "7 1 * * *"
   workflow_dispatch:
@@ -19,19 +43,22 @@ concurrency:
 jobs:
   targets:
     name: Fuzz targets present
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
     outputs:
       present: ${{ steps.check.outputs.present }}
+      run_fuzz: ${{ steps.scope.outputs.run_fuzz }}
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: toolchain
         uses: $/.github/actions/tree-paths
         with:
@@ -45,17 +72,41 @@ jobs:
         run: |
           python3 -I -B deploy/release/release_tools.py check-fuzz-parity --targets security/fuzz-targets.toml --build-script .clusterfuzzlite/build.sh
           echo "present=$([ -f .clusterfuzzlite/project.yaml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          run_fuzz=true
+          if [ "$EVENT" = pull_request ]; then
+            scope_out=""
+            status=0
+            scope_out=$(python3 -I -B .github/actions/ci-scope/ci_scope.py \
+              --mode fuzz \
+              --diff "$PR_BASE" "$PR_HEAD") || status=$?
+            if [ "$status" -eq 0 ]; then
+              case "$scope_out" in
+                run_fuzz=true) run_fuzz=true ;;
+                run_fuzz=false) run_fuzz=false ;;
+                *) echo "::warning::Unexpected ci_scope fuzz output; running fuzz" ;;
+              esac
+            else
+              echo "::warning::Cannot evaluate PR paths for fuzz scope (exit $status); running fuzz"
+            fi
+          fi
+          echo "run_fuzz=$run_fuzz" >> "$GITHUB_OUTPUT"
 
   fuzz:
     needs: targets
-    if: needs.targets.outputs.present == 'true'
+    if: needs.targets.outputs.present == 'true' && needs.targets.outputs.run_fuzz == 'true'
     name: ClusterFuzzLite (once fuzz targets exist)
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     permissions:
       contents: read
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

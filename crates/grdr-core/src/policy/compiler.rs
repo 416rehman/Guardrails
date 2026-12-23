@@ -80,6 +80,7 @@ pub struct CompiledPolicyBundle {
     pub active_rules: Vec<CompiledRuleMeta>,
     pub effective_hash: String,
     pub reads_label_epoch: bool,
+    pub reads_schedule: bool,
 }
 
 impl Default for CompileOptions {
@@ -132,6 +133,7 @@ pub fn compile_packs_with_options(
     let mut meta_by_policy_id = BTreeMap::new();
     let mut active_rules = Vec::new();
     let mut reads_label_epoch = false;
+    let mut reads_schedule = false;
     let mut hash_input = format!("id_mode={:?}|", opts.identity_mode);
 
     let has_explicit_base = packs
@@ -184,6 +186,12 @@ pub fn compile_packs_with_options(
     }
 
     for (pack_idx, pack) in packs.iter().enumerate() {
+        if pack.declared_reads.contains("*") {
+            return Err(PolicyError::ValidationFailed {
+                rule_id: pack.id.clone(),
+                detail: "wildcard `*` is not allowed in pack declared_reads".into(),
+            });
+        }
         let is_base_pack = pack.id == "grdr.base";
         let is_essentials_pack = matches!(
             pack.id.as_str(),
@@ -205,8 +213,14 @@ pub fn compile_packs_with_options(
                 .map(str::to_string)
                 .unwrap_or_else(|| render_rule_cedar(rule));
 
-            let _ =
-                lint_cedar_source_extended(&pack.id, &rule.id, &source, None, opts.identity_mode)?;
+            let declared_reads = has_cedar.then_some(&pack.declared_reads);
+            let _ = lint_cedar_source_extended(
+                &pack.id,
+                &rule.id,
+                &source,
+                declared_reads,
+                opts.identity_mode,
+            )?;
             check_cedar_nesting_depth(&rule.id, &source)?;
             let parsed_set =
                 PolicySet::from_str(&source).map_err(|e| PolicyError::CompileFailed {
@@ -272,6 +286,7 @@ pub fn compile_packs_with_options(
                 let policy_text = parsed_policy.to_string();
                 reads_label_epoch |= reads_session_label_epoch(&policy_text);
                 let policy_reads = compute_cedar_reads(&policy_text);
+                reads_schedule |= policy_reads.contains(&ContextField::Schedule);
                 let raw_has_unless = body_has_unless_clause(&policy_text);
                 let is_final = anns.is_final
                     || (rule.cedar.is_none() && rule_view.mode == Mode::Block && rule_view.locked);
@@ -347,6 +362,7 @@ pub fn compile_packs_with_options(
         meta_by_policy_id,
         active_rules,
         reads_label_epoch,
+        reads_schedule,
         effective_hash: grdr_crypto::domain_sha256_hex(
             "grdr.bundle.effective.v1",
             hash_input.as_bytes(),

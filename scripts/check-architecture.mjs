@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Enforces 5-layer workspace architecture, ARCH-006 sole crypto crate, error code registry,
-// unsafe register consistency, trust-core privileged boundary, P11 plans-lint, and the D-72
-// Rust-only rule for native sources.
+// unsafe register consistency, trust-core privileged boundary, P11 plans-lint, the D-72
+// Rust-only rule for native sources, ARCH-009 brand literals and ARCH-026 operator-no-content.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -10,6 +10,9 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { posix, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { BRAND_ALLOW_FILE, BRAND_LITERALS_FILE, isScannedSource, loadBrandScan, validateBrandLiterals } from "./brand-literals.mjs";
+import { validateTier0NoPort } from "./arch-tier0.mjs";
+import { loadOperatorNoContentInputs, validateOperatorNoContent } from "./check-operator-no-content.mjs";
 import { stripTestItems } from "./rust-scan.mjs";
 import { parseSimpleToml } from "./toml-parse.mjs";
 import { planUnsafeRegister, rewriteUnsafeRanges } from "./unsafe-register.mjs";
@@ -268,7 +271,7 @@ export function checkDesktopCryptoDeps(desktopPkg, restrictedCrypto) {
   return errors;
 }
 
-function runNegativeSelfTests(archCfg, registryCfg) {
+function runNegativeSelfTests(archCfg, registryCfg, brandScan) {
   const brokenUpward = validateArchitectureGraph(
     [
       { name: "grdr-core", metadata: { grdr: { layer: 1, privilege: "none" } }, dependencies: [{ name: "grdr-blob", kind: null }] },
@@ -313,9 +316,9 @@ function runNegativeSelfTests(archCfg, registryCfg) {
     [],
     { crates: {} },
     { entry: [{ file: "crates/grdr-ipc-os/src/windows_pipe.rs", symbol: "stale_nonexistent" }] },
-    [{ file: "crates/grdr-fastpath-ffi/src/lib.rs", pkg: "grdr-fastpath-ffi", content: "unsafe fn rogue() {}" }],
+    [{ file: "crates/grdr-ipc-os/src/lib.rs", pkg: "grdr-ipc-os", content: "unsafe fn rogue() {}" }],
   );
-  assert.ok(brokenUnsafe.some((e) => e.includes("rogue")), "self-test must inspect grdr-fastpath-ffi unsafe");
+  assert.ok(brokenUnsafe.some((e) => e.includes("rogue")), "self-test must inspect grdr-ipc-os unsafe");
   assert.ok(brokenUnsafe.some((e) => e.includes("stale_nonexistent")), "self-test must reject stale unsafe-register entries");
 
   const brokenCodes = validateErrorCodes(
@@ -344,6 +347,16 @@ function runNegativeSelfTests(archCfg, registryCfg) {
 
   const brokenNative = validateNativeSources(["platform/windows/rogue.c", "contracts/abi/orphan.h"]);
   assert.equal(brokenNative.length, 2, "self-test must reject C sources and headers without an ABI description");
+
+  const planted = `pub const NAME: &str = "${brandScan.literals[0].value}";\n`;
+  const brokenBrand = validateBrandLiterals([{ file: "programs/rogue/src/main.rs", content: planted }], brandScan);
+  assert.ok(brokenBrand.some((e) => e.includes("ARCH-009")), "self-test must reject a planted brand literal");
+
+  const brokenTier0 = validateTier0NoPort(
+    { forbidden: ["grdr_lake"], handler: [{ file: "programs/rogue/src/decide.rs", name: "decide" }] },
+    [{ file: "programs/rogue/src/decide.rs", content: "fn decide() {\n    grdr_lake::open();\n}\n" }],
+  );
+  assert.ok(brokenTier0.some((e) => e.includes("ARCH-014")), "self-test must reject a tier 0 handler that names a port");
 }
 
 function loadExtensionSources() {
@@ -379,9 +392,14 @@ function main() {
   const unsafeCfg = parseSimpleToml(unsafeText);
   const trustCoreText = readFileSync(resolve(ROOT, "security/trust-core.paths"), "utf8");
 
-  runNegativeSelfTests(archCfg, registryCfg);
+  const brandScan = loadBrandScan(
+    JSON.parse(readFileSync(resolve(ROOT, BRAND_LITERALS_FILE), "utf8")),
+    parseSimpleToml(readFileSync(resolve(ROOT, BRAND_ALLOW_FILE), "utf8")),
+  );
+
+  runNegativeSelfTests(archCfg, registryCfg, brandScan);
   if (process.argv.includes("--self-test")) {
-    console.log("check-architecture self-tests: OK (14 assertions)");
+    console.log("check-architecture self-tests: OK (16 assertions)");
     return;
   }
 
@@ -402,16 +420,24 @@ function main() {
   const wsSet = new Set(meta.workspace_members);
   const wsPackages = meta.packages.filter((p) => wsSet.has(p.id));
   const sources = loadRepoSources();
+  const trackedFiles = execFileSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
+    .split(/\r?\n/)
+    .filter(Boolean);
 
+  const operatorInputs = loadOperatorNoContentInputs(ROOT, trackedFiles);
   const errors = [
     ...validateArchitectureGraph(wsPackages, archCfg, trustCoreText),
+    ...validateOperatorNoContent(operatorInputs.protoFiles, operatorInputs.sourceFiles, archCfg.operator_no_content),
     ...validatePlansConfig(plansCfg),
     ...validateErrorCodes([...sources, ...loadExtensionSources()], registryCfg),
     ...validateSurfacesAndUnsafe(wsPackages, surfacesCfg, unsafeCfg, sources),
-    ...validateNativeSources(
-      execFileSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
-        .split(/\r?\n/)
-        .filter(Boolean),
+    ...validateNativeSources(trackedFiles),
+    ...validateTier0NoPort(archCfg.tier0_no_port, sources, archCfg.server_target),
+    ...validateBrandLiterals(
+      trackedFiles
+        .filter((file) => isScannedSource(file, brandScan))
+        .map((file) => ({ file, content: readFileSync(resolve(ROOT, file), "utf8") })),
+      brandScan,
     ),
   ];
 

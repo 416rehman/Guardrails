@@ -9,6 +9,7 @@ use grdr_model::{ApprovalGrade, LossBehaviour, Mode, PolicyRule};
 
 use super::PolicyError;
 use super::compiler::runtime_schema;
+use super::request_ctx::agent_entity_id;
 use super::views::{parse_grade_attr, parse_loss_attr, parse_mode_attr};
 
 pub(crate) const PARSER_DEPTH_LIMIT: usize = 64;
@@ -26,6 +27,18 @@ pub(crate) struct ParsedRuleAnns {
 }
 
 pub fn validate_cedar_rule(source: &str) -> Result<Policy, PolicyError> {
+    let max_chars = grdr_model::redaction::cedar_rule_max_chars().map_err(|detail| {
+        PolicyError::CompileFailed {
+            rule_id: "custom".into(),
+            detail,
+        }
+    })?;
+    if source.chars().count() > max_chars {
+        return Err(PolicyError::CompileFailed {
+            rule_id: "custom".into(),
+            detail: format!("Cedar rule exceeds {max_chars} characters"),
+        });
+    }
     let schema = runtime_schema()?;
     let policy = Policy::parse_with_depth_limit(None, source, PARSER_DEPTH_LIMIT).map_err(|e| {
         PolicyError::CompileFailed {
@@ -40,6 +53,7 @@ pub fn validate_cedar_rule(source: &str) -> Result<Policy, PolicyError> {
     }
     let mut set = PolicySet::new();
     let pid = policy.id().to_string();
+    super::lint::check_canonical_agent_entities(&pid, &policy.to_string())?;
     add_policy_to_set(&mut set, policy.clone(), &pid)?;
     validate_policy_set(schema, &set, &pid)?;
     Ok(policy)
@@ -83,7 +97,7 @@ pub fn render_rule_cedar(rule: &PolicyRule) -> String {
             .agents
             .iter()
             .map(|agent| {
-                let norm = escape_cedar_string(&agent.trim().to_ascii_lowercase());
+                let norm = escape_cedar_string(&agent_entity_id(agent));
                 format!("principal in Grdr::Agent::\"{norm}\"")
             })
             .collect();
@@ -461,4 +475,20 @@ pub(crate) fn compile_parsed_policy(
         rule_id: rule.id.clone(),
         detail: e.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_cedar_rule_rejects_source_over_limit() {
+        let max = grdr_model::redaction::cedar_rule_max_chars().expect("limit");
+        let oversized = format!(
+            "@id(\"custom.big\") forbid (principal, action, resource); // {}",
+            "a".repeat(max)
+        );
+        let err = validate_cedar_rule(&oversized).expect_err("must reject oversized rule");
+        assert!(err.to_string().contains(&max.to_string()), "{err}");
+    }
 }

@@ -17,7 +17,7 @@ use grdr_wire::device_request::ROTATE_DEVICE_KEY_PATH;
 use jiff::Timestamp;
 
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
-use crate::device_auth::{EndpointRequest, audit_denial, require_device_administrator};
+use crate::device_auth::{EndpointRequest, audit_denial, require_device_admin_for};
 use crate::fleet_reply::{RequestBinding, sign_checkin_response};
 use crate::rpc::{run_rpc, run_rpc_ctx};
 use crate::store::AppState;
@@ -66,8 +66,12 @@ pub async fn rotate_device_key(
                 Err(invalid_proof())
             };
             audit_denial(&state, "device.rotation_denied", &endpoint, result).await?;
+            let org_id = state
+                .org_for_device_or_credential(&endpoint.proof.device_id)
+                .await?;
             state
-                .audit_endpoint(
+                .audit_org_endpoint(
+                    &org_id,
                     "device.key_rotated",
                     &endpoint.proof.device_id,
                     &endpoint.proof.device_id,
@@ -88,16 +92,20 @@ pub async fn revoke_device(State(state): State<AppState>, request: Request<Body>
         state,
         request,
         |state, auth, req: RevokeDeviceRequest| async move {
-            require_device_administrator(&auth)?;
-            state.revoke_endpoint(&req.device_id).await?;
+            require_device_admin_for(&state, &auth, &req.device_id).await?;
             state
-                .audit_endpoint(
+                .revoke_endpoint(&auth.tenant_id, &req.device_id)
+                .await?;
+            state
+                .audit_org_endpoint(
+                    &auth.tenant_id,
                     "device.revoked",
                     &auth.principal_id,
                     &req.device_id,
-                    "Device credential revoked.",
+                    &auth.with_confirm_note("Device credential revoked."),
                 )
                 .await?;
+            auth.mark_confirm_audit_recorded();
             Ok((RevokeDeviceResponse {}, None))
         },
     )
@@ -113,20 +121,22 @@ pub async fn allow_device_reenrolment(
         state,
         request,
         |state, auth, req: AllowDeviceReenrolmentRequest| async move {
-            require_device_administrator(&auth)?;
+            require_device_admin_for(&state, &auth, &req.device_id).await?;
             let raw_key = req.replacement_key.ok_or_else(invalid_proof)?;
             let replacement = parse_device_key(raw_key)?;
             state
-                .allow_endpoint_reenrolment(&req.device_id, &replacement)
+                .allow_endpoint_reenrolment(&auth.tenant_id, &req.device_id, &replacement)
                 .await?;
             state
-                .audit_endpoint(
+                .audit_org_endpoint(
+                    &auth.tenant_id,
                     "device.reenrolment_allowed",
                     &auth.principal_id,
                     &req.device_id,
-                    "Replacement device key authorized.",
+                    &auth.with_confirm_note("Replacement device key authorized."),
                 )
                 .await?;
+            auth.mark_confirm_audit_recorded();
             Ok((AllowDeviceReenrolmentResponse {}, None))
         },
     )

@@ -29,7 +29,8 @@ mod suite {
         degrade_verdict, derive_verdict, effective_timelock_allowance, essentials_pack,
         lint_cedar_source_extended, merge_policy_layers, parse_cedar_to_advanced,
         render_claude_settings_json, render_codex_requirements_toml, replay_pack_4bucket,
-        replay_rule, resolve_verdict, simple_to_advanced, verify_compile_down_subset,
+        replay_rule, resolve_verdict, simple_to_advanced, validate_cedar_rule,
+        verify_compile_down_subset,
     };
 
     const TEST_SNAP_KEY: [u8; 32] = [7u8; 32];
@@ -142,6 +143,7 @@ mod suite {
                     reason_template: "Review before running".into(),
                     cedar: None,
                 }],
+                declared_reads: Default::default(),
                 key_id: None,
                 signature: None,
             };
@@ -705,6 +707,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource);"#
                     reason_template: "pack".into(),
                     cedar: Some(cedar_src),
                 }],
+                declared_reads: declared,
                 key_id: None,
                 signature: None,
             };
@@ -963,6 +966,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     allow_list: BTreeSet::new(),
                     timelock_seconds: None,
                 }],
+                schedule_windows: Vec::new(),
             },
             PolicyLayerSpec {
                 layer: LayerKind::User,
@@ -974,6 +978,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     allow_list: BTreeSet::new(),
                     timelock_seconds: None,
                 }],
+                schedule_windows: Vec::new(),
             },
         ];
         let merged = merge_policy_layers(&layers);
@@ -1009,6 +1014,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                 reason_template: "Blocked".into(),
                 cedar: None,
             }],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -1060,6 +1066,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     "@id(\"snap.del\")\n@obligation(\"snapshot\")\nforbid (principal is Grdr::Session, action == Grdr::Action::\"file.delete\", resource is Grdr::Path) when { resource.classes.contains(\"match:snap.del\") };".into(),
                 ),
             }],
+            declared_reads: BTreeSet::from(["resource.classes".into()]),
             key_id: None,
             signature: None,
         };
@@ -1379,7 +1386,31 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
     }
 
     fn compile_repo_pack(repo_root: &Path, pack_id: &str, cedar_rel: &str) -> PolicyPack {
-        let cedar_src = std::fs::read_to_string(repo_root.join(cedar_rel)).unwrap();
+        let cedar_path = repo_root.join(cedar_rel);
+        let pack_toml_path = cedar_path
+            .parent()
+            .and_then(Path::parent)
+            .map(|dir| dir.join("pack.toml"));
+        if let Some(toml_path) = pack_toml_path
+            && toml_path.exists()
+        {
+            let pack_toml = std::fs::read_to_string(toml_path).unwrap();
+            let cedar_src = std::fs::read_to_string(cedar_path).unwrap();
+            let mut pack =
+                crate::policy::compile_cedar_pack_from_sources(&pack_toml, &cedar_src).unwrap();
+            if pack_id != "grdr.mcp" {
+                for rule in &mut pack.rules {
+                    rule.mode = Mode::Block;
+                }
+            }
+            return pack;
+        }
+        let cedar_src = std::fs::read_to_string(cedar_path).unwrap();
+        let reads = crate::policy::lint::compute_cedar_reads(&cedar_src);
+        let declared_reads = crate::policy::lint::read_field_names(&reads)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         PolicyPack {
             id: pack_id.into(),
             name: pack_id.into(),
@@ -1406,6 +1437,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                 reason_template: "pack".into(),
                 cedar: Some(cedar_src),
             }],
+            declared_reads,
             key_id: None,
             signature: None,
         }
@@ -1481,9 +1513,12 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             let yaml = std::fs::read_to_string(repo_root.join(vec_rel)).unwrap();
             let mut cur_id = String::new();
             let mut cur_verdict = String::new();
+            let mut cur_would_be: Option<String> = None;
             let mut cur_rule: Option<String> = None;
             let mut cur_action = String::new();
             let mut cur_target = String::new();
+            let mut cur_server_id: Option<String> = None;
+            let mut cur_transport: Option<grdr_model::McpTransport> = None;
             let mut cur_opts = RequestBuildOptions::default();
             let mut cur_taint_cred = false;
             let mut cur_taint_web = false;
@@ -1491,9 +1526,12 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
 
             let flush = |id: &str,
                          v: &str,
+                         would_be: &Option<String>,
                          r: &Option<String>,
                          act: &str,
                          tgt: &str,
+                         server_id: &Option<String>,
+                         transport: Option<grdr_model::McpTransport>,
                          opts: &RequestBuildOptions,
                          tc: bool,
                          tw: bool,
@@ -1554,7 +1592,23 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                         );
                     }
                 }
-                let att = attempt(id, parse_action_str(act), ControlPoint::McpBroker, tgt);
+                let mut att = attempt(id, parse_action_str(act), ControlPoint::McpBroker, tgt);
+                if let Some(sid) = server_id {
+                    grdr_model::McpAttemptFacts {
+                        server_id: sid.clone(),
+                        transport: transport.unwrap_or(grdr_model::McpTransport::Stdio),
+                        server_pinned: opts.mcp_hints.server_pinned.unwrap_or(false),
+                        server_approved: opts.mcp_hints.server_approved.unwrap_or(false),
+                        tool_approved: opts.mcp_hints.tool_pinned.unwrap_or(false),
+                        manifest_hash: opts
+                            .mcp_hints
+                            .server_pinned
+                            .filter(|p| *p)
+                            .map(|_| "a".repeat(64)),
+                    }
+                    .stamp(&mut att)
+                    .unwrap();
+                }
                 let mut run_opts = opts.clone();
                 if parse_verdict_str(v) == Verdict::Modify {
                     run_opts.observer = BoundaryObserver::None;
@@ -1580,6 +1634,14 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     receipt.verdict,
                     receipt.rule_id
                 );
+                if let Some(exp_would_be) = would_be {
+                    assert_eq!(
+                        receipt.would_be,
+                        Some(parse_verdict_str(exp_would_be)),
+                        "vector {id} would_be mismatch: got {:?}",
+                        receipt.would_be
+                    );
+                }
                 if let Some(exp_rule) = r {
                     assert_eq!(
                         receipt.rule_id.as_deref(),
@@ -1596,9 +1658,12 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     total_vectors += flush(
                         &cur_id,
                         &cur_verdict,
+                        &cur_would_be,
                         &cur_rule,
                         &cur_action,
                         &cur_target,
+                        &cur_server_id,
+                        cur_transport,
                         &cur_opts,
                         cur_taint_cred,
                         cur_taint_web,
@@ -1607,25 +1672,40 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     );
                     cur_id = rest.trim().trim_matches('"').to_owned();
                     cur_verdict.clear();
+                    cur_would_be = None;
                     cur_rule = None;
                     cur_action.clear();
                     cur_target.clear();
+                    cur_server_id = None;
+                    cur_transport = None;
                     cur_opts = RequestBuildOptions::default();
                     cur_taint_cred = false;
                     cur_taint_web = false;
                     cur_frozen = false;
                 } else if let Some(v) = t.strip_prefix("expect_verdict:") {
                     cur_verdict = v.trim().trim_matches('"').to_owned();
+                } else if let Some(v) = t.strip_prefix("expect_would_be:") {
+                    cur_would_be = Some(v.trim().trim_matches('"').to_owned());
                 } else if let Some(v) = t.strip_prefix("expect_rule:") {
                     cur_rule = Some(v.trim().trim_matches('"').to_owned());
                 } else if let Some(v) = t.strip_prefix("action:") {
                     cur_action = v.trim().trim_matches('"').to_owned();
                 } else if let Some(v) = t.strip_prefix("target:") {
                     cur_target = v.trim().trim_matches('"').to_owned();
+                } else if let Some(v) = t.strip_prefix("server_id:") {
+                    cur_server_id = Some(v.trim().trim_matches('"').to_owned());
+                } else if let Some(v) = t.strip_prefix("transport:") {
+                    cur_transport = match v.trim().trim_matches('"') {
+                        "http" => Some(grdr_model::McpTransport::Http),
+                        "stdio" => Some(grdr_model::McpTransport::Stdio),
+                        other => panic!("unknown transport `{other}` in vector {cur_id}"),
+                    };
                 } else if let Some(v) = t.strip_prefix("port:") {
                     cur_opts.parsed_port = v.trim().parse().ok();
                 } else if let Some(v) = t.strip_prefix("server_pinned:") {
                     cur_opts.mcp_hints.server_pinned = v.trim().parse().ok();
+                } else if let Some(v) = t.strip_prefix("server_approved:") {
+                    cur_opts.mcp_hints.server_approved = v.trim().parse().ok();
                 } else if let Some(v) = t.strip_prefix("tool_pinned:") {
                     cur_opts.mcp_hints.tool_pinned = v.trim().parse().ok();
                 } else if let Some(v) = t.strip_prefix("args_extracted:") {
@@ -1657,9 +1737,12 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             total_vectors += flush(
                 &cur_id,
                 &cur_verdict,
+                &cur_would_be,
                 &cur_rule,
                 &cur_action,
                 &cur_target,
+                &cur_server_id,
+                cur_transport,
                 &cur_opts,
                 cur_taint_cred,
                 cur_taint_web,
@@ -1952,6 +2035,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     allow_list: BTreeSet::new(),
                     timelock_seconds: None,
                 }],
+                schedule_windows: Vec::new(),
             },
             PolicyLayerSpec {
                 layer: LayerKind::User,
@@ -1963,6 +2047,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     allow_list: BTreeSet::new(),
                     timelock_seconds: None,
                 }],
+                schedule_windows: Vec::new(),
             },
         ];
         assert!(matches!(
@@ -1980,6 +2065,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     allow_list: BTreeSet::new(),
                     timelock_seconds: Some(0),
                 }],
+                schedule_windows: Vec::new(),
             }]),
             Err(PolicyError::LayerViolation { .. })
         ));
@@ -1995,6 +2081,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                         allow_list: BTreeSet::new(),
                         timelock_seconds: None,
                     }],
+                    schedule_windows: Vec::new(),
                 },
                 PolicyLayerSpec {
                     layer: LayerKind::User,
@@ -2006,6 +2093,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                         allow_list: BTreeSet::new(),
                         timelock_seconds: None,
                     }],
+                    schedule_windows: Vec::new(),
                 },
             ]),
             Err(PolicyError::LayerViolation { .. })
@@ -2071,6 +2159,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     "@id(\"custom.final-ask\")\n@final(\"true\")\nforbid (principal is Grdr::Session, action == Grdr::Action::\"exec\", resource is Grdr::Executable) when { resource.classes.contains(\"destructive-delete\") };".into(),
                 ),
             }],
+            declared_reads: BTreeSet::from(["resource.classes".into()]),
             key_id: None,
             signature: None,
         };
@@ -2159,6 +2248,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
         let mcp_ro_opts = RequestBuildOptions {
             mcp_hints: McpRequestHints {
                 server_pinned: Some(true),
+                server_approved: Some(true),
                 tool_pinned: Some(false),
                 args_extracted: true,
                 read_only_hint: None,
@@ -2238,6 +2328,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     "@id(\"custom.b1-absent-forbid\")\n@on_loss(\"allow\")\n@final(\"true\")\nforbid (principal is Grdr::Session, action == Grdr::Action::\"net.request\", resource is Grdr::Endpoint) when { resource.classes.contains(\"egress-exfil\") || !context.cloud.verified };".into(),
                 ),
             }],
+            declared_reads: BTreeSet::from(["resource.classes".into(), "context.cloud".into()]),
             key_id: None,
             signature: None,
         };
@@ -2328,6 +2419,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                 allow_list: BTreeSet::new(),
                 timelock_seconds: None,
             }],
+            schedule_windows: Vec::new(),
         };
         let multi_packs = vec![base.clone(), agents_pack.clone()];
         let multi_hash = VerifiedBundle::compute_bundle_hash(
@@ -2414,6 +2506,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     "@id(\"custom.prot-write\")\nforbid (principal is Grdr::Session, action == Grdr::Action::\"file.write\", resource) when { resource.classes.contains(\"match:custom.prot-write\") };".into(),
                 ),
             }],
+            declared_reads: BTreeSet::from(["resource.classes".into()]),
             key_id: None,
             signature: None,
         };
@@ -2427,6 +2520,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                 allow_list: BTreeSet::from(["/etc/safe/**".into()]),
                 timelock_seconds: None,
             }],
+            schedule_windows: Vec::new(),
         };
         let p_packs = vec![base.clone(), prot_pack];
         let p_hash = VerifiedBundle::compute_bundle_hash(
@@ -2580,6 +2674,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             version: "1.0.0".into(),
             channel: "custom".into(),
             rules: vec![sponsor_ask.clone()],
+            declared_reads: BTreeSet::from(["resource.classes".into()]),
             key_id: None,
             signature: None,
         };
@@ -2912,6 +3007,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             version: "1.0.0".into(),
             channel: "custom".into(),
             rules: vec![sponsor_ask],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -2948,6 +3044,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             version: "1.0.0".into(),
             channel: "custom".into(),
             rules: vec![ep_rule],
+            declared_reads: BTreeSet::from(["context.session.labels".into()]),
             key_id: None,
             signature: None,
         };
@@ -3084,6 +3181,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                 reason_template: "Owner review required".into(),
                 cedar: None,
             }],
+            declared_reads: BTreeSet::from(["resource.classes".into()]),
             key_id: None,
             signature: None,
         };
@@ -3220,6 +3318,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             version: "1.0.0".into(),
             channel: "local".into(),
             rules: vec![multi_self.clone(), multi_sponsor.clone()],
+            declared_reads: BTreeSet::from(["resource.classes".into()]),
             key_id: None,
             signature: None,
         };
@@ -3263,6 +3362,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             version: "1.0.0".into(),
             channel: "local".into(),
             rules: vec![multi_self.clone()],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -3306,6 +3406,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             version: "1.0.1".into(),
             channel: "local".into(),
             rules: vec![block_rule],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -3331,6 +3432,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             version: "1.0.0".into(),
             channel: "local".into(),
             rules: vec![multi_self],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -3352,6 +3454,158 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                 .grants
                 .iter()
                 .all(|g| g.grant_id != "apr-reload-test")
+        );
+    }
+
+    #[test]
+    fn alias_equivalence_and_agent_spawn_canonicalization() {
+        let now = Timestamp::from_second(1_700_000_000).unwrap_or(Timestamp::UNIX_EPOCH);
+        let scoped_rule = PolicyRule {
+            id: "alias.scoped".into(),
+            title: "Alias scoped".into(),
+            description: String::new(),
+            mode: Mode::Block,
+            min_grade: ApprovalGrade::G2,
+            enabled: true,
+            locked: true,
+            matcher: RuleMatch {
+                action_classes: vec![ActionClass::FileRead],
+                target_prefixes: vec!["/secret/".into()],
+                target_contains: Vec::new(),
+                agents: vec!["gemini".into(), "Claude Code".into(), "copilot-cli".into()],
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "Blocked by alias".into(),
+            cedar: None,
+        };
+        let pack = PolicyPack {
+            id: "acme.alias".into(),
+            name: "Alias".into(),
+            description: String::new(),
+            version: "1.0.0".into(),
+            channel: "local".into(),
+            rules: vec![scoped_rule],
+            declared_reads: Default::default(),
+            key_id: None,
+            signature: None,
+        };
+        let packs = [pack];
+        let bin = crate::compile::compile_binary_floor_table(&packs).unwrap();
+        for canon_agent in ["gemini-cli", "claude-code", "github-copilot"] {
+            let mut att = attempt(
+                "alias-hit",
+                ActionClass::FileRead,
+                ControlPoint::Hook,
+                "/secret/key",
+            );
+            att.agent_name = canon_agent.into();
+            let res = crate::policy::evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
+            assert_eq!(res.verdict, Verdict::Deny, "core missed {canon_agent}");
+            let floor_hit = crate::compile::evaluate_binary_floor(
+                &bin,
+                ActionClass::FileRead,
+                true,
+                &[],
+                canon_agent,
+                "/secret/key",
+            )
+            .unwrap();
+            assert!(floor_hit.is_some(), "binary floor missed {canon_agent}");
+        }
+        let mut codex_att = attempt(
+            "alias-miss",
+            ActionClass::FileRead,
+            ControlPoint::Hook,
+            "/secret/key",
+        );
+        codex_att.agent_name = "codex".into();
+        assert_ne!(
+            crate::policy::evaluate(&codex_att, &packs, &[], &KillSwitchState::Inactive, now)
+                .verdict,
+            Verdict::Deny
+        );
+
+        let err = lint_cedar_source_extended(
+            "acme.alias",
+            "alias.raw",
+            "@id(\"alias.raw\")\nforbid (principal == Grdr::Agent::\"claude\", action == Grdr::Action::\"file.read\", resource);",
+            None,
+            IdentityMode::Named,
+        )
+        .unwrap_err();
+        assert!(format!("{err:?}").contains("claude-code"));
+        let val_err = validate_cedar_rule(
+            "@id(\"alias.val\")\nforbid (principal == Grdr::Agent::\"claude\", action == Grdr::Action::\"file.read\", resource);",
+        )
+        .unwrap_err();
+        assert!(format!("{val_err:?}").contains("claude-code"));
+
+        let spawn_child_att = ActionAttempt {
+            agent_name: "claude".into(),
+            target: "Gemini CLI".into(),
+            summary: "spawn".into(),
+            ..attempt(
+                "sp-1",
+                ActionClass::AgentSpawn,
+                ControlPoint::Hook,
+                "Gemini CLI",
+            )
+        };
+        let built_child = build_cedar_request_with_options(
+            &spawn_child_att,
+            &[],
+            &[],
+            &[],
+            None,
+            &RequestBuildOptions::default(),
+            now,
+        )
+        .unwrap();
+        let entity_ids: Vec<String> = built_child
+            .entities
+            .iter()
+            .map(|e| e.uid().to_string())
+            .collect();
+        assert!(
+            entity_ids
+                .iter()
+                .any(|id| id == "Grdr::Agent::\"gemini-cli\""),
+            "expected canonical child Grdr::Agent::\"gemini-cli\", got {entity_ids:?}"
+        );
+
+        let self_spawn_att = ActionAttempt {
+            agent_name: "claude".into(),
+            target: "Claude Code".into(),
+            summary: "spawn".into(),
+            ..attempt(
+                "sp-2",
+                ActionClass::AgentSpawn,
+                ControlPoint::Hook,
+                "Claude Code",
+            )
+        };
+        let built_self = build_cedar_request_with_options(
+            &self_spawn_att,
+            &[],
+            &[],
+            &[],
+            None,
+            &RequestBuildOptions::default(),
+            now,
+        )
+        .unwrap();
+        let self_ids: Vec<String> = built_self
+            .entities
+            .iter()
+            .map(|e| e.uid().to_string())
+            .collect();
+        assert!(
+            self_ids
+                .iter()
+                .any(|id| id == "Grdr::Agent::\"claude-code:child\""),
+            "expected canonical self-child entity, got {self_ids:?}"
         );
     }
 
@@ -3404,5 +3658,98 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
         assert!(!spoof_prov_sigs.facts.contains("content.secret"));
         assert!(!opts.effective_cloud_verified(&spoof_prov));
         assert!(!opts.effective_llm_tenant_verified(&spoof_prov));
+    }
+
+    #[test]
+    fn layer1_boundary_and_uri_authority_rejects_lookalikes_and_net_urls() {
+        let now = ts(1_700_000_000);
+        let packs = vec![essentials_pack()];
+        let opts = RequestBuildOptions::default();
+
+        for (class, target, max_risk) in [
+            (ActionClass::FileWrite, "/ws/my.cursor/mcp.json", 79),
+            (ActionClass::FileWrite, "/ws/my.claude/settings.json", 79),
+            (ActionClass::FileWrite, "/repo/nonsecurity/cfg.yaml", 79),
+            (ActionClass::FileWrite, "/repo/fake.git/config", 79),
+            (ActionClass::FileWrite, "https://agents.md", 79),
+            (ActionClass::FileWrite, "https://Windsurf/hooks.json", 79),
+            (
+                ActionClass::FileWrite,
+                "https://ClaudeCode/managed-settings.json",
+                79,
+            ),
+            (ActionClass::FileWrite, "https://security/foo", 79),
+            (ActionClass::NetRequest, "https://agents.md/docs", 40),
+            (ActionClass::NetRequest, "https://security/advisories", 40),
+        ] {
+            let att = attempt("l1-safe", class, ControlPoint::Hook, target);
+            let analysis = crate::analyze::classify_target(att.action_class, &att.target);
+            let sigs =
+                crate::policy::signals::extract_cedar_signals(&att, &analysis, &packs, &opts)
+                    .unwrap();
+            assert!(
+                !analysis.risk_tags.iter().any(|t| t == "agent-control-file"),
+                "unexpected agent-control-file tag on {target}: {:?}",
+                analysis.risk_tags
+            );
+            assert!(
+                !sigs.resource_classes.contains("agent-control")
+                    && !sigs.resource_classes.contains("grdr-control")
+                    && !sigs.resource_classes.contains("monitoring-config"),
+                "unexpected control classes on {target}: {:?}",
+                sigs.resource_classes
+            );
+            assert!(
+                analysis.risk_score <= max_risk,
+                "risk_score {} exceeded {max_risk} on {target}",
+                analysis.risk_score
+            );
+            let receipt =
+                crate::policy::evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
+            assert_ne!(
+                receipt.verdict,
+                Verdict::Deny,
+                "unexpected Deny on safe {class:?} {target}: {:?}",
+                receipt.rule_id
+            );
+        }
+
+        for real_control in [
+            "/ws/.cursor/mcp.json",
+            "/ws/.claude/settings.json",
+            "/repo/security/policy.yaml",
+            "/repo/.git/config",
+            r"C:\Users\dev\Windsurf\hooks.json",
+            r"C:\ProgramData\ClaudeCode\managed-settings.json",
+        ] {
+            let att = attempt(
+                "l1-ctl",
+                ActionClass::FileWrite,
+                ControlPoint::Hook,
+                real_control,
+            );
+            let receipt =
+                crate::policy::evaluate(&att, &packs, &[], &KillSwitchState::Inactive, now);
+            assert_eq!(
+                receipt.verdict,
+                Verdict::Deny,
+                "expected Deny on real control path {real_control}"
+            );
+        }
+
+        let webhook = attempt(
+            "l1-webhook",
+            ActionClass::NetRequest,
+            ControlPoint::Hook,
+            "https://discord.com/api/webhooks/123",
+        );
+        let webhook_analysis =
+            crate::analyze::classify_target(webhook.action_class, &webhook.target);
+        assert!(
+            webhook_analysis
+                .risk_tags
+                .iter()
+                .any(|t| t == "external-network")
+        );
     }
 }

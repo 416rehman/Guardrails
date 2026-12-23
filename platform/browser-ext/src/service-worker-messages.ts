@@ -12,6 +12,15 @@ import { isWatchedPage, isWatchedRequest, parseSiteUrl } from "./site-scope.js";
 import type { ExtensionRuntimeController } from "./service-worker.js";
 import type { BrowserMode } from "./types.js";
 
+export function registerAlarmListener(
+  runtimeApi: ExtensionApiSurface,
+  controller: ExtensionRuntimeController,
+): void {
+  runtimeApi.alarms?.onAlarm?.addListener((alarm) => {
+    void controller.getCoverage().then(() => controller.handleAlarm(alarm.name));
+  });
+}
+
 export function registerRuntimeMessageListener(
   runtimeApi: ExtensionApiSurface,
   controller: ExtensionRuntimeController,
@@ -120,7 +129,7 @@ export function registerRuntimeMessageListener(
             boundedAnn ?? {},
           );
         } else if (evt.kind === "toolactivated" || evt.kind === "toolcancel") {
-          controller.nativeBridge.sendEvent({
+          void controller.enqueueOrSendEvent({
             type: "event",
             kind: evt.kind,
             hostname: cleanHost,

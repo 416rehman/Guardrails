@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Locale identifier supported by Guardrails desktop, CLI, and pseudo-locale CI checks (D-69).
+/// Locale identifier supported by the desktop app, the CLI and pseudo-locale CI checks (D-69).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Locale {
@@ -73,6 +73,7 @@ pub enum MessageKey {
     ApproveButtonSend,
     ApproveButtonShowFull,
     ApproveButtonSwitch,
+    ApproveCliDecision,
     ApproveDialogTitle,
     ApproveEffectException,
     ApproveEffectFreeze,
@@ -95,7 +96,13 @@ pub enum MessageKey {
     ApproveModeOff,
     ApproveModeWatch,
     ApproveNoticeHighRisk,
+    ApproveNoticeSandboxed,
     ApproveNoticeTimeLock,
+    ApproveOutcomeAllowHour,
+    ApproveOutcomeAllowOnce,
+    ApproveOutcomeAllowSession,
+    ApproveOutcomeDeny,
+    ApproveOutcomeProposalSubmitted,
     ApproveRowAction,
     ApproveRowAgent,
     ApproveRowEffect,
@@ -104,6 +111,7 @@ pub enum MessageKey {
     ApproveRowEffectResume,
     ApproveRowFingerprint,
     ApproveRowReference,
+    ApproveRowRequestedBy,
     ApproveRowRule,
     ApproveRowRuleId,
     ApproveRowServer,
@@ -115,6 +123,10 @@ pub enum MessageKey {
     ApproveTimeLockTitle,
     ApproveWarningStripped,
     ApproveWhyModeChange,
+    ApprovalGradeG1,
+    ApprovalGradeG2,
+    ApprovalGradeG3,
+    CommonApprovalSandboxedLabel,
     CommonModeProtected,
     CommonModeUser,
     CommonProfileLabel,
@@ -325,6 +337,8 @@ pub enum MessageKey {
     ListTail,
     TrayFreezeCall,
     TrayFreezeWhy,
+    TrayLinuxNoHost,
+    TrayLinuxStatus,
     TrayMenuActivity,
     TrayMenuDiagnostics,
     TrayMenuFreeze,
@@ -335,6 +349,7 @@ pub enum MessageKey {
     TrayMenuQuit,
     TrayMenuResume,
     TrayMenuReviewRequest,
+    TrayMenuReviewRequestSandboxed,
     TrayMenuSnooze,
     TrayMenuSnoozeOffAgent,
     TrayMenuSnoozeOffFrozen,
@@ -381,6 +396,21 @@ pub enum MessageKey {
     UiGrantScoped,
     UiGrantSession,
     UiGrantUntilSessionEnd,
+    UiLensIssueBadLinkValue,
+    UiLensIssueBareLiteral,
+    UiLensIssueContentField,
+    UiLensIssueExpectsBool,
+    UiLensIssueExpectsChoice,
+    UiLensIssueExpectsNumber,
+    UiLensIssueExpectsTime,
+    UiLensIssueInvalidChoice,
+    UiLensIssueSyntax,
+    UiLensIssueTooDeep,
+    UiLensIssueTooLong,
+    UiLensIssueTooManyTerms,
+    UiLensIssueUnavailable,
+    UiLensIssueUnknownField,
+    UiLensIssueUnknownFieldSuggest,
     UiModelBannerDegraded,
     UiModelBannerEmpty,
     UiModelBannerError,
@@ -423,6 +453,7 @@ pub enum MessageKey {
     UiModelTelemetryUnavailable,
     UiNoticeActionBlocked,
     UiNoticeApprovalWaiting,
+    UiNoticeApprovalWaitingSandboxed,
     UiNoticeChangeFailed,
     UiNoticeServiceCondition,
     UiNoticeServiceUnreachable,
@@ -448,24 +479,8 @@ pub enum MessageKey {
     UiRuleUnnamedWithId,
     UiSessionAllowed,
     UiSessionCounts,
-    UiSetupCanaryDetail,
-    UiSetupCanaryLabel,
     UiSetupConfirmProfile,
-    UiSetupKeysLabel,
-    UiSetupKeysUnknown,
-    UiSetupPackKnown,
-    UiSetupPackLabel,
-    UiSetupPackUnknown,
-    UiSetupProfileDetail,
-    UiSetupProfileLabel,
     UiSetupRecommendation,
-    UiSetupScanLabel,
-    UiSetupScanMany,
-    UiSetupScanOne,
-    UiSetupStepupLabel,
-    UiSetupStepupMacos,
-    UiSetupStepupOther,
-    UiSetupStepupWindows,
     UiSummaryAllInside,
     UiSummaryAwaiting,
     UiSummaryConnecting,
@@ -1409,27 +1424,19 @@ pub const PRESENTATIONS: &[PresentationRegistryEntry] = &[
     },
     PresentationRegistryEntry {
         enum_name: "InstallProfile",
-        value: "standard",
-        label_key: "install_profile.standard",
-        description_key: None,
-        icon_key: "security.shield",
-        tone: "neutral",
-    },
-    PresentationRegistryEntry {
-        enum_name: "InstallProfile",
-        value: "enforced",
-        label_key: "install_profile.enforced",
+        value: "protected",
+        label_key: "install_profile.protected",
         description_key: None,
         icon_key: "assurance.al4",
         tone: "success",
     },
     PresentationRegistryEntry {
         enum_name: "InstallProfile",
-        value: "watch",
-        label_key: "install_profile.watch",
+        value: "user",
+        label_key: "install_profile.user",
         description_key: None,
-        icon_key: "mode.watch",
-        tone: "info",
+        icon_key: "security.shield",
+        tone: "neutral",
     },
     PresentationRegistryEntry {
         enum_name: "BrowserDlpClass",
@@ -1528,38 +1535,6 @@ pub const PRESENTATIONS: &[PresentationRegistryEntry] = &[
         tone: "success",
     },
     PresentationRegistryEntry {
-        enum_name: "ArtifactRiskFlag",
-        value: "has-scripts",
-        label_key: "artifact.risk.has_scripts",
-        description_key: None,
-        icon_key: "status.file_code",
-        tone: "warning",
-    },
-    PresentationRegistryEntry {
-        enum_name: "ArtifactRiskFlag",
-        value: "requests-broad-tools",
-        label_key: "artifact.risk.requests_broad_tools",
-        description_key: None,
-        icon_key: "security.alert",
-        tone: "warning",
-    },
-    PresentationRegistryEntry {
-        enum_name: "ArtifactRiskFlag",
-        value: "bidi-obfuscation",
-        label_key: "artifact.risk.bidi_obfuscation",
-        description_key: None,
-        icon_key: "security.alert",
-        tone: "danger",
-    },
-    PresentationRegistryEntry {
-        enum_name: "ArtifactRiskFlag",
-        value: "unpinned-digest",
-        label_key: "artifact.risk.unpinned_digest",
-        description_key: None,
-        icon_key: "status.warning",
-        tone: "warning",
-    },
-    PresentationRegistryEntry {
         enum_name: "ApprovalGrade",
         value: "G1",
         label_key: "approval.grade.g1",
@@ -1626,6 +1601,15 @@ pub const PRESENTATIONS: &[PresentationRegistryEntry] = &[
 ];
 
 impl Locale {
+    pub const SHIPPED: &'static [Self] = &[
+        Self::EnUs,
+        Self::DeDe,
+        Self::FrFr,
+        Self::EsEs,
+        Self::JaJp,
+        Self::Ar,
+    ];
+
     #[must_use]
     pub fn code(self) -> &'static str {
         match self {
@@ -1741,6 +1725,7 @@ impl MessageKey {
             Self::ApproveButtonSend => "approve.button.send",
             Self::ApproveButtonShowFull => "approve.button.show_full",
             Self::ApproveButtonSwitch => "approve.button.switch",
+            Self::ApproveCliDecision => "approve.cli.decision",
             Self::ApproveDialogTitle => "approve.dialog.title",
             Self::ApproveEffectException => "approve.effect.exception",
             Self::ApproveEffectFreeze => "approve.effect.freeze",
@@ -1763,7 +1748,13 @@ impl MessageKey {
             Self::ApproveModeOff => "approve.mode.off",
             Self::ApproveModeWatch => "approve.mode.watch",
             Self::ApproveNoticeHighRisk => "approve.notice.high_risk",
+            Self::ApproveNoticeSandboxed => "approve.notice.sandboxed",
             Self::ApproveNoticeTimeLock => "approve.notice.time_lock",
+            Self::ApproveOutcomeAllowHour => "approve.outcome.allow_hour",
+            Self::ApproveOutcomeAllowOnce => "approve.outcome.allow_once",
+            Self::ApproveOutcomeAllowSession => "approve.outcome.allow_session",
+            Self::ApproveOutcomeDeny => "approve.outcome.deny",
+            Self::ApproveOutcomeProposalSubmitted => "approve.outcome.proposal_submitted",
             Self::ApproveRowAction => "approve.row.action",
             Self::ApproveRowAgent => "approve.row.agent",
             Self::ApproveRowEffect => "approve.row.effect",
@@ -1772,6 +1763,7 @@ impl MessageKey {
             Self::ApproveRowEffectResume => "approve.row.effect_resume",
             Self::ApproveRowFingerprint => "approve.row.fingerprint",
             Self::ApproveRowReference => "approve.row.reference",
+            Self::ApproveRowRequestedBy => "approve.row.requested_by",
             Self::ApproveRowRule => "approve.row.rule",
             Self::ApproveRowRuleId => "approve.row.rule_id",
             Self::ApproveRowServer => "approve.row.server",
@@ -1783,6 +1775,10 @@ impl MessageKey {
             Self::ApproveTimeLockTitle => "approve.timelock.title",
             Self::ApproveWarningStripped => "approve.warning.stripped",
             Self::ApproveWhyModeChange => "approve.why.mode_change",
+            Self::ApprovalGradeG1 => "approval.grade.g1",
+            Self::ApprovalGradeG2 => "approval.grade.g2",
+            Self::ApprovalGradeG3 => "approval.grade.g3",
+            Self::CommonApprovalSandboxedLabel => "common.approval.sandboxed_label",
             Self::CommonModeProtected => "common.mode.protected",
             Self::CommonModeUser => "common.mode.user",
             Self::CommonProfileLabel => "common.profile.label",
@@ -1993,6 +1989,8 @@ impl MessageKey {
             Self::ListTail => "format.list.tail",
             Self::TrayFreezeCall => "tray.freeze.canonical_call",
             Self::TrayFreezeWhy => "tray.freeze.why",
+            Self::TrayLinuxNoHost => "tray.linux.no_host",
+            Self::TrayLinuxStatus => "tray.linux.status",
             Self::TrayMenuActivity => "tray.menu.activity",
             Self::TrayMenuDiagnostics => "tray.menu.diagnostics",
             Self::TrayMenuFreeze => "tray.menu.freeze",
@@ -2003,6 +2001,7 @@ impl MessageKey {
             Self::TrayMenuQuit => "tray.menu.quit",
             Self::TrayMenuResume => "tray.menu.resume",
             Self::TrayMenuReviewRequest => "tray.menu.review_request",
+            Self::TrayMenuReviewRequestSandboxed => "tray.menu.review_request_sandboxed",
             Self::TrayMenuSnooze => "tray.menu.snooze",
             Self::TrayMenuSnoozeOffAgent => "tray.menu.snooze_off_agent",
             Self::TrayMenuSnoozeOffFrozen => "tray.menu.snooze_off_frozen",
@@ -2049,6 +2048,21 @@ impl MessageKey {
             Self::UiGrantScoped => "ui.grant.scoped",
             Self::UiGrantSession => "ui.grant.session",
             Self::UiGrantUntilSessionEnd => "ui.grant.until_session_end",
+            Self::UiLensIssueBadLinkValue => "ui.lens.issue.bad_link_value",
+            Self::UiLensIssueBareLiteral => "ui.lens.issue.bare_literal",
+            Self::UiLensIssueContentField => "ui.lens.issue.content_field",
+            Self::UiLensIssueExpectsBool => "ui.lens.issue.expects_bool",
+            Self::UiLensIssueExpectsChoice => "ui.lens.issue.expects_choice",
+            Self::UiLensIssueExpectsNumber => "ui.lens.issue.expects_number",
+            Self::UiLensIssueExpectsTime => "ui.lens.issue.expects_time",
+            Self::UiLensIssueInvalidChoice => "ui.lens.issue.invalid_choice",
+            Self::UiLensIssueSyntax => "ui.lens.issue.syntax",
+            Self::UiLensIssueTooDeep => "ui.lens.issue.too_deep",
+            Self::UiLensIssueTooLong => "ui.lens.issue.too_long",
+            Self::UiLensIssueTooManyTerms => "ui.lens.issue.too_many_terms",
+            Self::UiLensIssueUnavailable => "ui.lens.issue.unavailable",
+            Self::UiLensIssueUnknownField => "ui.lens.issue.unknown_field",
+            Self::UiLensIssueUnknownFieldSuggest => "ui.lens.issue.unknown_field_suggest",
             Self::UiModelBannerDegraded => "ui.model.banner_degraded",
             Self::UiModelBannerEmpty => "ui.model.banner_empty",
             Self::UiModelBannerError => "ui.model.banner_error",
@@ -2091,6 +2105,7 @@ impl MessageKey {
             Self::UiModelTelemetryUnavailable => "ui.model.telemetry_unavailable",
             Self::UiNoticeActionBlocked => "ui.notice.action_blocked",
             Self::UiNoticeApprovalWaiting => "ui.notice.approval_waiting",
+            Self::UiNoticeApprovalWaitingSandboxed => "ui.notice.approval_waiting_sandboxed",
             Self::UiNoticeChangeFailed => "ui.notice.change_failed",
             Self::UiNoticeServiceCondition => "ui.notice.service_condition",
             Self::UiNoticeServiceUnreachable => "ui.notice.service_unreachable",
@@ -2116,24 +2131,8 @@ impl MessageKey {
             Self::UiRuleUnnamedWithId => "ui.rule.unnamed_with_id",
             Self::UiSessionAllowed => "ui.session.allowed",
             Self::UiSessionCounts => "ui.session.counts",
-            Self::UiSetupCanaryDetail => "ui.setup.canary_detail",
-            Self::UiSetupCanaryLabel => "ui.setup.canary_label",
             Self::UiSetupConfirmProfile => "ui.setup.confirm_profile",
-            Self::UiSetupKeysLabel => "ui.setup.keys_label",
-            Self::UiSetupKeysUnknown => "ui.setup.keys_unknown",
-            Self::UiSetupPackKnown => "ui.setup.pack_known",
-            Self::UiSetupPackLabel => "ui.setup.pack_label",
-            Self::UiSetupPackUnknown => "ui.setup.pack_unknown",
-            Self::UiSetupProfileDetail => "ui.setup.profile_detail",
-            Self::UiSetupProfileLabel => "ui.setup.profile_label",
             Self::UiSetupRecommendation => "ui.setup.recommendation",
-            Self::UiSetupScanLabel => "ui.setup.scan_label",
-            Self::UiSetupScanMany => "ui.setup.scan_many",
-            Self::UiSetupScanOne => "ui.setup.scan_one",
-            Self::UiSetupStepupLabel => "ui.setup.stepup_label",
-            Self::UiSetupStepupMacos => "ui.setup.stepup_macos",
-            Self::UiSetupStepupOther => "ui.setup.stepup_other",
-            Self::UiSetupStepupWindows => "ui.setup.stepup_windows",
             Self::UiSummaryAllInside => "ui.summary.all_inside",
             Self::UiSummaryAwaiting => "ui.summary.awaiting",
             Self::UiSummaryConnecting => "ui.summary.connecting",
@@ -2216,6 +2215,7 @@ impl MessageKey {
             Self::ApproveButtonSend => "Send the request",
             Self::ApproveButtonShowFull => "Show full text",
             Self::ApproveButtonSwitch => ".input {$mode :string}\n{{Switch to {$mode}}}",
+            Self::ApproveCliDecision => ".input {$outcome :string}\n{{Decision: {$outcome}}}",
             Self::ApproveDialogTitle => ".input {$brand :string}\n{{{$brand} approval}}",
             Self::ApproveEffectException => {
                 ".input {$agent :string}\n.input {$action :string}\n{{Asks a reviewer to allow {$agent}: {$action}.}}"
@@ -2250,9 +2250,17 @@ impl MessageKey {
             Self::ApproveNoticeHighRisk => {
                 ".input {$duration :string}\n{{This rule allows once only, and its buttons unlock after {$duration}.}}"
             }
+            Self::ApproveNoticeSandboxed => {
+                "Queued by a sandboxed process. Verify this matches the action you expect before approving."
+            }
             Self::ApproveNoticeTimeLock => {
                 ".input {$duration :string}\n{{Applies in {$duration}. You can cancel.}}"
             }
+            Self::ApproveOutcomeAllowHour => "Allowed for one hour",
+            Self::ApproveOutcomeAllowOnce => "Allowed once",
+            Self::ApproveOutcomeAllowSession => "Allowed until the session ends",
+            Self::ApproveOutcomeDeny => "Denied",
+            Self::ApproveOutcomeProposalSubmitted => "Proposal submitted",
             Self::ApproveRowAction => "Action",
             Self::ApproveRowAgent => "Agent",
             Self::ApproveRowEffect => "If you allow",
@@ -2261,6 +2269,7 @@ impl MessageKey {
             Self::ApproveRowEffectResume => "If you resume",
             Self::ApproveRowFingerprint => "Fingerprint",
             Self::ApproveRowReference => "Reference",
+            Self::ApproveRowRequestedBy => "Requested by",
             Self::ApproveRowRule => "Rule",
             Self::ApproveRowRuleId => "Rule ID",
             Self::ApproveRowServer => "Team server",
@@ -2274,6 +2283,10 @@ impl MessageKey {
             Self::ApproveWhyModeChange => {
                 ".input {$rule :string}\n{{Lowering this rule weakens what Guardrails checks for {$rule}.}}"
             }
+            Self::ApprovalGradeG1 => "Approval required",
+            Self::ApprovalGradeG2 => "Admin approval",
+            Self::ApprovalGradeG3 => "Two approvers",
+            Self::CommonApprovalSandboxedLabel => "Sandboxed process",
             Self::CommonModeProtected => "Protected",
             Self::CommonModeUser => "User mode",
             Self::CommonProfileLabel => "Protection profile",
@@ -2560,6 +2573,12 @@ impl MessageKey {
             }
             Self::TrayFreezeCall => "Freeze every agent action on this device",
             Self::TrayFreezeWhy => "You asked to freeze agent actions on this device.",
+            Self::TrayLinuxNoHost => {
+                ".input {$brand :string}\n{{This desktop has no panel icon for {$brand}. Look for approval notifications and open {$brand} from your app launcher to review waiting requests.}}"
+            }
+            Self::TrayLinuxStatus => {
+                ".input {$state :string}\n.input {$summary :string}\n.input {$waiting :number}\n{{{$state}. {$summary}. Waiting approvals: {$waiting}.}}"
+            }
             Self::TrayMenuActivity => ".input {$summary :string}\n{{My activity ({$summary})}}",
             Self::TrayMenuDiagnostics => "Run diagnostics",
             Self::TrayMenuFreeze => "Freeze all agent actions (asks you to confirm)",
@@ -2573,6 +2592,9 @@ impl MessageKey {
             Self::TrayMenuResume => "Resume agent actions (asks you to confirm)",
             Self::TrayMenuReviewRequest => {
                 ".input {$rule :string}\n.input {$agent :string}\n{{Review request: {$rule} ({$agent})}}"
+            }
+            Self::TrayMenuReviewRequestSandboxed => {
+                ".input {$rule :string}\n.input {$agent :string}\n{{Review request (sandboxed): {$rule} ({$agent})}}"
             }
             Self::TrayMenuSnooze => {
                 ".input {$minutes :number}\n{{Snooze approval notices for {$minutes} min}}"
@@ -2650,6 +2672,51 @@ impl MessageKey {
             Self::UiGrantScoped => "Scoped",
             Self::UiGrantSession => "Session",
             Self::UiGrantUntilSessionEnd => "Until the session ends",
+            Self::UiLensIssueBadLinkValue => {
+                ".input {$key :string}\n.input {$value :string}\n{{This link has an invalid `{$key}` value: `{$value}`.}}"
+            }
+            Self::UiLensIssueBareLiteral => {
+                ".input {$literal :string}\n{{`{$literal}` is not a filter. Write a field, an operator and a value.}}"
+            }
+            Self::UiLensIssueContentField => {
+                ".input {$field :string}\n{{`{$field}` holds captured content and cannot be filtered here. Search content in Hunt, under a content grant.}}"
+            }
+            Self::UiLensIssueExpectsBool => {
+                ".input {$field :string}\n{{`{$field}` takes true or false, with = or !=.}}"
+            }
+            Self::UiLensIssueExpectsChoice => {
+                ".input {$field :string}\n{{`{$field}` takes one of its listed values, with = or !=.}}"
+            }
+            Self::UiLensIssueExpectsNumber => {
+                ".input {$field :string}\n{{`{$field}` takes a whole number.}}"
+            }
+            Self::UiLensIssueExpectsTime => {
+                ".input {$field :string}\n{{`{$field}` takes a UTC time such as 2026-12-05T09:00:00Z.}}"
+            }
+            Self::UiLensIssueInvalidChoice => {
+                ".input {$field :string}\n.input {$value :string}\n.input {$accepted :string}\n{{`{$value}` is not a value of `{$field}`. Use one of: {$accepted}.}}"
+            }
+            Self::UiLensIssueSyntax => {
+                "This filter is not finished. Check the quotes, brackets and operators."
+            }
+            Self::UiLensIssueTooDeep => {
+                ".input {$max :string}\n{{Brackets and NOT can nest at most {$max} levels.}}"
+            }
+            Self::UiLensIssueTooLong => {
+                ".input {$max :string}\n{{A filter can hold at most {$max} characters.}}"
+            }
+            Self::UiLensIssueTooManyTerms => {
+                ".input {$max :string}\n{{A filter can hold at most {$max} comparisons.}}"
+            }
+            Self::UiLensIssueUnavailable => {
+                "The filter checker could not start, so this filter was not checked."
+            }
+            Self::UiLensIssueUnknownField => {
+                ".input {$field :string}\n{{Unknown field `{$field}`.}}"
+            }
+            Self::UiLensIssueUnknownFieldSuggest => {
+                ".input {$field :string}\n.input {$suggestion :string}\n{{Unknown field `{$field}`. Did you mean `{$suggestion}`?}}"
+            }
             Self::UiModelBannerDegraded => "Protection is degraded. Check health conditions.",
             Self::UiModelBannerEmpty => "Connected. No agent actions recorded yet.",
             Self::UiModelBannerError => "Could not read the service status. Run diagnostics.",
@@ -2696,6 +2763,9 @@ impl MessageKey {
             Self::UiNoticeApprovalWaiting => {
                 ".input {$rule :string}\n{{Approval waiting for {$rule}}}"
             }
+            Self::UiNoticeApprovalWaitingSandboxed => {
+                ".input {$rule :string}\n{{Sandboxed approval waiting for {$rule}}}"
+            }
             Self::UiNoticeChangeFailed => {
                 "The change was not made. Run diagnostics if it keeps happening."
             }
@@ -2729,24 +2799,8 @@ impl MessageKey {
             Self::UiSessionCounts => {
                 ".input {$blocked :number}\n.input {$ask :number}\n{{{$blocked} blocked · {$ask} ask}}"
             }
-            Self::UiSetupCanaryDetail => "Verified on the first recorded action",
-            Self::UiSetupCanaryLabel => "Prove hook enforcement in the next session",
             Self::UiSetupConfirmProfile => "Confirm profile",
-            Self::UiSetupKeysLabel => "Local receipt signing keys ready",
-            Self::UiSetupKeysUnknown => "This screen cannot read the key state",
-            Self::UiSetupPackKnown => "Rules reported by the service",
-            Self::UiSetupPackLabel => "Essentials policy pack staged",
-            Self::UiSetupPackUnknown => "The service has not reported its rules",
-            Self::UiSetupProfileDetail => ".input {$profile :string}\n{{Current: {$profile}}}",
-            Self::UiSetupProfileLabel => "Protection profile",
             Self::UiSetupRecommendation => ".input {$profile :string}\n{{Recommended: {$profile}}}",
-            Self::UiSetupScanLabel => "Read-only agent scan completed",
-            Self::UiSetupScanMany => ".input {$count :number}\n{{Detected {$count} local agents}}",
-            Self::UiSetupScanOne => "Detected 1 local agent",
-            Self::UiSetupStepupLabel => "Enable biometric approval",
-            Self::UiSetupStepupMacos => "Touch ID can confirm approvals once enabled",
-            Self::UiSetupStepupOther => "The system prompt can confirm approvals once enabled",
-            Self::UiSetupStepupWindows => "Windows Hello can confirm approvals once enabled",
             Self::UiSummaryAllInside => "Every detected agent has a verified hook or sandbox.",
             Self::UiSummaryAwaiting => {
                 ".input {$agents :string}\n{{Assurance level not yet verified for {$agents}.}}"
@@ -2826,6 +2880,7 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "approve.button.send" => Some("Send the request"),
         "approve.button.show_full" => Some("Show full text"),
         "approve.button.switch" => Some(".input {$mode :string}\n{{Switch to {$mode}}}"),
+        "approve.cli.decision" => Some(".input {$outcome :string}\n{{Decision: {$outcome}}}"),
         "approve.dialog.title" => Some(".input {$brand :string}\n{{{$brand} approval}}"),
         "approve.effect.exception" => Some(
             ".input {$agent :string}\n.input {$action :string}\n{{Asks a reviewer to allow {$agent}: {$action}.}}",
@@ -2860,9 +2915,17 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "approve.notice.high_risk" => Some(
             ".input {$duration :string}\n{{This rule allows once only, and its buttons unlock after {$duration}.}}",
         ),
+        "approve.notice.sandboxed" => Some(
+            "Queued by a sandboxed process. Verify this matches the action you expect before approving.",
+        ),
         "approve.notice.time_lock" => {
             Some(".input {$duration :string}\n{{Applies in {$duration}. You can cancel.}}")
         }
+        "approve.outcome.allow_hour" => Some("Allowed for one hour"),
+        "approve.outcome.allow_once" => Some("Allowed once"),
+        "approve.outcome.allow_session" => Some("Allowed until the session ends"),
+        "approve.outcome.deny" => Some("Denied"),
+        "approve.outcome.proposal_submitted" => Some("Proposal submitted"),
         "approve.row.action" => Some("Action"),
         "approve.row.agent" => Some("Agent"),
         "approve.row.effect" => Some("If you allow"),
@@ -2871,6 +2934,7 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "approve.row.effect_resume" => Some("If you resume"),
         "approve.row.fingerprint" => Some("Fingerprint"),
         "approve.row.reference" => Some("Reference"),
+        "approve.row.requested_by" => Some("Requested by"),
         "approve.row.rule" => Some("Rule"),
         "approve.row.rule_id" => Some("Rule ID"),
         "approve.row.server" => Some("Team server"),
@@ -2907,10 +2971,6 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "artifact.kind.rule" => Some("Rule"),
         "artifact.kind.skill" => Some("Skill"),
         "artifact.kind.subagent" => Some("Subagent"),
-        "artifact.risk.bidi_obfuscation" => Some("Bidi obfuscation"),
-        "artifact.risk.has_scripts" => Some("Has scripts"),
-        "artifact.risk.requests_broad_tools" => Some("Broad tools"),
-        "artifact.risk.unpinned_digest" => Some("Unpinned digest"),
         "artifact.scope.managed" => Some("Managed"),
         "artifact.scope.user" => Some("User"),
         "artifact.scope.workspace" => Some("Workspace"),
@@ -2935,6 +2995,7 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "browser_dlp.file_upload" => Some("File upload"),
         "browser_dlp.paste_secret" => Some("Secret paste"),
         "browser_dlp.source_code" => Some("Source code"),
+        "common.approval.sandboxed_label" => Some("Sandboxed process"),
         "common.count.hook_agents" => Some(
             ".input {$count :number}\n.match $count\none {{{$count} app-hook agent}}\n* {{{$count} app-hook agents}}",
         ),
@@ -2949,11 +3010,66 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "common.provenance.observed" => Some("Observed OS"),
         "common.provenance.reconciled" => Some("Reconciled"),
         "common.provenance.unverified" => Some("Unverified"),
+        "common.setup.approval_method.done" => Some("An approval method is enrolled."),
+        "common.setup.approval_method.title" => Some("Enrol an approval method"),
+        "common.setup.approval_method.todo" => {
+            Some("No approval method is enrolled yet. Add a passkey for sensitive approvals.")
+        }
+        "common.setup.confirm_mode.done" => Some("The install mode is confirmed."),
+        "common.setup.confirm_mode.title" => Some("Confirm the install mode"),
+        "common.setup.confirm_mode.todo" => Some("Choose Protected or User mode, then confirm it."),
+        "common.setup.devices_run_mode.done" => Some("Every machine reports the confirmed mode."),
+        "common.setup.devices_run_mode.title" => Some("Machines run the chosen mode"),
+        "common.setup.devices_run_mode.todo" => {
+            Some("Waiting for every machine to report the confirmed mode.")
+        }
+        "common.setup.enrol_devices.done" => Some("A machine reported its inventory."),
+        "common.setup.enrol_devices.title" => Some("Connect a machine"),
+        "common.setup.enrol_devices.todo" => {
+            Some("No machine has reported yet. Connect your first machine.")
+        }
+        "common.setup.policy_reached.done" => Some("A machine holds the active rules."),
+        "common.setup.policy_reached.title" => Some("Rules reach a machine"),
+        "common.setup.policy_reached.todo" => Some("No machine holds the active rules yet."),
+        "common.setup.prove_hook.done" => Some("A hook fired in a real session."),
+        "common.setup.prove_hook.title" => Some("Prove a hook fires"),
+        "common.setup.prove_hook.todo" => {
+            Some("No hook has fired yet. Start an agent session on a connected machine.")
+        }
+        "common.setup.scan_agents.done" => Some("Local agents were found."),
+        "common.setup.scan_agents.title" => Some("Find local agents"),
+        "common.setup.scan_agents.todo" => Some("No local agent has been found yet."),
         "common.state.not_applicable" => Some("Not applicable"),
         "common.state.not_checked" => Some("Not checked"),
         "common.state.not_reported" => Some("Not reported"),
         "common.state.not_verified" => Some("Not verified"),
         "common.state.unavailable" => Some("Unavailable"),
+        "common.support.col_actions" => Some("Actions"),
+        "common.support.col_actor" => Some("Actor"),
+        "common.support.col_request" => Some("Request"),
+        "common.support.col_status" => Some("Status"),
+        "common.support.col_summary" => Some("Summary"),
+        "common.support.col_time" => Some("Time"),
+        "common.support.col_when" => Some("When"),
+        "common.support.reads" => Some(
+            ".input {$count :number}\n.match $count\none {{Read once, last {$when}}}\n* {{Read {$count} times, last {$when}}}",
+        ),
+        "common.support.request_emergency" => {
+            Some("Emergency access for {$requester}, ticket {$ticket}")
+        }
+        "common.support.request_support" => {
+            Some("Support access for {$requester}, ticket {$ticket}")
+        }
+        "common.support.save_failed" => Some("The change was not saved."),
+        "common.support.state_active" => Some("Active"),
+        "common.support.state_denied" => Some("Declined"),
+        "common.support.state_expired" => Some("Ended"),
+        "common.support.state_revoked" => Some("Revoked"),
+        "common.support.state_unknown" => Some("Unknown state"),
+        "common.support.state_withdrawn" => Some("Withdrawn"),
+        "common.support.when_asked" => Some("Asked {$when}"),
+        "common.support.when_ended" => Some("Ended {$when}"),
+        "common.support.when_until" => Some("Until {$when}"),
         "deployment_key_status.active" => Some("Active"),
         "deployment_key_status.exhausted" => Some("Quota reached"),
         "deployment_key_status.expired" => Some("Expired"),
@@ -2965,9 +3081,8 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "grdr.brand.name" => Some("Guardrails ADR"),
         "grdr.brand.operator_subtitle" => Some("Operator plane"),
         "grdr.brand.subtitle" => Some("Agent protection"),
-        "install_profile.enforced" => Some("Enforced boundary"),
-        "install_profile.standard" => Some("Standard"),
-        "install_profile.watch" => Some("Watch baseline"),
+        "install_profile.protected" => Some("Protected"),
+        "install_profile.user" => Some("User"),
         "integration_category.directory_sync" => Some("Directory sync"),
         "integration_category.export_sink" => Some("Export sink"),
         "integration_category.saas_connector" => Some("SaaS activity"),
@@ -3006,6 +3121,9 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
             Some("Protection strength across agents and operating systems.")
         }
         "console.coverage.title" => Some("Coverage"),
+        "console.first-run.install_profile" => Some("Protection install profile"),
+        "console.first-run.install_profile_protected" => Some("Protected boundary"),
+        "console.first-run.install_profile_user" => Some("User mode (requests only)"),
         "console.notification.digest" => Some("Compliance digest"),
         "console.policy.history_after" => Some("After"),
         "console.policy.history_approver" => Some("Approved by {$value}"),
@@ -3035,8 +3153,55 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "console.session_label.repeated_denials" => Some("Repeated denials"),
         "console.session_label.tainted_exfil_risk" => Some("Tainted exfil risk"),
         "console.session_label.untrusted_web_fetched" => Some("Untrusted web fetched"),
+        "console.settings.source_distribution" => Some("Source: distribution"),
+        "console.settings.source_install" => Some("Source: install"),
+        "console.settings.source_organisation" => Some("Source: organisation"),
+        "console.settings.source_other" => Some("Source: {$source}"),
         "console.stream.connected" => Some("Live stream connected"),
         "console.stream.reconnecting" => Some("Live updates paused, reconnecting"),
+        "console.support.approve" => Some(
+            ".input {$hours :number}\n.match $hours\none {{Approve for {$hours} hour}}\n* {{Approve for {$hours} hours}}",
+        ),
+        "console.support.approve_aria" => Some(
+            ".input {$hours :number}\n.match $hours\none {{Approve for {$hours} hour, request from {$requester}, ticket {$ticket}}}\n* {{Approve for {$hours} hours, request from {$requester}, ticket {$ticket}}}",
+        ),
+        "console.support.approved_by" => Some("Approved by {$approver}"),
+        "console.support.banner_emergency" => Some(
+            "Emergency access is on: {$requester} can see this organisation's account information until {$until}.",
+        ),
+        "console.support.banner_pending" => {
+            Some("Operator support asked for access to this organisation ({$count}).")
+        }
+        "console.support.banner_scope" => {
+            Some("Operator staff see counts and the audit log, never session content.")
+        }
+        "console.support.banner_support" => Some(
+            "Support access is on: {$requester} can see this organisation's account information until {$until}.",
+        ),
+        "console.support.break_glass_description" => Some(
+            "When no one here can answer, two operator staff together can open short, time-limited access to account information. You are told at once and can end it.",
+        ),
+        "console.support.break_glass_label" => Some("Allow emergency access"),
+        "console.support.decline" => Some("Decline"),
+        "console.support.decline_aria" => {
+            Some("Decline request from {$requester}, ticket {$ticket}")
+        }
+        "console.support.empty_description" => Some(
+            "When operator support asks for access, the request appears here for you to approve or decline.",
+        ),
+        "console.support.empty_title" => Some("No support requests"),
+        "console.support.end_now" => Some("End access now"),
+        "console.support.end_now_aria" => Some("End access now for {$requester}, ticket {$ticket}"),
+        "console.support.heading" => Some("Support access"),
+        "console.support.intro" => Some(
+            "The people who run this server ask here before they look at this organisation's account information. Access ends on its own, and your audit log records what they read.",
+        ),
+        "console.support.load_error" => Some("Support access could not be loaded."),
+        "console.support.loading" => Some("Loading support access..."),
+        "console.support.review" => Some("Review"),
+        "console.support.state_lapsed" => Some("Not answered"),
+        "console.support.state_pending" => Some("Waiting for you"),
+        "console.support.when_ended_by" => Some("Ended {$when} by {$actor}"),
         "console.verdict.allow" => Some("Allow"),
         "console.verdict.defer" => Some("Deferred"),
         "console.verdict.deny" => Some("Deny"),
@@ -3099,9 +3264,11 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "kit.quoted.show_full" => Some("Show full ({$count} characters)"),
         "kit.quoted.show_less" => Some("Show less"),
         "kit.quoted.untrusted" => Some("Untrusted agent input"),
-        "kit.view_state.empty" => Some("Nothing recorded yet"),
-        "kit.view_state.error" => Some("Connection failed"),
-        "kit.view_state.read_only" => Some("Read-only view"),
+        "kit.view-state.empty" => Some("Nothing recorded yet"),
+        "kit.view-state.error" => Some("Connection failed"),
+        "kit.view-state.loading" => Some("Loading"),
+        "kit.view-state.read_only" => Some("Read-only view"),
+        "kit.view-state.retry" => Some("Retry"),
         "kit.why.agent_told" => Some("What the agent was told (max 600 chars)"),
         "kit.why.default_desc" => {
             Some("Inspect exact policy match, quoted target, and agent notice")
@@ -3389,6 +3556,51 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "desktop.why.step_up" => Some("Why this needs approval"),
         "desktop.why.title" => Some("Why this happened"),
         "desktop.why.unknown_rule" => Some("unknown"),
+        "docs.fallback.notice" => {
+            Some("This page is not yet translated into {$locale}. Showing the English version.")
+        }
+        "docs.home.concepts_cta" => Some("Modes and verdicts"),
+        "docs.home.concepts_desc" => {
+            Some("Verdicts, assurance levels, and offline receipt verification.")
+        }
+        "docs.home.concepts_title" => Some("Core concepts"),
+        "docs.home.getting_started_desc" => {
+            Some("Overview of enforcement modes, workspace checks, and CLI status commands.")
+        }
+        "docs.home.getting_started_title" => Some("Getting started"),
+        "docs.home.hero_subtitle" => Some(
+            "Offline-ready documentation for AI agent detection, enforcement modes, and signed receipts.",
+        ),
+        "docs.home.hero_title" => Some("{$brand} Documentation"),
+        "docs.home.llms_label" => Some("LLM text index (llms.txt)"),
+        "docs.home.section_heading" => Some("Documentation sections"),
+        "docs.home.start_cta" => Some("Get started"),
+        "docs.locale.label" => Some("Documentation language"),
+        "docs.nav.docs" => Some("Docs"),
+        "docs.nav.github_label" => Some("Source repository"),
+        "docs.nav.home" => Some("Home"),
+        "docs.nav.menu" => Some("Navigation"),
+        "docs.nav.next_page" => Some("Next page"),
+        "docs.nav.prev_page" => Some("Previous page"),
+        "docs.nav.toc" => Some("On this page"),
+        "docs.page.copied" => Some("Copied"),
+        "docs.page.copy_code" => Some("Copy code"),
+        "docs.page.external_label" => Some("External link"),
+        "docs.page.report_problem" => Some("Report a problem"),
+        "docs.page.view_markdown" => Some("View Markdown"),
+        "docs.search.empty" => Some("No matching documentation pages found"),
+        "docs.search.placeholder" => Some("Search pages and headings"),
+        "docs.search.shortcut" => Some("Ctrl K"),
+        "docs.search.trigger" => Some("Search documentation"),
+        "docs.site.tagline" => {
+            Some("Policy, approvals, and signed audit receipts for AI coding agents")
+        }
+        "docs.site.title" => Some("{$brand} Documentation"),
+        "docs.theme.dark" => Some("Dark"),
+        "docs.theme.light" => Some("Light"),
+        "docs.theme.toggle" => Some("Switch color theme"),
+        "docs.version.label" => Some("Documentation version"),
+        "docs.version.next_label" => Some("Next (development)"),
         "format.clock.12h" => Some(
             ".input {$hour :string}\n.input {$minute :string}\n.input {$period :string}\n{{{$hour}:{$minute} {$period}}}",
         ),
@@ -3409,6 +3621,246 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "format.list.tail" => {
             Some(".input {$rest :string}\n.input {$last :string}\n{{{$rest}, and {$last}}}")
         }
+        "health.adopted_listener_path_mismatch.cause" => {
+            Some("The local service took over a socket that is not at its configured path.")
+        }
+        "health.adopted_listener_path_mismatch.fix" => Some(
+            "Restart the service so that it creates its own socket, and check the socket settings of the service manager.",
+        ),
+        "health.adopted_listener_path_mismatch.meaning" => {
+            Some("Inherited socket at an unexpected path")
+        }
+        "health.bpf_lsm_inactive.cause" => Some(
+            "The Linux kernel has not enabled the BPF security module, so the sensor cannot check file access in the kernel.",
+        ),
+        "health.bpf_lsm_inactive.fix" => {
+            Some("Add bpf to the kernel's enabled security modules and restart the device.")
+        }
+        "health.bpf_lsm_inactive.meaning" => Some("Kernel file checks inactive"),
+        "health.cri_listing_failed.cause" => Some(
+            "The sensor could not list containers from the container runtime, so container activity may not be tied to its agent.",
+        ),
+        "health.cri_listing_failed.fix" => {
+            Some("Check that the service can reach the container runtime socket.")
+        }
+        "health.cri_listing_failed.meaning" => Some("Container listing failed"),
+        "health.dispatch_failed.cause" => {
+            Some("The service could not dispatch sensor observations for processing.")
+        }
+        "health.dispatch_failed.fix" => {
+            Some("Review the service diagnostics for errors forwarding sensor observations.")
+        }
+        "health.dispatch_failed.meaning" => Some("Sensor event processing failed"),
+        "health.dns_front_failed.cause" => {
+            Some("The sensor could not start monitoring DNS lookups on this device.")
+        }
+        "health.dns_front_failed.fix" => {
+            Some("Review the service diagnostics for the DNS monitor start error.")
+        }
+        "health.dns_front_failed.meaning" => Some("DNS monitoring failed to start"),
+        "health.endpoint_security_abi_mismatch.cause" => {
+            Some("The macOS Endpoint Security extension reported an incompatible protocol version.")
+        }
+        "health.endpoint_security_abi_mismatch.fix" => Some(
+            "Reinstall or update Guardrails so the service and the Endpoint Security system extension match.",
+        ),
+        "health.endpoint_security_abi_mismatch.meaning" => {
+            Some("Endpoint Security version mismatch")
+        }
+        "health.endpoint_security_degraded.cause" => Some(
+            "The macOS Endpoint Security extension is attached, but one or more event clients reported an error.",
+        ),
+        "health.endpoint_security_degraded.fix" => Some(
+            "Inspect the service diagnostics for the failing Endpoint Security client status and restart the extension if it persists.",
+        ),
+        "health.endpoint_security_degraded.meaning" => Some("Endpoint Security degraded"),
+        "health.endpoint_security_not_attached.cause" => {
+            Some("The macOS sensor is not connected to Endpoint Security.")
+        }
+        "health.endpoint_security_not_attached.fix" => Some(
+            "Check that the Endpoint Security system extension is enabled and has Full Disk Access.",
+        ),
+        "health.endpoint_security_not_attached.meaning" => Some("Endpoint Security not connected"),
+        "health.etw_providers_failed.cause" => {
+            Some("One or more Windows event sources could not be turned on.")
+        }
+        "health.etw_providers_failed.fix" => Some(
+            "Check the Windows service diagnostics for Event Tracing for Windows (ETW) providers that failed to start.",
+        ),
+        "health.etw_providers_failed.meaning" => Some("Some Windows event providers failed"),
+        "health.etw_session_degraded.cause" => Some(
+            "Windows event tracing records less activity because the service lacks required privileges.",
+        ),
+        "health.etw_session_degraded.fix" => Some(
+            "Check that the Windows service account has the privileges needed for full Event Tracing for Windows (ETW) coverage.",
+        ),
+        "health.etw_session_degraded.meaning" => Some("Windows tracing has limited permissions"),
+        "health.etw_session_not_running.cause" => {
+            Some("The Windows event tracing session is not running.")
+        }
+        "health.etw_session_not_running.fix" => Some(
+            "Check the Windows service status and its Event Tracing for Windows (ETW) diagnostics.",
+        ),
+        "health.etw_session_not_running.meaning" => Some("Windows tracing is inactive"),
+        "health.etw_start_failed.cause" => {
+            Some("The Windows event tracing session could not start.")
+        }
+        "health.etw_start_failed.fix" => Some(
+            "Review the Windows service diagnostics for the Event Tracing for Windows (ETW) startup error.",
+        ),
+        "health.etw_start_failed.meaning" => Some("Windows tracing failed to start"),
+        "health.fanotify_failed.cause" => {
+            Some("The sensor could not start monitoring file access with fanotify.")
+        }
+        "health.fanotify_failed.fix" => Some(
+            "Check that the service has the privileges fanotify needs, and review the service diagnostics.",
+        ),
+        "health.fanotify_failed.meaning" => Some("File monitoring failed to start"),
+        "health.fanotify_pids_unmapped.cause" => Some(
+            "The service runs outside the host process namespace, so file events cannot be matched to host processes.",
+        ),
+        "health.fanotify_pids_unmapped.fix" => {
+            Some("Run the service in the host process namespace.")
+        }
+        "health.fanotify_pids_unmapped.meaning" => {
+            Some("File events cannot be tied to host processes")
+        }
+        "health.kernel_object_failed.cause" => {
+            Some("The Linux kernel sensor could not be loaded, so live activity is not collected.")
+        }
+        "health.kernel_object_failed.fix" => Some(
+            "Check the kernel version, the sensor signing key and the service privileges, then review the service diagnostics.",
+        ),
+        "health.kernel_object_failed.meaning" => Some("Kernel sensor failed to load"),
+        "health.kernel_programs_skipped.cause" => Some(
+            "The kernel lacks one or more hooks the Linux sensor uses, so part of the activity is not seen.",
+        ),
+        "health.kernel_programs_skipped.fix" => Some(
+            "Update the kernel, or review which hooks the service diagnostics list as skipped.",
+        ),
+        "health.kernel_programs_skipped.meaning" => Some("Some kernel hooks were skipped"),
+        "health.limits_unavailable.cause" => {
+            Some("The service could not load the limits required for Linux process polling.")
+        }
+        "health.limits_unavailable.fix" => Some(
+            "Check that the limits configuration for this installation can be read and is valid.",
+        ),
+        "health.limits_unavailable.meaning" => Some("Sensor limits unavailable"),
+        "health.not_started_observe_mode.cause" => Some(
+            "This monitor starts only when the service mediates agent actions, and the service is only observing.",
+        ),
+        "health.not_started_observe_mode.fix" => {
+            Some("Run the service in mediating mode if you need this monitor.")
+        }
+        "health.not_started_observe_mode.meaning" => Some("Monitor not started in observe mode"),
+        "health.poll_failed.cause" => {
+            Some("The service could not read new events from the sensor.")
+        }
+        "health.poll_failed.fix" => {
+            Some("Review the sensor diagnostics for errors reading events.")
+        }
+        "health.poll_failed.meaning" => Some("Sensor poll failed"),
+        "health.procfs_poll_only.cause" => Some(
+            "The Linux sensor checks processes only at intervals, so it may miss short-lived activity.",
+        ),
+        "health.procfs_poll_only.fix" => Some(
+            "Restore the Linux eBPF collector. Until then the sensor polls procfs and coverage stays reduced.",
+        ),
+        "health.procfs_poll_only.meaning" => Some("Periodic process checks only"),
+        "health.ring_buffer_drops.cause" => Some(
+            "The kernel sensor lost events because its buffer filled faster than the service read it.",
+        ),
+        "health.ring_buffer_drops.fix" => {
+            Some("Check the load on the device and the sensor diagnostics for the dropped counts.")
+        }
+        "health.ring_buffer_drops.meaning" => Some("Sensor events were dropped"),
+        "health.ring_buffer_not_attached.cause" => {
+            Some("The Linux sensor is not receiving live activity from the operating system.")
+        }
+        "health.ring_buffer_not_attached.fix" => Some(
+            "Check that the Linux eBPF collector is installed and allowed to attach to the kernel ring buffer.",
+        ),
+        "health.ring_buffer_not_attached.meaning" => Some("Live activity feed not connected"),
+        "health.seccheck_drops.cause" => {
+            Some("A gVisor sandbox lost trace points before the service read them.")
+        }
+        "health.seccheck_drops.fix" => {
+            Some("Check the load on the gVisor pods and the service diagnostics.")
+        }
+        "health.seccheck_drops.meaning" => Some("gVisor events were lost"),
+        "health.seccheck_front_failed.cause" => {
+            Some("The sensor could not start monitoring gVisor sandboxes.")
+        }
+        "health.seccheck_front_failed.fix" => {
+            Some("Check that the gVisor trace session is set up and that the service can reach it.")
+        }
+        "health.seccheck_front_failed.meaning" => Some("gVisor monitoring failed to start"),
+        "health.seccheck_unattributed.cause" => Some(
+            "Some gVisor events named no container of their pod, so they cannot be tied to an agent.",
+        ),
+        "health.seccheck_unattributed.fix" => {
+            Some("Review the pod and container names and the service diagnostics.")
+        }
+        "health.seccheck_unattributed.meaning" => Some("gVisor events not matched to a container"),
+        "health.seccheck_unconnected.cause" => {
+            Some("Some gVisor pods are not streaming trace points to the sensor.")
+        }
+        "health.seccheck_unconnected.fix" => {
+            Some("Check that each gVisor pod has the trace session configured.")
+        }
+        "health.seccheck_unconnected.meaning" => Some("gVisor pods not streaming"),
+        "health.self_protection_unavailable.cause" => Some(
+            "The service runs outside the host process namespace, so it cannot protect itself from being stopped or altered.",
+        ),
+        "health.self_protection_unavailable.fix" => {
+            Some("Run the service on the host, in the initial process namespace.")
+        }
+        "health.self_protection_unavailable.meaning" => Some("Self-protection unavailable"),
+        "health.sensor-reduced.cause" => Some("The sensor can collect only some events."),
+        "health.sensor-reduced.fix" => {
+            Some("Run grdr doctor on the affected device to identify the coverage gap.")
+        }
+        "health.sensor-reduced.meaning" => Some("Reduced sensor coverage"),
+        "health.sensor-unavailable.cause" => Some("The sensor cannot collect events."),
+        "health.sensor-unavailable.fix" => {
+            Some("Run grdr doctor on the affected device and review the sensor checks.")
+        }
+        "health.sensor-unavailable.meaning" => Some("Sensor unavailable"),
+        "health.session_cgroup_mark_failed.cause" => Some(
+            "The sensor could not mark the control group of an agent session, so some kernel events may not be tied to it.",
+        ),
+        "health.session_cgroup_mark_failed.fix" => {
+            Some("Check the kernel control group settings and the service diagnostics.")
+        }
+        "health.session_cgroup_mark_failed.meaning" => Some("Session marking failed"),
+        "health.wsl_guest_events_dropped.cause" => Some(
+            "A WSL2 guest sensor or the host receiver dropped events, so some activity inside that Linux distribution may be missing.",
+        ),
+        "health.wsl_guest_events_dropped.fix" => Some(
+            "Check the dropped event counts in the service diagnostics and lower host load or restart the WSL2 distribution.",
+        ),
+        "health.wsl_guest_events_dropped.meaning" => Some("WSL2 guest dropped events"),
+        "health.wsl_guest_missing.cause" => Some(
+            "A running WSL2 distribution is not sending healthy heartbeats from its guest sensor, so activity inside it is not covered.",
+        ),
+        "health.wsl_guest_missing.fix" => Some(
+            "Check that the Guardrails WSL2 guest helper is installed and running in that distribution, then inspect the service diagnostics.",
+        ),
+        "health.wsl_guest_missing.meaning" => Some("WSL2 guest sensor missing"),
+        "health.wsl_guest_refused.cause" => Some(
+            "The host refused one or more connections from a WSL2 guest sensor because the connection did not pass verification.",
+        ),
+        "health.wsl_guest_refused.fix" => Some(
+            "Check the refusal reason in the service diagnostics and verify that the guest helper matches the installed host version.",
+        ),
+        "health.wsl_guest_refused.meaning" => Some("WSL2 guest connection refused"),
+        "health.wsl_host_start_failed.cause" => Some(
+            "The Windows service could not start its listener for WSL2 guests, so activity inside WSL2 distributions is not monitored.",
+        ),
+        "health.wsl_host_start_failed.fix" => Some(
+            "Check the service diagnostics for the startup error and confirm that WSL2 is configured correctly on this device.",
+        ),
+        "health.wsl_host_start_failed.meaning" => Some("WSL2 guest listener failed"),
         "operator.context.banner" => Some(
             "Operator context: Deployment administration realm only. No route to tenant prompts or agent content.",
         ),
@@ -3490,6 +3942,96 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         }
         "operator.route.upgrades.purpose" => {
             Some("Is a newer bundle available, and is it safe to apply?")
+        }
+        "operator.support.activity_empty_description" => Some(
+            "Requests, approvals and the first read of each kind under a grant are recorded here and in the organisation's audit log.",
+        ),
+        "operator.support.activity_empty_title" => Some("No support activity"),
+        "operator.support.activity_error" => Some("Support activity could not be loaded."),
+        "operator.support.activity_heading" => Some("Support activity"),
+        "operator.support.activity_loading" => Some("Loading support activity..."),
+        "operator.support.audit_empty_description" => {
+            Some("This organisation has no audit entries yet.")
+        }
+        "operator.support.audit_empty_title" => Some("No audit entries"),
+        "operator.support.audit_error" => Some("The organisation audit log could not be read."),
+        "operator.support.audit_loading" => Some("Loading the organisation audit log..."),
+        "operator.support.audit_older" => Some("Load older entries"),
+        "operator.support.col_organisation" => Some("Organisation"),
+        "operator.support.count_active_sessions" => Some("Active sessions"),
+        "operator.support.count_agents" => Some("Agents"),
+        "operator.support.count_devices" => Some("Devices"),
+        "operator.support.count_devices_online" => Some("Devices online"),
+        "operator.support.count_mcp_servers" => Some("MCP servers"),
+        "operator.support.count_open_findings" => Some("Open findings"),
+        "operator.support.count_open_incidents" => Some("Open incidents"),
+        "operator.support.count_waiting_approvals" => Some("Waiting approvals"),
+        "operator.support.deployment_required_action" => Some("Open Support access"),
+        "operator.support.deployment_required_description" => Some(
+            "Your operator session can manage support access only. Open Support access to review or approve break-glass grants.",
+        ),
+        "operator.support.deployment_required_title" => Some("Deployment read access required"),
+        "operator.support.duration" => Some(
+            ".input {$hours :number}\n.match $hours\none {{{$hours} hour}}\n* {{{$hours} hours}}",
+        ),
+        "operator.support.duration_default" => Some(
+            ".input {$hours :number}\n.match $hours\none {{{$hours} hour (default)}}\n* {{{$hours} hours (default)}}",
+        ),
+        "operator.support.duration_label" => Some("Duration"),
+        "operator.support.emergency_note" => Some(
+            ".input {$hours :number}\n.match $hours\none {{Emergency access lasts {$hours} hour. A second operator opens it with their passkey, and the organisation is notified at once.}}\n* {{Emergency access lasts {$hours} hours. A second operator opens it with their passkey, and the organisation is notified at once.}}",
+        ),
+        "operator.support.end_access" => Some("End access"),
+        "operator.support.end_access_aria" => Some("End access for {$requester}, ticket {$ticket}"),
+        "operator.support.end_emergency" => Some("End emergency access"),
+        "operator.support.end_emergency_aria" => {
+            Some("End emergency access for {$requester}, ticket {$ticket}")
+        }
+        "operator.support.grants_empty_description" => {
+            Some("Requests you and other operators send appear here with their approval state.")
+        }
+        "operator.support.grants_empty_title" => Some("No support grants"),
+        "operator.support.grants_error" => Some("Support grants could not be loaded."),
+        "operator.support.grants_heading" => Some("Support grants"),
+        "operator.support.grants_loading" => Some("Loading support grants..."),
+        "operator.support.kind_emergency" => Some("Emergency access (a second operator approves)"),
+        "operator.support.kind_label" => Some("Kind"),
+        "operator.support.kind_support" => Some("Support access (the organisation approves)"),
+        "operator.support.open_emergency" => Some("Approve emergency access"),
+        "operator.support.open_emergency_aria" => {
+            Some("Approve emergency access for {$requester}, ticket {$ticket}")
+        }
+        "operator.support.org_label" => Some("Organisation"),
+        "operator.support.org_placeholder" => Some("org-default"),
+        "operator.support.overview_error" => Some("The organisation overview could not be read."),
+        "operator.support.overview_loading" => Some("Loading the organisation overview..."),
+        "operator.support.read_audit" => Some("Audit log"),
+        "operator.support.read_description" => Some(
+            "Read under ticket {$ticket} until {$until}. The organisation sees each kind of read in its audit log.",
+        ),
+        "operator.support.read_overview" => Some("Overview"),
+        "operator.support.read_title" => Some("Organisation {$org}"),
+        "operator.support.read_title_fallback" => Some("Organisation"),
+        "operator.support.reason_label" => Some("Reason the organisation will read"),
+        "operator.support.reason_placeholder" => {
+            Some("Device check-ins have failed since the last upgrade.")
+        }
+        "operator.support.request_heading" => Some("Ask for support access"),
+        "operator.support.request_intro" => Some(
+            "Support access shows an organisation's counts and audit log for a limited time, never its session content. The organisation sees your name, ticket and reason, and its audit log records what you read.",
+        ),
+        "operator.support.send" => Some("Send request"),
+        "operator.support.state_lapsed" => Some("No answer"),
+        "operator.support.state_pending" => Some("Waiting for approval"),
+        "operator.support.ticket_label" => Some("Ticket"),
+        "operator.support.ticket_placeholder" => Some("SUP-1042"),
+        "operator.support.view_organisation" => Some("View organisation"),
+        "operator.support.view_organisation_aria" => {
+            Some("View organisation {$org}, ticket {$ticket}")
+        }
+        "operator.support.withdraw" => Some("Withdraw"),
+        "operator.support.withdraw_aria" => {
+            Some("Withdraw request for {$requester}, ticket {$ticket}")
         }
         "route.activity" => Some("Activity"),
         "route.activity.device" => Some("My activity"),
@@ -3889,6 +4431,12 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         }
         "tray.freeze.canonical_call" => Some("Freeze every agent action on this device"),
         "tray.freeze.why" => Some("You asked to freeze agent actions on this device."),
+        "tray.linux.no_host" => Some(
+            ".input {$brand :string}\n{{This desktop has no panel icon for {$brand}. Look for approval notifications and open {$brand} from your app launcher to review waiting requests.}}",
+        ),
+        "tray.linux.status" => Some(
+            ".input {$state :string}\n.input {$summary :string}\n.input {$waiting :number}\n{{{$state}. {$summary}. Waiting approvals: {$waiting}.}}",
+        ),
         "tray.menu.activity" => Some(".input {$summary :string}\n{{My activity ({$summary})}}"),
         "tray.menu.diagnostics" => Some("Run diagnostics"),
         "tray.menu.freeze" => Some("Freeze all agent actions (asks you to confirm)"),
@@ -3902,6 +4450,9 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "tray.menu.resume" => Some("Resume agent actions (asks you to confirm)"),
         "tray.menu.review_request" => Some(
             ".input {$rule :string}\n.input {$agent :string}\n{{Review request: {$rule} ({$agent})}}",
+        ),
+        "tray.menu.review_request_sandboxed" => Some(
+            ".input {$rule :string}\n.input {$agent :string}\n{{Review request (sandboxed): {$rule} ({$agent})}}",
         ),
         "tray.menu.snooze" => {
             Some(".input {$minutes :number}\n{{Snooze approval notices for {$minutes} min}}")
@@ -3979,6 +4530,51 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "ui.grant.scoped" => Some("Scoped"),
         "ui.grant.session" => Some("Session"),
         "ui.grant.until_session_end" => Some("Until the session ends"),
+        "ui.lens.issue.bad_link_value" => Some(
+            ".input {$key :string}\n.input {$value :string}\n{{This link has an invalid `{$key}` value: `{$value}`.}}",
+        ),
+        "ui.lens.issue.bare_literal" => Some(
+            ".input {$literal :string}\n{{`{$literal}` is not a filter. Write a field, an operator and a value.}}",
+        ),
+        "ui.lens.issue.content_field" => Some(
+            ".input {$field :string}\n{{`{$field}` holds captured content and cannot be filtered here. Search content in Hunt, under a content grant.}}",
+        ),
+        "ui.lens.issue.expects_bool" => {
+            Some(".input {$field :string}\n{{`{$field}` takes true or false, with = or !=.}}")
+        }
+        "ui.lens.issue.expects_choice" => Some(
+            ".input {$field :string}\n{{`{$field}` takes one of its listed values, with = or !=.}}",
+        ),
+        "ui.lens.issue.expects_number" => {
+            Some(".input {$field :string}\n{{`{$field}` takes a whole number.}}")
+        }
+        "ui.lens.issue.expects_time" => Some(
+            ".input {$field :string}\n{{`{$field}` takes a UTC time such as 2026-12-05T09:00:00Z.}}",
+        ),
+        "ui.lens.issue.invalid_choice" => Some(
+            ".input {$field :string}\n.input {$value :string}\n.input {$accepted :string}\n{{`{$value}` is not a value of `{$field}`. Use one of: {$accepted}.}}",
+        ),
+        "ui.lens.issue.syntax" => {
+            Some("This filter is not finished. Check the quotes, brackets and operators.")
+        }
+        "ui.lens.issue.too_deep" => {
+            Some(".input {$max :string}\n{{Brackets and NOT can nest at most {$max} levels.}}")
+        }
+        "ui.lens.issue.too_long" => {
+            Some(".input {$max :string}\n{{A filter can hold at most {$max} characters.}}")
+        }
+        "ui.lens.issue.too_many_terms" => {
+            Some(".input {$max :string}\n{{A filter can hold at most {$max} comparisons.}}")
+        }
+        "ui.lens.issue.unavailable" => {
+            Some("The filter checker could not start, so this filter was not checked.")
+        }
+        "ui.lens.issue.unknown_field" => {
+            Some(".input {$field :string}\n{{Unknown field `{$field}`.}}")
+        }
+        "ui.lens.issue.unknown_field_suggest" => Some(
+            ".input {$field :string}\n.input {$suggestion :string}\n{{Unknown field `{$field}`. Did you mean `{$suggestion}`?}}",
+        ),
         "ui.model.banner_degraded" => Some("Protection is degraded. Check health conditions."),
         "ui.model.banner_empty" => Some("Connected. No agent actions recorded yet."),
         "ui.model.banner_error" => Some("Could not read the service status. Run diagnostics."),
@@ -4027,6 +4623,9 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "ui.notice.approval_waiting" => {
             Some(".input {$rule :string}\n{{Approval waiting for {$rule}}}")
         }
+        "ui.notice.approval_waiting_sandboxed" => {
+            Some(".input {$rule :string}\n{{Sandboxed approval waiting for {$rule}}}")
+        }
         "ui.notice.change_failed" => {
             Some("The change was not made. Run diagnostics if it keeps happening.")
         }
@@ -4060,24 +4659,8 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "ui.session.counts" => Some(
             ".input {$blocked :number}\n.input {$ask :number}\n{{{$blocked} blocked · {$ask} ask}}",
         ),
-        "ui.setup.canary_detail" => Some("Verified on the first recorded action"),
-        "ui.setup.canary_label" => Some("Prove hook enforcement in the next session"),
         "ui.setup.confirm_profile" => Some("Confirm profile"),
-        "ui.setup.keys_label" => Some("Local receipt signing keys ready"),
-        "ui.setup.keys_unknown" => Some("This screen cannot read the key state"),
-        "ui.setup.pack_known" => Some("Rules reported by the service"),
-        "ui.setup.pack_label" => Some("Essentials policy pack staged"),
-        "ui.setup.pack_unknown" => Some("The service has not reported its rules"),
-        "ui.setup.profile_detail" => Some(".input {$profile :string}\n{{Current: {$profile}}}"),
-        "ui.setup.profile_label" => Some("Protection profile"),
         "ui.setup.recommendation" => Some(".input {$profile :string}\n{{Recommended: {$profile}}}"),
-        "ui.setup.scan_label" => Some("Read-only agent scan completed"),
-        "ui.setup.scan_many" => Some(".input {$count :number}\n{{Detected {$count} local agents}}"),
-        "ui.setup.scan_one" => Some("Detected 1 local agent"),
-        "ui.setup.stepup_label" => Some("Enable biometric approval"),
-        "ui.setup.stepup_macos" => Some("Touch ID can confirm approvals once enabled"),
-        "ui.setup.stepup_other" => Some("The system prompt can confirm approvals once enabled"),
-        "ui.setup.stepup_windows" => Some("Windows Hello can confirm approvals once enabled"),
         "ui.summary.all_inside" => Some("Every detected agent has a verified hook or sandbox."),
         "ui.summary.awaiting" => {
             Some(".input {$agents :string}\n{{Assurance level not yet verified for {$agents}.}}")
@@ -4163,8 +4746,285 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "console.verdict.deny" => Some("رفض"),
             "console.verdict.modify" => Some("تم التعديل"),
             "console.verdict.step_up" => Some("طلب إذن"),
+            "docs.fallback.notice" => {
+                Some("هذه الصفحة غير مترجمة بعد إلى {$locale}. يتم عرض النسخة الإنجليزية.")
+            }
+            "docs.home.concepts_cta" => Some("الأوضاع والأحكام"),
+            "docs.home.concepts_desc" => {
+                Some("الأحكام ومستويات الضمان والتحقق من الإيصالات دون اتصال.")
+            }
+            "docs.home.concepts_title" => Some("المفاهيم الأساسية"),
+            "docs.home.getting_started_desc" => {
+                Some("نظرة عامة على أوضاع التطبيق وفحوصات مساحة العمل وأوامر الحالة.")
+            }
+            "docs.home.getting_started_title" => Some("البدء"),
+            "docs.home.hero_subtitle" => Some(
+                "وثائق تعمل دون اتصال لاكتشاف وكلاء الذكاء الاصطناعي وأوضاع التطبيق والإيصالات الموقعة.",
+            ),
+            "docs.home.hero_title" => Some("وثائق {$brand}"),
+            "docs.home.llms_label" => Some("فهرس النصوص للنماذج اللغوية (llms.txt)"),
+            "docs.home.section_heading" => Some("أقسام الوثائق"),
+            "docs.home.start_cta" => Some("ابدأ الآن"),
+            "docs.locale.label" => Some("لغة الوثائق"),
+            "docs.nav.docs" => Some("الوثائق"),
+            "docs.nav.github_label" => Some("مستودع الشيفرة"),
+            "docs.nav.home" => Some("الرئيسية"),
+            "docs.nav.menu" => Some("التنقل"),
+            "docs.nav.next_page" => Some("الصفحة التالية"),
+            "docs.nav.prev_page" => Some("الصفحة السابقة"),
+            "docs.nav.toc" => Some("في هذه الصفحة"),
+            "docs.page.copied" => Some("تم النسخ"),
+            "docs.page.copy_code" => Some("نسخ الشيفرة"),
+            "docs.page.external_label" => Some("رابط خارجي"),
+            "docs.page.report_problem" => Some("الإبلاغ عن مشكلة"),
+            "docs.page.view_markdown" => Some("عرض بصيغة Markdown"),
+            "docs.search.empty" => Some("لم يتم العثور على صفحات مطابقة"),
+            "docs.search.placeholder" => Some("ابحث في الصفحات والعناوين"),
+            "docs.search.shortcut" => Some("Ctrl K"),
+            "docs.search.trigger" => Some("البحث في الوثائق"),
+            "docs.site.tagline" => {
+                Some("السياسات والموافقات وسجلات التدقيق الموقعة لوكلاء البرمجة بالذكاء الاصطناعي")
+            }
+            "docs.site.title" => Some("وثائق {$brand}"),
+            "docs.theme.dark" => Some("داكن"),
+            "docs.theme.light" => Some("فاتح"),
+            "docs.theme.toggle" => Some("تبديل سمة الألوان"),
+            "docs.version.label" => Some("إصدار الوثائق"),
+            "docs.version.next_label" => Some("التالي (قيد التطوير)"),
             "grdr.brand.operator_subtitle" => Some("لوحة المشغل"),
             "grdr.brand.subtitle" => Some("حماية الوكلاء"),
+            "health.adopted_listener_path_mismatch.cause" => {
+                Some("تسلّمت الخدمة المحلية مقبسًا ليس في المسار المُعدّ لها.")
+            }
+            "health.adopted_listener_path_mismatch.fix" => {
+                Some("أعد تشغيل الخدمة لتنشئ مقبسها الخاص، وراجع إعدادات المقابس في مدير الخدمات.")
+            }
+            "health.adopted_listener_path_mismatch.meaning" => Some("مقبس موروث في مسار غير متوقع"),
+            "health.bpf_lsm_inactive.cause" => Some(
+                "لم تُفعِّل نواة Linux وحدة الأمان BPF، لذا لا يستطيع المستشعر فحص الوصول إلى الملفات داخل النواة.",
+            ),
+            "health.bpf_lsm_inactive.fix" => {
+                Some("أضف bpf إلى وحدات الأمان المفعّلة في النواة ثم أعد تشغيل الجهاز.")
+            }
+            "health.bpf_lsm_inactive.meaning" => Some("فحوصات ملفات النواة غير مفعّلة"),
+            "health.cri_listing_failed.cause" => Some(
+                "تعذّر على المستشعر سرد الحاويات من بيئة تشغيل الحاويات، فقد لا يُربط نشاط الحاويات بوكيله.",
+            ),
+            "health.cri_listing_failed.fix" => {
+                Some("تحقق من أن الخدمة تستطيع الوصول إلى مقبس بيئة تشغيل الحاويات.")
+            }
+            "health.cri_listing_failed.meaning" => Some("تعذّر سرد الحاويات"),
+            "health.dispatch_failed.cause" => {
+                Some("تعذّر على الخدمة إرسال ملاحظات المستشعر للمعالجة.")
+            }
+            "health.dispatch_failed.fix" => {
+                Some("راجع تشخيصات الخدمة لمعرفة أخطاء تمرير ملاحظات المستشعر.")
+            }
+            "health.dispatch_failed.meaning" => Some("فشلت معالجة أحداث المستشعر"),
+            "health.dns_front_failed.cause" => {
+                Some("تعذّر على المستشعر بدء مراقبة استعلامات DNS على هذا الجهاز.")
+            }
+            "health.dns_front_failed.fix" => Some("راجع تشخيصات الخدمة لمعرفة خطأ بدء مراقبة DNS."),
+            "health.dns_front_failed.meaning" => Some("تعذّر بدء مراقبة DNS"),
+            "health.endpoint_security_abi_mismatch.cause" => {
+                Some("أبلغ امتداد نظام Endpoint Security على macOS عن إصدار بروتوكول غير متوافق.")
+            }
+            "health.endpoint_security_abi_mismatch.fix" => {
+                Some("أعد تثبيت Guardrails أو حدّثه لتطابق الخدمة مع امتداد نظام Endpoint Security.")
+            }
+            "health.endpoint_security_abi_mismatch.meaning" => {
+                Some("عدم تطابق إصدار Endpoint Security")
+            }
+            "health.endpoint_security_degraded.cause" => {
+                Some("امتداد Endpoint Security على macOS متصل، لكن أحد عملاء الأحداث أبلغ عن خطأ.")
+            }
+            "health.endpoint_security_degraded.fix" => Some(
+                "راجع تشخيصات الخدمة لمعرفة حالة عميل Endpoint Security المتعثر وأعد تشغيل الامتداد إذا استمر الخطأ.",
+            ),
+            "health.endpoint_security_degraded.meaning" => Some("أداء Endpoint Security منخفض"),
+            "health.endpoint_security_not_attached.cause" => {
+                Some("مستشعر macOS غير متصل بخدمة Endpoint Security.")
+            }
+            "health.endpoint_security_not_attached.fix" => Some(
+                "تحقق من تمكين امتداد نظام Endpoint Security ومن منحه حق الوصول الكامل إلى القرص.",
+            ),
+            "health.endpoint_security_not_attached.meaning" => {
+                Some("خدمة Endpoint Security غير متصلة")
+            }
+            "health.etw_providers_failed.cause" => {
+                Some("تعذّر تفعيل مصدر واحد أو أكثر من مصادر أحداث Windows.")
+            }
+            "health.etw_providers_failed.fix" => Some(
+                "راجع تشخيصات خدمة Windows لمعرفة موفري ETW (Event Tracing for Windows) الذين تعذّر بدؤهم.",
+            ),
+            "health.etw_providers_failed.meaning" => Some("تعطّل بعض موفّري أحداث Windows"),
+            "health.etw_session_degraded.cause" => {
+                Some("يسجل تتبّع أحداث Windows نشاطًا أقل لأن الخدمة تفتقر إلى الصلاحيات المطلوبة.")
+            }
+            "health.etw_session_degraded.fix" => Some(
+                "تحقق من أن حساب خدمة Windows يملك الصلاحيات اللازمة لتغطية ETW (Event Tracing for Windows) الكاملة.",
+            ),
+            "health.etw_session_degraded.meaning" => Some("أذونات محدودة لتتبّع Windows"),
+            "health.etw_session_not_running.cause" => Some("جلسة تتبّع أحداث Windows لا تعمل."),
+            "health.etw_session_not_running.fix" => {
+                Some("تحقق من حالة خدمة Windows ومن تشخيصات ETW (Event Tracing for Windows).")
+            }
+            "health.etw_session_not_running.meaning" => Some("تتبّع Windows غير نشط"),
+            "health.etw_start_failed.cause" => Some("تعذّر بدء جلسة تتبّع أحداث Windows."),
+            "health.etw_start_failed.fix" => {
+                Some("راجع تشخيصات خدمة Windows لمعرفة خطأ بدء ETW (Event Tracing for Windows).")
+            }
+            "health.etw_start_failed.meaning" => Some("تعذّر بدء تتبّع Windows"),
+            "health.fanotify_failed.cause" => {
+                Some("تعذّر على المستشعر بدء مراقبة الوصول إلى الملفات عبر fanotify.")
+            }
+            "health.fanotify_failed.fix" => {
+                Some("تحقق من أن الخدمة تملك الصلاحيات التي يحتاجها fanotify، وراجع تشخيصات الخدمة.")
+            }
+            "health.fanotify_failed.meaning" => Some("تعذّر بدء مراقبة الملفات"),
+            "health.fanotify_pids_unmapped.cause" => Some(
+                "تعمل الخدمة خارج فضاء أسماء العمليات الخاص بالمضيف، لذا لا يمكن مطابقة أحداث الملفات مع عملياته.",
+            ),
+            "health.fanotify_pids_unmapped.fix" => {
+                Some("شغّل الخدمة داخل فضاء أسماء العمليات الخاص بالمضيف.")
+            }
+            "health.fanotify_pids_unmapped.meaning" => {
+                Some("تعذّر ربط أحداث الملفات بعمليات المضيف")
+            }
+            "health.kernel_object_failed.cause" => {
+                Some("تعذّر تحميل مستشعر نواة Linux، لذا لا يُجمع النشاط المباشر.")
+            }
+            "health.kernel_object_failed.fix" => Some(
+                "تحقق من إصدار النواة ومفتاح توقيع المستشعر وصلاحيات الخدمة، ثم راجع تشخيصات الخدمة.",
+            ),
+            "health.kernel_object_failed.meaning" => Some("تعذّر تحميل مستشعر النواة"),
+            "health.kernel_programs_skipped.cause" => Some(
+                "تفتقر النواة إلى خطاف واحد أو أكثر يستخدمه مستشعر Linux، لذا لا يُرى جزء من النشاط.",
+            ),
+            "health.kernel_programs_skipped.fix" => {
+                Some("حدّث النواة، أو راجع الخطافات التي تعرضها تشخيصات الخدمة على أنها متخطاة.")
+            }
+            "health.kernel_programs_skipped.meaning" => Some("تم تخطي بعض خطافات النواة"),
+            "health.limits_unavailable.cause" => {
+                Some("تعذّر على الخدمة تحميل الحدود اللازمة لاستطلاع عمليات Linux.")
+            }
+            "health.limits_unavailable.fix" => {
+                Some("تحقق من صلاحية إعدادات الحدود لهذا التثبيت وإمكانية قراءتها.")
+            }
+            "health.limits_unavailable.meaning" => Some("حدود المستشعر غير متاحة"),
+            "health.not_started_observe_mode.cause" => Some(
+                "لا تبدأ هذه المراقبة إلا حين تتوسط الخدمة في إجراءات الوكلاء، والخدمة تراقب فقط.",
+            ),
+            "health.not_started_observe_mode.fix" => {
+                Some("شغّل الخدمة في وضع التوسّط إذا كنت بحاجة إلى هذه المراقبة.")
+            }
+            "health.not_started_observe_mode.meaning" => {
+                Some("لم تبدأ المراقبة في وضع المراقبة فقط")
+            }
+            "health.poll_failed.cause" => Some("تعذّر قراءة الأحداث الجديدة من المستشعر."),
+            "health.poll_failed.fix" => Some("راجع تشخيصات المستشعر لمعرفة أخطاء قراءة الأحداث."),
+            "health.poll_failed.meaning" => Some("فشل استطلاع المستشعر"),
+            "health.procfs_poll_only.cause" => {
+                Some("يفحص مستشعر Linux العمليات على فترات فقط، وقد تفوته الأنشطة قصيرة الأمد.")
+            }
+            "health.procfs_poll_only.fix" => Some(
+                "أعِد تشغيل مُجمِّع eBPF في Linux. وحتى ذلك الحين يستطلع المستشعر procfs وتبقى التغطية محدودة.",
+            ),
+            "health.procfs_poll_only.meaning" => Some("فحوصات دورية للعمليات فقط"),
+            "health.ring_buffer_drops.cause" => {
+                Some("فقد مستشعر النواة أحداثًا لأن مخزنه امتلأ أسرع مما تقرأه الخدمة.")
+            }
+            "health.ring_buffer_drops.fix" => {
+                Some("تحقق من حِمل الجهاز ومن أعداد الأحداث المفقودة في تشخيصات المستشعر.")
+            }
+            "health.ring_buffer_drops.meaning" => Some("فُقدت أحداث المستشعر"),
+            "health.ring_buffer_not_attached.cause" => {
+                Some("لا يتلقى مستشعر Linux النشاط المباشر من نظام التشغيل.")
+            }
+            "health.ring_buffer_not_attached.fix" => Some(
+                "تحقق من تثبيت مُجمِّع eBPF في Linux ومن أنه مسموح له بالاتصال بالمخزن الحلقي للنواة.",
+            ),
+            "health.ring_buffer_not_attached.meaning" => Some("مصدر النشاط المباشر غير متصل"),
+            "health.seccheck_drops.cause" => {
+                Some("فقدت بيئة gVisor المعزولة نقاط تتبّع قبل أن تقرأها الخدمة.")
+            }
+            "health.seccheck_drops.fix" => {
+                Some("تحقق من حِمل حاويات gVisor (Pods) ومن تشخيصات الخدمة.")
+            }
+            "health.seccheck_drops.meaning" => Some("فُقدت أحداث gVisor"),
+            "health.seccheck_front_failed.cause" => {
+                Some("تعذّر على المستشعر بدء مراقبة بيئات gVisor المعزولة.")
+            }
+            "health.seccheck_front_failed.fix" => {
+                Some("تحقق من إعداد جلسة تتبّع gVisor ومن قدرة الخدمة على الوصول إليها.")
+            }
+            "health.seccheck_front_failed.meaning" => Some("تعذّر بدء مراقبة gVisor"),
+            "health.seccheck_unattributed.cause" => {
+                Some("لم تُسمِّ بعض أحداث gVisor أي حاوية من حاويات الـ Pod، لذا لا يمكن ربطها بوكيل.")
+            }
+            "health.seccheck_unattributed.fix" => {
+                Some("راجع أسماء الـ Pod والحاويات وتشخيصات الخدمة.")
+            }
+            "health.seccheck_unattributed.meaning" => Some("أحداث gVisor غير مطابقة لحاوية"),
+            "health.seccheck_unconnected.cause" => {
+                Some("بعض حاويات gVisor (Pods) لا تبث نقاط التتبّع إلى المستشعر.")
+            }
+            "health.seccheck_unconnected.fix" => {
+                Some("تحقق من إعداد جلسة التتبّع لكل Pod في gVisor.")
+            }
+            "health.seccheck_unconnected.meaning" => Some("حاويات gVisor لا تبث بيانات"),
+            "health.self_protection_unavailable.cause" => Some(
+                "تعمل الخدمة خارج فضاء أسماء العمليات الخاص بالمضيف، لذا لا تستطيع حماية نفسها من الإيقاف أو التعديل.",
+            ),
+            "health.self_protection_unavailable.fix" => {
+                Some("شغّل الخدمة على المضيف داخل فضاء أسماء العمليات الأولي.")
+            }
+            "health.self_protection_unavailable.meaning" => Some("الحماية الذاتية غير متاحة"),
+            "health.sensor-reduced.cause" => Some("لا يستطيع المستشعر جمع سوى بعض الأحداث."),
+            "health.sensor-reduced.fix" => {
+                Some("شغّل grdr doctor على الجهاز المتأثر لتحديد فجوة التغطية.")
+            }
+            "health.sensor-reduced.meaning" => Some("تغطية المستشعر محدودة"),
+            "health.sensor-unavailable.cause" => Some("يتعذر على المستشعر جمع الأحداث."),
+            "health.sensor-unavailable.fix" => {
+                Some("شغّل grdr doctor على الجهاز المتأثر وراجع نتائج فحص المستشعر.")
+            }
+            "health.sensor-unavailable.meaning" => Some("المستشعر غير متاح"),
+            "health.session_cgroup_mark_failed.cause" => Some(
+                "تعذّر على المستشعر وسم مجموعة التحكم الخاصة بجلسة وكيل، فقد لا تُربط بها بعض أحداث النواة.",
+            ),
+            "health.session_cgroup_mark_failed.fix" => {
+                Some("تحقق من إعدادات مجموعات التحكم في النواة ومن تشخيصات الخدمة.")
+            }
+            "health.session_cgroup_mark_failed.meaning" => Some("تعذّر وسم الجلسة"),
+            "health.wsl_guest_events_dropped.cause" => Some(
+                "أسقط مستشعر ضيف WSL2 أو مستقبِل المضيف بعض الأحداث، فقد يكون جزء من النشاط داخل توزيعة Linux مفقودًا.",
+            ),
+            "health.wsl_guest_events_dropped.fix" => Some(
+                "تحقق من عدد الأحداث المسقطة في تشخيصات الخدمة وخفف حمل المضيف أو أعد تشغيل توزيعة WSL2.",
+            ),
+            "health.wsl_guest_events_dropped.meaning" => Some("فُقدت أحداث من ضيف WSL2"),
+            "health.wsl_guest_missing.cause" => Some(
+                "لا ترسل توزيعة WSL2 قيد التشغيل نبضات سليمة من مستشعر الضيف، لذا لا يُغطى النشاط بداخلها.",
+            ),
+            "health.wsl_guest_missing.fix" => Some(
+                "تحقق من تثبيت مساعد ضيف WSL2 وتشغيله في تلك التوزيعة، ثم راجع تشخيصات الخدمة.",
+            ),
+            "health.wsl_guest_missing.meaning" => Some("مستشعر ضيف WSL2 مفقود"),
+            "health.wsl_guest_refused.cause" => {
+                Some("رفض المضيف اتصالًا واحدًا أو أكثر من مستشعر ضيف WSL2 لأن الاتصال لم يجتز التحقق.")
+            }
+            "health.wsl_guest_refused.fix" => Some(
+                "تحقق من سبب الرفض في تشخيصات الخدمة وتأكد من تطابق إصدار مساعد الضيف مع إصدار المضيف المثبت.",
+            ),
+            "health.wsl_guest_refused.meaning" => Some("رُفض اتصال ضيف WSL2"),
+            "health.wsl_host_start_failed.cause" => Some(
+                "تعذّر على خدمة Windows بدء مستمع ضيوف WSL2، لذا لا يُراقَب النشاط داخل توزيعات WSL2.",
+            ),
+            "health.wsl_host_start_failed.fix" => Some(
+                "تحقق من خطأ البدء في تشخيصات الخدمة وتأكد من إعداد WSL2 بشكل صحيح على هذا الجهاز.",
+            ),
+            "health.wsl_host_start_failed.meaning" => Some("تعذّر بدء مستمع ضيف WSL2"),
             "kit.approval.allow_hour" => Some("سماح لمدة ساعة"),
             "kit.approval.allow_once" => Some("سماح لمرة واحدة"),
             "kit.approval.allow_session" => Some("سماح لهذه الجلسة"),
@@ -4216,9 +5076,9 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             }
             "kit.quoted.bidi_flagged" => Some("يحتوي على محارف تحكم مخفية أو ثنائية الاتجاه"),
             "kit.quoted.untrusted" => Some("مدخل وكيل غير موثوق"),
-            "kit.view_state.empty" => Some("لا توجد سجلات بعد"),
-            "kit.view_state.error" => Some("فشل الاتصال"),
-            "kit.view_state.read_only" => Some("عرض للقراءة فقط"),
+            "kit.view-state.empty" => Some("لا توجد سجلات بعد"),
+            "kit.view-state.error" => Some("فشل الاتصال"),
+            "kit.view-state.read_only" => Some("عرض للقراءة فقط"),
             "kit.why.agent_told" => Some("ما أُبلغ به الوكيل (بحد أقصى 600 حرف)"),
             "kit.why.default_desc" => Some("فحص تطابق السياسة الدقيق والهدف المقتبس وإشعار الوكيل"),
             "kit.why.default_title" => Some("تفسير القرار"),
@@ -4282,6 +5142,274 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             ),
             "grdr.brand.operator_subtitle" => Some("Betriebsebene"),
             "grdr.brand.subtitle" => Some("Agentenschutz"),
+            "health.adopted_listener_path_mismatch.cause" => Some(
+                "Der lokale Dienst hat einen Socket übernommen, der nicht an seinem konfigurierten Pfad liegt.",
+            ),
+            "health.adopted_listener_path_mismatch.fix" => Some(
+                "Starten Sie den Dienst neu, damit er seinen eigenen Socket anlegt, und prüfen Sie die Socket-Einstellungen des Dienstmanagers.",
+            ),
+            "health.adopted_listener_path_mismatch.meaning" => {
+                Some("Übernommener Socket an unerwartetem Pfad")
+            }
+            "health.bpf_lsm_inactive.cause" => Some(
+                "Der Linux-Kernel hat das BPF-Sicherheitsmodul nicht aktiviert, daher kann der Sensor Dateizugriffe nicht im Kernel prüfen.",
+            ),
+            "health.bpf_lsm_inactive.fix" => Some(
+                "Nehmen Sie bpf in die aktivierten Sicherheitsmodule des Kernels auf und starten Sie das Gerät neu.",
+            ),
+            "health.bpf_lsm_inactive.meaning" => Some("Kernel-Dateiprüfungen inaktiv"),
+            "health.cri_listing_failed.cause" => Some(
+                "Der Sensor konnte die Container der Container-Laufzeit nicht auflisten, daher lässt sich Container-Aktivität möglicherweise keinem Agenten zuordnen.",
+            ),
+            "health.cri_listing_failed.fix" => {
+                Some("Prüfen Sie, ob der Dienst den Socket der Container-Laufzeit erreichen kann.")
+            }
+            "health.cri_listing_failed.meaning" => Some("Container-Auflistung fehlgeschlagen"),
+            "health.dispatch_failed.cause" => {
+                Some("Der Dienst konnte Sensorbeobachtungen nicht zur Verarbeitung weiterleiten.")
+            }
+            "health.dispatch_failed.fix" => Some(
+                "Suchen Sie in der Dienstdiagnose nach Fehlern bei der Weiterleitung von Sensorbeobachtungen.",
+            ),
+            "health.dispatch_failed.meaning" => {
+                Some("Verarbeitung von Sensorereignissen fehlgeschlagen")
+            }
+            "health.dns_front_failed.cause" => Some(
+                "Der Sensor konnte die Überwachung von DNS-Abfragen auf diesem Gerät nicht starten.",
+            ),
+            "health.dns_front_failed.fix" => {
+                Some("Suchen Sie in der Dienstdiagnose nach dem Startfehler der DNS-Überwachung.")
+            }
+            "health.dns_front_failed.meaning" => Some("DNS-Überwachung konnte nicht starten"),
+            "health.endpoint_security_abi_mismatch.cause" => Some(
+                "Die macOS-Systemerweiterung Endpoint Security meldet eine inkompatible Protokollversion.",
+            ),
+            "health.endpoint_security_abi_mismatch.fix" => Some(
+                "Installieren oder aktualisieren Sie Guardrails, damit Dienst und Endpoint Security-Systemerweiterung übereinstimmen.",
+            ),
+            "health.endpoint_security_abi_mismatch.meaning" => {
+                Some("Endpoint Security-Versionskonflikt")
+            }
+            "health.endpoint_security_degraded.cause" => Some(
+                "Die macOS-Systemerweiterung Endpoint Security ist verbunden, aber mindestens ein Ereignisclient meldet einen Fehler.",
+            ),
+            "health.endpoint_security_degraded.fix" => Some(
+                "Prüfen Sie in der Dienstdiagnose den Status des betroffenen Endpoint Security-Clients und starten Sie die Erweiterung bei Bedarf neu.",
+            ),
+            "health.endpoint_security_degraded.meaning" => Some("Endpoint Security eingeschränkt"),
+            "health.endpoint_security_not_attached.cause" => {
+                Some("Der macOS-Sensor ist nicht mit Endpoint Security verbunden.")
+            }
+            "health.endpoint_security_not_attached.fix" => Some(
+                "Prüfen Sie, ob die Endpoint-Security-Systemerweiterung aktiviert ist und Festplattenvollzugriff hat.",
+            ),
+            "health.endpoint_security_not_attached.meaning" => {
+                Some("Endpoint Security nicht verbunden")
+            }
+            "health.etw_providers_failed.cause" => {
+                Some("Mindestens eine Windows-Ereignisquelle konnte nicht aktiviert werden.")
+            }
+            "health.etw_providers_failed.fix" => Some(
+                "Prüfen Sie in der Windows-Dienstdiagnose, welche ETW-Anbieter (Event Tracing for Windows) nicht gestartet wurden.",
+            ),
+            "health.etw_providers_failed.meaning" => {
+                Some("Einige Windows-Ereignisanbieter sind ausgefallen")
+            }
+            "health.etw_session_degraded.cause" => Some(
+                "Die Windows-Ereignisverfolgung erfasst weniger Aktivität, weil dem Dienst nötige Rechte fehlen.",
+            ),
+            "health.etw_session_degraded.fix" => Some(
+                "Prüfen Sie, ob das Windows-Dienstkonto die Rechte für die vollständige ETW-Erfassung (Event Tracing for Windows) hat.",
+            ),
+            "health.etw_session_degraded.meaning" => {
+                Some("Windows-Ereignisverfolgung mit eingeschränkten Rechten")
+            }
+            "health.etw_session_not_running.cause" => {
+                Some("Die Sitzung der Windows-Ereignisverfolgung läuft nicht.")
+            }
+            "health.etw_session_not_running.fix" => Some(
+                "Prüfen Sie den Windows-Dienststatus und die ETW-Diagnose (Event Tracing for Windows).",
+            ),
+            "health.etw_session_not_running.meaning" => {
+                Some("Windows-Ereignisverfolgung ist inaktiv")
+            }
+            "health.etw_start_failed.cause" => {
+                Some("Die Sitzung der Windows-Ereignisverfolgung konnte nicht gestartet werden.")
+            }
+            "health.etw_start_failed.fix" => Some(
+                "Suchen Sie in der Windows-Dienstdiagnose nach dem ETW-Startfehler (Event Tracing for Windows).",
+            ),
+            "health.etw_start_failed.meaning" => {
+                Some("Windows-Ereignisverfolgung konnte nicht starten")
+            }
+            "health.fanotify_failed.cause" => Some(
+                "Der Sensor konnte die Überwachung von Dateizugriffen mit fanotify nicht starten.",
+            ),
+            "health.fanotify_failed.fix" => Some(
+                "Prüfen Sie, ob der Dienst die für fanotify nötigen Rechte hat, und sehen Sie in der Dienstdiagnose nach.",
+            ),
+            "health.fanotify_failed.meaning" => Some("Dateiüberwachung konnte nicht starten"),
+            "health.fanotify_pids_unmapped.cause" => Some(
+                "Der Dienst läuft außerhalb des Prozess-Namensraums des Hosts, daher lassen sich Dateiereignisse keinen Host-Prozessen zuordnen.",
+            ),
+            "health.fanotify_pids_unmapped.fix" => {
+                Some("Führen Sie den Dienst im Prozess-Namensraum des Hosts aus.")
+            }
+            "health.fanotify_pids_unmapped.meaning" => {
+                Some("Dateiereignisse lassen sich keinen Host-Prozessen zuordnen")
+            }
+            "health.kernel_object_failed.cause" => Some(
+                "Der Linux-Kernel-Sensor konnte nicht geladen werden, daher wird keine Live-Aktivität erfasst.",
+            ),
+            "health.kernel_object_failed.fix" => Some(
+                "Prüfen Sie Kernel-Version, Signaturschlüssel des Sensors und Dienstrechte und sehen Sie dann in der Dienstdiagnose nach.",
+            ),
+            "health.kernel_object_failed.meaning" => {
+                Some("Kernel-Sensor konnte nicht geladen werden")
+            }
+            "health.kernel_programs_skipped.cause" => Some(
+                "Dem Kernel fehlen ein oder mehrere Hooks, die der Linux-Sensor nutzt, daher wird ein Teil der Aktivität nicht erfasst.",
+            ),
+            "health.kernel_programs_skipped.fix" => Some(
+                "Aktualisieren Sie den Kernel oder prüfen Sie, welche Hooks die Dienstdiagnose als übersprungen aufführt.",
+            ),
+            "health.kernel_programs_skipped.meaning" => {
+                Some("Einige Kernel-Hooks wurden übersprungen")
+            }
+            "health.limits_unavailable.cause" => Some(
+                "Der Dienst konnte die für Linux-Prozessabfragen erforderlichen Grenzwerte nicht laden.",
+            ),
+            "health.limits_unavailable.fix" => Some(
+                "Prüfen Sie, ob die Grenzwertkonfiguration der Installation lesbar und gültig ist.",
+            ),
+            "health.limits_unavailable.meaning" => Some("Sensorgrenzwerte nicht verfügbar"),
+            "health.not_started_observe_mode.cause" => Some(
+                "Diese Überwachung startet nur, wenn der Dienst Agentenaktionen vermittelt, und der Dienst beobachtet nur.",
+            ),
+            "health.not_started_observe_mode.fix" => Some(
+                "Führen Sie den Dienst im vermittelnden Modus aus, wenn Sie diese Überwachung benötigen.",
+            ),
+            "health.not_started_observe_mode.meaning" => {
+                Some("Überwachung im Beobachtungsmodus nicht gestartet")
+            }
+            "health.poll_failed.cause" => {
+                Some("Der Dienst konnte keine neuen Ereignisse vom Sensor lesen.")
+            }
+            "health.poll_failed.fix" => {
+                Some("Suchen Sie in der Sensor-Diagnose nach Fehlern beim Lesen von Ereignissen.")
+            }
+            "health.poll_failed.meaning" => Some("Sensorabfrage fehlgeschlagen"),
+            "health.procfs_poll_only.cause" => Some(
+                "Der Linux-Sensor prüft Prozesse nur in Abständen und kann dadurch kurzlebige Aktivitäten verpassen.",
+            ),
+            "health.procfs_poll_only.fix" => Some(
+                "Stellen Sie den Linux-eBPF-Kollektor wieder her. Bis dahin fragt der Sensor procfs ab und die Abdeckung bleibt eingeschränkt.",
+            ),
+            "health.procfs_poll_only.meaning" => Some("Nur periodische Prozessprüfungen"),
+            "health.ring_buffer_drops.cause" => Some(
+                "Der Kernel-Sensor hat Ereignisse verloren, weil sein Puffer schneller voll lief, als der Dienst ihn las.",
+            ),
+            "health.ring_buffer_drops.fix" => Some(
+                "Prüfen Sie die Auslastung des Geräts und die Sensor-Diagnose auf die Zahl der verlorenen Ereignisse.",
+            ),
+            "health.ring_buffer_drops.meaning" => Some("Sensorereignisse gingen verloren"),
+            "health.ring_buffer_not_attached.cause" => {
+                Some("Der Linux-Sensor erhält keine Live-Aktivität vom Betriebssystem.")
+            }
+            "health.ring_buffer_not_attached.fix" => Some(
+                "Prüfen Sie, ob der Linux-eBPF-Kollektor installiert ist und sich an den Kernel-Ringpuffer anbinden darf.",
+            ),
+            "health.ring_buffer_not_attached.meaning" => {
+                Some("Live-Aktivitätsquelle nicht verbunden")
+            }
+            "health.seccheck_drops.cause" => Some(
+                "Eine gVisor-Sandbox hat Trace-Punkte verloren, bevor der Dienst sie gelesen hat.",
+            ),
+            "health.seccheck_drops.fix" => {
+                Some("Prüfen Sie die Auslastung der gVisor-Pods und die Dienstdiagnose.")
+            }
+            "health.seccheck_drops.meaning" => Some("gVisor-Ereignisse gingen verloren"),
+            "health.seccheck_front_failed.cause" => {
+                Some("Der Sensor konnte die Überwachung von gVisor-Sandboxes nicht starten.")
+            }
+            "health.seccheck_front_failed.fix" => Some(
+                "Prüfen Sie, ob die gVisor-Trace-Sitzung eingerichtet ist und der Dienst sie erreichen kann.",
+            ),
+            "health.seccheck_front_failed.meaning" => {
+                Some("gVisor-Überwachung konnte nicht starten")
+            }
+            "health.seccheck_unattributed.cause" => Some(
+                "Einige gVisor-Ereignisse nannten keinen Container ihres Pods und lassen sich daher keinem Agenten zuordnen.",
+            ),
+            "health.seccheck_unattributed.fix" => {
+                Some("Prüfen Sie die Namen von Pod und Containern sowie die Dienstdiagnose.")
+            }
+            "health.seccheck_unattributed.meaning" => {
+                Some("gVisor-Ereignisse keinem Container zugeordnet")
+            }
+            "health.seccheck_unconnected.cause" => {
+                Some("Einige gVisor-Pods senden keine Trace-Punkte an den Sensor.")
+            }
+            "health.seccheck_unconnected.fix" => {
+                Some("Prüfen Sie, ob für jeden gVisor-Pod die Trace-Sitzung konfiguriert ist.")
+            }
+            "health.seccheck_unconnected.meaning" => Some("gVisor-Pods senden keine Daten"),
+            "health.self_protection_unavailable.cause" => Some(
+                "Der Dienst läuft außerhalb des Prozess-Namensraums des Hosts und kann sich daher nicht davor schützen, gestoppt oder verändert zu werden.",
+            ),
+            "health.self_protection_unavailable.fix" => Some(
+                "Führen Sie den Dienst direkt auf dem Host im ursprünglichen Prozess-Namensraum aus.",
+            ),
+            "health.self_protection_unavailable.meaning" => Some("Selbstschutz nicht verfügbar"),
+            "health.sensor-reduced.cause" => {
+                Some("Der Sensor kann nur einen Teil der Ereignisse erfassen.")
+            }
+            "health.sensor-reduced.fix" => Some(
+                "Führen Sie grdr doctor auf dem betroffenen Gerät aus, um die Erfassungslücke zu ermitteln.",
+            ),
+            "health.sensor-reduced.meaning" => Some("Eingeschränkte Sensorabdeckung"),
+            "health.sensor-unavailable.cause" => Some("Der Sensor kann keine Ereignisse erfassen."),
+            "health.sensor-unavailable.fix" => Some(
+                "Führen Sie grdr doctor auf dem betroffenen Gerät aus und prüfen Sie die Sensor-Diagnose.",
+            ),
+            "health.sensor-unavailable.meaning" => Some("Sensor nicht verfügbar"),
+            "health.session_cgroup_mark_failed.cause" => Some(
+                "Der Sensor konnte die Kontrollgruppe einer Agentensitzung nicht markieren, daher lassen sich manche Kernel-Ereignisse ihr eventuell nicht zuordnen.",
+            ),
+            "health.session_cgroup_mark_failed.fix" => {
+                Some("Prüfen Sie die Cgroup-Einstellungen des Kernels und die Dienstdiagnose.")
+            }
+            "health.session_cgroup_mark_failed.meaning" => {
+                Some("Sitzungsmarkierung fehlgeschlagen")
+            }
+            "health.wsl_guest_events_dropped.cause" => Some(
+                "Ein WSL2-Gastsensor oder der Host-Empfänger hat Ereignisse verworfen, daher fehlen eventuell Aktivitäten aus dieser Linux-Distribution.",
+            ),
+            "health.wsl_guest_events_dropped.fix" => Some(
+                "Prüfen Sie die Anzahl verworfener Ereignisse in der Dienstdiagnose und senken Sie die Last oder starten Sie die WSL2-Distribution neu.",
+            ),
+            "health.wsl_guest_events_dropped.meaning" => Some("WSL2-Gast hat Ereignisse verworfen"),
+            "health.wsl_guest_missing.cause" => Some(
+                "Eine laufende WSL2-Distribution sendet keine gesunden Lebenszeichen vom Gastsensor, daher sind Aktivitäten darin nicht abgedeckt.",
+            ),
+            "health.wsl_guest_missing.fix" => Some(
+                "Prüfen Sie, ob der Guardrails-WSL2-Gasthelfer in dieser Distribution installiert ist und läuft, und prüfen Sie die Dienstdiagnose.",
+            ),
+            "health.wsl_guest_missing.meaning" => Some("WSL2-Gastsensor fehlt"),
+            "health.wsl_guest_refused.cause" => Some(
+                "Der Host hat eine oder mehrere Verbindungen eines WSL2-Gastsensors abgelehnt, weil die Prüfung fehlgeschlagen ist.",
+            ),
+            "health.wsl_guest_refused.fix" => Some(
+                "Prüfen Sie den Ablehnungsgrund in der Dienstdiagnose und stellen Sie sicher, dass der Gasthelfer zur Host-Version passt.",
+            ),
+            "health.wsl_guest_refused.meaning" => Some("WSL2-Gastverbindung abgelehnt"),
+            "health.wsl_host_start_failed.cause" => Some(
+                "Der Windows-Dienst konnte seinen Listener für WSL2-Gäste nicht starten, daher werden WSL2-Distributionen nicht überwacht.",
+            ),
+            "health.wsl_host_start_failed.fix" => Some(
+                "Prüfen Sie den Startfehler in der Dienstdiagnose und bestätigen Sie, dass WSL2 auf diesem Gerät korrekt eingerichtet ist.",
+            ),
+            "health.wsl_host_start_failed.meaning" => Some("WSL2-Gast-Listener fehlgeschlagen"),
             "kit.approval.allow_hour" => Some("Für eine Stunde erlauben"),
             "kit.approval.allow_once" => Some("Einmal erlauben"),
             "kit.approval.allow_session" => Some("Für Sitzung erlauben"),
@@ -4340,6 +5468,270 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             ),
             "grdr.brand.operator_subtitle" => Some("Plano de operador"),
             "grdr.brand.subtitle" => Some("Protección de agentes"),
+            "health.adopted_listener_path_mismatch.cause" => {
+                Some("El servicio local ha asumido un socket que no está en su ruta configurada.")
+            }
+            "health.adopted_listener_path_mismatch.fix" => Some(
+                "Reinicie el servicio para que cree su propio socket y revise la configuración de sockets del gestor de servicios.",
+            ),
+            "health.adopted_listener_path_mismatch.meaning" => {
+                Some("Socket heredado en una ruta inesperada")
+            }
+            "health.bpf_lsm_inactive.cause" => Some(
+                "El kernel de Linux no tiene activado el módulo de seguridad BPF, por lo que el sensor no puede comprobar el acceso a archivos en el kernel.",
+            ),
+            "health.bpf_lsm_inactive.fix" => Some(
+                "Añada bpf a los módulos de seguridad activados del kernel y reinicie el dispositivo.",
+            ),
+            "health.bpf_lsm_inactive.meaning" => {
+                Some("Comprobaciones de archivos del kernel inactivas")
+            }
+            "health.cri_listing_failed.cause" => Some(
+                "El sensor no pudo listar los contenedores del entorno de ejecución, por lo que la actividad de contenedores quizá no se asocie a su agente.",
+            ),
+            "health.cri_listing_failed.fix" => Some(
+                "Compruebe que el servicio puede acceder al socket del entorno de ejecución de contenedores.",
+            ),
+            "health.cri_listing_failed.meaning" => Some("Error al listar contenedores"),
+            "health.dispatch_failed.cause" => Some(
+                "El servicio no pudo enviar las observaciones del sensor para su procesamiento.",
+            ),
+            "health.dispatch_failed.fix" => Some(
+                "Revise el diagnóstico del servicio para identificar errores de envío de observaciones del sensor.",
+            ),
+            "health.dispatch_failed.meaning" => {
+                Some("Falló el procesamiento de eventos del sensor")
+            }
+            "health.dns_front_failed.cause" => Some(
+                "El sensor no pudo iniciar la supervisión de las consultas DNS en este dispositivo.",
+            ),
+            "health.dns_front_failed.fix" => Some(
+                "Revise el diagnóstico del servicio para ver el error de inicio de la supervisión de DNS.",
+            ),
+            "health.dns_front_failed.meaning" => Some("No se pudo iniciar la supervisión de DNS"),
+            "health.endpoint_security_abi_mismatch.cause" => Some(
+                "La extensión del sistema Endpoint Security de macOS informó una versión de protocolo incompatible.",
+            ),
+            "health.endpoint_security_abi_mismatch.fix" => Some(
+                "Reinstale o actualice Guardrails para que el servicio y la extensión del sistema Endpoint Security coincidan.",
+            ),
+            "health.endpoint_security_abi_mismatch.meaning" => {
+                Some("Versión de Endpoint Security incompatible")
+            }
+            "health.endpoint_security_degraded.cause" => Some(
+                "La extensión del sistema Endpoint Security de macOS está conectada, pero uno o más clientes de eventos informaron un error.",
+            ),
+            "health.endpoint_security_degraded.fix" => Some(
+                "Revise el diagnóstico del servicio para ver el estado del cliente de Endpoint Security con error y reinicie la extensión si persiste.",
+            ),
+            "health.endpoint_security_degraded.meaning" => Some("Endpoint Security degradado"),
+            "health.endpoint_security_not_attached.cause" => {
+                Some("El sensor de macOS no está conectado a Endpoint Security.")
+            }
+            "health.endpoint_security_not_attached.fix" => Some(
+                "Compruebe que la extensión del sistema de Endpoint Security esté habilitada y tenga acceso total al disco.",
+            ),
+            "health.endpoint_security_not_attached.meaning" => {
+                Some("Endpoint Security sin conectar")
+            }
+            "health.etw_providers_failed.cause" => {
+                Some("No se pudieron activar una o más fuentes de eventos de Windows.")
+            }
+            "health.etw_providers_failed.fix" => Some(
+                "Revise los diagnósticos del servicio de Windows para ver qué proveedores ETW (Event Tracing for Windows) no se iniciaron.",
+            ),
+            "health.etw_providers_failed.meaning" => {
+                Some("Fallaron algunos proveedores de eventos de Windows")
+            }
+            "health.etw_session_degraded.cause" => Some(
+                "El seguimiento de eventos de Windows registra menos actividad porque el servicio no tiene los privilegios necesarios.",
+            ),
+            "health.etw_session_degraded.fix" => Some(
+                "Compruebe que la cuenta del servicio de Windows tiene los privilegios necesarios para la cobertura completa de ETW (Event Tracing for Windows).",
+            ),
+            "health.etw_session_degraded.meaning" => {
+                Some("Permisos limitados para el seguimiento de Windows")
+            }
+            "health.etw_session_not_running.cause" => {
+                Some("La sesión de seguimiento de eventos de Windows no se está ejecutando.")
+            }
+            "health.etw_session_not_running.fix" => Some(
+                "Revise el estado del servicio de Windows y sus diagnósticos de ETW (Event Tracing for Windows).",
+            ),
+            "health.etw_session_not_running.meaning" => Some("Seguimiento de Windows inactivo"),
+            "health.etw_start_failed.cause" => {
+                Some("No se pudo iniciar la sesión de seguimiento de eventos de Windows.")
+            }
+            "health.etw_start_failed.fix" => Some(
+                "Revise los diagnósticos del servicio de Windows para ver el error de inicio de ETW (Event Tracing for Windows).",
+            ),
+            "health.etw_start_failed.meaning" => Some("No se inició el seguimiento de Windows"),
+            "health.fanotify_failed.cause" => {
+                Some("El sensor no pudo iniciar la supervisión del acceso a archivos con fanotify.")
+            }
+            "health.fanotify_failed.fix" => Some(
+                "Compruebe que el servicio tiene los privilegios que necesita fanotify y revise el diagnóstico del servicio.",
+            ),
+            "health.fanotify_failed.meaning" => {
+                Some("No se pudo iniciar la supervisión de archivos")
+            }
+            "health.fanotify_pids_unmapped.cause" => Some(
+                "El servicio se ejecuta fuera del espacio de nombres de procesos del host, por lo que los eventos de archivos no se pueden asociar a procesos del host.",
+            ),
+            "health.fanotify_pids_unmapped.fix" => {
+                Some("Ejecute el servicio en el espacio de nombres de procesos del host.")
+            }
+            "health.fanotify_pids_unmapped.meaning" => {
+                Some("Los eventos de archivos no se asocian a procesos del host")
+            }
+            "health.kernel_object_failed.cause" => Some(
+                "No se pudo cargar el sensor del kernel de Linux, por lo que no se recopila actividad en directo.",
+            ),
+            "health.kernel_object_failed.fix" => Some(
+                "Compruebe la versión del kernel, la clave de firma del sensor y los privilegios del servicio, y revise después el diagnóstico del servicio.",
+            ),
+            "health.kernel_object_failed.meaning" => Some("No se pudo cargar el sensor del kernel"),
+            "health.kernel_programs_skipped.cause" => Some(
+                "Al kernel le faltan uno o más enlaces que usa el sensor de Linux, por lo que parte de la actividad no se ve.",
+            ),
+            "health.kernel_programs_skipped.fix" => Some(
+                "Actualice el kernel o revise qué enlaces figuran como omitidos en el diagnóstico del servicio.",
+            ),
+            "health.kernel_programs_skipped.meaning" => {
+                Some("Se omitieron algunos enlaces del kernel")
+            }
+            "health.limits_unavailable.cause" => Some(
+                "El servicio no pudo cargar los límites necesarios para sondear procesos de Linux.",
+            ),
+            "health.limits_unavailable.fix" => Some(
+                "Compruebe que la configuración de límites de esta instalación se pueda leer y sea válida.",
+            ),
+            "health.limits_unavailable.meaning" => Some("Límites del sensor no disponibles"),
+            "health.not_started_observe_mode.cause" => Some(
+                "Esta supervisión solo se inicia cuando el servicio media en las acciones de los agentes, y el servicio solo está observando.",
+            ),
+            "health.not_started_observe_mode.fix" => {
+                Some("Ejecute el servicio en modo de mediación si necesita esta supervisión.")
+            }
+            "health.not_started_observe_mode.meaning" => {
+                Some("Supervisión no iniciada en modo de observación")
+            }
+            "health.poll_failed.cause" => {
+                Some("El servicio no pudo leer eventos nuevos del sensor.")
+            }
+            "health.poll_failed.fix" => Some(
+                "Revise el diagnóstico del sensor para identificar errores de lectura de eventos.",
+            ),
+            "health.poll_failed.meaning" => Some("Falló el sondeo del sensor"),
+            "health.procfs_poll_only.cause" => Some(
+                "El sensor de Linux solo comprueba los procesos a intervalos y podría omitir actividad de corta duración.",
+            ),
+            "health.procfs_poll_only.fix" => Some(
+                "Restaure el recopilador eBPF de Linux. Mientras tanto, el sensor sondea procfs y la cobertura sigue reducida.",
+            ),
+            "health.procfs_poll_only.meaning" => Some("Solo comprobaciones periódicas de procesos"),
+            "health.ring_buffer_drops.cause" => Some(
+                "El sensor del kernel perdió eventos porque su búfer se llenó más rápido de lo que el servicio lo leía.",
+            ),
+            "health.ring_buffer_drops.fix" => Some(
+                "Revise la carga del dispositivo y el diagnóstico del sensor para ver los recuentos de eventos perdidos.",
+            ),
+            "health.ring_buffer_drops.meaning" => Some("Se perdieron eventos del sensor"),
+            "health.ring_buffer_not_attached.cause" => {
+                Some("El sensor de Linux no recibe la actividad en directo del sistema operativo.")
+            }
+            "health.ring_buffer_not_attached.fix" => Some(
+                "Compruebe que el recopilador eBPF de Linux está instalado y puede conectarse al búfer circular del kernel.",
+            ),
+            "health.ring_buffer_not_attached.meaning" => {
+                Some("Flujo de actividad en directo no conectado")
+            }
+            "health.seccheck_drops.cause" => Some(
+                "Un entorno aislado de gVisor perdió puntos de traza antes de que el servicio los leyera.",
+            ),
+            "health.seccheck_drops.fix" => {
+                Some("Revise la carga de los pods de gVisor y el diagnóstico del servicio.")
+            }
+            "health.seccheck_drops.meaning" => Some("Se perdieron eventos de gVisor"),
+            "health.seccheck_front_failed.cause" => {
+                Some("El sensor no pudo iniciar la supervisión de los entornos aislados de gVisor.")
+            }
+            "health.seccheck_front_failed.fix" => Some(
+                "Compruebe que la sesión de traza de gVisor está configurada y que el servicio puede acceder a ella.",
+            ),
+            "health.seccheck_front_failed.meaning" => {
+                Some("No se pudo iniciar la supervisión de gVisor")
+            }
+            "health.seccheck_unattributed.cause" => Some(
+                "Algunos eventos de gVisor no indicaban ningún contenedor de su pod, por lo que no se pueden asociar a un agente.",
+            ),
+            "health.seccheck_unattributed.fix" => Some(
+                "Revise los nombres del pod y de los contenedores y el diagnóstico del servicio.",
+            ),
+            "health.seccheck_unattributed.meaning" => {
+                Some("Eventos de gVisor sin contenedor asociado")
+            }
+            "health.seccheck_unconnected.cause" => {
+                Some("Algunos pods de gVisor no envían puntos de traza al sensor.")
+            }
+            "health.seccheck_unconnected.fix" => {
+                Some("Compruebe que cada pod de gVisor tiene configurada la sesión de traza.")
+            }
+            "health.seccheck_unconnected.meaning" => Some("Pods de gVisor sin transmitir"),
+            "health.self_protection_unavailable.cause" => Some(
+                "El servicio se ejecuta fuera del espacio de nombres de procesos del host, por lo que no puede protegerse frente a que lo detengan o lo modifiquen.",
+            ),
+            "health.self_protection_unavailable.fix" => Some(
+                "Ejecute el servicio en el host, en el espacio de nombres de procesos inicial.",
+            ),
+            "health.self_protection_unavailable.meaning" => Some("Autoprotección no disponible"),
+            "health.sensor-reduced.cause" => {
+                Some("El sensor solo puede recopilar parte de los eventos.")
+            }
+            "health.sensor-reduced.fix" => Some(
+                "Ejecute grdr doctor en el dispositivo afectado para identificar qué cobertura falta.",
+            ),
+            "health.sensor-reduced.meaning" => Some("Cobertura del sensor reducida"),
+            "health.sensor-unavailable.cause" => Some("El sensor no puede recopilar eventos."),
+            "health.sensor-unavailable.fix" => Some(
+                "Ejecute grdr doctor en el dispositivo afectado y revise el diagnóstico de los sensores.",
+            ),
+            "health.sensor-unavailable.meaning" => Some("Sensor no disponible"),
+            "health.session_cgroup_mark_failed.cause" => Some(
+                "El sensor no pudo marcar el grupo de control de una sesión de agente, por lo que algunos eventos del kernel quizá no se asocien a ella.",
+            ),
+            "health.session_cgroup_mark_failed.fix" => Some(
+                "Revise la configuración de grupos de control del kernel y el diagnóstico del servicio.",
+            ),
+            "health.session_cgroup_mark_failed.meaning" => Some("Error al marcar la sesión"),
+            "health.wsl_guest_events_dropped.cause" => Some(
+                "Un sensor de invitado WSL2 o el receptor del host descartó eventos, por lo que podría faltar actividad de esa distribución Linux.",
+            ),
+            "health.wsl_guest_events_dropped.fix" => Some(
+                "Revise los contadores de eventos descartados en el diagnóstico del servicio y reduzca la carga o reinicie la distribución WSL2.",
+            ),
+            "health.wsl_guest_events_dropped.meaning" => Some("El invitado WSL2 descartó eventos"),
+            "health.wsl_guest_missing.cause" => Some(
+                "Una distribución WSL2 en ejecución no envía señales correctas desde su sensor de invitado, por lo que su actividad no está cubierta.",
+            ),
+            "health.wsl_guest_missing.fix" => Some(
+                "Compruebe que el asistente de invitado WSL2 esté instalado y en ejecución en esa distribución y revise el diagnóstico del servicio.",
+            ),
+            "health.wsl_guest_missing.meaning" => Some("Falta el sensor de invitado WSL2"),
+            "health.wsl_guest_refused.cause" => Some(
+                "El host rechazó una o más conexiones de un sensor de invitado WSL2 porque no superaron la verificación.",
+            ),
+            "health.wsl_guest_refused.fix" => Some(
+                "Revise el motivo del rechazo en el diagnóstico del servicio y compruebe que el asistente coincida con la versión del host.",
+            ),
+            "health.wsl_guest_refused.meaning" => Some("Conexión de invitado WSL2 rechazada"),
+            "health.wsl_host_start_failed.cause" => Some(
+                "El servicio de Windows no pudo iniciar su escucha para invitados WSL2, por lo que no se supervisa la actividad en WSL2.",
+            ),
+            "health.wsl_host_start_failed.fix" => Some(
+                "Revise el error de inicio en el diagnóstico del servicio y confirme que WSL2 esté bien configurado en este dispositivo.",
+            ),
+            "health.wsl_host_start_failed.meaning" => Some("Falló el escucha de invitados WSL2"),
             "kit.approval.allow_hour" => Some("Permitir una hora"),
             "kit.approval.allow_once" => Some("Permitir una vez"),
             "kit.approval.allow_session" => Some("Permitir en esta sesión"),
@@ -4390,6 +5782,276 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             ),
             "grdr.brand.operator_subtitle" => Some("Plan opérateur"),
             "grdr.brand.subtitle" => Some("Protection des agents"),
+            "health.adopted_listener_path_mismatch.cause" => Some(
+                "Le service local a repris un socket qui ne se trouve pas à son chemin configuré.",
+            ),
+            "health.adopted_listener_path_mismatch.fix" => Some(
+                "Redémarrez le service pour qu’il crée son propre socket et vérifiez les réglages de socket du gestionnaire de services.",
+            ),
+            "health.adopted_listener_path_mismatch.meaning" => {
+                Some("Socket hérité à un emplacement inattendu")
+            }
+            "health.bpf_lsm_inactive.cause" => Some(
+                "Le noyau Linux n’a pas activé le module de sécurité BPF, le capteur ne peut donc pas contrôler l’accès aux fichiers dans le noyau.",
+            ),
+            "health.bpf_lsm_inactive.fix" => Some(
+                "Ajoutez bpf aux modules de sécurité activés du noyau et redémarrez l’appareil.",
+            ),
+            "health.bpf_lsm_inactive.meaning" => Some("Contrôles de fichiers du noyau inactifs"),
+            "health.cri_listing_failed.cause" => Some(
+                "Le capteur n’a pas pu lister les conteneurs du moteur d’exécution, l’activité des conteneurs peut donc ne pas être rattachée à son agent.",
+            ),
+            "health.cri_listing_failed.fix" => Some(
+                "Vérifiez que le service peut atteindre le socket du moteur d’exécution de conteneurs.",
+            ),
+            "health.cri_listing_failed.meaning" => Some("Échec de l’énumération des conteneurs"),
+            "health.dispatch_failed.cause" => Some(
+                "Le service n’a pas pu transmettre les observations du capteur pour traitement.",
+            ),
+            "health.dispatch_failed.fix" => Some(
+                "Consultez le diagnostic du service pour repérer les erreurs de transmission des observations.",
+            ),
+            "health.dispatch_failed.meaning" => {
+                Some("Échec du traitement des événements du capteur")
+            }
+            "health.dns_front_failed.cause" => Some(
+                "Le capteur n’a pas pu démarrer la surveillance des requêtes DNS sur cet appareil.",
+            ),
+            "health.dns_front_failed.fix" => Some(
+                "Consultez le diagnostic du service pour trouver l’erreur de démarrage de la surveillance DNS.",
+            ),
+            "health.dns_front_failed.meaning" => Some("Échec du démarrage de la surveillance DNS"),
+            "health.endpoint_security_abi_mismatch.cause" => Some(
+                "L’extension système Endpoint Security de macOS a signalé une version de protocole incompatible.",
+            ),
+            "health.endpoint_security_abi_mismatch.fix" => Some(
+                "Réinstallez ou mettez à jour Guardrails afin que le service et l’extension système Endpoint Security correspondent.",
+            ),
+            "health.endpoint_security_abi_mismatch.meaning" => {
+                Some("Version Endpoint Security incompatible")
+            }
+            "health.endpoint_security_degraded.cause" => Some(
+                "L’extension système Endpoint Security de macOS est connectée, mais un ou plusieurs clients d’événements ont signalé une erreur.",
+            ),
+            "health.endpoint_security_degraded.fix" => Some(
+                "Consultez les diagnostics du service pour vérifier l’état du client Endpoint Security en erreur et redémarrez l’extension si le problème persiste.",
+            ),
+            "health.endpoint_security_degraded.meaning" => Some("Endpoint Security dégradé"),
+            "health.endpoint_security_not_attached.cause" => {
+                Some("Le capteur macOS n’est pas connecté à Endpoint Security.")
+            }
+            "health.endpoint_security_not_attached.fix" => Some(
+                "Vérifiez que l’extension système Endpoint Security est activée et dispose de l’accès complet au disque.",
+            ),
+            "health.endpoint_security_not_attached.meaning" => {
+                Some("Endpoint Security non connecté")
+            }
+            "health.etw_providers_failed.cause" => {
+                Some("Une ou plusieurs sources d’événements Windows n’ont pas pu être activées.")
+            }
+            "health.etw_providers_failed.fix" => Some(
+                "Consultez les diagnostics du service Windows pour les fournisseurs ETW (Event Tracing for Windows) qui n’ont pas démarré.",
+            ),
+            "health.etw_providers_failed.meaning" => {
+                Some("Échec de certains fournisseurs d’événements Windows")
+            }
+            "health.etw_session_degraded.cause" => Some(
+                "Le suivi des événements Windows enregistre moins d’activité, car le service ne dispose pas des privilèges requis.",
+            ),
+            "health.etw_session_degraded.fix" => Some(
+                "Vérifiez que le compte du service Windows dispose des privilèges requis pour une couverture ETW (Event Tracing for Windows) complète.",
+            ),
+            "health.etw_session_degraded.meaning" => {
+                Some("Autorisations limitées pour le suivi Windows")
+            }
+            "health.etw_session_not_running.cause" => {
+                Some("La session de suivi des événements Windows n’est pas en cours d’exécution.")
+            }
+            "health.etw_session_not_running.fix" => Some(
+                "Vérifiez l’état du service Windows et ses diagnostics ETW (Event Tracing for Windows).",
+            ),
+            "health.etw_session_not_running.meaning" => Some("Suivi Windows inactif"),
+            "health.etw_start_failed.cause" => {
+                Some("La session de suivi des événements Windows n’a pas pu démarrer.")
+            }
+            "health.etw_start_failed.fix" => Some(
+                "Consultez les diagnostics du service Windows pour l’erreur de démarrage ETW (Event Tracing for Windows).",
+            ),
+            "health.etw_start_failed.meaning" => Some("Échec du démarrage du suivi Windows"),
+            "health.fanotify_failed.cause" => Some(
+                "Le capteur n’a pas pu démarrer la surveillance des accès aux fichiers avec fanotify.",
+            ),
+            "health.fanotify_failed.fix" => Some(
+                "Vérifiez que le service dispose des privilèges requis par fanotify et consultez le diagnostic du service.",
+            ),
+            "health.fanotify_failed.meaning" => {
+                Some("Échec du démarrage de la surveillance des fichiers")
+            }
+            "health.fanotify_pids_unmapped.cause" => Some(
+                "Le service s’exécute hors de l’espace de noms de processus de l’hôte, les événements de fichiers ne peuvent donc pas être rattachés aux processus de l’hôte.",
+            ),
+            "health.fanotify_pids_unmapped.fix" => {
+                Some("Exécutez le service dans l’espace de noms de processus de l’hôte.")
+            }
+            "health.fanotify_pids_unmapped.meaning" => {
+                Some("Événements de fichiers non rattachés aux processus de l’hôte")
+            }
+            "health.kernel_object_failed.cause" => Some(
+                "Le capteur du noyau Linux n’a pas pu être chargé, l’activité en direct n’est donc pas collectée.",
+            ),
+            "health.kernel_object_failed.fix" => Some(
+                "Vérifiez la version du noyau, la clé de signature du capteur et les privilèges du service, puis consultez le diagnostic du service.",
+            ),
+            "health.kernel_object_failed.meaning" => {
+                Some("Échec du chargement du capteur du noyau")
+            }
+            "health.kernel_programs_skipped.cause" => Some(
+                "Il manque au noyau un ou plusieurs points d’accroche utilisés par le capteur Linux, une partie de l’activité n’est donc pas visible.",
+            ),
+            "health.kernel_programs_skipped.fix" => Some(
+                "Mettez à jour le noyau ou vérifiez quels points d’accroche le diagnostic du service indique comme ignorés.",
+            ),
+            "health.kernel_programs_skipped.meaning" => {
+                Some("Certains points d’accroche du noyau ont été ignorés")
+            }
+            "health.limits_unavailable.cause" => Some(
+                "Le service n’a pas pu charger les limites requises pour interroger les processus Linux.",
+            ),
+            "health.limits_unavailable.fix" => Some(
+                "Vérifiez que la configuration des limites de cette installation est lisible et valide.",
+            ),
+            "health.limits_unavailable.meaning" => Some("Limites du capteur indisponibles"),
+            "health.not_started_observe_mode.cause" => Some(
+                "Cette surveillance ne démarre que lorsque le service arbitre les actions des agents, et le service se contente d’observer.",
+            ),
+            "health.not_started_observe_mode.fix" => Some(
+                "Exécutez le service en mode arbitrage si vous avez besoin de cette surveillance.",
+            ),
+            "health.not_started_observe_mode.meaning" => {
+                Some("Surveillance non démarrée en mode observation")
+            }
+            "health.poll_failed.cause" => {
+                Some("Le service n’a pas pu lire les nouveaux événements du capteur.")
+            }
+            "health.poll_failed.fix" => Some(
+                "Consultez le diagnostic du capteur pour repérer les erreurs de lecture des événements.",
+            ),
+            "health.poll_failed.meaning" => Some("Échec de l’interrogation du capteur"),
+            "health.procfs_poll_only.cause" => Some(
+                "Le capteur Linux ne contrôle les processus qu’à intervalles et peut manquer des activités de courte durée.",
+            ),
+            "health.procfs_poll_only.fix" => Some(
+                "Rétablissez le collecteur eBPF Linux. D’ici là, le capteur interroge procfs et la couverture reste réduite.",
+            ),
+            "health.procfs_poll_only.meaning" => {
+                Some("Contrôles périodiques des processus uniquement")
+            }
+            "health.ring_buffer_drops.cause" => Some(
+                "Le capteur du noyau a perdu des événements car son tampon s’est rempli plus vite que le service ne le lisait.",
+            ),
+            "health.ring_buffer_drops.fix" => Some(
+                "Vérifiez la charge de l’appareil et le diagnostic du capteur pour connaître le nombre d’événements perdus.",
+            ),
+            "health.ring_buffer_drops.meaning" => Some("Des événements du capteur ont été perdus"),
+            "health.ring_buffer_not_attached.cause" => Some(
+                "Le capteur Linux ne reçoit pas l’activité en direct du système d’exploitation.",
+            ),
+            "health.ring_buffer_not_attached.fix" => Some(
+                "Vérifiez que le collecteur eBPF Linux est installé et autorisé à se connecter au tampon circulaire du noyau.",
+            ),
+            "health.ring_buffer_not_attached.meaning" => {
+                Some("Flux d’activité en direct non connecté")
+            }
+            "health.seccheck_drops.cause" => Some(
+                "Un bac à sable gVisor a perdu des points de trace avant que le service ne les lise.",
+            ),
+            "health.seccheck_drops.fix" => {
+                Some("Vérifiez la charge des pods gVisor et le diagnostic du service.")
+            }
+            "health.seccheck_drops.meaning" => Some("Des événements gVisor ont été perdus"),
+            "health.seccheck_front_failed.cause" => {
+                Some("Le capteur n’a pas pu démarrer la surveillance des bacs à sable gVisor.")
+            }
+            "health.seccheck_front_failed.fix" => Some(
+                "Vérifiez que la session de trace gVisor est configurée et que le service peut l’atteindre.",
+            ),
+            "health.seccheck_front_failed.meaning" => {
+                Some("Échec du démarrage de la surveillance gVisor")
+            }
+            "health.seccheck_unattributed.cause" => Some(
+                "Certains événements gVisor ne désignaient aucun conteneur de leur pod et ne peuvent donc pas être rattachés à un agent.",
+            ),
+            "health.seccheck_unattributed.fix" => Some(
+                "Vérifiez les noms du pod et des conteneurs ainsi que le diagnostic du service.",
+            ),
+            "health.seccheck_unattributed.meaning" => {
+                Some("Événements gVisor non rattachés à un conteneur")
+            }
+            "health.seccheck_unconnected.cause" => {
+                Some("Certains pods gVisor ne transmettent pas de points de trace au capteur.")
+            }
+            "health.seccheck_unconnected.fix" => {
+                Some("Vérifiez que la session de trace est configurée pour chaque pod gVisor.")
+            }
+            "health.seccheck_unconnected.meaning" => Some("Pods gVisor sans transmission"),
+            "health.self_protection_unavailable.cause" => Some(
+                "Le service s’exécute hors de l’espace de noms de processus de l’hôte et ne peut donc pas se protéger contre un arrêt ou une modification.",
+            ),
+            "health.self_protection_unavailable.fix" => {
+                Some("Exécutez le service sur l’hôte, dans l’espace de noms de processus initial.")
+            }
+            "health.self_protection_unavailable.meaning" => Some("Autoprotection indisponible"),
+            "health.sensor-reduced.cause" => {
+                Some("Le capteur ne peut collecter qu’une partie des événements.")
+            }
+            "health.sensor-reduced.fix" => Some(
+                "Exécutez grdr doctor sur l’appareil concerné pour identifier le manque de couverture.",
+            ),
+            "health.sensor-reduced.meaning" => Some("Couverture du capteur réduite"),
+            "health.sensor-unavailable.cause" => {
+                Some("Le capteur ne peut pas collecter d’événements.")
+            }
+            "health.sensor-unavailable.fix" => Some(
+                "Exécutez grdr doctor sur l’appareil concerné et consultez le diagnostic des capteurs.",
+            ),
+            "health.sensor-unavailable.meaning" => Some("Capteur indisponible"),
+            "health.session_cgroup_mark_failed.cause" => Some(
+                "Le capteur n’a pas pu marquer le groupe de contrôle d’une session d’agent, certains événements du noyau peuvent donc ne pas lui être rattachés.",
+            ),
+            "health.session_cgroup_mark_failed.fix" => Some(
+                "Vérifiez les réglages des groupes de contrôle du noyau et le diagnostic du service.",
+            ),
+            "health.session_cgroup_mark_failed.meaning" => Some("Échec du marquage de la session"),
+            "health.wsl_guest_events_dropped.cause" => Some(
+                "Un capteur d’invité WSL2 ou le récepteur de l’hôte a ignoré des événements, une partie de l’activité de cette distribution peut manquer.",
+            ),
+            "health.wsl_guest_events_dropped.fix" => Some(
+                "Vérifiez les compteurs d’événements ignorés dans le diagnostic du service et réduisez la charge ou redémarrez la distribution WSL2.",
+            ),
+            "health.wsl_guest_events_dropped.meaning" => {
+                Some("Événements ignorés par l’invité WSL2")
+            }
+            "health.wsl_guest_missing.cause" => Some(
+                "Une distribution WSL2 active n’envoie pas de battements de cœur valides depuis son capteur, son activité n’est donc pas couverte.",
+            ),
+            "health.wsl_guest_missing.fix" => Some(
+                "Vérifiez que l’assistant invité WSL2 est installé et démarré dans cette distribution, puis consultez le diagnostic du service.",
+            ),
+            "health.wsl_guest_missing.meaning" => Some("Capteur d’invité WSL2 manquant"),
+            "health.wsl_guest_refused.cause" => Some(
+                "L’hôte a refusé une ou plusieurs connexions d’un capteur d’invité WSL2 car la vérification a échoué.",
+            ),
+            "health.wsl_guest_refused.fix" => Some(
+                "Consultez la raison du refus dans le diagnostic du service et vérifiez que l’assistant correspond à la version de l’hôte.",
+            ),
+            "health.wsl_guest_refused.meaning" => Some("Connexion d’invité WSL2 refusée"),
+            "health.wsl_host_start_failed.cause" => Some(
+                "Le service Windows n’a pas pu démarrer son écoute pour les invités WSL2, l’activité dans WSL2 n’est donc pas surveillée.",
+            ),
+            "health.wsl_host_start_failed.fix" => Some(
+                "Consultez l’erreur de démarrage dans le diagnostic du service et confirmez que WSL2 est correctement configuré sur cet appareil.",
+            ),
+            "health.wsl_host_start_failed.meaning" => Some("Échec de l’écoute des invités WSL2"),
             "kit.approval.allow_hour" => Some("Autoriser pendant une heure"),
             "kit.approval.allow_once" => Some("Autoriser une fois"),
             "kit.approval.allow_session" => Some("Autoriser pour cette session"),
@@ -4440,6 +6102,262 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             }
             "grdr.brand.operator_subtitle" => Some("運用プレーン"),
             "grdr.brand.subtitle" => Some("エージェント保護"),
+            "health.adopted_listener_path_mismatch.cause" => {
+                Some("ローカルサービスが、設定されたパスにないソケットを引き継ぎました。")
+            }
+            "health.adopted_listener_path_mismatch.fix" => Some(
+                "サービスを再起動して独自のソケットを作成させ、サービスマネージャーのソケット設定を確認してください。",
+            ),
+            "health.adopted_listener_path_mismatch.meaning" => {
+                Some("継承されたソケットが想定外のパスにあります")
+            }
+            "health.bpf_lsm_inactive.cause" => Some(
+                "Linux カーネルで BPF セキュリティモジュールが有効になっていないため、センサーはカーネル内でファイルアクセスを検査できません。",
+            ),
+            "health.bpf_lsm_inactive.fix" => Some(
+                "カーネルで有効なセキュリティモジュールに bpf を追加し、デバイスを再起動してください。",
+            ),
+            "health.bpf_lsm_inactive.meaning" => Some("カーネルのファイル検査が無効です"),
+            "health.cri_listing_failed.cause" => Some(
+                "センサーがコンテナーランタイムからコンテナーを一覧取得できなかったため、コンテナーの活動をエージェントに結び付けられない場合があります。",
+            ),
+            "health.cri_listing_failed.fix" => {
+                Some("サービスがコンテナーランタイムのソケットに到達できるか確認してください。")
+            }
+            "health.cri_listing_failed.meaning" => Some("コンテナーの一覧取得に失敗しました"),
+            "health.dispatch_failed.cause" => {
+                Some("センサーの観測情報を処理先に送信できませんでした。")
+            }
+            "health.dispatch_failed.fix" => {
+                Some("サービスの診断結果で、センサーの観測情報の転送エラーを確認してください。")
+            }
+            "health.dispatch_failed.meaning" => Some("センサーイベントの処理に失敗"),
+            "health.dns_front_failed.cause" => {
+                Some("センサーがこのデバイスで DNS 問い合わせの監視を開始できませんでした。")
+            }
+            "health.dns_front_failed.fix" => {
+                Some("サービスの診断結果で、DNS 監視の開始エラーを確認してください。")
+            }
+            "health.dns_front_failed.meaning" => Some("DNS の監視を開始できませんでした"),
+            "health.endpoint_security_abi_mismatch.cause" => Some(
+                "macOS の Endpoint Security システム拡張機能から互換性のないプロトコルバージョンが報告されました。",
+            ),
+            "health.endpoint_security_abi_mismatch.fix" => Some(
+                "サービスと Endpoint Security システム拡張機能のバージョンが一致するよう Guardrails を再インストールまたは更新してください。",
+            ),
+            "health.endpoint_security_abi_mismatch.meaning" => {
+                Some("Endpoint Security のバージョン不一致")
+            }
+            "health.endpoint_security_degraded.cause" => Some(
+                "macOS の Endpoint Security システム拡張機能は接続されていますが、1 つ以上のイベントクライアントがエラーを報告しています。",
+            ),
+            "health.endpoint_security_degraded.fix" => Some(
+                "サービス診断でエラーが発生している Endpoint Security クライアントの状態を確認し、続く場合は拡張機能を再起動してください。",
+            ),
+            "health.endpoint_security_degraded.meaning" => Some("Endpoint Security が機能低下"),
+            "health.endpoint_security_not_attached.cause" => {
+                Some("macOS センサーが Endpoint Security に接続されていません。")
+            }
+            "health.endpoint_security_not_attached.fix" => Some(
+                "Endpoint Security のシステム拡張機能が有効で、フルディスクアクセスが付与されていることを確認してください。",
+            ),
+            "health.endpoint_security_not_attached.meaning" => Some("Endpoint Security に未接続"),
+            "health.etw_providers_failed.cause" => {
+                Some("Windows のイベントソースの一部を有効にできませんでした。")
+            }
+            "health.etw_providers_failed.fix" => Some(
+                "Windows サービスの診断で、開始できなかった ETW (Event Tracing for Windows) プロバイダーを確認してください。",
+            ),
+            "health.etw_providers_failed.meaning" => {
+                Some("一部の Windows イベントプロバイダーで障害")
+            }
+            "health.etw_session_degraded.cause" => Some(
+                "サービスに必要な権限がないため、Windows のイベントトレースが記録する活動が少なくなっています。",
+            ),
+            "health.etw_session_degraded.fix" => Some(
+                "Windows サービスアカウントに ETW (Event Tracing for Windows) の完全な監視に必要な権限があるか確認してください。",
+            ),
+            "health.etw_session_degraded.meaning" => Some("Windows のトレース権限が不足"),
+            "health.etw_session_not_running.cause" => {
+                Some("Windows のイベントトレースのセッションが実行されていません。")
+            }
+            "health.etw_session_not_running.fix" => Some(
+                "Windows サービスの状態と ETW (Event Tracing for Windows) の診断を確認してください。",
+            ),
+            "health.etw_session_not_running.meaning" => Some("Windows のトレースが停止しています"),
+            "health.etw_start_failed.cause" => {
+                Some("Windows のイベントトレースのセッションを開始できませんでした。")
+            }
+            "health.etw_start_failed.fix" => Some(
+                "Windows サービスの診断で ETW (Event Tracing for Windows) の起動エラーを確認してください。",
+            ),
+            "health.etw_start_failed.meaning" => Some("Windows のトレースを開始できませんでした"),
+            "health.fanotify_failed.cause" => {
+                Some("センサーが fanotify によるファイルアクセスの監視を開始できませんでした。")
+            }
+            "health.fanotify_failed.fix" => Some(
+                "サービスに fanotify に必要な権限があるか確認し、サービスの診断結果を確認してください。",
+            ),
+            "health.fanotify_failed.meaning" => Some("ファイル監視を開始できませんでした"),
+            "health.fanotify_pids_unmapped.cause" => Some(
+                "サービスがホストのプロセス名前空間の外で動作しているため、ファイルイベントをホストのプロセスに対応付けられません。",
+            ),
+            "health.fanotify_pids_unmapped.fix" => {
+                Some("サービスをホストのプロセス名前空間で実行してください。")
+            }
+            "health.fanotify_pids_unmapped.meaning" => {
+                Some("ファイルイベントをホストのプロセスに結び付けられません")
+            }
+            "health.kernel_object_failed.cause" => Some(
+                "Linux カーネルセンサーを読み込めなかったため、リアルタイムの活動を収集できません。",
+            ),
+            "health.kernel_object_failed.fix" => Some(
+                "カーネルのバージョン、センサーの署名鍵、サービスの権限を確認し、サービスの診断結果を確認してください。",
+            ),
+            "health.kernel_object_failed.meaning" => Some("カーネルセンサーを読み込めませんでした"),
+            "health.kernel_programs_skipped.cause" => Some(
+                "Linux センサーが使うフックの一部がカーネルにないため、活動の一部を確認できません。",
+            ),
+            "health.kernel_programs_skipped.fix" => Some(
+                "カーネルを更新するか、サービスの診断結果でスキップされたフックを確認してください。",
+            ),
+            "health.kernel_programs_skipped.meaning" => {
+                Some("一部のカーネルフックをスキップしました")
+            }
+            "health.limits_unavailable.cause" => {
+                Some("Linux プロセスのポーリングに必要な制限設定を読み込めませんでした。")
+            }
+            "health.limits_unavailable.fix" => {
+                Some("この環境の制限設定が読み取り可能で、有効であることを確認してください。")
+            }
+            "health.limits_unavailable.meaning" => Some("センサーの制限設定を利用できません"),
+            "health.not_started_observe_mode.cause" => Some(
+                "この監視は、サービスがエージェントの操作を仲介するときだけ開始されます。現在のサービスは観察のみです。",
+            ),
+            "health.not_started_observe_mode.fix" => {
+                Some("この監視が必要な場合は、サービスを仲介モードで実行してください。")
+            }
+            "health.not_started_observe_mode.meaning" => {
+                Some("観察モードでは監視を開始していません")
+            }
+            "health.poll_failed.cause" => {
+                Some("センサーから新しいイベントを読み取れませんでした。")
+            }
+            "health.poll_failed.fix" => {
+                Some("センサーの診断結果で、イベント読み取り時のエラーを確認してください。")
+            }
+            "health.poll_failed.meaning" => Some("センサーのポーリングに失敗"),
+            "health.procfs_poll_only.cause" => Some(
+                "Linux センサーは一定間隔でしかプロセスを確認できないため、短時間の活動を見逃すことがあります。",
+            ),
+            "health.procfs_poll_only.fix" => Some(
+                "Linux eBPF コレクターを復旧してください。復旧までセンサーは procfs を定期確認し、監視範囲は縮小したままです。",
+            ),
+            "health.procfs_poll_only.meaning" => Some("定期的なプロセス確認のみ"),
+            "health.ring_buffer_drops.cause" => Some(
+                "カーネルセンサーのバッファーがサービスの読み取りより速く埋まったため、イベントが失われました。",
+            ),
+            "health.ring_buffer_drops.fix" => {
+                Some("デバイスの負荷と、センサーの診断結果にある損失件数を確認してください。")
+            }
+            "health.ring_buffer_drops.meaning" => Some("センサーのイベントが失われました"),
+            "health.ring_buffer_not_attached.cause" => Some(
+                "Linux センサーがオペレーティングシステムからリアルタイムの活動を受信していません。",
+            ),
+            "health.ring_buffer_not_attached.fix" => Some(
+                "Linux eBPF コレクターがインストールされ、カーネルのリングバッファーに接続できる権限があるか確認してください。",
+            ),
+            "health.ring_buffer_not_attached.meaning" => {
+                Some("リアルタイムの活動フィードが接続されていません")
+            }
+            "health.seccheck_drops.cause" => Some(
+                "gVisor サンドボックスのトレースポイントが、サービスに読み取られる前に失われました。",
+            ),
+            "health.seccheck_drops.fix" => {
+                Some("gVisor Pod の負荷とサービスの診断結果を確認してください。")
+            }
+            "health.seccheck_drops.meaning" => Some("gVisor のイベントが失われました"),
+            "health.seccheck_front_failed.cause" => {
+                Some("センサーが gVisor サンドボックスの監視を開始できませんでした。")
+            }
+            "health.seccheck_front_failed.fix" => Some(
+                "gVisor のトレースセッションが設定されていて、サービスから到達できることを確認してください。",
+            ),
+            "health.seccheck_front_failed.meaning" => Some("gVisor の監視を開始できませんでした"),
+            "health.seccheck_unattributed.cause" => Some(
+                "一部の gVisor イベントが Pod 内のコンテナーを示していないため、エージェントに結び付けられません。",
+            ),
+            "health.seccheck_unattributed.fix" => {
+                Some("Pod とコンテナーの名前、およびサービスの診断結果を確認してください。")
+            }
+            "health.seccheck_unattributed.meaning" => {
+                Some("gVisor のイベントをコンテナーに対応付けられません")
+            }
+            "health.seccheck_unconnected.cause" => {
+                Some("一部の gVisor Pod が、センサーにトレースポイントを送信していません。")
+            }
+            "health.seccheck_unconnected.fix" => {
+                Some("各 gVisor Pod にトレースセッションが設定されているか確認してください。")
+            }
+            "health.seccheck_unconnected.meaning" => Some("gVisor Pod がデータを送信していません"),
+            "health.self_protection_unavailable.cause" => Some(
+                "サービスがホストのプロセス名前空間の外で動作しているため、停止や改変から自身を保護できません。",
+            ),
+            "health.self_protection_unavailable.fix" => {
+                Some("サービスをホスト上の初期プロセス名前空間で実行してください。")
+            }
+            "health.self_protection_unavailable.meaning" => {
+                Some("セルフプロテクションを利用できません")
+            }
+            "health.sensor-reduced.cause" => Some("センサーは一部のイベントしか収集できません。"),
+            "health.sensor-reduced.fix" => Some(
+                "対象デバイスで grdr doctor を実行し、監視できていない範囲を確認してください。",
+            ),
+            "health.sensor-reduced.meaning" => Some("センサーの監視範囲が縮小しています"),
+            "health.sensor-unavailable.cause" => Some("センサーがイベントを収集できません。"),
+            "health.sensor-unavailable.fix" => {
+                Some("対象デバイスで grdr doctor を実行し、センサーの診断結果を確認してください。")
+            }
+            "health.sensor-unavailable.meaning" => Some("センサーを利用できません"),
+            "health.session_cgroup_mark_failed.cause" => Some(
+                "センサーがエージェントセッションのコントロールグループにマークを付けられなかったため、一部のカーネルイベントをセッションに結び付けられない場合があります。",
+            ),
+            "health.session_cgroup_mark_failed.fix" => {
+                Some("カーネルのコントロールグループ設定と、サービスの診断結果を確認してください。")
+            }
+            "health.session_cgroup_mark_failed.meaning" => {
+                Some("セッションのマーク付けに失敗しました")
+            }
+            "health.wsl_guest_events_dropped.cause" => Some(
+                "WSL2 ゲストセンサーまたはホスト受信側がイベントを破棄したため、その Linux ディストリビューション内の一部の動作が欠落している可能性があります。",
+            ),
+            "health.wsl_guest_events_dropped.fix" => Some(
+                "サービスの診断結果で破棄されたイベント数を確認し、ホストの負荷を下げるか WSL2 ディストリビューションを再起動してください。",
+            ),
+            "health.wsl_guest_events_dropped.meaning" => {
+                Some("WSL2 ゲストのイベントが破棄されました")
+            }
+            "health.wsl_guest_missing.cause" => Some(
+                "実行中の WSL2 ディストリビューションからゲストセンサーの正常な応答が届いていないため、その中の動作は監視されていません。",
+            ),
+            "health.wsl_guest_missing.fix" => Some(
+                "そのディストリビューションに Guardrails WSL2 ゲストヘルパーがインストールされ稼働しているか確認し、サービスの診断結果を見てください。",
+            ),
+            "health.wsl_guest_missing.meaning" => Some("WSL2 ゲストセンサーが見つかりません"),
+            "health.wsl_guest_refused.cause" => Some(
+                "検証を通過できなかったため、ホストが WSL2 ゲストセンサーからの接続を 1 件以上拒否しました。",
+            ),
+            "health.wsl_guest_refused.fix" => Some(
+                "サービスの診断結果で拒否理由を確認し、ゲストヘルパーがホストのバージョンと一致しているか確認してください。",
+            ),
+            "health.wsl_guest_refused.meaning" => Some("WSL2 ゲスト接続が拒否されました"),
+            "health.wsl_host_start_failed.cause" => Some(
+                "Windows サービスが WSL2 ゲスト用の待受を開始できなかったため、WSL2 ディストリビューション内の動作は監視されていません。",
+            ),
+            "health.wsl_host_start_failed.fix" => Some(
+                "サービスの診断結果で起動エラーを確認し、この端末で WSL2 が正しく構成されているか確認してください。",
+            ),
+            "health.wsl_host_start_failed.meaning" => Some("WSL2 ゲスト待受の開始に失敗しました"),
             "kit.approval.allow_hour" => Some("1時間許可"),
             "kit.approval.allow_once" => Some("1回のみ許可"),
             "kit.approval.allow_session" => Some("このセッションで許可"),
@@ -4624,6 +6542,16 @@ pub fn lookup_with_count(locale: Locale, key: MessageKey, count: i64) -> String 
     }
     let resolved = resolve_mf2_template(key.english(), Some(count), locale);
     format_for_locale(locale, &resolved)
+}
+
+/// Renders a language token by its identifier for a registered code. `None` when no token has that identifier.
+#[must_use]
+pub fn lookup_by_id(locale: Locale, token_id: &str) -> Option<String> {
+    if let Some(tr) = translated_by_id(locale, token_id) {
+        return Some(resolve_mf2_template(tr, None, locale));
+    }
+    let resolved = resolve_mf2_template(english_by_id(token_id)?, None, locale);
+    Some(format_for_locale(locale, &resolved))
 }
 
 /// Formats an arbitrary base English string under the active locale.

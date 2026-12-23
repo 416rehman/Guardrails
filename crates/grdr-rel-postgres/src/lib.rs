@@ -12,13 +12,20 @@ mod jobs;
 mod jobs_lease;
 mod jobs_transfer;
 pub mod migrations;
+mod operator_store;
 mod outbox;
+mod outbox_import;
 mod outbox_metadata;
+mod outbox_seal;
+mod outbox_suppression;
 pub mod pool;
 mod repos;
 mod repos_core;
+mod repos_judge_cache;
+mod repos_judge_cache_wire;
 mod repos_kv;
 mod repos_token_use;
+mod role_checks;
 mod schema_credentials;
 mod schema_pg;
 mod scram;
@@ -32,19 +39,27 @@ mod wire_repos;
 
 pub use bus_pg::PostgresLogBus;
 pub use config::{
-    CODE_PG_CODEC, CODE_PG_CONFIG, CODE_PG_IO, CODE_PG_MIGRATION, CODE_PG_RLS, CODE_PG_WIRE,
-    PostgresConfig, PostgresSslMode, PostgresTransport,
+    CODE_PG_CODEC, CODE_PG_CONFIG, CODE_PG_IO, CODE_PG_MIGRATION, CODE_PG_RLS, CODE_PG_UNREACHABLE,
+    CODE_PG_WIRE, PostgresConfig, PostgresSslMode, PostgresTransport,
 };
 pub use dialect::{
-    PostgresSqlRegistry, PostgresStatementId, rls_session_statements, rls_write_statements,
+    PostgresSqlRegistry, PostgresStatementId, operator_realm_statements, rls_session_statements,
+    rls_write_statements,
 };
 pub use migrations::POSTGRES_MIGRATIONS;
+pub use operator_store::{PairingIdentity, PostgresOperatorStore};
 pub use outbox::{
     OUTBOX_JOB_KIND, OutboxEnqueue, OutboxFinalState, OutboxRecordRevision, OutboxSettlement,
 };
+pub use outbox_import::SealedOutboxImport;
 pub use outbox_metadata::{
     OutboxCircuitRow, OutboxDestinationStatus, OutboxMetadata, OutboxMetadataKind,
 };
+pub use outbox_seal::{
+    OpenedDeadLetter, OutboxSeal, OutboxSealDomain, endpoint_error as outbox_endpoint_error,
+    protected_data_error as outbox_protected_data_error,
+};
+pub use outbox_suppression::OutboxSuppressedAddress;
 pub use pool::{PgConnectionPool, PgPoolStats};
 pub use schema_pg::{inspect_postgres_runtime_schema, inspect_postgres_schema};
 pub use store::PostgresRelationalStore;
@@ -599,7 +614,7 @@ mod tests {
 
     #[test]
     fn postgres_wire_adversarial_tls_cleartext_auth_and_nul_smuggling() {
-        // sslmode=require/verify-ca/verify-full must fail closed before TCP connect.
+        // sslmode=require/verify-ca/verify-full return CODE_PG_UNREACHABLE when TCP connect fails.
         for mode in [
             PostgresSslMode::Require,
             PostgresSslMode::VerifyCa,
@@ -615,7 +630,7 @@ mod tests {
                 ca_cert_pem: None,
             };
             let err = wire::execute_simple_query_wire(&conn, None, "SELECT 1").unwrap_err();
-            assert_eq!(err.code, CODE_PG_WIRE);
+            assert_eq!(err.code, CODE_PG_UNREACHABLE);
         }
 
         // NUL-byte smuggling must be rejected in encoders.
@@ -774,6 +789,96 @@ mod tests {
         let _ = srv.join();
     }
 
+    #[test]
+    fn postgres_wire_distinguishes_unreachable_from_tls_and_auth_refusals() {
+        let unreachable = WireConnParams {
+            endpoint: "127.0.0.1:1",
+            user: "grdr",
+            database: "guardrails",
+            app_name: "grdr-test",
+            timeout_ms: 500,
+            ssl_mode: PostgresSslMode::Disable,
+            ca_cert_pem: None,
+        };
+        assert_eq!(
+            wire::execute_simple_query_wire(&unreachable, None, "SELECT 1")
+                .unwrap_err()
+                .code,
+            CODE_PG_UNREACHABLE
+        );
+
+        let tls_refused = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = tls_refused.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            let (mut sock, _) = tls_refused.accept().unwrap();
+            let mut req = [0u8; 8];
+            sock.read_exact(&mut req).unwrap();
+            sock.write_all(b"N").unwrap();
+        });
+        let addr_str = addr.to_string();
+        let conn = WireConnParams {
+            endpoint: &addr_str,
+            user: "grdr",
+            database: "guardrails",
+            app_name: "grdr-test",
+            timeout_ms: 2_000,
+            ssl_mode: PostgresSslMode::VerifyFull,
+            ca_cert_pem: None,
+        };
+        assert_eq!(
+            wire::execute_simple_query_wire(&conn, None, "SELECT 1")
+                .unwrap_err()
+                .code,
+            CODE_PG_WIRE
+        );
+        srv.join().unwrap();
+
+        for (name, frame) in [
+            ("md5", vec![b'R', 0, 0, 0, 8, 0, 0, 0, 5]),
+            (
+                "startup-error",
+                vec![b'E', 0, 0, 0, 12, b'M', b'b', b'a', b'd', 0, 0, 0, 0][..13].to_vec(),
+            ),
+            (
+                "scram-no-password",
+                vec![
+                    b'R', 0, 0, 0, 23, 0, 0, 0, 10, b'S', b'C', b'R', b'A', b'M', b'-', b'S', b'H',
+                    b'A', b'-', b'2', b'5', b'6', 0, 0,
+                ],
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let srv = thread::spawn(move || {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut len_buf = [0u8; 4];
+                sock.read_exact(&mut len_buf).unwrap();
+                let len = u32::from_be_bytes(len_buf) as usize;
+                let mut rest = vec![0u8; len.saturating_sub(4)];
+                sock.read_exact(&mut rest).unwrap();
+                sock.write_all(&frame).unwrap();
+            });
+            let addr_str = addr.to_string();
+            let conn = WireConnParams {
+                endpoint: &addr_str,
+                user: "grdr",
+                database: "guardrails",
+                app_name: "grdr-test",
+                timeout_ms: 2_000,
+                ssl_mode: PostgresSslMode::Disable,
+                ca_cert_pem: None,
+            };
+            assert_eq!(
+                wire::execute_simple_query_wire(&conn, None, "SELECT 1")
+                    .unwrap_err()
+                    .code,
+                CODE_PG_WIRE,
+                "{name}"
+            );
+            srv.join().unwrap();
+        }
+    }
+
     fn send_row(sock: &mut TcpStream, vals: &[&str]) {
         let mut body = Vec::new();
         body.extend_from_slice(&(vals.len() as u16).to_be_bytes());
@@ -845,7 +950,7 @@ mod tests {
             .apply_schema(grdr_ports::SchemaApply::Additive)
             .unwrap();
         assert!(report.applied_now.is_empty());
-        assert_eq!(report.status.database_version, 6);
+        assert_eq!(report.status.database_version, 9);
         drop(store);
         let seen = srv.join().unwrap();
         assert!(seen.iter().any(|q| q.contains("pg_try_advisory_lock")));
@@ -861,11 +966,22 @@ mod tests {
         assert!(outbox.contains("privilege_type NOT IN ('SELECT', 'INSERT')"));
         assert!(outbox.contains("privilege_type NOT IN ('USAGE', 'SELECT')"));
 
-        let runtime_sql = schema_pg::runtime_role_sql_for_test();
+        let runtime_sql = role_checks::runtime_role_sql_for_test();
         assert!(runtime_sql.contains("'outbox_schedule'"));
         assert!(runtime_sql.contains("'token_use_schedule'"));
         assert!(runtime_sql.contains("relname = 'grdr_delivery_key'"));
         assert!(runtime_sql.contains("relname = 'grdr_job_fence'"));
+        assert!(runtime_sql.contains("op_tbl.relname = 'operator_kv'"));
+        assert!(runtime_sql.contains("op_tbl.relrowsecurity"));
+        assert!(runtime_sql.contains("op_tbl.relforcerowsecurity"));
+        assert!(runtime_sql.contains("op_pol.polname = 'operator_kv_realm_rls'"));
+        assert!(runtime_sql.contains("pg_get_expr(op_pol.polqual, op_tbl.oid)"));
+        assert!(runtime_sql.contains("pg_get_expr(op_pol.polwithcheck, op_tbl.oid)"));
+        assert!(
+            runtime_sql
+                .contains("current_setting(''grdr.realm''::text, true) = ''operator''::text")
+        );
+        assert!(runtime_sql.contains("extra_pol.polname <> 'operator_kv_realm_rls'"));
         assert!(runtime_sql.contains("pg_database AS db"));
         assert!(runtime_sql.contains("db.datdba"));
         assert!(runtime_sql.contains("has_database_privilege(reachable.oid, db.oid, 'CREATE')"));
@@ -922,7 +1038,7 @@ mod tests {
             }
         })
         .unwrap();
-        assert_eq!(status.database_version, 6);
+        assert_eq!(status.database_version, 9);
 
         let err = inspect_postgres_runtime_schema(|sql| {
             if sql.contains("to_regclass('schema_migrations')") {
@@ -951,6 +1067,252 @@ mod tests {
         })
         .unwrap();
         assert!(!checked_role_before_expand);
-        assert_eq!(empty.pending.len(), 6);
+        assert_eq!(empty.pending.len(), 9);
+    }
+
+    #[test]
+    fn postgres_wire_trusted_clock_reads_database_clock_ms() {
+        let offline = PostgresRelationalStore::open_offline().unwrap();
+        assert_eq!(offline.trusted_clock_ms().unwrap(), None);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut len_buf = [0u8; 4];
+            sock.read_exact(&mut len_buf).unwrap();
+            let len = u32::from_be_bytes(len_buf) as usize;
+            let mut rest = vec![0u8; len.saturating_sub(4)];
+            sock.read_exact(&mut rest).unwrap();
+            send_auth_ok(&mut sock);
+            loop {
+                let (tag, body) = read_pg_frame(&mut sock);
+                match tag {
+                    b'Q' => {
+                        let sql = String::from_utf8_lossy(&body);
+                        if sql.contains("SELECT 1") {
+                            send_cmd_complete(&mut sock, b"SELECT 1\0");
+                        } else if sql.contains("COMMIT") {
+                            send_cmd_complete(&mut sock, b"COMMIT\0");
+                        } else {
+                            send_cmd_complete(&mut sock, b"OK\0");
+                        }
+                    }
+                    b'P' => {
+                        let sql = String::from_utf8_lossy(&body);
+                        let (b_tag, _) = read_pg_frame(&mut sock);
+                        assert_eq!(b_tag, b'B');
+                        let (e_tag, _) = read_pg_frame(&mut sock);
+                        assert_eq!(e_tag, b'E');
+                        let (s_tag, _) = read_pg_frame(&mut sock);
+                        assert_eq!(s_tag, b'S');
+                        sock.write_all(&[b'1', 0, 0, 0, 4]).unwrap();
+                        sock.write_all(&[b'2', 0, 0, 0, 4]).unwrap();
+                        assert!(sql.contains("clock_timestamp()"), "{sql}");
+                        send_single_row(&mut sock, "1796563200123");
+                        send_cmd_complete(&mut sock, b"SELECT 1\0");
+                    }
+                    b'X' => break,
+                    other => panic!("unexpected frame tag {other}"),
+                }
+            }
+        });
+
+        let cfg = PostgresConfig::parse_dsn(&format!(
+            "postgres://grdr@{addr}/guardrails?sslmode=disable"
+        ))
+        .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
+        let store = PostgresRelationalStore::connect(cfg).unwrap();
+        assert_eq!(store.trusted_clock_ms().unwrap(), Some(1_796_563_200_123));
+        drop(store);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn judge_verdict_cache_passes_contract_and_enforces_strict_rls() {
+        let store = PostgresRelationalStore::connect(PostgresConfig::offline()).unwrap();
+        grdr_ports_testkit::assert_judge_cache_contract(&store).unwrap();
+
+        let sql = POSTGRES_MIGRATIONS
+            .iter()
+            .find(|m| m.step.version == grdr_ports::STEP_JUDGE_VERDICT_CACHE.version)
+            .expect("judge cache migration")
+            .sql;
+        assert!(sql.contains("ALTER TABLE judge_verdict_cache ENABLE ROW LEVEL SECURITY;"));
+        assert!(sql.contains("ALTER TABLE judge_verdict_cache FORCE ROW LEVEL SECURITY;"));
+        assert!(sql.contains("CHECK (status IN ('pending', 'resolved'))"));
+        assert!(sql.contains(
+            "CHECK (verdict IS NULL OR verdict IN ('benign', 'suspicious', 'malicious'))"
+        ));
+        assert!(sql.contains("CHECK (could_not_look_cause IS NULL)"));
+        assert!(sql.contains("content_digest ~ '^[0-9a-f]{64}$'"));
+        assert!(sql.contains("(organisation_id, status, last_used_at_ms DESC)"));
+        assert!(sql.contains("judge_verdict_cache_select_rls"));
+        assert!(sql.contains("judge_verdict_cache_insert_rls"));
+        assert!(sql.contains("judge_verdict_cache_update_rls"));
+        assert!(sql.contains("judge_verdict_cache_delete_rls"));
+        assert!(!sql.contains("grdr.orgs"));
+        assert!(!sql.contains("delegation_snapshot"));
+    }
+
+    #[test]
+    fn judge_verdict_cache_wire_tcp_sets_rls_and_exercises_all_seven_statements() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut len_buf = [0u8; 4];
+            sock.read_exact(&mut len_buf).unwrap();
+            let len = u32::from_be_bytes(len_buf) as usize;
+            let mut rest = vec![0u8; len.saturating_sub(4)];
+            sock.read_exact(&mut rest).unwrap();
+            send_auth_ok(&mut sock);
+            let mut rls_stmts = Vec::new();
+            let mut parse_sqls = Vec::new();
+            loop {
+                let (tag, body) = read_pg_frame(&mut sock);
+                match tag {
+                    b'Q' => {
+                        let sql = String::from_utf8_lossy(&body).into_owned();
+                        if sql.contains("SET LOCAL") {
+                            rls_stmts.push(sql.clone());
+                            send_cmd_complete(&mut sock, b"SET\0");
+                        } else if sql.contains("SELECT 1") {
+                            send_cmd_complete(&mut sock, b"SELECT 1\0");
+                        } else if sql.contains("COMMIT") {
+                            send_cmd_complete(&mut sock, b"COMMIT\0");
+                        } else {
+                            send_cmd_complete(&mut sock, b"OK\0");
+                        }
+                    }
+                    b'P' => {
+                        let sql = String::from_utf8_lossy(&body).into_owned();
+                        let (b_tag, _) = read_pg_frame(&mut sock);
+                        assert_eq!(b_tag, b'B');
+                        let (e_tag, _) = read_pg_frame(&mut sock);
+                        assert_eq!(e_tag, b'E');
+                        let (s_tag, _) = read_pg_frame(&mut sock);
+                        assert_eq!(s_tag, b'S');
+                        sock.write_all(&[b'1', 0, 0, 0, 4]).unwrap();
+                        sock.write_all(&[b'2', 0, 0, 0, 4]).unwrap();
+                        if sql.contains("RETURNING 1")
+                            && sql.contains("INSERT INTO judge_verdict_cache")
+                        {
+                            send_single_row(&mut sock, "1");
+                            send_cmd_complete(&mut sock, b"INSERT 0 1\0");
+                        } else if sql.contains("RETURNING 1")
+                            && sql.contains("DELETE FROM judge_verdict_cache")
+                        {
+                            send_single_row(&mut sock, "1");
+                            send_cmd_complete(&mut sock, b"DELETE 1\0");
+                        } else if sql.contains("count(*)::bigint::text") {
+                            send_single_row(&mut sock, "1");
+                            send_cmd_complete(&mut sock, b"SELECT 1\0");
+                        } else if sql.contains("SELECT status, verdict, could_not_look_cause") {
+                            send_row(
+                                &mut sock,
+                                &[
+                                    "resolved",
+                                    "suspicious",
+                                    "",
+                                    "judge.suspicious",
+                                    "100",
+                                    "110",
+                                    "120",
+                                ],
+                            );
+                            send_cmd_complete(&mut sock, b"SELECT 1\0");
+                        } else {
+                            send_cmd_complete(&mut sock, b"OK\0");
+                        }
+                        parse_sqls.push(sql);
+                    }
+                    b'X' => break,
+                    other => panic!("unexpected frame tag {other}"),
+                }
+            }
+            (rls_stmts, parse_sqls)
+        });
+
+        let cfg = PostgresConfig::parse_dsn(&format!(
+            "postgres://grdr@{addr}/guardrails?sslmode=disable"
+        ))
+        .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
+        let store = PostgresRelationalStore::connect(cfg).unwrap();
+        let ctx = grdr_ports::SingleCtx::new(grdr_ports::OrgId::new("org-wire-judge").unwrap());
+        let key = grdr_ports::JudgeCacheKey {
+            org_id: ctx.organisation_id().clone(),
+            purpose: grdr_ports::JudgePurpose::SkillVet,
+            content_digest: std::iter::repeat_n('a', 64).collect(),
+            prompt_pack_version: "1.0.0".into(),
+            model_id: "gpt-4o-2024-08-06".into(),
+        };
+        use grdr_ports::JudgeVerdictCacheRepo;
+        assert_eq!(
+            store.claim_pending(&ctx, &key, 100, 500, 10).unwrap(),
+            grdr_ports::JudgeCacheClaim::Acquired
+        );
+        store
+            .store_verdict(
+                &ctx,
+                &key,
+                &grdr_ports::JudgeVerdict::Suspicious,
+                "judge.suspicious",
+                110,
+                10,
+            )
+            .unwrap();
+        assert!(matches!(
+            store.get_verdict(&ctx, &key, 120).unwrap(),
+            grdr_ports::JudgeCacheLookup::Hit(_)
+        ));
+        assert_eq!(store.count_entries(&ctx).unwrap(), 1);
+        assert!(store.release_pending(&ctx, &key, 100).unwrap());
+        drop(store);
+
+        let (rls_stmts, parse_sqls) = server.join().unwrap();
+        assert!(
+            rls_stmts
+                .iter()
+                .any(|q| q.contains("SET LOCAL app.org_id = 'org-wire-judge'"))
+        );
+        assert!(
+            parse_sqls
+                .iter()
+                .any(|q| q.contains("DELETE FROM judge_verdict_cache")
+                    && q.contains("OFFSET $3::bigint"))
+        );
+        assert!(parse_sqls.iter().any(|q| {
+            q.contains("INSERT INTO judge_verdict_cache")
+                && q.contains("NULL::text, NULL::text, 'pending', $6::bigint, NULL::bigint")
+                && q.contains("RETURNING 1")
+        }));
+        assert!(
+            parse_sqls
+                .iter()
+                .any(|q| q.contains("SET last_used_at_ms = GREATEST"))
+        );
+        assert!(
+            parse_sqls
+                .iter()
+                .any(|q| q.contains("SELECT status, verdict, could_not_look_cause"))
+        );
+        assert!(
+            parse_sqls
+                .iter()
+                .any(|q| q.contains("count(*)::bigint::text"))
+        );
+        assert!(
+            parse_sqls.iter().any(
+                |q| q.contains("EXCLUDED.recorded_at_ms >= judge_verdict_cache.recorded_at_ms")
+            )
+        );
+        assert!(parse_sqls.iter().any(|q| {
+            q.contains("AND status = 'pending'")
+                && q.contains("AND started_at_ms = $6::bigint")
+                && q.contains("RETURNING 1")
+        }));
     }
 }

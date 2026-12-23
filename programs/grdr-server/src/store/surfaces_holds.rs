@@ -1,34 +1,41 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeSet;
-
 use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_comply::{
     CoApproverQuorumPolicy, HoldNotice, HoldScope, HoldsLedger, PlaceHoldInput, format_utc_quarter,
-    validate_works_council_quorum,
+    required_quorum_count, validate_works_council_quorum,
 };
-use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_STEP_UP};
 use grdr_model::{AuditEntry, CodedError};
 use grdr_proto::api::surfaces::{ApproveLegalHoldRequest, CreateLegalHoldRequest, LegalHoldEntry};
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
 use crate::auth::AuthContext;
 
+use super::AppState;
+use super::surfaces_comply::dsar::cascade::collect_subject_targets;
 use super::surfaces_comply_helpers::comply_to_coded;
-use super::surfaces_comply_seed::ensure_compliance_seeded;
-use super::surfaces_types::{DisclosureRecord, PendingLegalHoldRecord};
-use super::{AppState, StoreData};
+use super::surfaces_comply_seed::ensure_compliance_seeded_for;
+use super::surfaces_exports::{OutboxMode, tenant_evidence_for_org};
+use super::surfaces_types::{DisclosureRecord, PendingLegalHoldRecord, QuorumApprovalEvidence};
 
+#[path = "surfaces_holds_ops.rs"]
+mod holds_ops;
+#[path = "surfaces_holds_stage.rs"]
+mod holds_stage;
 #[path = "surfaces_reid.rs"]
 mod reid;
+
+use self::holds_stage::{lake_hold_request_for, resolve_hold_targets};
 
 const SECONDS_PER_DAY: i64 = 86_400;
 
 pub(crate) fn push_compliance_audit(
     guard: &mut super::StoreData,
+    org_id: &str,
     now: Timestamp,
     kind: &str,
     actor: String,
@@ -45,6 +52,7 @@ pub(crate) fn push_compliance_audit(
             actor,
             summary,
             target,
+            org_id: Some(org_id.to_owned()),
         },
     );
 }
@@ -73,9 +81,11 @@ impl AppState {
                 .unwrap_or(now);
         let hold_id = format!("hold_{}", Uuid::now_v7().simple());
 
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let mut guard = self.inner.write().await;
-        ensure_compliance_seeded(&mut guard, now);
-        let (pseudonyms, session_ids) = resolve_hold_targets(&guard, &target_ref);
+        ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
+        let evidence = tenant_evidence_for_org(&guard, &auth.tenant_id, local);
+        let (pseudonyms, session_ids) = resolve_hold_targets(&evidence, &target_ref);
 
         let rec = PendingLegalHoldRecord {
             hold_id: hold_id.clone(),
@@ -86,23 +96,28 @@ impl AppState {
             pseudonyms,
             session_ids,
             created_by: actor.clone(),
-            approvers: vec![actor.clone()],
+            approvers: Vec::new(),
+            quorum_evidence: Vec::new(),
             created_at: now.to_string(),
             review_by: review_by.to_string(),
         };
 
-        if let Some(ref mut comp) = guard.surfaces.compliance {
+        if let Some(comp) = guard.compliance_mut(&auth.tenant_id) {
             comp.pending_holds.insert(0, rec.clone());
         }
         push_compliance_audit(
             &mut guard,
+            &auth.tenant_id,
             now,
             "compliance.hold.proposed",
             actor,
-            format!("Proposed legal hold {hold_id} for {target_ref} (1/2 quorum)"),
+            auth.with_confirm_note(format!(
+                "Proposed legal hold {hold_id} for {target_ref} (0/2 quorum)"
+            )),
             hold_id.clone(),
         );
         self.persist_store(&guard)?;
+        auth.mark_confirm_audit_recorded();
 
         Ok(LegalHoldEntry {
             hold_id,
@@ -133,10 +148,19 @@ impl AppState {
             ));
         }
 
+        if !auth.confirmation.is_step_up() {
+            return Err(CodedError::new(
+                CODE_POLICY_STEP_UP,
+                "Registered passkey or per-principal step-up proof is required to approve a legal hold.",
+                "Confirm with your passkey or per-principal step-up proof.",
+            ));
+        }
+
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let mut guard = self.inner.write().await;
-        ensure_compliance_seeded(&mut guard, now);
-        let ceiling = guard.operator_ceiling;
-        let comp = guard.surfaces.compliance.as_ref().ok_or_else(|| {
+        ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
+        let ceiling = guard.operator_ceiling();
+        let comp = guard.compliance_for(&auth.tenant_id).ok_or_else(|| {
             CodedError::new(CODE_NOT_FOUND, "Compliance state uninitialized.", "Reload.")
         })?;
         let idx = comp
@@ -178,14 +202,69 @@ impl AppState {
         let created_ts = pending.created_at.parse::<Timestamp>().unwrap_or(now);
         let mut approvers = pending.approvers.clone();
         approvers.push(auth.principal_id.clone());
+        let mut evidence = pending.quorum_evidence.clone();
+        evidence.push(QuorumApprovalEvidence {
+            principal_id: auth.principal_id.clone(),
+            proof_ref: auth
+                .confirmation
+                .proof_ref()
+                .unwrap_or("step-up-verified")
+                .to_owned(),
+            approved_at: now.to_string(),
+        });
+        let required = required_quorum_count(ceiling.privacy_profile(comp.privacy_profile));
+        if approvers.len() < required {
+            if let Some(comp_mut) = guard.compliance_mut(&auth.tenant_id)
+                && let Some(slot) = comp_mut.pending_holds.get_mut(idx)
+            {
+                slot.approvers = approvers.clone();
+                slot.quorum_evidence = evidence.clone();
+            }
+            push_compliance_audit(
+                &mut guard,
+                &pending.organisation,
+                now,
+                "compliance.hold.approval_recorded",
+                auth.principal_id.clone(),
+                auth.with_confirm_note(format!(
+                    "Approval {}/{required} recorded for legal hold {} (proof={})",
+                    approvers.len(),
+                    pending.hold_id,
+                    evidence
+                        .last()
+                        .map_or("step-up-verified", |e| e.proof_ref.as_str())
+                )),
+                pending.hold_id.clone(),
+            );
+            self.persist_store(&guard)?;
+            auth.mark_confirm_audit_recorded();
+            return Ok(LegalHoldEntry {
+                hold_id: pending.hold_id,
+                matter_ref: pending.matter_ref,
+                reason: pending.reason,
+                lifecycle: "pending_quorum".to_owned(),
+                created_by: pending.created_by,
+                approvers,
+                created_at: pending.created_at,
+                review_by: pending.review_by,
+                notice_mode: "immediate".to_owned(),
+                scope_summary: pending.target_ref,
+            });
+        }
         let quorum_policy = CoApproverQuorumPolicy {
             profile: ceiling.privacy_profile(comp.privacy_profile),
             co_approver_group: comp.co_approver_group.iter().cloned().collect(),
         };
         let distinct_approvers = validate_works_council_quorum(hold_id, &approvers, &quorum_policy)
             .map_err(comply_to_coded)?;
+        let approver_pair = distinct_approvers.join(" + ");
+        let evidence_list: Vec<String> = evidence
+            .iter()
+            .map(|e| format!("{}({})", e.principal_id, e.proof_ref))
+            .collect();
 
-        let (live_pseudonyms, live_sessions) = resolve_hold_targets(&guard, &pending.target_ref);
+        let evidence = tenant_evidence_for_org(&guard, &pending.organisation, local);
+        let (live_pseudonyms, live_sessions) = resolve_hold_targets(&evidence, &pending.target_ref);
         let mut pseudonyms = pending.pseudonyms.clone();
         for ps in live_pseudonyms {
             if !pseudonyms.contains(&ps) {
@@ -196,6 +275,14 @@ impl AppState {
         for sid in live_sessions {
             if !session_ids.contains(&sid) {
                 session_ids.push(sid);
+            }
+        }
+        for ps in &pseudonyms {
+            let (_, resolved_sessions) = collect_subject_targets(&evidence, ps);
+            for sid in resolved_sessions {
+                if !session_ids.contains(&sid) {
+                    session_ids.push(sid);
+                }
             }
         }
         if pseudonyms.is_empty() && session_ids.is_empty() {
@@ -224,23 +311,38 @@ impl AppState {
             })
             .map_err(comply_to_coded)?;
 
-        if let Some(ref mut comp_mut) = guard.surfaces.compliance {
+        let org_id = grdr_ports::OrgId::new(&pending.organisation)?;
+        let lake_req = lake_hold_request_for(&hold, &evidence);
+        let placed_in_lake = if self.storage.is_some()
+            && let Some(ref req) = lake_req
+        {
+            self.place_lake_hold(&org_id, req)?;
+            true
+        } else {
+            false
+        };
+
+        if let Some(comp_mut) = guard.compliance_mut(&auth.tenant_id) {
             comp_mut.pending_holds.remove(idx);
             comp_mut.legal_holds = ledger.holds;
+            if placed_in_lake {
+                comp_mut.synced_lake_holds.insert(hold.hold_id.clone());
+            }
             comp_mut.disclosures.insert(
                 0,
                 DisclosureRecord {
                     id: format!("disc_{}", Uuid::now_v7().simple()),
                     organisation: pending.organisation.clone(),
                     kind: "legal_hold".to_owned(),
-                    actor: format!("{} + {}", pending.created_by, auth.principal_id),
+                    actor: approver_pair.clone(),
                     target_ref: pending.target_ref.clone(),
                     legal_basis: hold.matter_ref.clone(),
                     timestamp: now.to_string(),
                     quarter: format_utc_quarter(now),
                     summary: format!(
-                        "Legal hold {} activated by dual approvers {} & {}",
-                        hold.hold_id, pending.created_by, auth.principal_id
+                        "Legal hold {} activated by dual approvers [{}]",
+                        hold.hold_id,
+                        evidence_list.join(", ")
                     ),
                 },
             );
@@ -248,16 +350,32 @@ impl AppState {
 
         push_compliance_audit(
             &mut guard,
+            &pending.organisation,
             now,
             "compliance.hold.created",
-            auth.principal_id.clone(),
-            format!(
-                "Co-signed and activated legal hold {} on {}",
-                hold.hold_id, pending.target_ref
-            ),
+            approver_pair,
+            auth.with_confirm_note(format!(
+                "Activated legal hold {} on {} [quorum: {}]",
+                hold.hold_id,
+                pending.target_ref,
+                evidence_list.join(", ")
+            )),
             hold.hold_id.clone(),
         );
-        self.persist_store(&guard)?;
+        if let Err(err) = self.persist_store(&guard) {
+            if placed_in_lake
+                && let Err(rb_err) =
+                    self.release_lake_hold(&org_id, &hold.hold_id, now.as_millisecond())
+            {
+                tracing::error!(
+                    hold_id = %hold.hold_id,
+                    code = %rb_err.code,
+                    "failed to roll back lake legal hold after persist_store error"
+                );
+            }
+            return Err(err);
+        }
+        auth.mark_confirm_audit_recorded();
 
         Ok(LegalHoldEntry {
             hold_id: hold.hold_id,
@@ -272,172 +390,4 @@ impl AppState {
             scope_summary: pending.target_ref,
         })
     }
-
-    // Awaits W5 proto/RPC surface exposure outside surfaces_holds ownership.
-    #[allow(dead_code)]
-    pub async fn release_legal_hold(
-        &self,
-        hold_id: &str,
-        approvers: &[String],
-        reason: &str,
-        auth: &AuthContext,
-    ) -> Result<(LegalHoldEntry, usize), CodedError> {
-        let now = Timestamp::now();
-        let trimmed_id = hold_id.trim();
-        let clean_reason = sanitize_inert_text(reason.trim());
-        if trimmed_id.is_empty() || clean_reason.is_empty() {
-            return Err(CodedError::new(
-                CODE_INVALID_INPUT,
-                "Hold identifier and release rationale are required.",
-                "Provide hold_id and non-empty release reason.",
-            ));
-        }
-        if !approvers
-            .iter()
-            .any(|a| a.trim().eq_ignore_ascii_case(&auth.principal_id))
-        {
-            return Err(CodedError::new(
-                CODE_INVALID_INPUT,
-                "Authenticated principal must participate in dual-approver hold release.",
-                "Include the active principal and a second distinct co-approver.",
-            ));
-        }
-
-        let mut guard = self.inner.write().await;
-        ensure_compliance_seeded(&mut guard, now);
-        let ceiling = guard.operator_ceiling;
-
-        let (profile, co_approver_group, existing_holds) = {
-            let comp = guard.surfaces.compliance.as_ref().ok_or_else(|| {
-                CodedError::new(CODE_NOT_FOUND, "Compliance state uninitialized.", "Reload.")
-            })?;
-            (
-                ceiling.privacy_profile(comp.privacy_profile),
-                comp.co_approver_group.iter().cloned().collect(),
-                comp.legal_holds.clone(),
-            )
-        };
-        let quorum_policy = CoApproverQuorumPolicy {
-            profile,
-            co_approver_group,
-        };
-        let distinct_approvers =
-            validate_works_council_quorum(trimmed_id, approvers, &quorum_policy)
-                .map_err(comply_to_coded)?;
-
-        let mut ledger = HoldsLedger {
-            holds: existing_holds,
-        };
-        let released = ledger
-            .release_hold(
-                &auth.tenant_id,
-                trimmed_id,
-                &distinct_approvers,
-                &clean_reason,
-                now,
-            )
-            .map_err(comply_to_coded)?
-            .clone();
-
-        // Execute post-hold DSAR cascade atomically before persisting hold release.
-        let reprocessed = self
-            .reprocess_held_erasures_with_holds(&mut guard, &ledger, auth, now)
-            .await?;
-
-        let scope_summary = if released.scope.pseudonyms.is_empty() {
-            released.scope.session_ids.join(", ")
-        } else {
-            released.scope.pseudonyms.join(", ")
-        };
-        if let Some(ref mut comp) = guard.surfaces.compliance {
-            comp.legal_holds = ledger.holds;
-            comp.disclosures.insert(
-                0,
-                DisclosureRecord {
-                    id: format!("disc_{}", Uuid::now_v7().simple()),
-                    organisation: auth.tenant_id.clone(),
-                    kind: "legal_hold_release".to_owned(),
-                    actor: distinct_approvers.join(" + "),
-                    target_ref: scope_summary.clone(),
-                    legal_basis: released.matter_ref.clone(),
-                    timestamp: now.to_string(),
-                    quarter: format_utc_quarter(now),
-                    summary: format!(
-                        "Legal hold {} released; reprocessed {reprocessed} held DSAR(s)",
-                        released.hold_id
-                    ),
-                },
-            );
-        }
-        push_compliance_audit(
-            &mut guard,
-            now,
-            "compliance.hold.released",
-            auth.principal_id.clone(),
-            format!(
-                "Released legal hold {} ({reprocessed} held erasure(s) reprocessed)",
-                released.hold_id
-            ),
-            released.hold_id.clone(),
-        );
-        self.persist_store(&guard)?;
-
-        let entry = LegalHoldEntry {
-            hold_id: released.hold_id,
-            matter_ref: released.matter_ref,
-            reason: released.reason,
-            lifecycle: "released".to_owned(),
-            created_by: released.created_by,
-            approvers: released.approvers,
-            created_at: released.created_at.to_string(),
-            review_by: released.review_by.to_string(),
-            notice_mode: "immediate".to_owned(),
-            scope_summary,
-        };
-        Ok((entry, reprocessed))
-    }
-}
-
-fn resolve_hold_targets(data: &StoreData, target_ref: &str) -> (Vec<String>, Vec<String>) {
-    let target = target_ref.trim();
-    let mut known_sessions = BTreeSet::new();
-    for att in &data.attempts {
-        known_sessions.insert(att.session_id.as_str());
-    }
-    for rcp in &data.receipts {
-        known_sessions.insert(rcp.session_id.as_str());
-    }
-    for apr in &data.approvals {
-        known_sessions.insert(apr.session_id.as_str());
-    }
-    for gr in &data.grants {
-        known_sessions.insert(gr.session_id.as_str());
-    }
-    for f in &data.findings {
-        known_sessions.insert(f.session_id.as_str());
-    }
-
-    let mut pseudonyms = BTreeSet::new();
-    let mut session_ids = BTreeSet::new();
-    if known_sessions.contains(target) || target.starts_with("sess") || target.starts_with("ses_") {
-        session_ids.insert(target.to_owned());
-    }
-    for u in &data.user_directory {
-        if (u.id == target || u.email == target || u.pseudonym_id == target)
-            && !u.pseudonym_id.is_empty()
-        {
-            pseudonyms.insert(u.pseudonym_id.clone());
-        }
-    }
-    if target.starts_with("prn_") {
-        pseudonyms.insert(target.to_owned());
-    }
-    if pseudonyms.is_empty() && session_ids.is_empty() && !target.is_empty() {
-        pseudonyms.insert(target.to_owned());
-        session_ids.insert(target.to_owned());
-    }
-    (
-        pseudonyms.into_iter().collect(),
-        session_ids.into_iter().collect(),
-    )
 }

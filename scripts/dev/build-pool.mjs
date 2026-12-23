@@ -17,6 +17,13 @@ const NUM_PNPM_SLOTS = 3;
 const MAX_RUST_SLOTS = 8;
 const MIN_FREE_GB = 10;
 const STALE_LOCK_MS = 5000;
+const WORKTREE_MARKER = ".last-worktree";
+const SERVED_WORKTREES = ".served-worktrees";
+// A slot keeps every worktree's dependency artifacts so they are reused; it is wiped once it
+// has served this many worktrees, which bounds its size.
+const SLOT_WORKTREE_LIMIT = 12;
+const CARGO_CLEAN = ["cargo", "clean"];
+const CARGO_METADATA_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
 const CARGO_WRAPPER_SUBCMDS = new Set(["build", "check", "clippy", "test", "bench", "run"]);
 
 export function resolveRustSlotCount(env = process.env, threads = availableParallelism()) {
@@ -133,14 +140,129 @@ export function isTurnInQueue(queueDir, ticketName, count) {
   return liveAhead < count;
 }
 
-export function acquireSlot(slotsDir, prefix, count) {
+function normalizeSlotWorktree(cwd) {
+  const abs = resolve(cwd);
+  return process.platform === "win32" ? abs.toLowerCase() : abs;
+}
+
+function readSlotWorktree(slotDir) {
+  try {
+    return readFileSync(join(slotDir, WORKTREE_MARKER), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+function writeSlotWorktree(slotDir, value) {
+  try {
+    mkdirSync(slotDir, { recursive: true });
+    writeFileSync(join(slotDir, WORKTREE_MARKER), `${value}\n`, "utf8");
+  } catch {}
+}
+
+export function resolveSlotOrder(buildRoot, prefix, count, preferredWorktree) {
+  const defaultOrder = Array.from({ length: count }, (_, i) => i);
+  if (!buildRoot || !preferredWorktree || prefix === "pnpm") return defaultOrder;
+  const target = normalizeSlotWorktree(preferredWorktree);
+  const slotPrefix = prefix === "prio" ? "pool-p" : "pool-";
+  const matched = [];
+  const rest = [];
+  for (const i of defaultOrder) {
+    if (readSlotWorktree(resolve(buildRoot, `${slotPrefix}${i}`)) === target) {
+      matched.push(i);
+    } else {
+      rest.push(i);
+    }
+  }
+  return [...matched, ...rest];
+}
+
+function readServedWorktrees(slotDir) {
+  try {
+    return readFileSync(join(slotDir, SERVED_WORKTREES), "utf8").split(/\r?\n/).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+export function slotNeedsClean(slotDir, cwd, limit = SLOT_WORKTREE_LIMIT) {
+  const served = readServedWorktrees(slotDir);
+  return !served.includes(normalizeSlotWorktree(cwd)) && served.length >= limit;
+}
+
+// Cargo names a path crate's artifacts the same in every checkout and judges them fresh by
+// mtime, so a slot that last built another worktree would hand this one that worktree's crates.
+export function slotSwitchesWorktree(slotDir, cwd) {
+  return readSlotWorktree(slotDir) !== normalizeSlotWorktree(cwd);
+}
+
+export function cargoManifestPaths(batches) {
+  const manifests = new Set([""]);
+  for (const args of batches) {
+    const exe = basename(args[0] || "").toLowerCase().replace(/\.exe$/, "");
+    if (exe !== "cargo") continue;
+    const idx = args.indexOf("--manifest-path");
+    if (idx !== -1 && idx + 1 < args.length) manifests.add(args[idx + 1]);
+  }
+  return [...manifests];
+}
+
+export function pathPackageNames(metadata) {
+  return [...new Set(metadata.packages.filter((pkg) => pkg.source === null).map((pkg) => pkg.name))];
+}
+
+function readPathPackageNames(cwd, manifest, env) {
+  const manifestArgs = manifest ? ["--manifest-path", manifest] : [];
+  const res = spawnSync("cargo", ["metadata", "--format-version", "1", "--offline", ...manifestArgs], {
+    cwd,
+    env,
+    encoding: "utf8",
+    maxBuffer: CARGO_METADATA_MAX_BUFFER_BYTES,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (res.status !== 0) return null;
+  try {
+    return pathPackageNames(JSON.parse(res.stdout));
+  } catch {
+    return null;
+  }
+}
+
+// Removes the slot's artifacts of every path crate the batches build, keeping registry
+// dependencies; when the crates cannot be listed it wipes the slot instead.
+function cleanPathCrates(cwd, batches, env) {
+  for (const manifest of cargoManifestPaths(batches)) {
+    const names = readPathPackageNames(cwd, manifest, env);
+    if (names === null) return runSubprocess(CARGO_CLEAN, { cwd, env });
+    if (!names.length) continue;
+    const manifestArgs = manifest ? ["--manifest-path", manifest] : [];
+    const rc = runSubprocess([...CARGO_CLEAN, ...manifestArgs, ...names.flatMap((name) => ["-p", name])], { cwd, env });
+    if (rc !== 0) return rc;
+  }
+  return 0;
+}
+
+export function recordSlotWorktree(slotDir, cwd) {
+  const target = normalizeSlotWorktree(cwd);
+  const served = readServedWorktrees(slotDir);
+  writeSlotWorktree(slotDir, target);
+  if (served.includes(target)) return;
+  try {
+    writeFileSync(join(slotDir, SERVED_WORKTREES), `${[...served, target].join("\n")}\n`, "utf8");
+  } catch {}
+}
+
+export function acquireSlot(slotsDir, prefix, count, { preferredOrder } = {}) {
   mkdirSync(slotsDir, { recursive: true });
   const queueDir = join(slotsDir, `${prefix}.queue`);
   const { ticketName, ticketPath } = registerWaitTicket(queueDir);
+  const order = Array.isArray(preferredOrder) && preferredOrder.length === count
+    ? preferredOrder
+    : Array.from({ length: count }, (_, i) => i);
   try {
     for (;;) {
       if (isTurnInQueue(queueDir, ticketName, count)) {
-        for (let i = 0; i < count; i += 1) {
+        for (const i of order) {
           const lockPath = join(slotsDir, `${prefix}-${i}.lock`);
           const ownerPath = join(slotsDir, `${prefix}-${i}.owner`);
           for (let tries = 0; tries < 2; tries += 1) {
@@ -241,7 +363,7 @@ function resolvePnpmArgs(restArgs) {
   return ["pnpm", ...restArgs];
 }
 
-function runSubprocess(args, { cwd, env, timeoutMs = 1_200_000 }) {
+function runSubprocess(args, { cwd, env, timeoutMs = 3_600_000 }) {
   const cargoAdjusted = withNoKacheCargoArgs(args, env);
   const execArgs = process.platform === "win32" && /^pnpm(?:\.cmd)?$/i.test(basename(cargoAdjusted[0]))
     ? resolvePnpmArgs(cargoAdjusted.slice(1))
@@ -270,10 +392,22 @@ export function runWithPool(cwd, batches, { prio = false, kind = "rust", env = p
   const slotsDir = join(buildRoot, ".slots");
   const prefix = kind === "pnpm" ? "pnpm" : prio ? "prio" : "slot";
   const count = kind === "pnpm" ? NUM_PNPM_SLOTS : prio ? NUM_PRIO_SLOTS : resolveRustSlotCount(env);
-  const slot = acquireSlot(slotsDir, prefix, count);
+  const preferredOrder = resolveSlotOrder(buildRoot, prefix, count, cwd);
+  const slot = acquireSlot(slotsDir, prefix, count, { preferredOrder });
   const slotDirName = kind === "pnpm" ? "" : prio ? `pool-p${slot.index}` : `pool-${slot.index}`;
+  const slotDir = slotDirName ? resolve(buildRoot, slotDirName) : "";
   const slotEnv = buildSlotEnv({ buildRoot, slotName: slotDirName, prio, env });
   try {
+    if (slotDir) {
+      if (slotNeedsClean(slotDir, cwd)) {
+        const rc = runSubprocess(CARGO_CLEAN, { cwd, env: slotEnv });
+        if (rc !== 0) return rc;
+      } else if (slotSwitchesWorktree(slotDir, cwd)) {
+        const rc = cleanPathCrates(cwd, batches, slotEnv);
+        if (rc !== 0) return rc;
+      }
+      recordSlotWorktree(slotDir, cwd);
+    }
     for (const args of batches) {
       const rc = runSubprocess(args, { cwd, env: slotEnv });
       if (rc !== 0) return rc;

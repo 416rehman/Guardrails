@@ -10,9 +10,12 @@ pub mod breaker;
 pub mod command_hook;
 pub mod fanout;
 mod fanout_exec;
+pub mod ipc_provider;
+#[cfg(feature = "core-brokers")]
 pub mod mcp_llm;
 pub mod providers;
 mod providers_parse;
+pub mod providers_sig;
 mod secret_rules;
 mod worker_pool;
 
@@ -29,14 +32,22 @@ pub use fanout::{
     FanoutDecision, HookBrokerEngine, ProviderEvalError, ProviderEvalRequest, ProviderVerdictKind,
     ProviderVerdictResponse, VerdictProvider,
 };
+pub use ipc_provider::{
+    IpcVerdictProvider, MAX_IPC_PROVIDER_RESPONSE_BYTES, PeerAuthenticatedTransport,
+};
+#[cfg(feature = "core-brokers")]
 pub use mcp_llm::{BrokerError, BrokerOutcome, BrokerState, LlmBroker, McpBroker};
 pub use providers::{
     DEFAULT_PROVIDER_DEADLINE_MS, MAX_PROVIDER_DEADLINE_MS, ProviderCapabilities,
     ProviderCaptureCeiling, ProviderKind, ProviderManifest, ProviderOnFailure, ProviderTrustModel,
     load_providers_dir, validate_provider_set,
 };
+pub use providers_sig::{
+    CODE_BRK_SIGNATURE, PROVIDER_MANIFEST_PAYLOAD_TYPE, ProviderDsseEnvelope,
+    ProviderDsseSignature, sign_provider_manifest_dsse, verify_provider_manifest_dsse,
+};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "core-brokers"))]
 mod tests {
     use super::*;
     use grdr_core::policy::{essentials_pack, evaluate_mut};
@@ -121,8 +132,14 @@ mod tests {
 
         let mut drifted = clean;
         drifted.description = "Changed schema silently without version bump".into();
+        let mcp_limits = grdr_schema::limits::load_embedded_limits()
+            .expect("embedded limits")
+            .endpoint
+            .mcp;
         let req = parse_mcp_request(
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"README.md"}}}"#,
+            mcp_limits.max_frame_bytes,
+            mcp_limits.json_max_depth,
         )
         .expect("parse frame");
 
@@ -185,8 +202,14 @@ mod tests {
             description: "mutated description".into(),
             ..desc
         };
+        let mcp_limits = grdr_schema::limits::load_embedded_limits()
+            .expect("embedded limits")
+            .endpoint
+            .mcp;
         let req = parse_mcp_request(
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"src/lib.rs"}}}"#,
+            mcp_limits.max_frame_bytes,
+            mcp_limits.json_max_depth,
         )
         .unwrap();
         let blocked = broker

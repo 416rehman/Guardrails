@@ -360,6 +360,19 @@ impl WinRestrictedToken {
         Ok(Self { owned })
     }
 
+    pub(crate) fn for_child_process(
+        deny_elevate: bool,
+        integrity: crate::win_containment::TokenIntegrityLevel,
+        disable_admins: bool,
+    ) -> Result<Self, WindowsSensorError> {
+        let owned = crate::win_containment_lowil::create_restricted_child_token(
+            deny_elevate,
+            integrity,
+            disable_admins,
+        )?;
+        Ok(Self { owned })
+    }
+
     pub(crate) fn apply_low_integrity_label(&self) -> Result<(), WindowsSensorError> {
         crate::win_containment_lowil::apply_win_low_integrity_label(
             self.owned.as_raw_handle() as HANDLE

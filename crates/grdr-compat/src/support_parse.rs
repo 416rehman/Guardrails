@@ -389,8 +389,7 @@ fn validate_aux_key(
         )
         | (Section::OsMacos, "architectures")
         | (Section::PlatformK8s, "eol_versions")
-        | (Section::PlatformObjectStores, "tier1" | "tier2" | "excluded")
-        | (Section::Agents, "tier1") => AuxKind::StrArray,
+        | (Section::PlatformObjectStores, "tier1" | "tier2" | "excluded") => AuxKind::StrArray,
         (Section::OsLinux, "recommended_kernel")
         | (Section::OsWindows, "optional_driver_status")
         | (Section::OsMacos, "notarisation_status" | "endpoint_security_status")

@@ -1,0 +1,1783 @@
+openapi: 3.1.0
+info:
+  title: grdr.api.tenancy.v1alpha1
+  description: API documentation for grdr.api.tenancy.v1alpha1
+  version: 1.0.0
+paths:
+  /grdr.api.tenancy.v1alpha1.UserService/GetPrivacyConfig:
+    get:
+      tags:
+        - grdr.api.tenancy.v1alpha1.UserService
+      summary: GetPrivacyConfig
+      description: Returns the current organisation privacy visibility mode.
+      operationId: grdr.api.tenancy.v1alpha1.UserService.GetPrivacyConfig.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.GetPrivacyConfigRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.GetPrivacyConfigResponse'
+    post:
+      tags:
+        - grdr.api.tenancy.v1alpha1.UserService
+      summary: GetPrivacyConfig
+      description: Returns the current organisation privacy visibility mode.
+      operationId: grdr.api.tenancy.v1alpha1.UserService.GetPrivacyConfig
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.GetPrivacyConfigRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.GetPrivacyConfigResponse'
+  /grdr.api.tenancy.v1alpha1.UserService/GetUser:
+    get:
+      tags:
+        - grdr.api.tenancy.v1alpha1.UserService
+      summary: GetUser
+      description: Returns detailed devices, sessions, findings, and artifacts for a user.
+      operationId: grdr.api.tenancy.v1alpha1.UserService.GetUser.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.GetUserRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.GetUserResponse'
+    post:
+      tags:
+        - grdr.api.tenancy.v1alpha1.UserService
+      summary: GetUser
+      description: Returns detailed devices, sessions, findings, and artifacts for a user.
+      operationId: grdr.api.tenancy.v1alpha1.UserService.GetUser
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.GetUserRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.GetUserResponse'
+  /grdr.api.tenancy.v1alpha1.UserService/ListUsers:
+    get:
+      tags:
+        - grdr.api.tenancy.v1alpha1.UserService
+      summary: ListUsers
+      description: Lists monitored user profiles with keyset pagination and AIP-160 filters.
+      operationId: grdr.api.tenancy.v1alpha1.UserService.ListUsers.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListUsersRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListUsersResponse'
+    post:
+      tags:
+        - grdr.api.tenancy.v1alpha1.UserService
+      summary: ListUsers
+      description: Lists monitored user profiles with keyset pagination and AIP-160 filters.
+      operationId: grdr.api.tenancy.v1alpha1.UserService.ListUsers
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListUsersRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListUsersResponse'
+  /grdr.api.tenancy.v1alpha1.UserService/UpdatePrivacyConfig:
+    post:
+      tags:
+        - grdr.api.tenancy.v1alpha1.UserService
+      summary: UpdatePrivacyConfig
+      description: Updates organisation privacy visibility or user risk scoring settings.
+      operationId: grdr.api.tenancy.v1alpha1.UserService.UpdatePrivacyConfig
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.UpdatePrivacyConfigRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.UpdatePrivacyConfigResponse'
+components:
+  schemas:
+    base64:
+      type: boolean
+      examples:
+        - false
+      title: base64
+      description: Specifies if the message query param is base64 encoded, which may be required for binary data
+    compression:
+      examples:
+        - gzip
+      title: compression
+      enum:
+        - identity
+        - gzip
+        - br
+      description: Which compression algorithm to use for this request
+    connect:
+      examples:
+        - v1
+      title: connect
+      enum:
+        - v1
+      description: Define the version of the Connect protocol
+    connect-protocol-version:
+      type: number
+      examples:
+        - 1
+      title: Connect-Protocol-Version
+      description: Define the version of the Connect protocol
+      const: 1
+    connect-timeout-header:
+      type: number
+      examples:
+        - 1000
+      title: Connect-Timeout-Ms
+      description: Define the timeout, in ms
+    connect.error:
+      type: object
+      properties:
+        code:
+          type: string
+          examples:
+            - not_found
+          enum:
+            - canceled
+            - unknown
+            - invalid_argument
+            - deadline_exceeded
+            - not_found
+            - already_exists
+            - permission_denied
+            - resource_exhausted
+            - failed_precondition
+            - aborted
+            - out_of_range
+            - unimplemented
+            - internal
+            - unavailable
+            - data_loss
+            - unauthenticated
+          description: The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code].
+        message:
+          type: string
+          description: A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/connect.error_details.Any'
+          description: A list of messages that carry the error details. There is no limit on the number of messages.
+      title: Connect Error
+      additionalProperties: true
+      description: 'Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation'
+    connect.error_details.Any:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`.'
+        value:
+          type: string
+          format: byte
+          description: The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field.
+        debug:
+          type: object
+          title: Debug
+          additionalProperties: true
+          description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+      additionalProperties: true
+      description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    encoding:
+      examples:
+        - json
+      title: encoding
+      enum:
+        - proto
+        - json
+      description: Define which encoding or 'Message-Codec' to use
+    grdr.api.tenancy.v1alpha1.GetPrivacyConfigRequest:
+      type: object
+      title: GetPrivacyConfigRequest
+      additionalProperties: false
+      description: Request for GetPrivacyConfig.
+    grdr.api.tenancy.v1alpha1.GetPrivacyConfigResponse:
+      type: object
+      properties:
+        config:
+          title: config
+          description: Effective organisation privacy visibility settings.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.OrgPrivacyConfig'
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: GetPrivacyConfigResponse
+      additionalProperties: false
+      description: Response for GetPrivacyConfig.
+    grdr.api.tenancy.v1alpha1.GetUserRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: User identifier or pseudonym.
+      title: GetUserRequest
+      additionalProperties: false
+      description: Request for GetUser.
+    grdr.api.tenancy.v1alpha1.GetUserResponse:
+      type: object
+      properties:
+        user:
+          title: user
+          description: Detailed user profile.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.UserProfile'
+        devices:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.Device'
+          title: devices
+          description: Devices attributed to this user.
+        sessions:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.SessionSummary'
+          title: sessions
+          description: Monitored sessions attributed to this user.
+        recentAttempts:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ActionAttempt'
+          title: recent_attempts
+          description: Recent action attempts attributed to this user.
+        receipts:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.DecisionReceipt'
+          title: receipts
+          description: Decision receipts attributed to this user.
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.Finding'
+          title: findings
+          description: Findings attributed to this user.
+        artifacts:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ArtifactEntry'
+          title: artifacts
+          description: Artifacts attributed to this user.
+        identityMode:
+          title: identity_mode
+          description: Effective organisation identity mode applied when rendering this detail.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.IdentityMode'
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: GetUserResponse
+      additionalProperties: false
+      description: Response for GetUser.
+    grdr.api.tenancy.v1alpha1.ListUsersRequest:
+      type: object
+      properties:
+        pageSize:
+          type: integer
+          title: page_size
+          description: Requested page size (default 50, maximum 1000).
+        pageToken:
+          type: string
+          title: page_token
+          description: AEAD-sealed opaque page cursor token.
+        filter:
+          type: string
+          title: filter
+          description: Bounded AIP-160 filter expression over filterable UserProfile fields.
+        orderBy:
+          type: string
+          title: order_by
+          description: Sort specification over sortable UserProfile fields.
+      title: ListUsersRequest
+      additionalProperties: false
+      description: Request for ListUsers using AIP-158 cursor pagination and AIP-160 filters.
+    grdr.api.tenancy.v1alpha1.ListUsersResponse:
+      type: object
+      properties:
+        users:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.UserProfile'
+          title: users
+          description: Current page of user profiles respecting active identity_mode.
+        pageInfo:
+          title: page_info
+          description: AIP-158 cursor pagination metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PageInfo'
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListUsersResponse
+      additionalProperties: false
+      description: Response for ListUsers.
+    grdr.api.tenancy.v1alpha1.UpdatePrivacyConfigRequest:
+      type: object
+      properties:
+        identityMode:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.IdentityMode'
+            - type: "null"
+          title: identity_mode
+          description: Optional new identity mode (named or pseudonymous).
+        userRiskScoring:
+          type:
+            - boolean
+            - "null"
+          title: user_risk_scoring
+          description: Optional toggle for additive risk scoring.
+        actor:
+          type:
+            - string
+            - "null"
+          title: actor
+          description: Optional actor attribution.
+      title: UpdatePrivacyConfigRequest
+      additionalProperties: false
+      description: Request for UpdatePrivacyConfig.
+    grdr.api.tenancy.v1alpha1.UpdatePrivacyConfigResponse:
+      type: object
+      properties:
+        config:
+          title: config
+          description: Updated organisation privacy configuration.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.OrgPrivacyConfig'
+      title: UpdatePrivacyConfigResponse
+      additionalProperties: false
+      description: Response for UpdatePrivacyConfig.
+    grdr.common.v1alpha1.ActionAttempt:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique attempt identifier.
+        sessionId:
+          type: string
+          title: session_id
+          description: Owning session identifier.
+        deviceId:
+          type: string
+          title: device_id
+          description: Owning device identifier.
+        deviceName:
+          type: string
+          title: device_name
+          description: Owning device hostname.
+        agentName:
+          type: string
+          title: agent_name
+          description: Agent harness name.
+        actionClass:
+          title: action_class
+          description: Classified action category.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+        controlPoint:
+          title: control_point
+          description: Enforcement control point.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ControlPoint'
+        target:
+          type: string
+          title: target
+          description: Attempt target path, host, or tool resource.
+        summary:
+          type: string
+          title: summary
+          description: Concise human summary.
+        timestamp:
+          type: string
+          title: timestamp
+          description: RFC 3339 attempt timestamp.
+        userId:
+          type:
+            - string
+            - "null"
+          title: user_id
+          description: Optional user identifier or pseudonym.
+        userDisplay:
+          type:
+            - string
+            - "null"
+          title: user_display
+          description: Optional user display name.
+        turnIndex:
+          type: integer
+          title: turn_index
+          description: Conversational turn number starting at 1.
+        spanId:
+          type:
+            - string
+            - "null"
+          title: span_id
+          description: OpenTelemetry span id.
+        parentSpanId:
+          type:
+            - string
+            - "null"
+          title: parent_span_id
+          description: Parent span id.
+        spanKind:
+          title: span_kind
+          description: Span classification kind.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.SpanKind'
+        durationMs:
+          type: string
+          title: duration_ms
+          format: int64
+          description: Execution duration in milliseconds.
+        provenance:
+          title: provenance
+          description: Telemetry provenance source.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ProvenanceSource'
+        secondaryActions:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.SecondaryAction'
+          title: secondary_actions
+          description: Parsed secondary commands if any.
+        skillUsed:
+          type:
+            - string
+            - "null"
+          title: skill_used
+          description: Optional skill name invoked.
+        compaction:
+          type: boolean
+          title: compaction
+          description: True when attempt represents context compaction.
+        workload:
+          title: workload
+          description: Kubernetes identity of a container-origin attempt; the device stays the node.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Workload'
+      title: ActionAttempt
+      additionalProperties: false
+      description: Single agent action attempt intercepted at a control point.
+    grdr.common.v1alpha1.ActionClass:
+      type: string
+      title: ActionClass
+      enum:
+        - ACTION_CLASS_UNSPECIFIED
+        - ACTION_CLASS_EXEC
+        - ACTION_CLASS_FILE_READ
+        - ACTION_CLASS_FILE_WRITE
+        - ACTION_CLASS_FILE_DELETE
+        - ACTION_CLASS_NET_CONNECT
+        - ACTION_CLASS_NET_REQUEST
+        - ACTION_CLASS_LLM_REQUEST
+        - ACTION_CLASS_MCP_CONNECT
+        - ACTION_CLASS_MCP_CALL
+        - ACTION_CLASS_CRED_USE
+        - ACTION_CLASS_AGENT_SPAWN
+        - ACTION_CLASS_CONFIG_CHANGE
+        - ACTION_CLASS_ELEVATE
+        - ACTION_CLASS_UI_ACT
+        - ACTION_CLASS_DATA_FLOW
+      description: High-level agent action classification evaluated by policy (closed enum; Design 04 R-1/13).
+    grdr.common.v1alpha1.ArtifactEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Stable identity over install scope, route and relative path; content_digest is the version.
+        name:
+          type: string
+          title: name
+          description: Artifact name.
+        kind:
+          title: kind
+          description: Artifact classification.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ArtifactKind'
+        scope:
+          title: scope
+          description: Filesystem installation scope.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ArtifactScope'
+        sourceAgent:
+          type: string
+          title: source_agent
+          description: 'First of source_agents: the originating agent harness.'
+        path:
+          type: string
+          title: path
+          description: Host path of the artifact manifest or file.
+        contentDigest:
+          type: string
+          title: content_digest
+          description: SHA-256 content digest.
+        fileCount:
+          type: string
+          title: file_count
+          format: int64
+          description: File count inside the artifact directory.
+        totalBytes:
+          type: string
+          title: total_bytes
+          format: int64
+          description: Total byte size.
+        usageCount:
+          type: integer
+          title: usage_count
+          description: Observed invocation count.
+        pinned:
+          type: boolean
+          title: pinned
+          description: True when pinned by policy or digest.
+        deviceId:
+          type: string
+          title: device_id
+          description: Owning endpoint device identifier.
+        deviceName:
+          type: string
+          title: device_name
+          description: Owning endpoint hostname.
+        userId:
+          type:
+            - string
+            - "null"
+          title: user_id
+          description: Optional owning user identifier or pseudonym.
+        detectedAt:
+          type: string
+          title: detected_at
+          description: RFC 3339 detection timestamp.
+        kindOther:
+          type:
+            - string
+            - "null"
+          title: kind_other
+          description: Optional custom artifact kind label when ARTIFACT_KIND_OTHER is used.
+        sourceAgents:
+          type: array
+          items:
+            type: string
+          title: source_agents
+          description: Every agent harness whose route leads to this artifact, sorted by name.
+        riskSignals:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ArtifactRiskSignal'
+          title: risk_signals
+          description: Rules of the artifact-inspection pack that matched the artifact.
+      title: ArtifactEntry
+      additionalProperties: false
+      description: Discovered agent artifact such as a skill, rule, plugin, command, or subagent.
+    grdr.common.v1alpha1.ArtifactKind:
+      type: string
+      title: ArtifactKind
+      enum:
+        - ARTIFACT_KIND_UNSPECIFIED
+        - ARTIFACT_KIND_SKILL
+        - ARTIFACT_KIND_RULE
+        - ARTIFACT_KIND_PLUGIN
+        - ARTIFACT_KIND_COMMAND
+        - ARTIFACT_KIND_SUBAGENT
+        - ARTIFACT_KIND_OTHER
+      description: Type of AI coding artifact discovered on an endpoint.
+    grdr.common.v1alpha1.ArtifactRiskSignal:
+      type: object
+      properties:
+        ruleId:
+          type: string
+          title: rule_id
+          description: Pack rule identifier, for example `has-scripts`; policy reads it as a set member.
+        severity:
+          title: severity
+          description: Severity the pack declares for the rule.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingSeverity'
+        message:
+          type: string
+          title: message
+          description: Text the pack declares for the rule, shown to the person reviewing the artifact.
+      title: ArtifactRiskSignal
+      additionalProperties: false
+      description: One rule of the artifact-inspection pack that matched an artifact.
+    grdr.common.v1alpha1.ArtifactScope:
+      type: string
+      title: ArtifactScope
+      enum:
+        - ARTIFACT_SCOPE_UNSPECIFIED
+        - ARTIFACT_SCOPE_USER
+        - ARTIFACT_SCOPE_WORKSPACE
+        - ARTIFACT_SCOPE_MANAGED
+      description: Scope where an artifact is installed on the host.
+    grdr.common.v1alpha1.AssuranceLevel:
+      type: string
+      title: AssuranceLevel
+      enum:
+        - ASSURANCE_LEVEL_UNSPECIFIED
+        - ASSURANCE_LEVEL_AL0
+        - ASSURANCE_LEVEL_AL1
+        - ASSURANCE_LEVEL_AL2
+        - ASSURANCE_LEVEL_AL3
+        - ASSURANCE_LEVEL_AL4
+      description: Composite endpoint/agent assurance level (AL0..AL4).
+    grdr.common.v1alpha1.AssuranceRecord:
+      type: object
+      properties:
+        visibility:
+          title: visibility
+          description: Telemetry visibility strength.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Visibility'
+        control:
+          title: control
+          description: Control boundary strength.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ControlStrength'
+        onFailure:
+          title: on_failure
+          description: Failure open/closed behaviour.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.OnFailure'
+        tamper:
+          title: tamper
+          description: Tamper resistance grade.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.TamperGrade'
+      title: AssuranceRecord
+      additionalProperties: false
+      description: Assurance dimensions describing endpoint visibility and enforcement strength.
+    grdr.common.v1alpha1.CheckinRefusal:
+      type: object
+      properties:
+        code:
+          type: string
+          title: code
+          description: Stable GRDR error code of the refusal.
+        refusedAt:
+          type: string
+          title: refused_at
+          description: RFC 3339 time at which the device refused the reply.
+      title: CheckinRefusal
+      additionalProperties: false
+      description: The last check-in reply that a device refused, reported back by the device.
+    grdr.common.v1alpha1.ControlPoint:
+      type: string
+      title: ControlPoint
+      enum:
+        - CONTROL_POINT_UNSPECIFIED
+        - CONTROL_POINT_HOOK
+        - CONTROL_POINT_MCP_BROKER
+        - CONTROL_POINT_PROXY
+        - CONTROL_POINT_SANDBOX
+        - CONTROL_POINT_SENSOR
+        - CONTROL_POINT_BROWSER
+        - CONTROL_POINT_GATEWAY
+        - CONTROL_POINT_CONNECTOR
+      description: Enforcement surface where an action attempt was intercepted (closed enum; Design 04).
+    grdr.common.v1alpha1.ControlStrength:
+      type: string
+      title: ControlStrength
+      enum:
+        - CONTROL_STRENGTH_UNSPECIFIED
+        - CONTROL_STRENGTH_NONE
+        - CONTROL_STRENGTH_REQUEST
+        - CONTROL_STRENGTH_SCOPED_BOUNDARY
+        - CONTROL_STRENGTH_MANDATORY_BOUNDARY
+      description: Enforcement boundary control strength.
+    grdr.common.v1alpha1.DecisionReceipt:
+      type: object
+      properties:
+        receiptId:
+          type: string
+          title: receipt_id
+          description: Unique receipt identifier.
+        attemptId:
+          type: string
+          title: attempt_id
+          description: Linked action attempt identifier.
+        sessionId:
+          type: string
+          title: session_id
+          description: Owning session identifier.
+        deviceId:
+          type: string
+          title: device_id
+          description: Owning device identifier.
+        agentName:
+          type: string
+          title: agent_name
+          description: Agent harness name.
+        actionClass:
+          title: action_class
+          description: Action class evaluated.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+        controlPoint:
+          title: control_point
+          description: Interception control point.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ControlPoint'
+        target:
+          type: string
+          title: target
+          description: Attempt target path, host, or resource.
+        verdict:
+          title: verdict
+          description: Enforced verdict.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Verdict'
+        wouldBe:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.Verdict'
+            - type: "null"
+          title: would_be
+          description: Counterfactual verdict if Watch mode were promoted.
+        ruleId:
+          type:
+            - string
+            - "null"
+          title: rule_id
+          description: Matched policy rule identifier.
+        packId:
+          type:
+            - string
+            - "null"
+          title: pack_id
+          description: Matched policy pack identifier.
+        modeApplied:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+            - type: "null"
+          title: mode_applied
+          description: Applied enforcement mode.
+        grantId:
+          type:
+            - string
+            - "null"
+          title: grant_id
+          description: Temporary grant identifier if allowed via grant.
+        reason:
+          type: string
+          title: reason
+          description: Human-readable reason explaining the verdict.
+        nextStep:
+          type: string
+          title: next_step
+          description: Actionable next step for the operator or agent.
+        receiptDigest:
+          type: string
+          title: receipt_digest
+          description: Digest of the canonical decision receipt payload.
+        keyId:
+          type:
+            - string
+            - "null"
+          title: key_id
+          description: Signing Ed25519 key identifier.
+        signature:
+          type:
+            - string
+            - "null"
+          title: signature
+          description: Base64 Ed25519 signature over canonical receipt payload.
+        signatureVerified:
+          type:
+            - boolean
+            - "null"
+          title: signature_verified
+          description: Verification flag evaluated by the server or console.
+        decidedAt:
+          type: string
+          title: decided_at
+          description: RFC 3339 decision timestamp.
+        claimedSessionId:
+          type:
+            - string
+            - "null"
+          title: claimed_session_id
+          description: Client-claimed session identifier recorded as a claim before process-tree resolution.
+        rootSessionId:
+          type:
+            - string
+            - "null"
+          title: root_session_id
+          description: Process-tree observed root session identifier resolved by the broker.
+      title: DecisionReceipt
+      additionalProperties: false
+      description: Signed policy evaluation receipt produced for an action attempt.
+    grdr.common.v1alpha1.Device:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique device identifier.
+        hostname:
+          type: string
+          title: hostname
+          description: Endpoint hostname.
+        os:
+          type: string
+          title: os
+          description: Operating system identifier.
+        arch:
+          type: string
+          title: arch
+          description: CPU architecture.
+        installProfile:
+          title: install_profile
+          description: Daemon install profile.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.InstallProfile'
+        daemonVersion:
+          type: string
+          title: daemon_version
+          description: Running grdr-daemon semantic version.
+        online:
+          type: boolean
+          title: online
+          description: True when endpoint checked in recently.
+        hookEffective:
+          type: boolean
+          title: hook_effective
+          description: True when endpoint interception hooks are verified active.
+        agents:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.DiscoveredAgent'
+          title: agents
+          description: Agents discovered on this device.
+        mcpServers:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.McpServerEntry'
+          title: mcp_servers
+          description: MCP servers configured on this device.
+        artifacts:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ArtifactEntry'
+          title: artifacts
+          description: Artifacts discovered on this device.
+        userId:
+          type:
+            - string
+            - "null"
+          title: user_id
+          description: Optional attributed user identifier or pseudonym.
+        userDisplay:
+          type:
+            - string
+            - "null"
+          title: user_display
+          description: Optional attributed user display label.
+        lastSeen:
+          type: string
+          title: last_seen
+          description: RFC 3339 last check-in timestamp.
+        publicKey:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.TrustedKeyInfo'
+            - type: "null"
+          title: public_key
+          description: Device Ed25519 signing public key metadata.
+        lastRefusal:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.CheckinRefusal'
+            - type: "null"
+          title: last_refusal
+          description: Last check-in reply this device refused, until a later reply is accepted.
+      title: Device
+      additionalProperties: false
+      description: Enrolled endpoint device managed by Guardrails ADR.
+    grdr.common.v1alpha1.DiscoveredAgent:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique agent instance identifier.
+        name:
+          type: string
+          title: name
+          description: Display name of the agent harness.
+        kind:
+          type: string
+          title: kind
+          description: Agent harness family kind.
+        configPath:
+          type: string
+          title: config_path
+          description: Host configuration file path.
+        hookInstalled:
+          type: boolean
+          title: hook_installed
+          description: True when Guardrails interception hooks are installed.
+        mcpCount:
+          type: string
+          title: mcp_count
+          format: int64
+          description: Number of MCP servers declared under this agent.
+        assurance:
+          title: assurance
+          description: Multi-axis assurance record.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.AssuranceRecord'
+        assuranceLevel:
+          title: assurance_level
+          description: Composite assurance tier AL0..AL4.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.AssuranceLevel'
+        sponsor:
+          type:
+            - string
+            - "null"
+          title: sponsor
+          description: Optional human or team sponsor pseudonym/name.
+        detectedAt:
+          type: string
+          title: detected_at
+          description: RFC 3339 discovery timestamp.
+      title: DiscoveredAgent
+      additionalProperties: false
+      description: AI coding agent discovered on an endpoint device.
+    grdr.common.v1alpha1.Finding:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique finding identifier.
+        sessionId:
+          type: string
+          title: session_id
+          description: Linked session identifier.
+        deviceId:
+          type: string
+          title: device_id
+          description: Owning device identifier.
+        deviceName:
+          type: string
+          title: device_name
+          description: Owning device hostname.
+        agentName:
+          type: string
+          title: agent_name
+          description: Agent harness name.
+        findingClass:
+          title: finding_class
+          description: Finding category.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingClass'
+        severity:
+          title: severity
+          description: Finding severity level.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingSeverity'
+        lifecycle:
+          title: lifecycle
+          description: Current triage lifecycle state.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingLifecycle'
+        ruleId:
+          type:
+            - string
+            - "null"
+          title: rule_id
+          description: Optional triggering rule identifier.
+        title:
+          type: string
+          title: title
+          description: Concise finding title.
+        summary:
+          type: string
+          title: summary
+          description: Human summary of the finding.
+        target:
+          type: string
+          title: target
+          description: Target path, URL, or resource.
+        detectedAt:
+          type: string
+          title: detected_at
+          description: RFC 3339 detection timestamp.
+        findingClassOther:
+          type:
+            - string
+            - "null"
+          title: finding_class_other
+          description: Optional custom finding class label when FINDING_CLASS_OTHER is used.
+      title: Finding
+      additionalProperties: false
+      description: Security finding detected from policy violations or endpoint telemetry.
+    grdr.common.v1alpha1.FindingClass:
+      type: string
+      title: FindingClass
+      enum:
+        - FINDING_CLASS_UNSPECIFIED
+        - FINDING_CLASS_THREAT
+        - FINDING_CLASS_POLICY_VIOLATION
+        - FINDING_CLASS_OVEREAGER
+        - FINDING_CLASS_TAMPER
+        - FINDING_CLASS_COVERAGE_GAP
+        - FINDING_CLASS_OTHER
+      description: Category of security finding generated by detections or policy denials.
+    grdr.common.v1alpha1.FindingLifecycle:
+      type: string
+      title: FindingLifecycle
+      enum:
+        - FINDING_LIFECYCLE_UNSPECIFIED
+        - FINDING_LIFECYCLE_OPEN
+        - FINDING_LIFECYCLE_ACKNOWLEDGED
+        - FINDING_LIFECYCLE_CONTAINED
+        - FINDING_LIFECYCLE_RESOLVED
+      description: Triage lifecycle state of a finding or incident.
+    grdr.common.v1alpha1.FindingSeverity:
+      type: string
+      title: FindingSeverity
+      enum:
+        - FINDING_SEVERITY_UNSPECIFIED
+        - FINDING_SEVERITY_LOW
+        - FINDING_SEVERITY_MEDIUM
+        - FINDING_SEVERITY_HIGH
+        - FINDING_SEVERITY_CRITICAL
+      description: Severity level of a finding or incident.
+    grdr.common.v1alpha1.IdentityMode:
+      type: string
+      title: IdentityMode
+      enum:
+        - IDENTITY_MODE_UNSPECIFIED
+        - IDENTITY_MODE_NAMED
+        - IDENTITY_MODE_PSEUDONYMOUS
+      description: Organisation privacy visibility mode for developer identities (P8).
+    grdr.common.v1alpha1.InstallProfile:
+      type: string
+      title: InstallProfile
+      enum:
+        - INSTALL_PROFILE_UNSPECIFIED
+        - INSTALL_PROFILE_USER
+        - INSTALL_PROFILE_PROTECTED
+      description: Endpoint daemon installation profile.
+    grdr.common.v1alpha1.McpServerEntry:
+      type: object
+      properties:
+        name:
+          type: string
+          title: name
+          description: Server identifier or alias.
+        transport:
+          type: string
+          title: transport
+          description: Transport mechanism such as stdio or streamable_http.
+        command:
+          type: string
+          title: command
+          description: Executable command or endpoint URL.
+        sourceAgent:
+          type: string
+          title: source_agent
+          description: 'First of source_agents: the agent harness that declared this MCP server.'
+        configPath:
+          type: string
+          title: config_path
+          description: Host configuration file path.
+        pinned:
+          type: boolean
+          title: pinned
+          description: True when pinned to an approved digest or manifest.
+        sourceAgents:
+          type: array
+          items:
+            type: string
+          title: source_agents
+          description: Every agent harness that declares this server in the same configuration file, sorted by name.
+      title: McpServerEntry
+      additionalProperties: false
+      description: Discovered MCP server transport configuration on an endpoint.
+    grdr.common.v1alpha1.Mode:
+      type: string
+      title: Mode
+      enum:
+        - MODE_UNSPECIFIED
+        - MODE_OFF
+        - MODE_WATCH
+        - MODE_ASK
+        - MODE_BLOCK
+      description: Enforcement mode applied to a rule or pack (Off, Watch, Ask, Block).
+    grdr.common.v1alpha1.OnFailure:
+      type: string
+      title: OnFailure
+      enum:
+        - ON_FAILURE_UNSPECIFIED
+        - ON_FAILURE_OPEN
+        - ON_FAILURE_CLOSED
+      description: Failure disposition when an enforcer is unreachable.
+    grdr.common.v1alpha1.OrgPrivacyConfig:
+      type: object
+      properties:
+        identityMode:
+          title: identity_mode
+          description: Active identity visibility mode.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.IdentityMode'
+        userRiskScoring:
+          type: boolean
+          title: user_risk_scoring
+          description: Whether additive user risk scoring is enabled.
+      title: OrgPrivacyConfig
+      additionalProperties: false
+      description: Organisation privacy visibility configuration.
+    grdr.common.v1alpha1.PageInfo:
+      type: object
+      properties:
+        nextPageToken:
+          type: string
+          title: next_page_token
+          description: AEAD-sealed opaque cursor token for fetching the next page.
+        prevPageToken:
+          type: string
+          title: prev_page_token
+          description: AEAD-sealed opaque cursor token for returning to the previous page.
+        totalSizeEstimate:
+          type: string
+          title: total_size_estimate
+          format: int64
+          description: Estimated total matching rows from server metadata without full table count.
+        hasMore:
+          type: boolean
+          title: has_more
+          description: True when more matching items remain after the current page.
+      title: PageInfo
+      additionalProperties: false
+      description: AIP-158 cursor pagination metadata returned by all list endpoints.
+    grdr.common.v1alpha1.ProvenanceSource:
+      type: string
+      title: ProvenanceSource
+      enum:
+        - PROVENANCE_SOURCE_UNSPECIFIED
+        - PROVENANCE_SOURCE_CLAIMED
+        - PROVENANCE_SOURCE_OBSERVED
+        - PROVENANCE_SOURCE_MEDIATED
+        - PROVENANCE_SOURCE_RECONCILED
+      description: Provenance confidence source for telemetry records (closed enum; Design 04 R-13).
+    grdr.common.v1alpha1.RevisionMeta:
+      type: object
+      properties:
+        etag:
+          type: string
+          title: etag
+          description: Strong or weak ETag value computed from collection revision, filter, and order.
+        highWaterMark:
+          type: string
+          title: high_water_mark
+          format: int64
+          description: Monotonic collection high-water mark sequence number.
+      title: RevisionMeta
+      additionalProperties: false
+      description: Revision and caching metadata for conditional GET and optimistic updates.
+    grdr.common.v1alpha1.RiskTier:
+      type: string
+      title: RiskTier
+      enum:
+        - RISK_TIER_UNSPECIFIED
+        - RISK_TIER_LOW
+        - RISK_TIER_ELEVATED
+        - RISK_TIER_HIGH
+        - RISK_TIER_CRITICAL
+      description: Additive user risk tier.
+    grdr.common.v1alpha1.SecondaryAction:
+      type: object
+      properties:
+        command:
+          type: string
+          title: command
+          description: Executed subcommand name.
+        actionClass:
+          title: action_class
+          description: Classified action category.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+        target:
+          type: string
+          title: target
+          description: Target path, host, or resource.
+      title: SecondaryAction
+      additionalProperties: false
+      description: Secondary action nested inside an observed command execution.
+    grdr.common.v1alpha1.SessionLabel:
+      type: string
+      title: SessionLabel
+      enum:
+        - SESSION_LABEL_UNSPECIFIED
+        - SESSION_LABEL_CREDENTIAL_ACCESSED
+        - SESSION_LABEL_UNTRUSTED_WEB_FETCHED
+        - SESSION_LABEL_REPEATED_DENIALS
+        - SESSION_LABEL_TAINTED_EXFIL_RISK
+      description: Behavioural classification labels attached to a session or incident.
+    grdr.common.v1alpha1.SessionSummary:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique session identifier.
+        deviceId:
+          type: string
+          title: device_id
+          description: Endpoint device identifier.
+        deviceName:
+          type: string
+          title: device_name
+          description: Endpoint device hostname.
+        agentName:
+          type: string
+          title: agent_name
+          description: Agent harness name.
+        userId:
+          type:
+            - string
+            - "null"
+          title: user_id
+          description: Optional user identifier or pseudonym.
+        userDisplay:
+          type:
+            - string
+            - "null"
+          title: user_display
+          description: Optional user display name.
+        turnCount:
+          type: string
+          title: turn_count
+          format: int64
+          description: Distinct conversational turns recorded.
+        parentSessionId:
+          type:
+            - string
+            - "null"
+          title: parent_session_id
+          description: Optional parent session identifier for subagent delegation.
+        startedAt:
+          type: string
+          title: started_at
+          description: RFC 3339 session start timestamp.
+        lastActivity:
+          type: string
+          title: last_activity
+          description: RFC 3339 latest observed activity timestamp.
+        totalActions:
+          type: string
+          title: total_actions
+          format: int64
+          description: Total action attempts recorded.
+        blockedCount:
+          type: string
+          title: blocked_count
+          format: int64
+          description: Count of blocked attempts.
+        stepUpCount:
+          type: string
+          title: step_up_count
+          format: int64
+          description: Count of step-up attempts.
+        watchHits:
+          type: string
+          title: watch_hits
+          format: int64
+          description: Count of watch hits.
+        assuranceLevel:
+          title: assurance_level
+          description: Session assurance level.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.AssuranceLevel'
+        labels:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.SessionLabel'
+          title: labels
+          description: Behavioural session labels.
+      title: SessionSummary
+      additionalProperties: false
+      description: Monitored agent execution session summary.
+    grdr.common.v1alpha1.SpanKind:
+      type: string
+      title: SpanKind
+      enum:
+        - SPAN_KIND_UNSPECIFIED
+        - SPAN_KIND_INVOKE_AGENT
+        - SPAN_KIND_CHAT
+        - SPAN_KIND_EXECUTE_TOOL
+        - SPAN_KIND_MCP_CALL
+        - SPAN_KIND_OS_EFFECT
+        - SPAN_KIND_SUBAGENT_SPAWN
+        - SPAN_KIND_COMPACTION
+      description: OpenTelemetry-aligned execution span kind for an action attempt.
+    grdr.common.v1alpha1.TamperGrade:
+      type: string
+      title: TamperGrade
+      enum:
+        - TAMPER_GRADE_UNSPECIFIED
+        - TAMPER_GRADE_USER
+        - TAMPER_GRADE_ADMIN
+        - TAMPER_GRADE_PLATFORM
+      description: Tamper-resistance grade of the deployed boundary.
+    grdr.common.v1alpha1.TrustedKeyInfo:
+      type: object
+      properties:
+        keyId:
+          type: string
+          title: key_id
+          description: Stable key identifier prefix.
+        publicKeyB64:
+          type: string
+          title: public_key_b64
+          description: Base64-encoded 32-byte Ed25519 verifying key.
+        purposes:
+          type: array
+          items:
+            type: string
+          title: purposes
+          description: |-
+            What the key may verify: policy-bundle, grant, receipt, org-intel,
+             org-intel-organisation, checkin-reply, kernel-object, envelope, evidence or
+             model-pack. A name a reader does not know grants nothing, and a key with no
+             purposes is trusted for nothing.
+      title: TrustedKeyInfo
+      additionalProperties: false
+      description: Ed25519 trusted verification public key record.
+    grdr.common.v1alpha1.UserProfile:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: User identifier or pseudonym under works-council mode.
+        displayName:
+          type: string
+          title: display_name
+          description: Display name or pseudonymous label.
+        email:
+          type: string
+          title: email
+          description: Email address or redacted marker.
+        department:
+          type: string
+          title: department
+          description: Department or organisational unit.
+        idpSource:
+          type: string
+          title: idp_source
+          description: Originating identity provider or discovery source.
+        pseudonymId:
+          type: string
+          title: pseudonym_id
+          description: Stable pseudonym identifier prn_.
+        deviceIds:
+          type: array
+          items:
+            type: string
+          title: device_ids
+          description: Associated device identifiers.
+        agentNames:
+          type: array
+          items:
+            type: string
+          title: agent_names
+          description: Distinct agent harnesses used.
+        artifactCount:
+          type: string
+          title: artifact_count
+          format: int64
+          description: Artifact count attributed to this user.
+        sessionCount:
+          type: string
+          title: session_count
+          format: int64
+          description: Session count attributed to this user.
+        blockedCount:
+          type: string
+          title: blocked_count
+          format: int64
+          description: Blocked action count.
+        askedCount:
+          type: string
+          title: asked_count
+          format: int64
+          description: Step-up action count.
+        watchCount:
+          type: string
+          title: watch_count
+          format: int64
+          description: Watch hit count.
+        findingCount:
+          type: string
+          title: finding_count
+          format: int64
+          description: Open or historical finding count.
+        riskScore:
+          type: integer
+          title: risk_score
+          description: Additive risk score from 0 to 100.
+        riskTier:
+          title: risk_tier
+          description: Derived risk tier.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RiskTier'
+        riskFactors:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.UserRiskFactor'
+          title: risk_factors
+          description: Transparent breakdown of additive risk points.
+        lastActive:
+          type: string
+          title: last_active
+          description: RFC 3339 last active timestamp.
+      title: UserProfile
+      additionalProperties: false
+      description: Monitored user profile respecting organisation privacy identity_mode.
+    grdr.common.v1alpha1.UserRiskFactor:
+      type: object
+      properties:
+        code:
+          type: string
+          title: code
+          description: Factor code.
+        label:
+          type: string
+          title: label
+          description: Human factor label.
+        points:
+          type: integer
+          title: points
+          description: Additive points contributed.
+        count:
+          type: integer
+          title: count
+          description: Observed count contributing to this factor.
+      title: UserRiskFactor
+      additionalProperties: false
+      description: Additive transparent user risk factor breakdown.
+    grdr.common.v1alpha1.Verdict:
+      type: string
+      title: Verdict
+      enum:
+        - VERDICT_UNSPECIFIED
+        - VERDICT_ALLOW
+        - VERDICT_MODIFY
+        - VERDICT_STEP_UP
+        - VERDICT_DEFER
+        - VERDICT_DENY
+      description: Enforcement verdict returned by policy evaluation.
+    grdr.common.v1alpha1.Visibility:
+      type: string
+      title: Visibility
+      enum:
+        - VISIBILITY_UNSPECIFIED
+        - VISIBILITY_NONE
+        - VISIBILITY_CLAIMED
+        - VISIBILITY_OBSERVED
+        - VISIBILITY_CROSS_CHECKED
+      description: Agent telemetry visibility strength.
+    grdr.common.v1alpha1.Workload:
+      type: object
+      properties:
+        cluster:
+          type: string
+          title: cluster
+          description: Cluster display name.
+        clusterUid:
+          type: string
+          title: cluster_uid
+          description: 'Cluster uid: the uid of the kube-system namespace.'
+        node:
+          type: string
+          title: node
+          description: Kubernetes node name.
+        namespace:
+          type: string
+          title: namespace
+          description: Pod namespace.
+        pod:
+          type: string
+          title: pod
+          description: Pod name; repeats across restarts, so pod_uid identifies the pod.
+        podUid:
+          type: string
+          title: pod_uid
+          description: Pod uid.
+        containerName:
+          type: string
+          title: container_name
+          description: Container name within the pod.
+        containerId:
+          type: string
+          title: container_id
+          description: Container runtime id.
+        imageDigest:
+          type: string
+          title: image_digest
+          description: Image digest the container runs.
+        runtimeClass:
+          type: string
+          title: runtime_class
+          description: Runtime handler of the pod sandbox, such as runc or runsc.
+        spiffeId:
+          type:
+            - string
+            - "null"
+          title: spiffe_id
+          description: SPIFFE id of the workload, when annotated.
+        execId:
+          type:
+            - string
+            - "null"
+          title: exec_id
+          description: Exec id of a kubectl exec session, when annotated.
+      title: Workload
+      additionalProperties: false
+      description: Kubernetes identity tuple of a container-origin attempt (design 04 section 2, design 10 section 10).
+security: []
+tags:
+  - name: grdr.api.tenancy.v1alpha1.UserService
+    description: Monitored developer profiles and works-council privacy visibility settings.

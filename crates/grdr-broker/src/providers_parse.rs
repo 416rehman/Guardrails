@@ -4,9 +4,9 @@
 //! YAML field parsers and transport validators for `providers.d/` manifests (`docs/design/07`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path};
+use std::path::Path;
 
-use grdr_core::detect::yaml::YamlValue;
+use grdr_discover::yaml::YamlValue;
 use grdr_model::CodedError;
 
 use crate::providers::{
@@ -115,13 +115,12 @@ pub(crate) fn validate_ipc_endpoint(endpoint: &str) -> Result<(), CodedError> {
         ));
     }
     if let Some(sock_path) = endpoint.strip_prefix("unix:///") {
-        if sock_path.is_empty()
+        let has_bad_segment = sock_path.is_empty()
             || sock_path.contains('\\')
-            || Path::new(sock_path)
-                .components()
-                .any(|c| matches!(c, Component::ParentDir))
-            || is_temp_unix_socket_path(sock_path)
-        {
+            || sock_path
+                .split('/')
+                .any(|seg| seg.is_empty() || seg == "." || seg == "..");
+        if has_bad_segment || is_temp_unix_socket_path(sock_path) {
             return Err(brk_manifest_err(
                 "invalid or temporary unix:/// endpoint path",
             ));
@@ -135,17 +134,19 @@ pub(crate) fn validate_ipc_endpoint(endpoint: &str) -> Result<(), CodedError> {
         return Ok(());
     }
     let stripped = endpoint
-        .strip_prefix("http://")
-        .or_else(|| endpoint.strip_prefix("https://"))
-        .or_else(|| endpoint.strip_prefix("ipc://"))
-        .unwrap_or(endpoint)
+        .strip_prefix("mtls://")
+        .ok_or_else(|| {
+            brk_manifest_err(
+                "endpoint must be peer-authenticated (unix:///, \\\\.\\pipe\\, or mtls://127.0.0.1:<port> / mtls://[::1]:<port>); plain HTTP and unauthenticated loopback endpoints are rejected",
+            )
+        })?
         .trim_end_matches('/');
     let port_str = stripped
         .strip_prefix("127.0.0.1:")
         .or_else(|| stripped.strip_prefix("[::1]:"))
         .ok_or_else(|| {
             brk_manifest_err(
-                "endpoint must use unix:///, \\\\.\\pipe\\, or loopback IPC (127.0.0.1 / [::1])",
+                "mtls:// endpoint must target loopback 127.0.0.1:<port> or [::1]:<port>",
             )
         })?;
     let port: u16 = port_str
@@ -293,7 +294,12 @@ pub(crate) fn parse_capabilities_map(
 }
 
 fn is_temp_unix_socket_path(sock_path: &str) -> bool {
-    let normalized = sock_path.trim_start_matches('/').to_ascii_lowercase();
+    let normalized = sock_path
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+        .to_ascii_lowercase();
     for prefix in ["tmp/", "var/tmp/", "private/tmp/", "dev/shm/"] {
         if normalized == prefix.trim_end_matches('/') || normalized.starts_with(prefix) {
             return true;

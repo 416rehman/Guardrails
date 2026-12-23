@@ -7,6 +7,18 @@ mod bus;
 mod copy;
 #[path = "server_migrate_jobs.rs"]
 mod jobs;
+#[path = "server_migrate_keys.rs"]
+mod keys;
+#[path = "server_migrate_lake.rs"]
+mod lake;
+#[path = "server_migrate_objects.rs"]
+mod objects;
+#[path = "server_migrate_outbox.rs"]
+mod outbox;
+#[path = "server_migrate_outbox_stream.rs"]
+mod outbox_stream;
+#[path = "server_migrate_report.rs"]
+mod report;
 #[path = "server_migrate_schema.rs"]
 pub(crate) mod schema;
 #[path = "server_migrate_source.rs"]
@@ -23,15 +35,22 @@ pub(crate) mod trust;
 use std::path::Path;
 use std::process::ExitCode;
 
-use grdr_model::CodedError;
-use grdr_ports::{BusPort, ProfileKind, SingleCtx};
-use grdr_rel_sqlite::SqliteRelationalStore;
-use grdr_server_config::state_layout::{
-    BUS_FILE, ClusterDirs, ClusterHome, Migration, RELATIONAL_FILE, dirs_overlap,
-    resolve_cluster_dirs,
-};
-use serde::Serialize;
+use std::sync::Arc;
 
+use grdr_crypto::AeadKey;
+use grdr_model::CodedError;
+use grdr_ports::{
+    BusPort, OutboxDeliveryKey, OutboxDeliverySigner, OutboxImportPort, ProfileKind, SingleCtx,
+};
+use grdr_rel_postgres::{OutboxSeal, SealedOutboxImport};
+use grdr_rel_sqlite::SqliteRelationalStore;
+use grdr_server_config::S3Lake;
+use grdr_server_config::state_layout::{
+    BLOBS_DIR, BUS_FILE, ClusterHome, Migration, RELATIONAL_FILE, dirs_overlap,
+};
+pub use lake::LakeReport;
+use lake::{ClusterLayout, LakeTarget};
+pub use report::{DeliverySigningReport, MigrationReport};
 use source::SourceInventory;
 use stage::StagedPair;
 pub use state::ParityRecord;
@@ -46,29 +65,31 @@ pub const CODE_MIGRATE_PARITY: &str = "GRDR-MIGRATE-0008";
 pub const CODE_MIGRATE_INCOMPLETE: &str = "GRDR-MIGRATE-0009";
 pub const CODE_MIGRATE_TARGET_IO: &str = "GRDR-MIGRATE-0010";
 pub const CODE_MIGRATE_SOURCE_RUNNING: &str = "GRDR-MIGRATE-0011";
-pub const CODE_MIGRATE_OUTBOX_NOT_EMPTY: &str = "GRDR-MIGRATE-0012";
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct MigrationReport {
-    pub target_profile: String,
-    pub dry_run: bool,
-    pub organisations_migrated: usize,
-    pub state_dir: String,
-    pub object_store_dir: String,
-    pub verification: Vec<ParityRecord>,
-}
+pub const CODE_MIGRATE_OUTBOX_SECRET: &str = "GRDR-MIGRATE-0012";
+pub const CODE_MIGRATE_OUTBOX_QUEUED: &str = "GRDR-MIGRATE-0013";
+pub const CODE_MIGRATE_OUTBOX_KEY: &str = "GRDR-MIGRATE-0014";
+pub const CODE_MIGRATE_OUTBOX_FEED: &str = "GRDR-MIGRATE-0015";
 
 pub struct MigrateOptions<'a> {
     pub to_profile: Option<&'a str>,
     pub from_data_dir: &'a Path,
     /// The cluster's `server.data_dir`.
     pub target_data_dir: Option<&'a Path>,
-    /// The cluster's `storage.object_store.dir`.
+    /// The cluster's `storage.object_store.dir`; never together with `target_s3_lake`.
     pub target_object_store_dir: Option<&'a Path>,
+    /// The cluster's lake bucket (`storage.object_store.bucket` and its settings).
+    pub target_s3_lake: Option<&'a S3Lake>,
     pub postgres_dsn: Option<&'a str>,
+    /// The cluster's operator realm DSN, which logs in as the only role granted `operator_kv`.
+    pub operator_postgres_dsn: Option<&'a str>,
     pub nats_url: Option<&'a str>,
     pub nats_credentials: Option<&'a str>,
     pub ca_pem: Option<&'a str>,
+    /// The cluster's Keys back end settings (`keys.config_file`); unset means a `local` root
+    /// key that moves into the cluster's state directory with the other state.
+    pub keys_config: Option<&'a str>,
+    /// The cluster's shared outbox key (`storage.outbox.key_file`).
+    pub outbox_key_file: Option<&'a Path>,
     pub dry_run: bool,
     pub resume: bool,
 }
@@ -76,9 +97,18 @@ pub struct MigrateOptions<'a> {
 struct Plan {
     profile: ProfileKind,
     inventory: SourceInventory,
-    dirs: ClusterDirs,
+    outbox: outbox::SourceOutbox,
+    /// From [`outbox::SourceOutbox::needs_import`].
+    outbox_import: bool,
+    /// Read when `outbox_import` is set, and handed to the outbox import when the run
+    /// connects.
+    outbox_key: Option<AeadKey>,
+    keys: keys::PreparedKeys,
+    layout: ClusterLayout,
+    resume: bool,
     chunk_bytes: usize,
     bus_batch: usize,
+    key_bounds: state::KeyFileBounds,
 }
 
 impl Plan {
@@ -95,20 +125,7 @@ impl Plan {
 
 pub fn run_migrate_command(opts: &MigrateOptions<'_>, json: bool) -> ExitCode {
     match migrate_embedded(opts) {
-        Ok(report) => {
-            if json {
-                match serde_json::to_string_pretty(&report) {
-                    Ok(out) => println!("{out}"),
-                    Err(err) => {
-                        eprintln!("GRDR-MIGRATE-0004: failed encoding migration report: {err}");
-                        return ExitCode::FAILURE;
-                    }
-                }
-            } else {
-                print_human(&report);
-            }
-            ExitCode::SUCCESS
-        }
+        Ok(report) => report::print(&report, json),
         Err(err) => {
             eprintln!("{} (next: {})", err, err.next_step);
             ExitCode::FAILURE
@@ -120,12 +137,18 @@ pub fn run_migrate_command(opts: &MigrateOptions<'_>, json: bool) -> ExitCode {
 /// must pass preflight first; nothing reaches the target directories until every copy
 /// verifies.
 pub fn migrate_embedded(opts: &MigrateOptions<'_>) -> Result<MigrationReport, CodedError> {
-    let plan = plan(opts)?;
-    target::preflight_gate(plan.profile, opts, &plan.dirs.object_store_dir)?;
+    let mut plan = plan(opts)?;
+    target::preflight_gate(plan.profile, opts, &plan.layout)?;
     if opts.dry_run {
         return execute(&plan, opts, None);
     }
-    let targets = target::connect(plan.profile, opts)?;
+    let mut targets = target::connect(plan.profile, opts, &plan.layout)?;
+    targets.outbox = plan.outbox_key.take().map(|key| {
+        Arc::new(SealedOutboxImport::new(
+            Arc::clone(&targets.relational),
+            OutboxSeal::new(key),
+        )) as Arc<dyn OutboxImportPort>
+    });
     execute(&plan, opts, Some(&targets))
 }
 
@@ -140,13 +163,13 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
     let profile = target::parse_target_profile(to)?;
     target::required_targets(profile, opts)?;
     let inventory = source::inspect_source(opts.from_data_dir)?;
-    let dirs = resolve_cluster_dirs(
-        opts.target_data_dir.map(Path::to_path_buf),
-        opts.target_object_store_dir.map(Path::to_path_buf),
-        profile.as_str(),
-        CODE_MIGRATE_INVALID_TARGET,
-    )?;
-    for dir in [&dirs.object_store_dir, &dirs.state_dir] {
+    let layout = ClusterLayout::resolve(profile.as_str(), opts)?;
+    for (entry, path) in &inventory.entries {
+        if entry.migration == Migration::Keys {
+            keys::plan_entry(entry, path)?;
+        }
+    }
+    for (dir, _) in layout.local_dirs() {
         if dirs_overlap(opts.from_data_dir, dir) {
             return Err(CodedError::new(
                 CODE_MIGRATE_INVALID_TARGET,
@@ -160,13 +183,9 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
         }
     }
     let fingerprint = &inventory.fingerprint;
-    stage::target_dir_state(
-        &dirs.object_store_dir,
-        "object-store directory",
-        opts.resume,
-        fingerprint,
-    )?;
-    stage::target_dir_state(&dirs.state_dir, "state directory", opts.resume, fingerprint)?;
+    for (dir, label) in layout.local_dirs() {
+        stage::target_dir_state(dir, label, opts.resume, fingerprint)?;
+    }
     let limits = grdr_schema::limits::load_embedded_limits().map_err(|e| {
         CodedError::new(
             CODE_MIGRATE_SOURCE_INVALID,
@@ -174,14 +193,43 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
             "Rebuild grdr from a tree with a valid contracts/limits.toml.",
         )
     })?;
+    let outbox = outbox::read_source(&inventory)?;
+    let outbox_import = outbox.needs_import(opts.resume);
+    let outbox_key = if outbox_import {
+        let path = opts
+            .outbox_key_file
+            .ok_or_else(|| outbox::missing_key(&outbox))?;
+        Some(crate::server_preflight::boot::read_outbox_key(path)?)
+    } else {
+        None
+    };
+    let key_bounds = state::KeyFileBounds {
+        deployment_key_set_bytes: usize::try_from(limits.server.keys.max_deployment_key_set_bytes)
+            .unwrap_or(usize::MAX),
+        root_key_bytes: grdr_keys::max_root_key_file_bytes(
+            limits.server.keys.max_root_key_versions,
+        ),
+    };
+    let keys = keys::prepare(opts.keys_config, limits.server.keys)?;
     let plan = Plan {
         profile,
         inventory,
-        dirs,
+        outbox,
+        outbox_import,
+        outbox_key,
+        keys,
+        layout,
+        resume: opts.resume,
         chunk_bytes: limits.server.relational.migration_copy_chunk_bytes,
         bus_batch: limits.server.relational.migration_bus_batch,
+        key_bounds,
     };
     copy::check_source_tables(plan.source(RELATIONAL_FILE)?)?;
+    if matches!(plan.layout.lake, LakeTarget::Bucket(_))
+        && let Some(blobs) = plan.inventory.path_of(BLOBS_DIR)
+    {
+        objects::validate_source_for_bucket(blobs)?;
+    }
     Ok(plan)
 }
 
@@ -197,17 +245,27 @@ fn execute(
         .into_iter()
         .map(SingleCtx::new)
         .collect();
-    let verification = match targets {
-        None => copy_everything(plan, &orgs, None, None)?,
+    outbox::check_organisations(&plan.outbox, &orgs)?;
+    let (verification, signer) = match targets {
+        None => (copy_everything(plan, &orgs, None, None)?, None),
         Some(t) => write_targets(plan, opts, t, &orgs)?,
     };
+    let signed = plan.outbox.signed_webhooks();
+    let delivery_signing = (!signed.is_empty()).then(|| DeliverySigningReport {
+        destinations: signed,
+        key_id: signer.as_ref().map(|s| s.key_id.clone()),
+        public_key_b64: signer.map(|s| s.public_key_b64),
+    });
     Ok(MigrationReport {
         target_profile: plan.profile.as_str().to_string(),
         dry_run: targets.is_none(),
         organisations_migrated: orgs.len(),
-        state_dir: plan.dirs.state_dir.display().to_string(),
-        object_store_dir: plan.dirs.object_store_dir.display().to_string(),
+        state_dir: plan.layout.state_dir.display().to_string(),
+        lake: plan.layout.report(),
         verification,
+        delivery_signing,
+        internal_egress: plan.outbox.internal_egress(),
+        destination_secrets: plan.outbox.destination_secrets(),
     })
 }
 
@@ -216,16 +274,20 @@ fn write_targets(
     opts: &MigrateOptions<'_>,
     t: &Targets,
     orgs: &[SingleCtx],
-) -> Result<Vec<ParityRecord>, CodedError> {
+) -> Result<(Vec<ParityRecord>, Option<OutboxDeliverySigner>), CodedError> {
     let fingerprint = plan.inventory.fingerprint.as_str();
     let source_dir = opts.from_data_dir.display().to_string();
     let lease = target::take_import_lease(t.leases.as_ref(), fingerprint)?;
-    if let Err(err) = admit(plan, opts, t, orgs, &lease) {
-        if lease.fresh {
-            let _ = target::release_import_lease(t.leases.as_ref(), &lease);
+    let admitted = admit(plan, opts, t, orgs, &lease).and_then(|()| delivery_signer(t));
+    let signer = match admitted {
+        Ok(signer) => signer,
+        Err(err) => {
+            if lease.fresh {
+                let _ = target::release_import_lease(t.leases.as_ref(), &lease);
+            }
+            return Err(err);
         }
-        return Err(err);
-    }
+    };
     for org in orgs {
         target::write_marker(
             &t.relational,
@@ -236,18 +298,14 @@ fn write_targets(
         )
         .map_err(incomplete)?;
     }
-    let staged = StagedPair::create(
-        &plan.dirs.object_store_dir,
-        &plan.dirs.state_dir,
-        fingerprint,
-    )
-    .map_err(incomplete)?;
+    let staged = StagedPair::create(plan.layout.lake_dir(), &plan.layout.state_dir, fingerprint)
+        .map_err(incomplete)?;
     let copied = copy_everything(plan, orgs, Some(t), Some(&staged)).and_then(|v| {
         t.leases
             .raise_fence_floor(jobs::fence_floor(&plan.inventory)?)
             .map(|()| v)
     });
-    let verification = match copied {
+    let mut verification = match copied {
         Ok(v) => v,
         Err(err) => {
             staged.discard();
@@ -259,11 +317,26 @@ fn write_targets(
         return Err(incomplete(CodedError::new(
             CODE_MIGRATE_PARITY,
             format!(
-                "`{}` did not verify: source {} items ({}), target {} items ({}).",
-                bad.item, bad.source_count, bad.source_digest, bad.target_count, bad.target_digest
+                "`{}` did not verify: source {} items ({} {}), target {} items ({} {}).",
+                bad.item,
+                bad.source_count,
+                bad.digest_algorithm.label(),
+                bad.source_digest,
+                bad.target_count,
+                bad.digest_algorithm.label(),
+                bad.target_digest
             ),
             "Inspect the target.",
         )));
+    }
+    // Last before the commit, so a run that stops earlier creates no root key and stores no
+    // wrapped server secret; once import begins, any generated root.key lives in state_dir.
+    match keys::import_into(plan, t, &staged) {
+        Ok(imported) => verification.extend(imported),
+        Err(err) => {
+            staged.discard();
+            return Err(incomplete(err));
+        }
     }
     staged.commit().map_err(incomplete)?;
     for org in orgs {
@@ -277,9 +350,27 @@ fn write_targets(
         .map_err(incomplete)?;
     }
     target::release_import_lease(t.leases.as_ref(), &lease).map_err(incomplete)?;
-    stage::clear_stamp(&plan.dirs.object_store_dir);
-    stage::clear_stamp(&plan.dirs.state_dir);
-    Ok(verification)
+    for (dir, _) in plan.layout.local_dirs() {
+        stage::clear_stamp(dir);
+    }
+    Ok((verification, signer))
+}
+
+/// Opens the cluster's delivery signing key with the supplied outbox key, creating it on a
+/// database no cluster server has started on, so a wrong key fails here and not as a
+/// cluster that silently drops every destination.
+fn delivery_signer(t: &Targets) -> Result<Option<OutboxDeliverySigner>, CodedError> {
+    let Some(port) = t.outbox.as_deref() else {
+        return Ok(None);
+    };
+    match port.delivery_signer()? {
+        OutboxDeliveryKey::Opened(signer) => Ok(Some(signer)),
+        OutboxDeliveryKey::SealedByAnotherKey => Err(CodedError::new(
+            CODE_MIGRATE_OUTBOX_KEY,
+            "The outbox key file is not the key this cluster's servers use: it does not open the database's delivery signing key.",
+            "Pass the cluster's storage.outbox.key_file with --config or --outbox-key-file, then retry.",
+        )),
+    }
 }
 
 /// Refuses an organisation, operator realm or bus partition the target already holds, unless
@@ -296,7 +387,7 @@ fn admit(
     // A cluster server cannot start while an import lease is held, so operator rows under a
     // lease this run inherited were written by its own earlier attempt.
     if !(opts.resume && !lease.fresh) {
-        copy::ensure_target_operator_empty(&t.relational, rel_path)?;
+        copy::ensure_target_operator_empty(t.operator.as_ref(), rel_path)?;
     }
     for org in orgs {
         let marker = target::read_marker(&t.relational, org)?;
@@ -305,12 +396,22 @@ fn admit(
             opts.resume,
             &plan.inventory.fingerprint,
             org,
-            || copy::ensure_target_org_empty(&t.relational, rel_path, org),
+            || {
+                copy::ensure_target_org_empty(&t.relational, rel_path, org)?;
+                outbox::ensure_org_empty(t.outbox_rows.as_ref(), org)
+            },
         )?;
     }
     if let (Some(nats), false) = (&t.bus, opts.resume) {
         let partitions = bus::source_partitions(plan.source(BUS_FILE)?)?;
         bus::ensure_target_empty(nats, &partitions)?;
+    }
+    if let (Some(bucket), Some(blobs), false) = (
+        t.lake_bucket.as_deref(),
+        plan.inventory.path_of(BLOBS_DIR),
+        opts.resume,
+    ) {
+        objects::ensure_bucket_empty(blobs, bucket)?;
     }
     Ok(())
 }
@@ -328,18 +429,26 @@ fn copy_everything(
     for org in orgs {
         copy::copy_org(&src_rel, dst_rel, rel_path, org, &mut ledger)?;
     }
-    copy::copy_operator(&src_rel, dst_rel, rel_path, &mut ledger)?;
+    let dst_operator = targets.map(|t| t.operator.as_ref());
+    copy::copy_operator(&src_rel, dst_operator, rel_path, &mut ledger)?;
     let mut verification = ledger.records(dst_rel.is_some());
-    let objects = staged.map(|s| s.objects.staging.as_path());
+    let lake_dir = staged.and_then(StagedPair::lake_staging);
     let state = staged.map(|s| s.state.staging.as_path());
     let home = |h: ClusterHome| match h {
         ClusterHome::StateDir => state,
-        ClusterHome::ObjectStoreDir => objects,
+        ClusterHome::ObjectStoreDir => lake_dir.or(state),
     };
     for (entry, path) in &plan.inventory.entries {
         let dst = match (entry.migration, plan.profile) {
             (Migration::Copy(h), _) => home(h).map(|d| d.join(entry.name)),
-            (Migration::Objects, _) => objects.map(Path::to_path_buf),
+            (Migration::Objects, _) => match &plan.layout.lake {
+                LakeTarget::Directory(_) => lake_dir.map(Path::to_path_buf),
+                LakeTarget::Bucket(_) => {
+                    let bucket = targets.and_then(|t| t.lake_bucket.as_deref());
+                    verification.push(objects::copy_into_bucket(path, bucket, plan.resume)?);
+                    continue;
+                }
+            },
             (Migration::Bus, ProfileKind::Ha) => state.map(|d| d.join(entry.name)),
             (Migration::Bus, _) => {
                 verification.push(replay_bus(plan, path, targets)?);
@@ -350,18 +459,35 @@ fn copy_everything(
                 verification.push(jobs::copy_jobs(path, leases)?);
                 continue;
             }
-            // The outbox was checked to hold no operator state, host-bound secrets cannot be
-            // opened on another machine, and the lock file belongs to a running server.
-            (
-                Migration::Rows | Migration::Outbox | Migration::HostBound | Migration::Runtime,
-                _,
-            ) => continue,
+            (Migration::Outbox, _) => {
+                verification.push(match targets {
+                    None => outbox::plan_outbox(&plan.outbox)?,
+                    Some(t) => outbox::copy_outbox(
+                        &plan.outbox,
+                        outbox::target_port(t, plan.outbox_import)?,
+                        orgs,
+                        plan.chunk_bytes,
+                        plan.bus_batch,
+                    )?,
+                });
+                continue;
+            }
+            // Keystore secrets are sealed to this host, and the lock file belongs to a
+            // running server.
+            (Migration::Keys, _) => {
+                if targets.is_none() {
+                    verification.push(keys::plan_entry(entry, path)?);
+                }
+                continue;
+            }
+            (Migration::Rows | Migration::HostBound | Migration::Runtime, _) => continue,
         };
         verification.push(state::copy_entry(
             entry,
             path,
             dst.as_deref(),
             plan.chunk_bytes,
+            &plan.key_bounds,
         )?);
     }
     Ok(verification)
@@ -400,31 +526,6 @@ fn incomplete(err: CodedError) -> CodedError {
     )
 }
 
-fn print_human(report: &MigrationReport) {
-    let verb = if report.dry_run {
-        "Would migrate"
-    } else {
-        "Migrated"
-    };
-    println!(
-        "{verb} the embedded server into `{}` ({} organisations). State: {}. Object store: {}.",
-        report.target_profile,
-        report.organisations_migrated,
-        report.state_dir,
-        report.object_store_dir
-    );
-    for record in &report.verification {
-        if report.dry_run {
-            println!("  - {}: {} items", record.item, record.source_count);
-        } else {
-            println!(
-                "  - {}: {} items verified (sha256 {})",
-                record.item, record.target_count, record.target_digest
-            );
-        }
-    }
-}
-
 #[cfg(test)]
 fn migrate_with_targets(
     opts: &MigrateOptions<'_>,
@@ -437,13 +538,23 @@ fn migrate_with_targets(
 #[cfg(test)]
 fn offline_targets(
     relational: grdr_rel_postgres::PostgresRelationalStore,
-    leases: std::sync::Arc<dyn grdr_ports::JobPort>,
+    leases: Arc<dyn grdr_ports::JobPort>,
     bus: Option<grdr_bus_nats::NatsJetStreamBus>,
+    outbox: Option<Arc<dyn OutboxImportPort>>,
 ) -> Targets {
+    let outbox_rows: Arc<dyn grdr_ports::OutboxRowCount> = match &outbox {
+        Some(port) => Arc::clone(port) as Arc<dyn grdr_ports::OutboxRowCount>,
+        None => Arc::new(grdr_ports_testkit::MemoryOutboxImport::default()),
+    };
+    let relational = Arc::new(relational);
     Targets {
-        relational: std::sync::Arc::new(relational),
+        operator: relational.clone(),
+        relational,
         leases,
         bus,
+        outbox,
+        outbox_rows,
+        lake_bucket: None,
     }
 }
 

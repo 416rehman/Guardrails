@@ -8,19 +8,18 @@ use std::collections::BTreeMap;
 
 use grdr_crypto::SigningKeypair;
 use grdr_model::{
-    ActionClass, ControlPoint, DecisionReceipt, KillSwitchState, Mode, SigningKeypairExt, Verdict,
+    ActionClass, DecisionReceipt, KillSwitchState, Mode, SigningKeypairExt, Verdict,
     sanitize_log_fragment,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_store_local::checkpoint::{
-    AuditCheckpointPayload, LaneCheckpointHead, save_audit_checkpoint,
+    AuditCheckpointPayload, LaneCheckpointHead, save_audit_checkpoint_with_sync,
 };
 use grdr_store_local::daemon_codecs::{encode_grant_json, encode_pack_json, encode_receipt_json};
 use grdr_store_local::spool_io::SpoolLane;
 use grdr_store_local::{OperatorPin, PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION};
 use grdr_wire::messages::{
-    BundleLoadFrame, DecideRequestFrame, DecideVerdictFrame, WireActionClass, WireControlPoint,
-    WireVerdict,
+    BundleLoadFrame, DecideRequestFrame, DecideVerdictFrame, WireActionClass, WireVerdict,
 };
 use jiff::Timestamp;
 
@@ -29,6 +28,7 @@ use crate::decision_outcome::EngineOutcome;
 use crate::dir_guard::session_recorder_key;
 use crate::p8_scrub::scrub_p8_text;
 use crate::state::{CallerPrincipal, DaemonData};
+use crate::types::DecisionOrigin;
 
 const MAX_ENGINE_AUTHORED_RECORDS: usize = 16;
 const MAX_ENGINE_RECORD_PAYLOAD_BYTES: usize = 256 * 1024;
@@ -85,6 +85,8 @@ pub(crate) fn persist_snapshot(guard: &mut DaemonData) -> Result<(), String> {
         ),
         receipt_owners: crate::session_owners::receipt_owners_to_stored(&guard.receipt_owners),
         last_state_reset_id: guard.last_state_reset_id.clone(),
+        org_intel_packs: guard.org_intel_packs.clone(),
+        org_intel_watermarks: guard.org_intel_watermarks.clone(),
     };
     guard
         .local_store
@@ -172,31 +174,19 @@ pub(crate) fn build_bundle_frame(guard: &DaemonData) -> Result<BundleLoadFrame, 
     })
 }
 
-pub(crate) fn kill_switch_block_reason(
-    kill_switch: &KillSwitchState,
-    session_id: &str,
-    device_id: &str,
-    now: Timestamp,
-) -> Option<String> {
-    if !kill_switch.is_active_for(session_id, device_id, now) {
-        return None;
-    }
-    Some(match kill_switch {
-        KillSwitchState::Frozen { reason, .. } | KillSwitchState::Killed { reason, .. } => {
-            if reason.trim().is_empty() {
-                "kill switch active".to_string()
-            } else {
-                reason.clone()
-            }
-        }
-        KillSwitchState::Inactive => "kill switch active".to_string(),
-    })
-}
-
 pub(crate) fn persist_checkpoint(
     guard: &mut DaemonData,
     now: Timestamp,
     recorder_head_seq: u64,
+) -> Result<(), String> {
+    persist_checkpoint_with_sync(guard, now, recorder_head_seq, true)
+}
+
+fn persist_checkpoint_with_sync(
+    guard: &mut DaemonData,
+    now: Timestamp,
+    recorder_head_seq: u64,
+    fsync: bool,
 ) -> Result<(), String> {
     let mut lanes = BTreeMap::new();
     for lane in SpoolLane::all() {
@@ -223,11 +213,12 @@ pub(crate) fn persist_checkpoint(
     let ckpt_path = guard
         .state_dir
         .join(crate::snapshot_custody::AUDIT_CHECKPOINT_FILE);
-    save_audit_checkpoint(&ckpt_path, &payload, &guard.signing_key).map_err(|e| e.to_string())?;
+    save_audit_checkpoint_with_sync(&ckpt_path, &payload, &guard.signing_key, fsync)
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_signed_receipt(
     key: &SigningKeypair,
@@ -235,13 +226,14 @@ pub(crate) fn build_signed_receipt(
     receipt_id: &str,
     attempt_id: &str,
     req: &DecideRequestFrame,
+    origin: DecisionOrigin,
     verdict: WireVerdict,
     rule_id: &str,
     redacted_reason: &str,
     grant_id: Option<String>,
     now: Timestamp,
 ) -> Result<DecisionReceipt, String> {
-    build_signed_receipt_with_response(
+    build_signed_receipt_with_lineage(
         key,
         device_id,
         receipt_id,
@@ -252,12 +244,15 @@ pub(crate) fn build_signed_receipt(
         redacted_reason,
         grant_id,
         None,
+        None,
+        crate::decision_outcome::effective_model_control_point(origin, req),
+        None,
         now,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn build_signed_receipt_with_response(
+pub(crate) fn build_signed_receipt_with_lineage(
     key: &SigningKeypair,
     device_id: &str,
     receipt_id: &str,
@@ -267,6 +262,9 @@ pub(crate) fn build_signed_receipt_with_response(
     rule_id: &str,
     redacted_reason: &str,
     grant_id: Option<String>,
+    claimed_session_id: Option<String>,
+    root_session_id: Option<String>,
+    control_point: grdr_model::ControlPoint,
     response_action: Option<grdr_model::ReceiptResponseAction>,
     now: Timestamp,
 ) -> Result<DecisionReceipt, String> {
@@ -293,9 +291,7 @@ pub(crate) fn build_signed_receipt_with_response(
         device_id: device_id.to_string(),
         agent_name: sanitize_log_fragment(&scrub_p8_text(&req.agent), 128),
         action_class,
-        control_point: WireControlPoint::from_wire_i32(req.control_point)
-            .and_then(WireControlPoint::to_model)
-            .unwrap_or(ControlPoint::Hook),
+        control_point,
         target: redacted_target,
         verdict: model_verdict,
         would_be: None,
@@ -311,6 +307,12 @@ pub(crate) fn build_signed_receipt_with_response(
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: claimed_session_id
+            .map(|s| sanitize_log_fragment(&scrub_p8_text(&s), 256))
+            .filter(|s| !s.is_empty()),
+        root_session_id: root_session_id
+            .map(|s| sanitize_log_fragment(&scrub_p8_text(&s), 256))
+            .filter(|s| !s.is_empty()),
     };
     key.sign_receipt(&mut receipt)
         .map_err(|e| format!("sign receipt: {e}"))?;
@@ -331,11 +333,40 @@ pub(crate) fn record_decision_audit(
     out: EngineOutcome,
     now: Timestamp,
     principal: CallerPrincipal,
+    origin: DecisionOrigin,
 ) -> Result<DecideVerdictFrame, String> {
     let receipt_id = format!("rcp-{}", uuid::Uuid::now_v7().simple());
-    record_decision_audit_with_id(guard, attempt_id, receipt_id, req, out, now, principal)
+    record_decision_audit_with_id(
+        guard, attempt_id, receipt_id, req, out, now, principal, origin, None, true,
+    )
 }
 
+fn prepare_authored_record_payload(
+    lane: SpoolLane,
+    record_type: &str,
+    raw_payload: &[u8],
+    workload: Option<&grdr_model::Workload>,
+) -> Vec<u8> {
+    if lane != SpoolLane::Spine {
+        return if lane == SpoolLane::Evidence || record_type == "detection_finding" {
+            crate::p8_scrub::scrub_p8_json_bytes(raw_payload)
+        } else {
+            raw_payload.to_vec()
+        };
+    }
+    if record_type == "action_attempt"
+        && let Some(wl) = workload
+        && let Ok(mut attempt) = serde_json::from_slice::<grdr_model::ActionAttempt>(raw_payload)
+    {
+        attempt.workload = Some(Box::new(wl.clone()));
+        if let Ok(encoded) = serde_json::to_vec(&attempt) {
+            return crate::p8_scrub::scrub_p8_spine_json_bytes(&encoded);
+        }
+    }
+    crate::p8_scrub::scrub_p8_spine_json_bytes(raw_payload)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn record_decision_audit_with_id(
     guard: &mut DaemonData,
     attempt_id: &str,
@@ -344,22 +375,71 @@ pub(crate) fn record_decision_audit_with_id(
     out: EngineOutcome,
     now: Timestamp,
     principal: CallerPrincipal,
+    origin: DecisionOrigin,
+    workload: Option<&grdr_model::Workload>,
+    fsync_snapshots_on_allow: bool,
 ) -> Result<DecideVerdictFrame, String> {
-    record_decision_audit_with_response(
-        guard, attempt_id, receipt_id, req, out, now, principal, None,
+    record_decision_audit_with_lineage(
+        guard,
+        attempt_id,
+        receipt_id,
+        req,
+        None,
+        out,
+        now,
+        principal,
+        origin,
+        workload,
+        fsync_snapshots_on_allow,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn record_decision_audit_with_response(
+pub(crate) fn record_decision_audit_with_lineage(
     guard: &mut DaemonData,
     attempt_id: &str,
     receipt_id: String,
     req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
     out: EngineOutcome,
     now: Timestamp,
     principal: CallerPrincipal,
+    origin: DecisionOrigin,
+    workload: Option<&grdr_model::Workload>,
+    fsync_snapshots_on_allow: bool,
+) -> Result<DecideVerdictFrame, String> {
+    record_decision_audit_with_trust(
+        guard,
+        attempt_id,
+        receipt_id,
+        req,
+        resolved,
+        out,
+        now,
+        principal,
+        origin,
+        crate::decision_mcp::TrustedMcpBroker::from_origin(origin),
+        workload,
+        None,
+        fsync_snapshots_on_allow,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_decision_audit_with_trust(
+    guard: &mut DaemonData,
+    attempt_id: &str,
+    receipt_id: String,
+    req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
+    out: EngineOutcome,
+    now: Timestamp,
+    principal: CallerPrincipal,
+    origin: DecisionOrigin,
+    mcp_trust: crate::decision_mcp::TrustedMcpBroker,
+    workload: Option<&grdr_model::Workload>,
     response_action: Option<grdr_model::ReceiptResponseAction>,
+    fsync_snapshots_on_allow: bool,
 ) -> Result<DecideVerdictFrame, String> {
     if out.authored_records.len() > MAX_ENGINE_AUTHORED_RECORDS {
         return Err("GRDR-DAEM-0002: engine authored record count exceeded cap".to_string());
@@ -396,18 +476,22 @@ pub(crate) fn record_decision_audit_with_response(
                 ));
             }
         };
-        let payload = if lane == SpoolLane::Spine {
-            crate::p8_scrub::scrub_p8_spine_json_bytes(&rec.payload)
-        } else if lane == SpoolLane::Evidence || rec.record_type == "detection_finding" {
-            crate::p8_scrub::scrub_p8_json_bytes(&rec.payload)
-        } else {
-            rec.payload.clone()
-        };
+        let payload =
+            prepare_authored_record_payload(lane, &rec.record_type, &rec.payload, workload);
         mapped_records.push((lane, payload));
     }
 
     let redacted_reason = scrub_p8_text(&out.reason);
-    let signed = build_signed_receipt_with_response(
+    let claimed_session = resolved.and_then(|r| r.claimed_session_id.clone());
+    let root_session = resolved.map(|r| r.root_session_id.clone());
+    let claimed_for_cp = crate::decision_outcome::claimed_session_for_payload(origin, resolved);
+    let control_point = crate::decision_outcome::effective_model_control_point_with_trust(
+        origin,
+        mcp_trust,
+        req,
+        claimed_for_cp,
+    );
+    let signed = build_signed_receipt_with_lineage(
         &guard.signing_key,
         &guard.device_id,
         &receipt_id,
@@ -417,33 +501,39 @@ pub(crate) fn record_decision_audit_with_response(
         &out.rule_id,
         &redacted_reason,
         out.consumed_grant_ids.first().cloned(),
+        claimed_session.clone(),
+        root_session.clone(),
+        control_point,
         response_action,
         now,
     )?;
+    let must_fsync = out.verdict != WireVerdict::Allow;
+    let aux_fsync = must_fsync || fsync_snapshots_on_allow;
     guard
         .local_store
         .append_receipt_wal(&signed)
         .map_err(|e| format!("append receipt WAL: {e}"))?;
     for rec in auxiliary_records {
-        crate::engine_snapshot::persist_auxiliary_authored_record(
+        crate::engine_snapshot::persist_auxiliary_authored_record_with_sync(
             guard,
             allow_snapshot_writes,
             rec,
+            aux_fsync,
         )?;
     }
     let receipt_bytes = encode_receipt_json(&signed).map_err(|e| e.to_string())?;
-    let must_fsync = out.verdict != WireVerdict::Allow;
     let sp_out = guard
         .spool
         .append(SpoolLane::Decision, &receipt_bytes, must_fsync)
         .map_err(|e| format!("append decision spool: {e}"))?;
 
     let hashed_session = session_recorder_key(&guard.device_id, &req.session_id);
-    let recorder_seq = match guard.recorder.append_event(
-        now.as_second(),
-        "decision",
-        "receipt",
+    let owner = principal.account_key().unwrap_or_default();
+    let recorder_seq = match grdr_store_local::activity_local::record_receipt(
+        &mut guard.recorder,
         &hashed_session,
+        &owner,
+        &signed,
         &receipt_bytes,
     ) {
         Ok(id) => {
@@ -465,8 +555,10 @@ pub(crate) fn record_decision_audit_with_response(
             .map_err(|e| format!("append authored record spool: {e}"))?;
     }
 
-    persist_checkpoint(guard, now, recorder_seq)?;
+    persist_checkpoint_with_sync(guard, now, recorder_seq, must_fsync)?;
     guard.receipts_total = guard.receipts_total.saturating_add(1);
+    let claimed_out = signed.claimed_session_id.clone();
+    let root_out = signed.root_session_id.clone();
     guard.recent_receipts.push(signed);
     guard.receipt_owners.push(crate::types::ReceiptOwner {
         receipt_id: receipt_id.clone(),
@@ -493,6 +585,9 @@ pub(crate) fn record_decision_audit_with_response(
         floor_fallback: out.floor_fallback,
         audit_fsynced: sp_out.fsynced,
         labels: out.labels,
+        claimed_session_id: claimed_out,
+        root_session_id: root_out,
+        approval_denied: out.approval_denied,
     })
 }
 
@@ -500,13 +595,12 @@ pub(crate) fn record_decision_audit_with_response(
 mod tests {
     use super::*;
     use grdr_model::{ApprovalGrade, Grant, GrantScope, InstallProfile};
-    use grdr_wire::messages::EngineResultFrame;
+    use grdr_wire::messages::{EngineResultFrame, WireControlPoint};
 
     use crate::decision_outcome::resolve_outcome;
     use crate::dir_guard::default_principal;
     use crate::grant_ops::{validate_and_insert_grant, verify_matching_active_grant};
     use crate::state::DaemonState;
-    use crate::types::DecisionOrigin;
 
     #[test]
     fn rejects_forged_and_mismatched_engine_grant_claims_and_enforces_floor() {
@@ -594,6 +688,7 @@ mod tests {
             emitted_mono_ms: 10,
             tool_name: "Bash".to_string(),
             raw_payload: Vec::new(),
+            ..Default::default()
         };
 
         // 1. Nonexistent grant_id claimed by engine must fail closed and enforce floor.
@@ -605,6 +700,7 @@ mod tests {
                 retry_token: None,
                 required_grade: None,
                 approval_context: None,
+                approval_denied: false,
                 request_id: "req-forged".to_string(),
                 attempt_id: "att-forged".to_string(),
                 verdict: WireVerdict::Allow as i32,
@@ -634,6 +730,7 @@ mod tests {
                 retry_token: None,
                 required_grade: None,
                 approval_context: None,
+                approval_denied: false,
                 request_id: "req-mismatched".to_string(),
                 attempt_id: "att-mismatched".to_string(),
                 verdict: WireVerdict::Allow as i32,
@@ -661,6 +758,7 @@ mod tests {
             mismatched_out,
             now,
             default_principal(),
+            DecisionOrigin::Interactive,
         )
         .expect("record decision audit");
         assert_eq!(verdict_frame.verdict, WireVerdict::Block as i32);
@@ -683,12 +781,14 @@ mod tests {
             emitted_mono_ms: 20,
             tool_name: "Read".to_string(),
             raw_payload: Vec::new(),
+            ..Default::default()
         };
         assert!(
             verify_matching_active_grant(
                 &guard,
                 "gr-low-grade",
                 &authorized_req,
+                None,
                 "essentials.credential-stores",
                 now,
                 DecisionOrigin::Interactive,
@@ -700,6 +800,7 @@ mod tests {
             retry_token: None,
             required_grade: None,
             approval_context: None,
+            approval_denied: false,
             request_id: "req-ok".to_string(),
             attempt_id: "att-ok".to_string(),
             verdict: WireVerdict::Allow as i32,
@@ -730,12 +831,18 @@ mod tests {
             uid: Some(1000),
             windows_sid: Some("S-1-5-21-7-8-9-1000".to_owned()),
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         crate::session_owners::claim_session(&mut guard, "sess-authorized", &owner, now);
         let other_user = CallerPrincipal {
             uid: Some(1001),
             windows_sid: Some("S-1-5-21-7-8-9-1001".to_owned()),
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         crate::session_owners::claim_session(&mut guard, "sess-authorized", &other_user, now);
         let contained_owner = CallerPrincipal {
@@ -880,6 +987,7 @@ mod tests {
             emitted_mono_ms: 15,
             tool_name: "Read".to_string(),
             raw_payload: Vec::new(),
+            ..Default::default()
         };
         {
             let mut guard = state.inner.lock().expect("lock for consume");
@@ -893,6 +1001,7 @@ mod tests {
                     retry_token: None,
                     required_grade: None,
                     approval_context: None,
+                    approval_denied: false,
                     request_id: "req-consume-once".to_string(),
                     attempt_id: "att-consume-once".to_string(),
                     verdict: WireVerdict::Allow as i32,
@@ -924,6 +1033,7 @@ mod tests {
                 outcome,
                 now,
                 default_principal(),
+                DecisionOrigin::Interactive,
             )
             .expect("record decision audit and checkpoint");
             persist_snapshot(&mut guard).expect("persist consumed once snapshot");
@@ -1054,6 +1164,7 @@ mod tests {
                 emitted_mono_ms: 10,
                 tool_name: "Read".to_owned(),
                 raw_payload: Vec::new(),
+                ..Default::default()
             };
             let outcome = resolve_outcome(
                 &mut guard,
@@ -1098,6 +1209,7 @@ mod tests {
                 outcome,
                 now,
                 default_principal(),
+                DecisionOrigin::Interactive,
             )
             .expect("record decision audit in recovery without touching auxiliary snapshots");
         }

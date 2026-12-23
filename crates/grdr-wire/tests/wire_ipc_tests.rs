@@ -111,6 +111,11 @@ fn run_proto_frame_bounds() -> Result<(), Box<dyn Error>> {
             emitted_mono_ms: 1234,
             tool_name: "Write".into(),
             raw_payload: Vec::new(),
+            session_owner_uid: Some(1000),
+            session_owner_windows_sid: None,
+            dry_run: false,
+            search_rules: Vec::new(),
+            search_hidden: false,
         }),
     );
 
@@ -231,6 +236,149 @@ fn run_credit_flow() -> Result<(), Box<dyn Error>> {
 fn peer_auth_handshake_unix_and_windows_negative_policies() {
     let res = run_peer_auth_checks();
     assert!(res.is_ok(), "{res:?}");
+}
+
+#[test]
+fn hello_pid_verification_enforces_kernel_pid_except_inherited() {
+    let client_claims = OsPeerClaims::Unix(UnixPeerClaims {
+        uid: 1000,
+        gid: 1000,
+        pid: Some(200),
+        has_pidfd: true,
+        peer_started_at_ticks: Some(80),
+        local_peertoken_verified: false,
+        logon_session: None,
+    });
+    let good_hello = HelloFrame {
+        protocol_version: IPC_WIRE_VERSION,
+        service: EndpointServiceKind::Decide as i32,
+        profile: ChannelProfileKind::Protected as i32,
+        client_nonce: valid_nonce(),
+        pid: 200,
+        capabilities: vec!["decide.v1".into()],
+    };
+    let mut bad_hello = good_hello.clone();
+    bad_hello.pid = 999;
+
+    let srv_policy = ServerIdentityPolicy {
+        profile: Profile::Protected,
+        allowed_client_uids: vec![1000],
+        allowed_windows_sids: vec![],
+        minimum_integrity_rid: 0,
+        reject_app_container: true,
+        require_start_time_before_connect: true,
+        require_open_as_self_pipe_check: true,
+        require_kernel_peer_token: true,
+    };
+    let mut pipe = MemPipe {
+        outbound: VecDeque::new(),
+        inbound: VecDeque::new(),
+    };
+    pipe.inbound.push_back(
+        grdr_wire::frame::encode_proto_payload(
+            &WireFrame::with_payload(1, 1, WirePayload::Hello(bad_hello.clone())),
+            1_048_576,
+        )
+        .unwrap(),
+    );
+    let pending = accept(pipe, &client_claims, 100, &srv_policy).unwrap();
+    let res = pending.first_frame(
+        EndpointServiceKind::Decide,
+        "sha256:floor",
+        9,
+        HandoverStage::Normal,
+        1_048_576,
+    );
+    assert!(
+        matches!(
+            res,
+            Err(Refusal::ProtocolRejected(
+                grdr_wire::peer_auth::Evidence::PidMismatch {
+                    claimed_pid: 999,
+                    observed_pid: 200,
+                }
+            ))
+        ),
+        "mismatched hello pid on Protected must fail with PidMismatch, got {res:?}"
+    );
+
+    let inherited_policy = ServerIdentityPolicy {
+        profile: Profile::Inherited,
+        allowed_client_uids: vec![],
+        allowed_windows_sids: vec![],
+        minimum_integrity_rid: 0,
+        reject_app_container: false,
+        require_start_time_before_connect: false,
+        require_open_as_self_pipe_check: false,
+        require_kernel_peer_token: false,
+    };
+    let mut inherited_hello = bad_hello.clone();
+    inherited_hello.profile = ChannelProfileKind::Inherited as i32;
+    let mut inherited_pipe = MemPipe {
+        outbound: VecDeque::new(),
+        inbound: VecDeque::new(),
+    };
+    inherited_pipe.inbound.push_back(
+        grdr_wire::frame::encode_proto_payload(
+            &WireFrame::with_payload(1, 1, WirePayload::Hello(inherited_hello)),
+            1_048_576,
+        )
+        .unwrap(),
+    );
+    let inherited_pending = accept(
+        inherited_pipe,
+        &OsPeerClaims::Inherited,
+        100,
+        &inherited_policy,
+    )
+    .unwrap();
+    assert!(
+        inherited_pending
+            .first_frame(
+                EndpointServiceKind::Decide,
+                "sha256:floor",
+                9,
+                HandoverStage::Normal,
+                1_048_576,
+            )
+            .is_ok(),
+        "Inherited profile must permit delegated HelloFrame with different pid"
+    );
+
+    let missing_pid_claims = OsPeerClaims::Unix(UnixPeerClaims {
+        uid: 1000,
+        gid: 1000,
+        pid: None,
+        has_pidfd: true,
+        peer_started_at_ticks: Some(80),
+        local_peertoken_verified: false,
+        logon_session: None,
+    });
+    let mut missing_pipe = MemPipe {
+        outbound: VecDeque::new(),
+        inbound: VecDeque::new(),
+    };
+    missing_pipe.inbound.push_back(
+        grdr_wire::frame::encode_proto_payload(
+            &WireFrame::with_payload(1, 1, WirePayload::Hello(good_hello)),
+            1_048_576,
+        )
+        .unwrap(),
+    );
+    let missing_pending = accept(missing_pipe, &missing_pid_claims, 100, &srv_policy).unwrap();
+    assert!(
+        matches!(
+            missing_pending.first_frame(
+                EndpointServiceKind::Decide,
+                "sha256:floor",
+                9,
+                HandoverStage::Normal,
+                1_048_576,
+            ),
+            Err(Refusal::UnauthenticatedPeer(_))
+        ),
+        "missing kernel pid on Protected must fail with UnauthenticatedPeer"
+    );
 }
 
 fn run_peer_auth_checks() -> Result<(), Box<dyn Error>> {
@@ -1124,6 +1272,129 @@ fn run_r2_wire_checks() -> Result<(), Box<dyn Error>> {
     }
     if !r1.matches(FastActionClass::Elevate, "codex", "sudo id") {
         return Err("Any floor rule must match regardless of pattern".into());
+    }
+    let seg_rules = [
+        FloorRuleRecord {
+            action_class: FastActionClass::FileWrite,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: "essentials.agent-control-files".into(),
+            pattern: ".claude.json".into(),
+            agents: Vec::new(),
+        },
+        FloorRuleRecord {
+            action_class: FastActionClass::FileWrite,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: "essentials.agent-control-files".into(),
+            pattern: "AGENTS.md".into(),
+            agents: Vec::new(),
+        },
+        FloorRuleRecord {
+            action_class: FastActionClass::FileWrite,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: "essentials.agent-control-files".into(),
+            pattern: ".cursor/".into(),
+            agents: Vec::new(),
+        },
+        FloorRuleRecord {
+            action_class: FastActionClass::FileWrite,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: "essentials.agent-control-files".into(),
+            pattern: "/etc/claude-code/managed-settings.json".into(),
+            agents: Vec::new(),
+        },
+        FloorRuleRecord {
+            action_class: FastActionClass::FileWrite,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: "essentials.agent-control-files".into(),
+            pattern: "/etc/grdr/".into(),
+            agents: Vec::new(),
+        },
+        FloorRuleRecord {
+            action_class: FastActionClass::FileWrite,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: "essentials.agent-control-files".into(),
+            pattern: "/var/lib/grdr/".into(),
+            agents: Vec::new(),
+        },
+        FloorRuleRecord {
+            action_class: FastActionClass::FileWrite,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: "essentials.agent-control-files".into(),
+            pattern: "/Library/Managed Preferences/codex-requirements.toml".into(),
+            agents: Vec::new(),
+        },
+    ];
+    for hit in [
+        ".claude.json",
+        "AGENTS.md",
+        "/ws/.cursor",
+        ".cursor",
+        "/rootfs/etc/claude-code/managed-settings.json",
+        "/mnt/var/lib/grdr/leases.db",
+        "/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml",
+        "file:///etc/grdr",
+        "C:/etc/grdr",
+        r"C:\etc\grdr",
+        "docker run -v myvol:/etc/grdr",
+    ] {
+        if !seg_rules
+            .iter()
+            .any(|r| r.matches(FastActionClass::FileWrite, "claude-code", hit))
+        {
+            return Err(format!("wire floor missed segment/dir target {hit}").into());
+        }
+    }
+    for miss in [
+        "docs/subagents.md",
+        "https://etc/grdr",
+        "https://etc/grdr/cfg.toml",
+        "https://etc/claude-code/managed-settings.json",
+        r"https:\\etc\grdr\cfg.toml",
+    ] {
+        if seg_rules
+            .iter()
+            .any(|r| r.matches(FastActionClass::FileWrite, "claude-code", miss))
+        {
+            return Err(format!("wire floor false-matched {miss}").into());
+        }
+    }
+    let subpath_rule = FloorRuleRecord {
+        action_class: FastActionClass::NetRequest,
+        verdict: FastVerdict::Deny,
+        match_kind: FloorMatchKind::Contains,
+        rule_id: "custom.discord".into(),
+        pattern: "discord.com/api/webhooks".into(),
+        agents: Vec::new(),
+    };
+    if !subpath_rule.matches(
+        FastActionClass::NetRequest,
+        "claude-code",
+        "https://canary.discord.com/api/webhooks/123",
+    ) {
+        return Err("wire floor missed subpath target_contains".into());
+    }
+    let alias_rule = FloorRuleRecord {
+        action_class: FastActionClass::FileRead,
+        verdict: FastVerdict::Deny,
+        match_kind: FloorMatchKind::Prefix,
+        rule_id: "ALIAS-WIRE".into(),
+        pattern: "/vault/".into(),
+        agents: vec!["gemini".into(), "Claude Code".into(), "copilot-cli".into()],
+    };
+    for canon in ["gemini-cli", "claude-code", "github-copilot"] {
+        if !alias_rule.matches(FastActionClass::FileRead, canon, "/vault/k") {
+            return Err(format!("wire floor missed canonical agent {canon}").into());
+        }
+    }
+    if alias_rule.matches(FastActionClass::FileRead, "codex", "/vault/k") {
+        return Err("wire floor false-matched codex".into());
     }
 
     let dir_chain = vec![

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use grdr_core::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 use grdr_model::{
     ActionClass, ApprovalGrade, AssuranceLevel, Mode, PolicyPack, PolicyRule, ProvenanceSource,
     RuleMatch,
@@ -304,6 +304,7 @@ fn watch_pack(id: &str, name: &str, rules: Vec<PolicyRule>) -> PolicyPack {
         version: "0.1.0-draft".to_owned(),
         channel: "organisation".to_owned(),
         rules,
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     }

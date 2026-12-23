@@ -5,6 +5,11 @@ name: OpenCode
 vendor: SST
 kind: coding-agent
 catalogue_tier: B
+support_tier: tier2
+icon:
+  simple_icon: opencode
+  lucide: terminal
+  tone: primary
 surfaces: [cli]
 declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request]
 containment_default: guided
@@ -18,7 +23,7 @@ routes:
   pypi: []
   vscode_extensions: []
   state_dirs: [.config/opencode, .local/share/opencode]
-  config_paths: [.config/opencode/opencode.json, .config/opencode/hooks.json, $WORKSPACE/opencode.json]
+  config_paths: [.config/opencode/opencode.json, $WORKSPACE/opencode.json]
   admin_config_paths: {}
   mcp_config_paths: [.config/opencode/opencode.json, $WORKSPACE/opencode.json]
   mcp_config_key: mcp
@@ -26,23 +31,43 @@ routes:
   net: [api.anthropic.com, api.openai.com]
   artifacts:
     skills: [.config/opencode/skills]
-    plugins: [.config/opencode/plugin]
-    rules: [AGENTS.md, $WORKSPACE/AGENTS.md]
+    plugins: [.config/opencode/plugin, .config/opencode/plugins]
+    rules:
+      - {path: AGENTS.md, mode: file}
+      - {path: $WORKSPACE/AGENTS.md, mode: file}
     commands: [.config/opencode/command]
     subagents: [.config/opencode/agent]
     transcripts: []
   autonomy_flags: [--yes]
 hook:
   supported: true
-  dialect: opencode
-  config_rel: .config/opencode/hooks.json
-  config_format: json
-  root_key: hooks
-  entry_style: matcher-hooks
-  events: [PreToolUse]
-  all_events: [PreToolUse, PostToolUse]
+  config_rel: .config/opencode/plugins/grdr-hook.js
+  config_format: none
+  install_layout: plugin-module
+  script: opencode-plugin.js
+  entry_style: none
+  events: [tool.execute.before]
+  all_events: [tool.execute.after]
+  payload_session_keys: [session_id]
+  response_format: hook-specific-output
+  observe_response:
+    stdout: ""
+    exit_code: 0
+  default_event: tool.execute.before
+  event_hints: [tool.execute.before]
   timeout_ms: 250
   fail_mode: closed
   mdm_ids:
     plist_domain: dev.opencode.cli
     registry_subkey: 'Software\Policies\OpenCode'
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child

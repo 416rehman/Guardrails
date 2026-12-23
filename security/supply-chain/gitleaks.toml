@@ -17,13 +17,17 @@ paths = ['''^docs/''']
 # Buf's minisign_key in build-tools.toml is the release-signing public key Buf publishes, not a
 # credential, but generic-api-key matches it. The entry is scoped to that rule, with AND, because a
 # global entry's paths would skip the whole file in dir mode and an OR entry would allow any value.
+# The file lived at supply-chain/ until #104, and history keeps that path.
 [[allowlists]]
 description = "minisign public keys in the build-tool pins"
 targetRules = ["generic-api-key"]
 condition = "AND"
 regexTarget = "secret"
 regexes = ['''^RW[QRST][A-Za-z0-9+/]{53}$''']
-paths = ['''^security/supply-chain/build-tools\.toml$''']
+paths = [
+  '''^security/supply-chain/build-tools\.toml$''',
+  '''^supply-chain/build-tools\.toml$''',
+]
 
 # Demo seed and Vitest fixtures use synthetic grdr_wk_* wave deployment key previews/stubs.
 [[allowlists]]
@@ -31,10 +35,11 @@ description = "synthetic wave deployment key previews in demo seed and test fixt
 targetRules = ["generic-api-key"]
 condition = "AND"
 regexTarget = "secret"
-regexes = ['''^grdr_wk_(?:pilot_9f1a|mac_48c2|old_03b7|pilot9f1a|fin12345|fin123456789abcdef)$''']
+regexes = ['''^grdr_wk_(?:abc123|pilot_9f1a|mac_48c2|old_03b7|pilot9f1a|fin12345|fin123456789abcdef)$''']
 paths = [
   '''^crates/grdr-model/src/connect\.rs$''',
   '''^programs/grdr-server/src/store/connect_mdm\.rs$''',
+  '''^web/tests/confirm\.test\.tsx$''',
   '''^web/tests/console\.test\.tsx$''',
 ]
 
@@ -48,6 +53,7 @@ regexes = ['''^whsec_dGhpcy1pcy1hLWRldGVybWluaXN0aWMtdGVzdC1rZXk=$''']
 paths = ['''^sdk/conformance/webhooks-vectors\.json$''']
 
 # Secret redaction pattern pack lists PEM header prefixes for P8/P14 detection (not key material).
+# The list lived in crates/grdr-export/patterns/ until #890, and history keeps that path.
 [[allowlists]]
 description = "PEM private key header marker prefixes in secret-markers pattern pack"
 targetRules = ["private-key"]
@@ -55,8 +61,8 @@ condition = "AND"
 regexTarget = "secret"
 regexes = ['''-----BEGIN (?:RSA |OPENSSH |EC |PGP )?PRIVATE KEY(?: BLOCK)?-----''']
 paths = [
-  '''^crates/grdr-export/patterns/secret-markers\.yaml$''',
   '''^packs/credential-locator/lists/secret-markers\.yaml$''',
+  '''^crates/grdr-export/patterns/secret-markers\.yaml$''',
 ]
 
 [[allowlists]]
@@ -65,7 +71,22 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 regexTarget = "secret"
 regexes = ['''^grdr\.secret-markers\.v0$''']
-paths = ['''^crates/grdr-export/src/secret_markers_tests\.rs$''']
+paths = [
+  '''^crates/grdr-export/src/secret_markers_tests\.rs$''',
+  '''^crates/grdr-model/src/secret_markers_tests\.rs$''',
+]
+
+# Synthetic event id and MCP token test fixtures in capture_filter_tests.rs branch history.
+[[allowlists]]
+description = "synthetic event id and MCP token test fixtures in capture_filter_tests.rs"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+regexes = [
+  '''^evt_0123456789abcdef$''',
+  '''^mcp-secret-value-123$''',
+]
+paths = ['''^crates/grdr-model/src/capture_filter_tests\.rs$''']
 
 # A fixed UUID Idempotency-Key in the API contract tests' history: a random value, not a credential.
 [[allowlists]]
@@ -75,3 +96,33 @@ condition = "AND"
 regexTarget = "secret"
 regexes = ['''^0b8f6a3e-7a43-4d7e-9a43-5a4c3b2a1f10$''']
 paths = ['''^programs/grdr-server/src/rpc_contract_hardening_tests\.rs$''']
+
+# Deterministic test session token fixture in daemon IPC proxy mediation tests' history.
+[[allowlists]]
+description = "deterministic proxy mediation test session token in daemon IPC tests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+regexes = ['''^tok_0123456789abcdef0123456789abcdef$''']
+paths = ['''^programs/grdr-daemon/tests/daemon_ipc_tests\.rs$''']
+
+# Deterministic test session token fixtures in proxy local-control tests' history.
+[[allowlists]]
+description = "deterministic local-control test session tokens in proxy tests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+regexes = [
+  '''^tok-valid-attribution-12345$''',
+  '''^tok-blank-sid-123456$''',
+]
+paths = ['''^programs/grdr-proxy/src/local_control\.rs$''']
+
+# Synthetic foreign hook auth-header placeholder in grdr-agents install tests (`02291d0c`).
+[[allowlists]]
+description = "synthetic foreign hook auth header placeholder in grdr-agents install tests"
+targetRules = ["curl-auth-header"]
+condition = "AND"
+regexTarget = "secret"
+regexes = ['''^foreign-secret$''']
+paths = ['''^crates/grdr-agents/src/install\.rs$''']

@@ -18,7 +18,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::auth::{AuthContext, AuthLayerState, AuthPlane, ConfirmAssertion};
+use crate::auth::{AuthContext, AuthLayerState, AuthPlane};
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::routes::gitops::api_error_json_response;
 use crate::routes::gitops::binding::invalid_arg;
@@ -35,15 +35,11 @@ pub const CODE_STEP_UP_KEY: &str = "GRDR-AUTH-0003";
 const NS_STEP_UP: &str = "step_up_challenges";
 const NONCE_BYTES: usize = 32;
 const CONSOLE_CHALLENGE_POLICY: RestPolicy = RestPolicy {
-    scope: "step-up:challenge",
-    alt_scope: None,
     assurance: AssuranceRule::None,
     actor: ActorRule::HumanOnly,
     plane: PlaneRule::ConsoleOnly,
 };
 const OPERATOR_CHALLENGE_POLICY: RestPolicy = RestPolicy {
-    scope: "operator:write",
-    alt_scope: Some("operator:step-up"),
     assurance: AssuranceRule::None,
     actor: ActorRule::HumanOnly,
     plane: PlaneRule::OperatorOnly,
@@ -72,19 +68,21 @@ pub struct ProofScope<'a> {
 }
 
 pub fn require_step_up(auth: &AuthContext) -> Result<(), ApiError> {
-    match auth.confirmation {
-        ConfirmAssertion::StepUpVerified => Ok(()),
-        ConfirmAssertion::ApprovalKeyRegistered { .. } => Err(permission_err(
+    if auth.confirmation.is_step_up() {
+        return Ok(());
+    }
+    if auth.confirmation.has_registered_approval_key() {
+        return Err(permission_err(
             CODE_POLICY_DENIED,
             "STEP_UP_REQUIRED",
             "Request a challenge at POST /v1/step-up:challenge and sign it with your approval key.",
             "Send the challenge in X-Grdr-Step-Up-Challenge and the signature in X-Grdr-Step-Up-Proof.",
-        )),
-        ConfirmAssertion::None | ConfirmAssertion::ConfirmedIntent => Err(approval_key_required(
-            ConnectCode::PermissionDenied,
-            auth.plane,
-        )),
+        ));
     }
+    Err(approval_key_required(
+        ConnectCode::PermissionDenied,
+        auth.plane,
+    ))
 }
 
 fn approval_key_required(code: ConnectCode, plane: AuthPlane) -> ApiError {
@@ -272,7 +270,10 @@ mod tests {
             principal_id: "dpo".into(),
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: crate::access::builtin_roles_without_response(),
+            token_scopes: None,
+            sponsor: None,
             confirmation: ConfirmAssertion::ConfirmedIntent,
         }
     }

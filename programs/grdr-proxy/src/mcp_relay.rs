@@ -17,7 +17,6 @@ use axum::response::{IntoResponse, Response};
 use grdr_llm_proto::compression::{decompress_bounded, parse_content_encoding_header};
 use grdr_llm_proto::providers::{SigV4Metadata, resolve_sigv4_verdict};
 use grdr_mcp_proto::{McpMethod, McpRequest};
-use grdr_model::eval::ObligationKind;
 use grdr_model::{ActionClass, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_strings::sanitize_untrusted_text;
@@ -27,7 +26,9 @@ use crate::mcp_relay_controls::{
     body_targets_production, build_mcp_relay_attempt, enforce_mcp_runtime_controls, extract_bearer,
     parse_mcp_post_req, parse_mcp_sigv4, read_bounded_bytes,
 };
-use crate::mcp_relay_sse::{handle_relay_401, stream_filtered_relay_sse};
+use crate::mcp_relay_sse::{
+    handle_relay_401, mediate_proxy_mcp_server_payload, stream_filtered_relay_sse,
+};
 use crate::mcp_relay_state::validate_mcp_relay_headers;
 use crate::mitm_policy::verify_sigv4_immutability;
 use crate::router::{MAX_PROXY_BODY_BYTES, MAX_UPSTREAM_RESPONSE_BYTES, ProxyGatewayState};
@@ -128,7 +129,7 @@ async fn handle_mcp_relay<C: ProxyDecisionClient + 'static>(
         return denial_403(&err);
     }
 
-    let parsed_req = match parse_mcp_post_req(&method, &inspected_body) {
+    let parsed_req = match parse_mcp_post_req(&method, &inspected_body, &state.mcp_limits) {
         Ok(r) => r,
         Err(err) => return denial_403(&err),
     };
@@ -161,13 +162,21 @@ async fn handle_mcp_relay<C: ProxyDecisionClient + 'static>(
         Err(err) => return denial_403(&err),
     };
 
-    let mut attempt = match build_mcp_relay_attempt(
+    let relay_facts = match state.mcp_relay.lock().await.route_facts(
+        &route_id,
+        parsed_req.as_ref().and_then(|r| r.tool_name.as_deref()),
+    ) {
+        Ok(facts) => facts,
+        Err(err) => return denial_403(&err),
+    };
+    let attempt = match build_mcp_relay_attempt(
         &reg.session_id,
         &reg.agent_name,
         &route_id,
         &method,
         &target_url,
         parsed_req.as_ref(),
+        &relay_facts,
     ) {
         Ok(a) => a,
         Err(err) => return denial_403(&err),
@@ -177,15 +186,24 @@ async fn handle_mcp_relay<C: ProxyDecisionClient + 'static>(
         let ctrl = state.controls.lock().await;
         ctrl.is_production_target(&route.host) || body_targets_production(&ctrl, &inspected_body)
     };
-    if is_prod {
-        attempt.action_class = ActionClass::DataFlow;
-        attempt.summary = format!("production-target {}", attempt.summary);
-    }
 
-    let receipt = match state.decision_client.decide(&attempt).await {
+    let mut receipt = match state.decide_action(&attempt).await {
         Ok(r) => r,
         Err(err) => return denial_403(&err),
     };
+    if is_prod && receipt.verdict != Verdict::Deny {
+        let mut df_attempt = attempt.clone();
+        df_attempt.id = format!("att_{}", uuid::Uuid::now_v7().simple());
+        df_attempt.action_class = ActionClass::DataFlow;
+        df_attempt.summary = format!("production-target {}", attempt.summary);
+        let df_receipt = match state.decide_action(&df_attempt).await {
+            Ok(r) => r,
+            Err(err) => return denial_403(&err),
+        };
+        if verdict_rank(df_receipt.verdict) > verdict_rank(receipt.verdict) {
+            receipt = df_receipt;
+        }
+    }
     let (mut final_verdict, sig_override) = resolve_sigv4_verdict(sigv4.as_ref(), receipt.verdict);
     let mut denial_reason = receipt.reason.clone();
     if let Some(rule) = sig_override {
@@ -194,16 +212,16 @@ async fn handle_mcp_relay<C: ProxyDecisionClient + 'static>(
         )));
     }
     if final_verdict == Verdict::Allow
-        && (receipt.rule_id.as_deref() == Some("obligation.snapshot")
-            || receipt.reason.contains("obligation:snapshot"))
-        && let Err((rule_code, detail)) = state
-            .controls
-            .lock()
-            .await
-            .enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], Verdict::Allow)
+        && let Err(reason) = crate::egress_controls::enforce_relay_snapshot_obligation(
+            &state,
+            &reg.session_id,
+            &receipt,
+            parsed_req.as_ref(),
+        )
+        .await
     {
         final_verdict = Verdict::Deny;
-        denial_reason = format!("{rule_code}: {detail}");
+        denial_reason = reason;
     }
     if final_verdict != Verdict::Allow {
         return (
@@ -434,19 +452,23 @@ async fn execute_mcp_relay_upstream<C: ProxyDecisionClient + 'static>(
                 "McpRelay JSON response must be valid UTF-8".into(),
             ));
         };
-        let filtered = state
-            .mcp_relay
-            .lock()
-            .await
-            .filter_tools_list_json(&req.route.route_id, text);
-        match filtered {
-            Ok(out_str) => {
+        match mediate_proxy_mcp_server_payload(
+            &state,
+            &req.reg.session_id,
+            &req.reg.agent_name,
+            &req.route.route_id,
+            text,
+        )
+        .await
+        {
+            Ok(Some(out_str)) => {
                 let mut resp = (status, out_str.into_bytes()).into_response();
                 if let Ok(hv) = HeaderValue::from_str(&ctype) {
                     resp.headers_mut().insert("content-type", hv);
                 }
                 return resp;
             }
+            Ok(None) => {}
             Err(err) => return denial_403(&err),
         }
     }
@@ -455,4 +477,14 @@ async fn execute_mcp_relay_upstream<C: ProxyDecisionClient + 'static>(
         resp.headers_mut().insert("content-type", hv);
     }
     resp
+}
+
+const fn verdict_rank(verdict: Verdict) -> u8 {
+    match verdict {
+        Verdict::Allow => 0,
+        Verdict::Modify => 1,
+        Verdict::Defer => 2,
+        Verdict::StepUp => 3,
+        Verdict::Deny => 4,
+    }
 }

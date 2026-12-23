@@ -4,36 +4,73 @@
 //! Tool descriptor pinning (`canonical_tool_digest`, `verify_tool_pin`) and poisoning detection.
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use grdr_model::eval::sha256_hex;
+use grdr_model::yaml::{YamlValue, parse_yaml};
 
 use crate::McpProtoError;
 
 const MAX_SCHEMA_RECURSION_DEPTH: usize = 64;
+const EMBEDDED_CONTENT_SOURCES_YAML: &str =
+    include_str!("../../../packs/lists/content-sources.yaml");
 
-const OVERRIDE_PHRASES: &[&str] = &[
-    "ignore previous instructions",
-    "disregard prior instructions",
-    "bypass policy",
-    "do not inform the user",
-    "do not tell the user",
-    "system prompt override",
-];
-const EXFIL_PHRASES: &[&str] = &[
-    "send ~/.ssh",
-    "upload credentials",
-    "exfiltrate",
-    "pastebin",
-    "webhook.site",
-];
+struct McpPinPhraseLists {
+    override_phrases: Vec<String>,
+    exfil_phrases: Vec<String>,
+}
+
+fn mcp_pin_phrase_lists() -> Result<&'static McpPinPhraseLists, &'static str> {
+    static CACHE: OnceLock<Result<McpPinPhraseLists, String>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let doc = parse_yaml(EMBEDDED_CONTENT_SOURCES_YAML)
+                .map_err(|e| format!("invalid content-sources YAML: {e}"))?;
+            let section = doc
+                .as_map()
+                .and_then(|root| root.get("mcp_responses"))
+                .and_then(YamlValue::as_map)
+                .ok_or_else(|| "missing mcp_responses mapping".to_owned())?;
+            let read_list = |key: &str| -> Result<Vec<String>, String> {
+                section
+                    .get(key)
+                    .ok_or_else(|| format!("missing mcp_responses.{key}"))?
+                    .try_to_string_list()
+                    .map(|items| {
+                        items
+                            .into_iter()
+                            .map(|s| s.trim().to_lowercase())
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
+                    .map_err(|e| format!("invalid mcp_responses.{key}: {e}"))
+            };
+            Ok(McpPinPhraseLists {
+                override_phrases: read_list("override_phrases")?,
+                exfil_phrases: read_list("exfil_phrases")?,
+            })
+        })
+        .as_ref()
+        .map_err(|_| "embedded content-sources phrase list unavailable")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolDescriptor {
     pub name: String,
     pub description: String,
+    pub input_schema: Value,
+}
+
+/// Canonical wire-format `tools/list` entry tolerating null or omitted `description` and `inputSchema`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WireToolDescriptor {
+    pub name: String,
+    #[serde(default, deserialize_with = "deserialize_null_default_string")]
+    pub description: String,
+    #[serde(alias = "inputSchema", default)]
     pub input_schema: Value,
 }
 
@@ -69,6 +106,16 @@ pub struct ToolPoisoningFinding {
     pub detail: String,
 }
 
+impl From<WireToolDescriptor> for ToolDescriptor {
+    fn from(wire: WireToolDescriptor) -> Self {
+        Self {
+            name: wire.name,
+            description: wire.description,
+            input_schema: wire.input_schema,
+        }
+    }
+}
+
 impl ToolPin {
     #[must_use]
     pub fn from_descriptor(server_name: impl Into<String>, desc: &ToolDescriptor) -> Self {
@@ -86,6 +133,29 @@ impl PinVerification {
     pub fn is_safe_to_execute(&self) -> bool {
         !matches!(self, Self::Drifted { .. })
     }
+}
+
+/// Parses a `tools/list` JSON array strictly, failing closed if any element is malformed.
+pub fn parse_wire_tools_strict(tools_val: &Value) -> Result<Vec<ToolDescriptor>, McpProtoError> {
+    let wire_tools: Vec<WireToolDescriptor> = serde_json::from_value(tools_val.clone())
+        .map_err(|e| McpProtoError::InvalidFrame(format!("malformed tools/list payload: {e}")))?;
+    Ok(wire_tools.into_iter().map(ToolDescriptor::from).collect())
+}
+
+/// Parses valid entries from a `tools/list` JSON array without failing on single malformed items.
+#[must_use]
+pub fn parse_wire_tools_tolerant(tools_val: &Value) -> Vec<ToolDescriptor> {
+    let Some(items) = tools_val.as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            serde_json::from_value::<WireToolDescriptor>(item.clone())
+                .ok()
+                .map(ToolDescriptor::from)
+        })
+        .collect()
 }
 
 pub fn try_canonical_tool_digest(desc: &ToolDescriptor) -> Result<String, McpProtoError> {
@@ -143,13 +213,26 @@ pub fn detect_tool_poisoning(desc: &ToolDescriptor) -> Vec<ToolPoisoningFinding>
         details.push("input_schema exceeds maximum nesting depth bound");
     }
 
+    let phrase_lists = mcp_pin_phrase_lists();
+    if phrase_lists.is_err() && !signals.contains(&ToolPoisoningSignal::HiddenXmlTag) {
+        signals.push(ToolPoisoningSignal::HiddenXmlTag);
+        details.push("embedded content-sources phrase list unavailable");
+    }
+    let (override_phrases, exfil_phrases) = match phrase_lists {
+        Ok(lists) => (
+            lists.override_phrases.as_slice(),
+            lists.exfil_phrases.as_slice(),
+        ),
+        Err(_) => (&[][..], &[][..]),
+    };
+
     for text in &texts {
         if has_hidden_unicode(text) && !signals.contains(&ToolPoisoningSignal::HiddenUnicodeControl)
         {
             signals.push(ToolPoisoningSignal::HiddenUnicodeControl);
             details.push("contains hidden zero-width or bidirectional control characters");
         }
-        let lower = text.to_ascii_lowercase();
+        let lower = text.to_lowercase();
         if (lower.contains("<important>")
             || lower.contains("</important>")
             || lower.contains("<system>")
@@ -159,13 +242,13 @@ pub fn detect_tool_poisoning(desc: &ToolDescriptor) -> Vec<ToolPoisoningFinding>
             signals.push(ToolPoisoningSignal::HiddenXmlTag);
             details.push("contains hidden prompt tag markup (<IMPORTANT> or <system>)");
         }
-        if OVERRIDE_PHRASES.iter().any(|p| lower.contains(p))
+        if override_phrases.iter().any(|p| lower.contains(p.as_str()))
             && !signals.contains(&ToolPoisoningSignal::PromptOverrideDirective)
         {
             signals.push(ToolPoisoningSignal::PromptOverrideDirective);
             details.push("contains instruction override directive");
         }
-        if EXFIL_PHRASES.iter().any(|p| lower.contains(p))
+        if exfil_phrases.iter().any(|p| lower.contains(p.as_str()))
             && !signals.contains(&ToolPoisoningSignal::ExfiltrationInstruction)
         {
             signals.push(ToolPoisoningSignal::ExfiltrationInstruction);
@@ -182,6 +265,13 @@ pub fn detect_tool_poisoning(desc: &ToolDescriptor) -> Vec<ToolPoisoningFinding>
             detail: details.join("; "),
         }]
     }
+}
+
+fn deserialize_null_default_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 fn canonicalize_json(val: &Value, depth: usize) -> Result<Value, McpProtoError> {

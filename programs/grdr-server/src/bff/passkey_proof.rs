@@ -28,11 +28,24 @@ pub(super) struct Action {
     body_sha256: String,
 }
 
+fn default_backup_eligible() -> bool {
+    true
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StoredProof {
     pub(super) action: Action,
     pub(super) issued_at: i64,
+    // Fail closed if a stored proof predates backup-eligibility tracking.
+    #[serde(default = "default_backup_eligible")]
+    pub(super) backup_eligible: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct SpentPasskeyProof {
+    pub(super) age_s: i64,
+    pub(super) backup_eligible: bool,
 }
 
 impl Action {
@@ -64,7 +77,7 @@ impl Bff {
         &self,
         request: &mut Request,
         session: &Session,
-    ) -> Result<Option<i64>, Error> {
+    ) -> Result<Option<SpentPasskeyProof>, Error> {
         if !request.headers().contains_key(PROOF_HEADER) {
             return Ok(None);
         }
@@ -105,7 +118,10 @@ impl Bff {
             .as_second()
             .saturating_sub(stored.issued_at)
             .max(0);
-        Ok(Some(age))
+        Ok(Some(SpentPasskeyProof {
+            age_s: age,
+            backup_eligible: stored.backup_eligible,
+        }))
     }
 }
 
@@ -137,7 +153,7 @@ mod tests {
             .issue(Account {
                 id: "acc_author".into(),
                 tenant: DEFAULT_TENANT.into(),
-                scopes: vec![],
+                roles: vec![],
             })
             .unwrap();
         let cookie = issued.to_str().unwrap().split(';').next().unwrap();
@@ -176,6 +192,7 @@ mod tests {
         let stored = StoredProof {
             action,
             issued_at: Timestamp::now().as_second(),
+            backup_eligible: false,
         };
         bff.save_pending(&proof_key(&session, &proof).unwrap(), &stored, 30)
             .unwrap();
@@ -194,6 +211,7 @@ mod tests {
         let stored = StoredProof {
             action: stored.action,
             issued_at: Timestamp::now().as_second(),
+            backup_eligible: false,
         };
         bff.save_pending(&proof_key(&session, &proof).unwrap(), &stored, 30)
             .unwrap();
@@ -211,6 +229,7 @@ mod tests {
         let stored = StoredProof {
             action: stored.action,
             issued_at: Timestamp::now().as_second(),
+            backup_eligible: false,
         };
         bff.save_pending(&proof_key(&session, &proof).unwrap(), &stored, 30)
             .unwrap();

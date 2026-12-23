@@ -11,6 +11,7 @@ use crate::auth::{AuthPlane, ServerSecurityConfig};
 use crate::routes::{self, CONSOLE_OVERVIEW_PATH};
 use crate::store::{AppState, StorageBackend};
 
+const LAUNCH_PATH: &str = "/_grdr/console/launch";
 const HOST: &str = "127.0.0.1:18920";
 const ORIGIN: &str = "http://127.0.0.1:18920";
 const PRIVACY: &str = "/grdr.api.tenancy.v1alpha1.UserService/UpdatePrivacyConfig";
@@ -211,88 +212,229 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
     )
     .await;
     assert_eq!(wrong_realm.status(), StatusCode::UNAUTHORIZED);
-    let cross_tenant = send(
+    let switch_src = crate::confirm::test_support::pair_headers(&[
+        ("content-type", "application/json"),
+        ("cookie", &cookie),
+        ("x-grdr-csrf", csrf),
+        ("host", HOST),
+        ("origin", ORIGIN),
+        (FETCH_SITE, "same-origin"),
+    ]);
+    let switch_body = json!({"orgId":"org_other"}).to_string();
+    let switch_confirm = crate::confirm::test_support::preview_confirm_headers(
         &app,
-        local_request(
-            Method::POST,
-            "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
-        )
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::COOKIE, &cookie)
-        .header("x-grdr-csrf", csrf)
-        .header("x-grdr-confirm", "confirmed"),
-        json!({"orgId":"org_other"}).to_string(),
+        Method::POST,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
+        &switch_src,
+        switch_body.as_bytes(),
     )
     .await;
+    let mut switch_req = local_request(
+        Method::POST,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
+    )
+    .header(header::CONTENT_TYPE, "application/json")
+    .header(header::COOKIE, &cookie)
+    .header("x-grdr-csrf", csrf);
+    for (k, v) in switch_confirm {
+        switch_req = switch_req.header(k, v);
+    }
+    let cross_tenant = send(&app, switch_req, switch_body).await;
     assert_eq!(cross_tenant.status(), StatusCode::FORBIDDEN);
     assert!(
         error_detail(cross_tenant).await["message"]
             .as_str()
             .unwrap()
-            .contains("provider:act_as")
+            .contains("delegation.use")
     );
 
-    let proposal = send(
+    let prop_body = json!({
+        "title": "Propose credential store policy",
+        "operations": [{"kind": "update_rule_mode", "rule_id": "essentials.credential-stores", "mode": "off"}]
+    })
+    .to_string();
+    let prop_confirm = crate::confirm::test_support::preview_confirm_headers(
         &app,
-        local_request(Method::POST, "/v1/policy-changes")
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::COOKIE, &cookie)
-            .header("x-grdr-csrf", csrf)
-            .header("x-grdr-confirm", "confirmed")
-            .header("idempotency-key", "launch-proposal"),
-        json!({
-            "title": "Propose credential store policy",
-            "operations": [{"kind": "update_rule_mode", "rule_id": "essentials.credential-stores", "mode": "off"}]
-        }).to_string(),
-    ).await;
+        Method::POST,
+        "/v1/policy-changes",
+        &switch_src,
+        prop_body.as_bytes(),
+    )
+    .await;
+    let mut prop_req = local_request(Method::POST, "/v1/policy-changes")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, &cookie)
+        .header("x-grdr-csrf", csrf)
+        .header("idempotency-key", "launch-proposal");
+    for (k, v) in prop_confirm {
+        prop_req = prop_req.header(k, v);
+    }
+    let proposal = send(&app, prop_req, prop_body).await;
     assert_eq!(proposal.status(), StatusCode::OK);
     let change: Value =
         serde_json::from_slice(&to_bytes(proposal.into_body(), 32_768).await.unwrap()).unwrap();
     let change_id = change["change"]["id"].as_str().unwrap();
-    let forbidden = send(
+    let apply_path = format!("/v1/policy-changes/{change_id}:apply");
+    let apply_confirm = crate::confirm::test_support::preview_confirm_headers(
         &app,
-        local_request(
-            Method::POST,
-            &format!("/v1/policy-changes/{change_id}:apply"),
-        )
+        Method::POST,
+        &apply_path,
+        &switch_src,
+        b"{}",
+    )
+    .await;
+    let mut apply_req = local_request(Method::POST, &apply_path)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::COOKIE, &cookie)
         .header("x-grdr-csrf", csrf)
-        .header("x-grdr-confirm", "confirmed")
-        .header("idempotency-key", "launch-apply"),
-        "{}",
-    )
-    .await;
-    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+        .header("idempotency-key", "launch-apply");
+    for (k, v) in apply_confirm {
+        apply_req = apply_req.header(k, v);
+    }
+    let submitted = send(&app, apply_req, "{}").await;
+    assert_eq!(submitted.status(), StatusCode::OK);
+    let submitted: Value =
+        serde_json::from_slice(&to_bytes(submitted.into_body(), 32_768).await.unwrap()).unwrap();
+    assert_eq!(
+        submitted["change"]["state"], "AWAITING_APPROVAL",
+        "the local Console only proposes, so its widening change waits for an approver"
+    );
 
-    let prior_mode = state_privacy(&app, &cookie).await;
-    let invalid = send(
-        &app,
-        local_request(Method::POST, PRIVACY)
+    for suffix in ["check", "simulate"] {
+        let denied = send(
+            &app,
+            local_request(
+                Method::POST,
+                &format!("/v1/policy-changes/{change_id}:{suffix}"),
+            )
             .header(header::CONTENT_TYPE, "application/json")
-            .header(header::AUTHORIZATION, "Bearer console-token")
-            .header("x-grdr-confirm", "typed"),
-        json!({
-            "identityMode": "IDENTITY_MODE_PSEUDONYMOUS",
-            "userRiskScoring": true
-        })
-        .to_string(),
+            .header(header::COOKIE, &cookie)
+            .header("x-grdr-csrf", csrf),
+            "{}",
+        )
+        .await;
+        assert_eq!(
+            denied.status(),
+            StatusCode::FORBIDDEN,
+            "local Console must not run :{suffix}"
+        );
+    }
+
+    let tok_src = crate::confirm::test_support::pair_headers(&[
+        ("content-type", "application/json"),
+        ("authorization", "Bearer console-token"),
+    ]);
+    let other_body = json!({
+        "title": "Admin proposal",
+        "operations": [{"kind": "update_rule_mode", "rule_id": "essentials.credential-stores", "mode": "watch"}]
+    })
+    .to_string();
+    let other_confirm = crate::confirm::test_support::preview_confirm_headers(
+        &app,
+        Method::POST,
+        "/v1/policy-changes",
+        &tok_src,
+        other_body.as_bytes(),
     )
     .await;
+    let mut other_req = local_request(Method::POST, "/v1/policy-changes")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, "Bearer console-token")
+        .header("idempotency-key", "admin-proposal");
+    for (k, v) in other_confirm {
+        other_req = other_req.header(k, v);
+    }
+    let other_created = send(&app, other_req, other_body).await;
+    assert_eq!(other_created.status(), StatusCode::OK);
+    let other_json: Value =
+        serde_json::from_slice(&to_bytes(other_created.into_body(), 32_768).await.unwrap())
+            .unwrap();
+    let other_id = other_json["change"]["id"].as_str().unwrap();
+    let other_cancel_path = format!("/v1/policy-changes/{other_id}:cancel");
+    let other_cancel_confirm = crate::confirm::test_support::preview_confirm_headers(
+        &app,
+        Method::POST,
+        &other_cancel_path,
+        &switch_src,
+        b"{}",
+    )
+    .await;
+    let mut other_cancel_req = local_request(Method::POST, &other_cancel_path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, &cookie)
+        .header("x-grdr-csrf", csrf)
+        .header("idempotency-key", "launch-cancel-other");
+    for (k, v) in other_cancel_confirm {
+        other_cancel_req = other_cancel_req.header(k, v);
+    }
+    let other_cancel = send(&app, other_cancel_req, "{}").await;
+    assert_eq!(other_cancel.status(), StatusCode::FORBIDDEN);
+    let own_cancel_path = format!("/v1/policy-changes/{change_id}:cancel");
+    let own_cancel_confirm = crate::confirm::test_support::preview_confirm_headers(
+        &app,
+        Method::POST,
+        &own_cancel_path,
+        &switch_src,
+        b"{}",
+    )
+    .await;
+    let mut own_cancel_req = local_request(Method::POST, &own_cancel_path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, &cookie)
+        .header("x-grdr-csrf", csrf)
+        .header("idempotency-key", "launch-cancel-own");
+    for (k, v) in own_cancel_confirm {
+        own_cancel_req = own_cancel_req.header(k, v);
+    }
+    let own_cancel = send(&app, own_cancel_req, "{}").await;
+    assert_eq!(own_cancel.status(), StatusCode::OK);
+    let prior_mode = state_privacy(&app, &cookie).await;
+    let invalid_body = json!({
+        "identityMode": "IDENTITY_MODE_PSEUDONYMOUS",
+        "userRiskScoring": true
+    })
+    .to_string();
+    let inv_confirm = crate::confirm::test_support::preview_confirm_headers(
+        &app,
+        Method::POST,
+        PRIVACY,
+        &tok_src,
+        invalid_body.as_bytes(),
+    )
+    .await;
+    let mut inv_req = local_request(Method::POST, PRIVACY)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, "Bearer console-token");
+    for (k, v) in inv_confirm {
+        inv_req = inv_req.header(k, v);
+    }
+    let invalid = send(&app, inv_req, invalid_body).await;
     assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
     assert_eq!(state_privacy(&app, &cookie).await, prior_mode);
 
     let privacy = |mode: &str| {
-        send(
-            &app,
-            local_request(Method::POST, PRIVACY)
+        let app_ref = &app;
+        let tok_ref = &tok_src;
+        let payload = json!({"identityMode": mode}).to_string();
+        async move {
+            let confirm = crate::confirm::test_support::preview_confirm_headers(
+                app_ref,
+                Method::POST,
+                PRIVACY,
+                tok_ref,
+                payload.as_bytes(),
+            )
+            .await;
+            let mut req = local_request(Method::POST, PRIVACY)
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::AUTHORIZATION, "Bearer console-token")
-                .header("x-grdr-confirm", "typed")
                 .header("x-grdr-step-up", "any-legacy-token")
-                .header(crate::step_up::PROOF_HEADER, "forged"),
-            json!({"identityMode": mode}).to_string(),
-        )
+                .header(crate::step_up::PROOF_HEADER, "forged");
+            for (k, v) in confirm {
+                req = req.header(k, v);
+            }
+            send(app_ref, req, payload).await
+        }
     };
     assert_eq!(
         privacy("IDENTITY_MODE_PSEUDONYMOUS").await.status(),
@@ -361,68 +503,6 @@ fn showing_the_launch_link_restarts_its_full_lifetime() {
 }
 
 #[tokio::test]
-async fn empty_and_configured_cors_are_realm_specific() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
-    let console_health = "/grdr.api.overview.v1alpha1.OverviewService/GetHealth?encoding=json";
-    let operator_health =
-        "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth?encoding=json";
-    let operator_security = ServerSecurityConfig {
-        operator_token: Some("operator-cors-test".into()),
-        ..Default::default()
-    };
-    let config = ServerSecurityConfig {
-        cors_origins: vec!["*".into(), "http://localhost:5173".into()],
-        operator_cors_origins: vec!["http://localhost:5174".into()],
-        ..operator_security.clone()
-    };
-    let console_default = routes::build_console_router_with_security(
-        state.clone(),
-        None,
-        ServerSecurityConfig::default(),
-    );
-    let operator_default =
-        routes::build_operator_router_with_security(state.clone(), None, operator_security);
-    let console = routes::build_console_router_with_security(state.clone(), None, config.clone());
-    let operator = routes::build_operator_router_with_security(state, None, config);
-    for (app, health, origin, allowed) in [
-        (
-            &console_default,
-            console_health,
-            "http://localhost:5173",
-            false,
-        ),
-        (
-            &operator_default,
-            operator_health,
-            "http://localhost:5174",
-            false,
-        ),
-        (&console, console_health, "http://localhost:5173", true),
-        (&operator, operator_health, "http://localhost:5173", false),
-        (&operator, operator_health, "http://localhost:5174", true),
-        (&console, console_health, "http://localhost:5174", false),
-    ] {
-        let response = send(
-            app,
-            Request::builder()
-                .uri(health)
-                .header(header::AUTHORIZATION, "Bearer operator-cors-test")
-                .header(header::ORIGIN, origin),
-            Body::empty(),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            response
-                .headers()
-                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
-                .map(|value| value.to_str().unwrap()),
-            allowed.then_some(origin)
-        );
-    }
-}
-
-#[tokio::test]
 async fn https_bff_origin_cannot_mint_a_local_launch_link() {
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
     let https_origin = format!("https://{HOST}");
@@ -448,7 +528,7 @@ async fn https_bff_origin_cannot_mint_a_local_launch_link() {
             Account {
                 id: LAUNCH_PRINCIPAL_ID.into(),
                 tenant: DEFAULT_TENANT.into(),
-                scopes: vec![],
+                roles: vec![],
             },
             SignIn::LocalConsole,
         ),

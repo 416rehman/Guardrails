@@ -1,0 +1,648 @@
+openapi: 3.1.0
+info:
+  title: grdr.common.v1alpha1
+  description: API documentation for grdr.common.v1alpha1
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    grdr.common.v1alpha1.ActionClass:
+      type: string
+      title: ActionClass
+      enum:
+        - ACTION_CLASS_UNSPECIFIED
+        - ACTION_CLASS_EXEC
+        - ACTION_CLASS_FILE_READ
+        - ACTION_CLASS_FILE_WRITE
+        - ACTION_CLASS_FILE_DELETE
+        - ACTION_CLASS_NET_CONNECT
+        - ACTION_CLASS_NET_REQUEST
+        - ACTION_CLASS_LLM_REQUEST
+        - ACTION_CLASS_MCP_CONNECT
+        - ACTION_CLASS_MCP_CALL
+        - ACTION_CLASS_CRED_USE
+        - ACTION_CLASS_AGENT_SPAWN
+        - ACTION_CLASS_CONFIG_CHANGE
+        - ACTION_CLASS_ELEVATE
+        - ACTION_CLASS_UI_ACT
+        - ACTION_CLASS_DATA_FLOW
+      description: High-level agent action classification evaluated by policy (closed enum; Design 04 R-1/13).
+    grdr.common.v1alpha1.ActionOutcome:
+      type: string
+      title: ActionOutcome
+      enum:
+        - ACTION_OUTCOME_UNSPECIFIED
+        - ACTION_OUTCOME_ATTEMPTED
+        - ACTION_OUTCOME_COMPLETED
+        - ACTION_OUTCOME_DENIED
+        - ACTION_OUTCOME_FAILED
+        - ACTION_OUTCOME_UNKNOWN
+      description: Observed or enforced outcome of an action attempt.
+    grdr.common.v1alpha1.ActionPhase:
+      type: string
+      title: ActionPhase
+      enum:
+        - ACTION_PHASE_UNSPECIFIED
+        - ACTION_PHASE_INTENT
+        - ACTION_PHASE_OUTCOME
+      description: Lifecycle phase of an evaluated or observed action.
+    grdr.common.v1alpha1.ActorKind:
+      type: string
+      title: ActorKind
+      enum:
+        - ACTOR_KIND_UNSPECIFIED
+        - ACTOR_KIND_HUMAN
+        - ACTOR_KIND_AGENT
+        - ACTOR_KIND_SYSTEM
+        - ACTOR_KIND_EXTERNAL
+        - ACTOR_KIND_UNDETERMINED
+      description: Broad classification of the initiating actor on a telemetry envelope (Design 04 R4).
+    grdr.common.v1alpha1.AgentLifecycle:
+      type: string
+      title: AgentLifecycle
+      enum:
+        - AGENT_LIFECYCLE_UNSPECIFIED
+        - AGENT_LIFECYCLE_DISCOVERED
+        - AGENT_LIFECYCLE_ACTIVE
+        - AGENT_LIFECYCLE_SUSPENDED
+        - AGENT_LIFECYCLE_RETIRED
+      description: Lifecycle status of an agent instance on endpoints and registries (15-29).
+    grdr.common.v1alpha1.ApprovalGrade:
+      type: string
+      title: ApprovalGrade
+      enum:
+        - APPROVAL_GRADE_UNSPECIFIED
+        - APPROVAL_GRADE_G0
+        - APPROVAL_GRADE_G1
+        - APPROVAL_GRADE_G2
+        - APPROVAL_GRADE_G3
+      description: Approval grade required to grant an Ask/StepUp request.
+    grdr.common.v1alpha1.ApprovalStatus:
+      type: string
+      title: ApprovalStatus
+      enum:
+        - APPROVAL_STATUS_UNSPECIFIED
+        - APPROVAL_STATUS_PENDING
+        - APPROVAL_STATUS_APPROVED
+        - APPROVAL_STATUS_DENIED
+        - APPROVAL_STATUS_EXPIRED
+      description: Lifecycle status of an approval request.
+    grdr.common.v1alpha1.ArtifactKind:
+      type: string
+      title: ArtifactKind
+      enum:
+        - ARTIFACT_KIND_UNSPECIFIED
+        - ARTIFACT_KIND_SKILL
+        - ARTIFACT_KIND_RULE
+        - ARTIFACT_KIND_PLUGIN
+        - ARTIFACT_KIND_COMMAND
+        - ARTIFACT_KIND_SUBAGENT
+        - ARTIFACT_KIND_OTHER
+      description: Type of AI coding artifact discovered on an endpoint.
+    grdr.common.v1alpha1.ArtifactScope:
+      type: string
+      title: ArtifactScope
+      enum:
+        - ARTIFACT_SCOPE_UNSPECIFIED
+        - ARTIFACT_SCOPE_USER
+        - ARTIFACT_SCOPE_WORKSPACE
+        - ARTIFACT_SCOPE_MANAGED
+      description: Scope where an artifact is installed on the host.
+    grdr.common.v1alpha1.AssuranceLevel:
+      type: string
+      title: AssuranceLevel
+      enum:
+        - ASSURANCE_LEVEL_UNSPECIFIED
+        - ASSURANCE_LEVEL_AL0
+        - ASSURANCE_LEVEL_AL1
+        - ASSURANCE_LEVEL_AL2
+        - ASSURANCE_LEVEL_AL3
+        - ASSURANCE_LEVEL_AL4
+      description: Composite endpoint/agent assurance level (AL0..AL4).
+    grdr.common.v1alpha1.AttributionEvidenceKind:
+      type: string
+      title: AttributionEvidenceKind
+      enum:
+        - ATTRIBUTION_EVIDENCE_KIND_UNSPECIFIED
+        - ATTRIBUTION_EVIDENCE_KIND_SESSION_CONTAINER
+        - ATTRIBUTION_EVIDENCE_KIND_HOOK_CORRELATION
+        - ATTRIBUTION_EVIDENCE_KIND_DECLARED_ONLY
+        - ATTRIBUTION_EVIDENCE_KIND_LINEAGE
+        - ATTRIBUTION_EVIDENCE_KIND_HUMAN_ENTRY
+        - ATTRIBUTION_EVIDENCE_KIND_SYSTEM_PRINCIPAL
+        - ATTRIBUTION_EVIDENCE_KIND_INFLUENCED
+        - ATTRIBUTION_EVIDENCE_KIND_EXEC_TAG
+        - ATTRIBUTION_EVIDENCE_KIND_OTHER
+      description: Deterministic evidence category supporting agent attribution edges (open enum, 06 R-15).
+    grdr.common.v1alpha1.BackupDrillStatus:
+      type: string
+      title: BackupDrillStatus
+      enum:
+        - BACKUP_DRILL_STATUS_UNSPECIFIED
+        - BACKUP_DRILL_STATUS_PASSED
+        - BACKUP_DRILL_STATUS_RUNNING
+        - BACKUP_DRILL_STATUS_FAILED
+      description: Backup/restore verification drill outcome status (closed enum).
+    grdr.common.v1alpha1.BrowserDlpClass:
+      type: string
+      title: BrowserDlpClass
+      enum:
+        - BROWSER_DLP_CLASS_UNSPECIFIED
+        - BROWSER_DLP_CLASS_FILE_UPLOAD
+        - BROWSER_DLP_CLASS_PASTE_SECRET
+        - BROWSER_DLP_CLASS_SOURCE_CODE
+        - BROWSER_DLP_CLASS_CUSTOMER_PII
+      description: Browser DLP inspection action classification.
+    grdr.common.v1alpha1.CaptureLevel:
+      type: string
+      title: CaptureLevel
+      enum:
+        - CAPTURE_LEVEL_UNSPECIFIED
+        - CAPTURE_LEVEL_METADATA
+        - CAPTURE_LEVEL_REDACTED_ARGUMENTS
+        - CAPTURE_LEVEL_REDACTED_CONTENT
+        - CAPTURE_LEVEL_FULL_CONTENT
+      description: Endpoint capture ceiling controlling what field sensitivity classes leave the device (04, D-51).
+    grdr.common.v1alpha1.ChannelKind:
+      type: string
+      title: ChannelKind
+      enum:
+        - CHANNEL_KIND_UNSPECIFIED
+        - CHANNEL_KIND_HOOK_CALLBACK
+        - CHANNEL_KIND_SENSOR_EXEC
+        - CHANNEL_KIND_PROXY_HTTP
+        - CHANNEL_KIND_MCP_BROKER
+        - CHANNEL_KIND_OTLP
+        - CHANNEL_KIND_TRANSCRIPT_TAIL
+        - CHANNEL_KIND_OTHER
+      description: Telemetry capture channel used by a sensor or adapter (open enum).
+    grdr.common.v1alpha1.CompatOutcomeKind:
+      type: string
+      title: CompatOutcomeKind
+      enum:
+        - COMPAT_OUTCOME_KIND_UNSPECIFIED
+        - COMPAT_OUTCOME_KIND_COMPATIBLE
+        - COMPAT_OUTCOME_KIND_COMPATIBLE_WITH_WARNINGS
+        - COMPAT_OUTCOME_KIND_INCOMPATIBLE
+      description: Upgrade compatibility preflight check outcome (closed enum).
+    grdr.common.v1alpha1.ConfigRevisionLifecycle:
+      type: string
+      title: ConfigRevisionLifecycle
+      enum:
+        - CONFIG_REVISION_LIFECYCLE_UNSPECIFIED
+        - CONFIG_REVISION_LIFECYCLE_DRAFT
+        - CONFIG_REVISION_LIFECYCLE_VALIDATED
+        - CONFIG_REVISION_LIFECYCLE_APPLYING
+        - CONFIG_REVISION_LIFECYCLE_APPLIED
+        - CONFIG_REVISION_LIFECYCLE_ROLLED_BACK
+        - CONFIG_REVISION_LIFECYCLE_SUPERSEDED
+        - CONFIG_REVISION_LIFECYCLE_DISCARDED
+      description: Operator runtime configuration revision lifecycle (closed enum).
+    grdr.common.v1alpha1.ContainmentMode:
+      type: string
+      title: ContainmentMode
+      enum:
+        - CONTAINMENT_MODE_UNSPECIFIED
+        - CONTAINMENT_MODE_NONE
+        - CONTAINMENT_MODE_DELEGATE
+        - CONTAINMENT_MODE_WRAP_TOOLS
+        - CONTAINMENT_MODE_WRAP_AGENT
+      description: Session/process sandbox containment enforcement strategy (D-21).
+    grdr.common.v1alpha1.ControlPoint:
+      type: string
+      title: ControlPoint
+      enum:
+        - CONTROL_POINT_UNSPECIFIED
+        - CONTROL_POINT_HOOK
+        - CONTROL_POINT_MCP_BROKER
+        - CONTROL_POINT_PROXY
+        - CONTROL_POINT_SANDBOX
+        - CONTROL_POINT_SENSOR
+        - CONTROL_POINT_BROWSER
+        - CONTROL_POINT_GATEWAY
+        - CONTROL_POINT_CONNECTOR
+      description: Enforcement surface where an action attempt was intercepted (closed enum; Design 04).
+    grdr.common.v1alpha1.ControlStrength:
+      type: string
+      title: ControlStrength
+      enum:
+        - CONTROL_STRENGTH_UNSPECIFIED
+        - CONTROL_STRENGTH_NONE
+        - CONTROL_STRENGTH_REQUEST
+        - CONTROL_STRENGTH_SCOPED_BOUNDARY
+        - CONTROL_STRENGTH_MANDATORY_BOUNDARY
+      description: Enforcement boundary control strength.
+    grdr.common.v1alpha1.CredentialMode:
+      type: string
+      title: CredentialMode
+      enum:
+        - CREDENTIAL_MODE_UNSPECIFIED
+        - CREDENTIAL_MODE_VENDOR_LOGIN
+        - CREDENTIAL_MODE_GATEWAY
+        - CREDENTIAL_MODE_KEY_HELPER
+        - CREDENTIAL_MODE_FEDERATED
+      description: Model/upstream credential custody mechanism configured for an agent instance (D-27).
+    grdr.common.v1alpha1.DeploymentKeyStatus:
+      type: string
+      title: DeploymentKeyStatus
+      enum:
+        - DEPLOYMENT_KEY_STATUS_UNSPECIFIED
+        - DEPLOYMENT_KEY_STATUS_ACTIVE
+        - DEPLOYMENT_KEY_STATUS_EXHAUSTED
+        - DEPLOYMENT_KEY_STATUS_EXPIRED
+        - DEPLOYMENT_KEY_STATUS_REVOKED
+      description: Status of a device enrolment deployment key.
+    grdr.common.v1alpha1.Disposition:
+      type: string
+      title: Disposition
+      enum:
+        - DISPOSITION_UNSPECIFIED
+        - DISPOSITION_CONFIRMED_AGENT
+        - DISPOSITION_KNOWN_VARIANT
+        - DISPOSITION_LLM_CLIENT
+        - DISPOSITION_NOT_AI
+        - DISPOSITION_SNOOZED
+      description: Discovery triage disposition classifying an observed program identity (05 section 11).
+    grdr.common.v1alpha1.EvidenceKind:
+      type: string
+      title: EvidenceKind
+      enum:
+        - EVIDENCE_KIND_UNSPECIFIED
+        - EVIDENCE_KIND_SPAN_TEXT
+        - EVIDENCE_KIND_ARTIFACT_DIGEST
+        - EVIDENCE_KIND_RECEIPT_REF
+        - EVIDENCE_KIND_PROCESS_LINEAGE
+        - EVIDENCE_KIND_OTHER
+      description: Category of evidence carried inside Finding.EvidenceSpan (open enum).
+    grdr.common.v1alpha1.FactOrigin:
+      type: string
+      title: FactOrigin
+      enum:
+        - FACT_ORIGIN_UNSPECIFIED
+        - FACT_ORIGIN_DETERMINISTIC
+        - FACT_ORIGIN_HEURISTIC
+        - FACT_ORIGIN_MODEL
+      description: Origin classification for extracted action analysis facts (P2).
+    grdr.common.v1alpha1.FindingClass:
+      type: string
+      title: FindingClass
+      enum:
+        - FINDING_CLASS_UNSPECIFIED
+        - FINDING_CLASS_THREAT
+        - FINDING_CLASS_POLICY_VIOLATION
+        - FINDING_CLASS_OVEREAGER
+        - FINDING_CLASS_TAMPER
+        - FINDING_CLASS_COVERAGE_GAP
+        - FINDING_CLASS_OTHER
+      description: Category of security finding generated by detections or policy denials.
+    grdr.common.v1alpha1.FindingLifecycle:
+      type: string
+      title: FindingLifecycle
+      enum:
+        - FINDING_LIFECYCLE_UNSPECIFIED
+        - FINDING_LIFECYCLE_OPEN
+        - FINDING_LIFECYCLE_ACKNOWLEDGED
+        - FINDING_LIFECYCLE_CONTAINED
+        - FINDING_LIFECYCLE_RESOLVED
+      description: Triage lifecycle state of a finding or incident.
+    grdr.common.v1alpha1.FindingSeverity:
+      type: string
+      title: FindingSeverity
+      enum:
+        - FINDING_SEVERITY_UNSPECIFIED
+        - FINDING_SEVERITY_LOW
+        - FINDING_SEVERITY_MEDIUM
+        - FINDING_SEVERITY_HIGH
+        - FINDING_SEVERITY_CRITICAL
+      description: Severity level of a finding or incident.
+    grdr.common.v1alpha1.GapReason:
+      type: string
+      title: GapReason
+      enum:
+        - GAP_REASON_UNSPECIFIED
+        - GAP_REASON_SPOOL_SHEDDING
+        - GAP_REASON_RECORDER_EXPIRED
+        - GAP_REASON_COLLECTOR_LOSS
+        - GAP_REASON_CLOCK_JUMP
+        - GAP_REASON_OTHER
+      description: Explicit reason documenting a missing or expired sequence range on an audit lane (P9).
+    grdr.common.v1alpha1.GrantScope:
+      type: string
+      title: GrantScope
+      enum:
+        - GRANT_SCOPE_UNSPECIFIED
+        - GRANT_SCOPE_ONCE
+        - GRANT_SCOPE_SESSION
+        - GRANT_SCOPE_ONE_HOUR
+      description: Lifetime scope for an approved temporary grant.
+    grdr.common.v1alpha1.HashAlgorithm:
+      type: string
+      title: HashAlgorithm
+      enum:
+        - HASH_ALGORITHM_UNSPECIFIED
+        - HASH_ALGORITHM_SHA256
+        - HASH_ALGORITHM_HMAC_SHA256
+        - HASH_ALGORITHM_OTHER
+      description: Digest or keyed MAC algorithm tag carried on Digest fields (open enum).
+    grdr.common.v1alpha1.IdentityMode:
+      type: string
+      title: IdentityMode
+      enum:
+        - IDENTITY_MODE_UNSPECIFIED
+        - IDENTITY_MODE_NAMED
+        - IDENTITY_MODE_PSEUDONYMOUS
+      description: Organisation privacy visibility mode for developer identities (P8).
+    grdr.common.v1alpha1.IdentityProof:
+      type: string
+      title: IdentityProof
+      enum:
+        - IDENTITY_PROOF_UNSPECIFIED
+        - IDENTITY_PROOF_OBSERVED
+        - IDENTITY_PROOF_SELF_ASSERTED
+        - IDENTITY_PROOF_IDP_ISSUED
+        - IDENTITY_PROOF_ATTESTED
+      description: Identity proof strength backing a principal or workload identity (D-27, design/15).
+    grdr.common.v1alpha1.InstallProfile:
+      type: string
+      title: InstallProfile
+      enum:
+        - INSTALL_PROFILE_UNSPECIFIED
+        - INSTALL_PROFILE_USER
+        - INSTALL_PROFILE_PROTECTED
+      description: Endpoint daemon installation profile.
+    grdr.common.v1alpha1.IntegrationCategory:
+      type: string
+      title: IntegrationCategory
+      enum:
+        - INTEGRATION_CATEGORY_UNSPECIFIED
+        - INTEGRATION_CATEGORY_DIRECTORY_SYNC
+        - INTEGRATION_CATEGORY_SAAS_CONNECTOR
+        - INTEGRATION_CATEGORY_EXPORT_SINK
+      description: External integration category.
+    grdr.common.v1alpha1.IntegrationHealthState:
+      type: string
+      title: IntegrationHealthState
+      enum:
+        - INTEGRATION_HEALTH_STATE_UNSPECIFIED
+        - INTEGRATION_HEALTH_STATE_CONNECTED
+        - INTEGRATION_HEALTH_STATE_AT_RISK
+        - INTEGRATION_HEALTH_STATE_DEGRADED
+        - INTEGRATION_HEALTH_STATE_NOT_CONFIGURED
+      description: Operational health state of an integration.
+    grdr.common.v1alpha1.KillAction:
+      type: string
+      title: KillAction
+      enum:
+        - KILL_ACTION_UNSPECIFIED
+        - KILL_ACTION_FREEZE
+        - KILL_ACTION_KILL
+        - KILL_ACTION_RELEASE
+      description: Emergency control action requested against the kill switch.
+    grdr.common.v1alpha1.KillScope:
+      type: string
+      title: KillScope
+      enum:
+        - KILL_SCOPE_UNSPECIFIED
+        - KILL_SCOPE_SESSION
+        - KILL_SCOPE_DEVICE
+        - KILL_SCOPE_ORGANISATION
+      description: Target scope for emergency kill-switch or freeze actions.
+    grdr.common.v1alpha1.KillState:
+      type: string
+      title: KillState
+      enum:
+        - KILL_STATE_UNSPECIFIED
+        - KILL_STATE_INACTIVE
+        - KILL_STATE_FROZEN
+        - KILL_STATE_KILLED
+      description: Current active state of the emergency kill switch.
+    grdr.common.v1alpha1.Lane:
+      type: string
+      title: Lane
+      enum:
+        - LANE_UNSPECIFIED
+        - LANE_DECISION
+        - LANE_SPINE
+        - LANE_BULK
+        - LANE_EVIDENCE
+        - LANE_LOCAL
+      description: Canonical telemetry shipping lanes mapped 1:1 to spool files and retention (04 section 2, ADR-0041).
+    grdr.common.v1alpha1.MdmFormat:
+      type: string
+      title: MdmFormat
+      enum:
+        - MDM_FORMAT_UNSPECIFIED
+        - MDM_FORMAT_INTUNE_WIN32
+        - MDM_FORMAT_JAMF_MOBILECONFIG
+        - MDM_FORMAT_HEXNODE
+        - MDM_FORMAT_TANIUM
+        - MDM_FORMAT_CHROME_ENTERPRISE
+        - MDM_FORMAT_FIREFOX_GPO
+        - MDM_FORMAT_LINUX_REPO
+      description: Supported enterprise MDM configuration export format.
+    grdr.common.v1alpha1.Mode:
+      type: string
+      title: Mode
+      enum:
+        - MODE_UNSPECIFIED
+        - MODE_OFF
+        - MODE_WATCH
+        - MODE_ASK
+        - MODE_BLOCK
+      description: Enforcement mode applied to a rule or pack (Off, Watch, Ask, Block).
+    grdr.common.v1alpha1.OnFailure:
+      type: string
+      title: OnFailure
+      enum:
+        - ON_FAILURE_UNSPECIFIED
+        - ON_FAILURE_OPEN
+        - ON_FAILURE_CLOSED
+      description: Failure disposition when an enforcer is unreachable.
+    grdr.common.v1alpha1.OrgIntelSignerRole:
+      type: string
+      title: OrgIntelSignerRole
+      enum:
+        - ORG_INTEL_SIGNER_ROLE_UNSPECIFIED
+        - ORG_INTEL_SIGNER_ROLE_DEPLOYMENT
+        - ORG_INTEL_SIGNER_ROLE_ORGANISATION
+      description: Authorised signer role for an organisation intel pack.
+    grdr.common.v1alpha1.PathClass:
+      type: string
+      title: PathClass
+      enum:
+        - PATH_CLASS_UNSPECIFIED
+        - PATH_CLASS_WORKSPACE
+        - PATH_CLASS_HOME
+        - PATH_CLASS_SYSTEM
+        - PATH_CLASS_TEMP
+        - PATH_CLASS_SENSITIVE
+        - PATH_CLASS_EXTERNAL
+      description: Normalised path category preserving structure while hiding local home paths.
+    grdr.common.v1alpha1.ProvenanceKind:
+      type: string
+      title: ProvenanceKind
+      enum:
+        - PROVENANCE_KIND_UNSPECIFIED
+        - PROVENANCE_KIND_OBSERVED
+        - PROVENANCE_KIND_CLAIMED
+        - PROVENANCE_KIND_INFERRED
+        - PROVENANCE_KIND_DERIVED
+      description: Trust tier classifying how an observation or claim was obtained.
+    grdr.common.v1alpha1.ProvenanceSource:
+      type: string
+      title: ProvenanceSource
+      enum:
+        - PROVENANCE_SOURCE_UNSPECIFIED
+        - PROVENANCE_SOURCE_CLAIMED
+        - PROVENANCE_SOURCE_OBSERVED
+        - PROVENANCE_SOURCE_MEDIATED
+        - PROVENANCE_SOURCE_RECONCILED
+      description: Provenance confidence source for telemetry records (closed enum; Design 04 R-13).
+    grdr.common.v1alpha1.ProviderOrgStatus:
+      type: string
+      title: ProviderOrgStatus
+      enum:
+        - PROVIDER_ORG_STATUS_UNSPECIFIED
+        - PROVIDER_ORG_STATUS_HEALTHY
+        - PROVIDER_ORG_STATUS_ATTENTION
+        - PROVIDER_ORG_STATUS_OFFLINE
+      description: Provider multi-org health status (closed enum).
+    grdr.common.v1alpha1.ReidRequestStatus:
+      type: string
+      title: ReidRequestStatus
+      enum:
+        - REID_REQUEST_STATUS_UNSPECIFIED
+        - REID_REQUEST_STATUS_PENDING_QUORUM
+        - REID_REQUEST_STATUS_APPROVED
+        - REID_REQUEST_STATUS_DENIED
+      description: Re-identification approval workflow status (closed enum).
+    grdr.common.v1alpha1.ResolutionKind:
+      type: string
+      title: ResolutionKind
+      enum:
+        - RESOLUTION_KIND_UNSPECIFIED
+        - RESOLUTION_KIND_RESOLVED
+        - RESOLUTION_KIND_UNDETERMINED
+        - RESOLUTION_KIND_UNRESOLVED
+      description: Attribution confidence state for resolving an event to a specific agent session (D-25).
+    grdr.common.v1alpha1.ReviewClusterStatus:
+      type: string
+      title: ReviewClusterStatus
+      enum:
+        - REVIEW_CLUSTER_STATUS_UNSPECIFIED
+        - REVIEW_CLUSTER_STATUS_OPEN
+        - REVIEW_CLUSTER_STATUS_PROMOTED
+        - REVIEW_CLUSTER_STATUS_SUPPRESSED
+        - REVIEW_CLUSTER_STATUS_DISMISSED
+        - REVIEW_CLUSTER_STATUS_ESCALATED
+      description: Review cluster triage lifecycle status (closed enum).
+    grdr.common.v1alpha1.RiskTier:
+      type: string
+      title: RiskTier
+      enum:
+        - RISK_TIER_UNSPECIFIED
+        - RISK_TIER_LOW
+        - RISK_TIER_ELEVATED
+        - RISK_TIER_HIGH
+        - RISK_TIER_CRITICAL
+      description: Additive user risk tier.
+    grdr.common.v1alpha1.SchemaDataClass:
+      type: string
+      title: SchemaDataClass
+      enum:
+        - SCHEMA_DATA_CLASS_UNSPECIFIED
+        - SCHEMA_DATA_CLASS_METADATA
+        - SCHEMA_DATA_CLASS_NAMED_IDENTITY
+        - SCHEMA_DATA_CLASS_CONTENT
+        - SCHEMA_DATA_CLASS_SECRET
+      description: Column visibility class exposed by schema introspection.
+    grdr.common.v1alpha1.ServerHealth:
+      type: string
+      title: ServerHealth
+      enum:
+        - SERVER_HEALTH_UNSPECIFIED
+        - SERVER_HEALTH_OK
+        - SERVER_HEALTH_HEALTHY
+        - SERVER_HEALTH_DEGRADED
+        - SERVER_HEALTH_UNAVAILABLE
+      description: Overall server health status.
+    grdr.common.v1alpha1.SessionLabel:
+      type: string
+      title: SessionLabel
+      enum:
+        - SESSION_LABEL_UNSPECIFIED
+        - SESSION_LABEL_CREDENTIAL_ACCESSED
+        - SESSION_LABEL_UNTRUSTED_WEB_FETCHED
+        - SESSION_LABEL_REPEATED_DENIALS
+        - SESSION_LABEL_TAINTED_EXFIL_RISK
+      description: Behavioural classification labels attached to a session or incident.
+    grdr.common.v1alpha1.SpanKind:
+      type: string
+      title: SpanKind
+      enum:
+        - SPAN_KIND_UNSPECIFIED
+        - SPAN_KIND_INVOKE_AGENT
+        - SPAN_KIND_CHAT
+        - SPAN_KIND_EXECUTE_TOOL
+        - SPAN_KIND_MCP_CALL
+        - SPAN_KIND_OS_EFFECT
+        - SPAN_KIND_SUBAGENT_SPAWN
+        - SPAN_KIND_COMPACTION
+      description: OpenTelemetry-aligned execution span kind for an action attempt.
+    grdr.common.v1alpha1.StorageKind:
+      type: string
+      title: StorageKind
+      enum:
+        - STORAGE_KIND_UNSPECIFIED
+        - STORAGE_KIND_MEMORY
+        - STORAGE_KIND_SQLITE
+        - STORAGE_KIND_POSTGRES
+      description: Backing persistence storage engine kind.
+    grdr.common.v1alpha1.SubjectRequestStatus:
+      type: string
+      title: SubjectRequestStatus
+      enum:
+        - SUBJECT_REQUEST_STATUS_UNSPECIFIED
+        - SUBJECT_REQUEST_STATUS_EXECUTED
+        - SUBJECT_REQUEST_STATUS_PENDING_HELD
+      description: Data subject rights request lifecycle state (closed enum).
+    grdr.common.v1alpha1.TamperGrade:
+      type: string
+      title: TamperGrade
+      enum:
+        - TAMPER_GRADE_UNSPECIFIED
+        - TAMPER_GRADE_USER
+        - TAMPER_GRADE_ADMIN
+        - TAMPER_GRADE_PLATFORM
+      description: Tamper-resistance grade of the deployed boundary.
+    grdr.common.v1alpha1.TargetHealthStatus:
+      type: string
+      title: TargetHealthStatus
+      enum:
+        - TARGET_HEALTH_STATUS_UNSPECIFIED
+        - TARGET_HEALTH_STATUS_HEALTHY
+        - TARGET_HEALTH_STATUS_DEGRADED
+        - TARGET_HEALTH_STATUS_OPEN_CIRCUIT
+      description: Operator service target readiness status (closed enum).
+    grdr.common.v1alpha1.Verdict:
+      type: string
+      title: Verdict
+      enum:
+        - VERDICT_UNSPECIFIED
+        - VERDICT_ALLOW
+        - VERDICT_MODIFY
+        - VERDICT_STEP_UP
+        - VERDICT_DEFER
+        - VERDICT_DENY
+      description: Enforcement verdict returned by policy evaluation.
+    grdr.common.v1alpha1.Visibility:
+      type: string
+      title: Visibility
+      enum:
+        - VISIBILITY_UNSPECIFIED
+        - VISIBILITY_NONE
+        - VISIBILITY_CLAIMED
+        - VISIBILITY_OBSERVED
+        - VISIBILITY_CROSS_CHECKED
+      description: Agent telemetry visibility strength.
+security: []

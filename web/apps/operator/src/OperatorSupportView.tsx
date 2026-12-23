@@ -3,14 +3,12 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type SupportGrant, type SupportGrantKind, type SupportGrantState } from "@grdr/api";
-import { formatTimestamp } from "@grdr/i18n";
-import { Quoted } from "@grdr/kit";
+import { formatTimestamp, t, type MessageKey } from "@grdr/i18n";
+import { Quoted, ViewStateFrame } from "@grdr/kit";
 import {
   Banner,
   Button,
   Card,
-  EmptyState,
-  GrdrIcon,
   GrdrSelect,
   Heading,
   HStack,
@@ -24,20 +22,20 @@ import { OPERATOR_SCOPE, type OperatorSessionSnapshot } from "./queries";
 
 const SUPPORT_KEY = [OPERATOR_SCOPE, "support"] as const;
 
-const KIND_OPTIONS: { value: SupportGrantKind; label: string }[] = [
-  { value: "support", label: "Support access (the organisation approves)" },
-  { value: "break_glass", label: "Emergency access (a second operator approves)" },
+const KIND_OPTIONS: { value: SupportGrantKind; label: MessageKey }[] = [
+  { value: "support", label: "operator.support.kind_support" },
+  { value: "break_glass", label: "operator.support.kind_emergency" },
 ];
 
-const STATE_LABEL: Record<SupportGrantState, string> = {
-  pending: "Waiting for approval",
-  active: "Active",
-  expired: "Ended",
-  lapsed: "No answer",
-  denied: "Declined",
-  withdrawn: "Withdrawn",
-  revoked: "Revoked",
-  unknown: "Unknown state",
+const STATE_LABEL: Record<SupportGrantState, MessageKey> = {
+  pending: "operator.support.state_pending",
+  active: "common.support.state_active",
+  expired: "common.support.state_expired",
+  lapsed: "operator.support.state_lapsed",
+  denied: "common.support.state_denied",
+  withdrawn: "common.support.state_withdrawn",
+  revoked: "common.support.state_revoked",
+  unknown: "common.support.state_unknown",
 };
 
 const STATE_TONE: Record<SupportGrantState, "allow" | "ask" | "block" | "neutral"> = {
@@ -51,14 +49,15 @@ const STATE_TONE: Record<SupportGrantState, "allow" | "ask" | "block" | "neutral
   unknown: "neutral",
 };
 
-/** Scopes that let an operator end any break-glass access: the security on-call rota. */
-const ON_CALL_SCOPES = ["operator:break_glass", "operator:*"];
-/** Scopes that allow requesting, ending, or reading under operator support grants. */
-const SUPPORT_SCOPES = ["operator:support", "operator:*"];
+/** Roles that let an operator end any break-glass access: the security on-call rota. */
+const ON_CALL_ROLES = ["security-oncall"];
+/** Roles that allow requesting, ending, or reading under operator support grants. */
+const SUPPORT_ROLES = ["support-staff"];
 const BOOTSTRAP_PRINCIPAL_ID = "opr_bootstrap_owner";
 
 interface RequestDraft {
-  org_id: string;
+  /** Undefined until the operator edits the field, so an explicit empty edit is kept apart from the served default. */
+  org_id: string | undefined;
   kind: SupportGrantKind;
   ticket_ref: string;
   reason: string;
@@ -69,7 +68,7 @@ interface RequestDraft {
 type GrantAction = { grant: SupportGrant; action: "end" | "open" | "revoke" | "read" };
 
 function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : "The change was not saved.";
+  return err instanceof Error ? err.message : t("common.support.save_failed");
 }
 
 /** Durations offered: doubling hours up to the server's limit, plus its default and maximum. */
@@ -81,20 +80,24 @@ function durationOptions(defaultHours: number, maxHours: number): { value: strin
     .sort((a, b) => a - b)
     .map((h) => ({
       value: String(h),
-      label: `${h} ${h === 1 ? "hour" : "hours"}${h === defaultHours ? " (default)" : ""}`,
+      label: t(h === defaultHours ? "operator.support.duration_default" : "operator.support.duration", { hours: h }),
     }));
 }
 
 function grantWhen(grant: SupportGrant): string {
-  if (grant.state === "active") return `Until ${formatTimestamp(grant.expires_at)}`;
-  if (grant.ended_at) return `Ended ${formatTimestamp(grant.ended_at)}`;
-  return `Asked ${formatTimestamp(grant.requested_at)}`;
+  if (grant.state === "active") return t("common.support.when_until", { when: formatTimestamp(grant.expires_at) });
+  if (grant.ended_at) return t("common.support.when_ended", { when: formatTimestamp(grant.ended_at) });
+  return t("common.support.when_asked", { when: formatTimestamp(grant.requested_at) });
+}
+
+function requestTitle(grant: SupportGrant): string {
+  const key = grant.kind === "break_glass" ? "common.support.request_emergency" : "common.support.request_support";
+  return t(key, { requester: grant.requested_by, ticket: grant.ticket_ref });
 }
 
 function readsText(grant: SupportGrant): string | null {
   if (grant.read_count === 0) return null;
-  const times = grant.read_count === 1 ? "once" : `${grant.read_count} times`;
-  return `Read ${times}, last ${formatTimestamp(grant.last_read_at)}`;
+  return t("common.support.reads", { count: grant.read_count, when: formatTimestamp(grant.last_read_at) });
 }
 
 function GrantRowActions({
@@ -125,19 +128,47 @@ function GrantRowActions({
     passkey && onCall && !bootstrap && emergency && grant.state === "pending" && callerLower !== null && !mine;
   const canEnd = canSupport && mine && (grant.state === "pending" || grant.state === "active");
   const canRevoke = emergency && grant.state === "active" && !mine && (onCall || (isApprover && canSupport));
+  const who = { requester: grant.requested_by, ticket: grant.ticket_ref };
+  const withdrawing = grant.state === "pending";
   return (
     <HStack gap={2} style={{ flexWrap: "wrap" }}>
       {canRead && (
-        <Button size="sm" variant="primary" label="View organisation" isDisabled={busy} onClick={() => onAct({ grant, action: "read" })} />
+        <Button
+          size="sm"
+          variant="primary"
+          label={t("operator.support.view_organisation")}
+          aria-label={t("operator.support.view_organisation_aria", { org: grant.org_id, ticket: grant.ticket_ref })}
+          isDisabled={busy}
+          onClick={() => onAct({ grant, action: "read" })}
+        />
       )}
       {canOpen && (
-        <Button size="sm" variant="primary" label="Approve emergency access" isDisabled={busy} onClick={() => onAct({ grant, action: "open" })} />
+        <Button
+          size="sm"
+          variant="primary"
+          label={t("operator.support.open_emergency")}
+          aria-label={t("operator.support.open_emergency_aria", who)}
+          isDisabled={busy}
+          onClick={() => onAct({ grant, action: "open" })}
+        />
       )}
       {canEnd && (
-        <Button size="sm" label={grant.state === "pending" ? "Withdraw" : "End access"} isDisabled={busy} onClick={() => onAct({ grant, action: "end" })} />
+        <Button
+          size="sm"
+          label={t(withdrawing ? "operator.support.withdraw" : "operator.support.end_access")}
+          aria-label={t(withdrawing ? "operator.support.withdraw_aria" : "operator.support.end_access_aria", who)}
+          isDisabled={busy}
+          onClick={() => onAct({ grant, action: "end" })}
+        />
       )}
       {canRevoke && (
-        <Button size="sm" label="End emergency access" isDisabled={busy} onClick={() => onAct({ grant, action: "revoke" })} />
+        <Button
+          size="sm"
+          label={t("operator.support.end_emergency")}
+          aria-label={t("operator.support.end_emergency_aria", who)}
+          isDisabled={busy}
+          onClick={() => onAct({ grant, action: "revoke" })}
+        />
       )}
     </HStack>
   );
@@ -146,10 +177,10 @@ function GrantRowActions({
 export function OperatorSupportView({ snapshot }: { snapshot: Pick<OperatorSessionSnapshot, "signIn" | "session"> }) {
   const queryClient = useQueryClient();
   const passkey = snapshot.signIn === "browser";
-  const scopes = snapshot.session?.account.scopes ?? [];
-  const onCall = scopes.some((scope) => ON_CALL_SCOPES.includes(scope));
-  const canSupport = snapshot.signIn === "bearer" || scopes.some((scope) => SUPPORT_SCOPES.includes(scope));
-  const [draft, setDraft] = useState<RequestDraft>({ org_id: "", kind: "support", ticket_ref: "", reason: "", duration_hours: 0 });
+  const roles = snapshot.session?.account.roles ?? [];
+  const onCall = roles.some((role) => ON_CALL_ROLES.includes(role));
+  const canSupport = snapshot.signIn === "bearer" || roles.some((role) => SUPPORT_ROLES.includes(role));
+  const [draft, setDraft] = useState<RequestDraft>({ org_id: undefined, kind: "support", ticket_ref: "", reason: "", duration_hours: 0 });
   const [error, setError] = useState<string>();
   const [reading, setReading] = useState<SupportGrant | null>(null);
 
@@ -158,7 +189,7 @@ export function OperatorSupportView({ snapshot }: { snapshot: Pick<OperatorSessi
   const bootstrap =
     (me ?? "").toLowerCase() === BOOTSTRAP_PRINCIPAL_ID ||
     (snapshot.session?.account.id ?? "").toLowerCase() === BOOTSTRAP_PRINCIPAL_ID;
-  const organisation = draft.org_id || query.data?.served_org_id || "";
+  const organisation = draft.org_id ?? query.data?.served_org_id ?? "";
   const defaultHours = query.data?.default_hours ?? 0;
   const durations = durationOptions(defaultHours, query.data?.max_hours ?? 0);
   const emergency = draft.kind === "break_glass";
@@ -187,6 +218,10 @@ export function OperatorSupportView({ snapshot }: { snapshot: Pick<OperatorSessi
   });
 
   const grants = query.data?.grants ?? [];
+  const activity = query.data?.activity ?? [];
+  const grantsState = query.isPending ? "loading" : query.isError ? "error" : grants.length === 0 ? "empty" : "ready";
+  const activityState = query.isPending ? "loading" : query.isError ? "error" : activity.length === 0 ? "empty" : "ready";
+  const retry = <Button size="sm" label={t("kit.view-state.retry")} onClick={() => void query.refetch()} />;
   const busy = request.isPending || act.isPending;
   const canSubmit = organisation.trim() !== "" && draft.ticket_ref.trim() !== "" && draft.reason.trim() !== "";
 
@@ -202,54 +237,54 @@ export function OperatorSupportView({ snapshot }: { snapshot: Pick<OperatorSessi
           >
             <VStack gap={3}>
               <VStack gap={0}>
-                <Heading level={2}>Ask for support access</Heading>
+                <Heading level={2}>{t("operator.support.request_heading")}</Heading>
                 <Text size="sm" color="secondary">
-                  Support access shows an organisation's counts and audit log for a limited time, never its session content. The organisation sees your name, ticket and reason, and its audit log records what you read.
+                  {t("operator.support.request_intro")}
                 </Text>
               </VStack>
               {error && <Banner status="error" title={error} collapsible={false} role="alert" />}
               <HStack gap={3} align="end" style={{ flexWrap: "wrap" }}>
                 <TextInput
-                  label="Organisation"
-                  placeholder="org-default"
+                  label={t("operator.support.org_label")}
+                  placeholder={t("operator.support.org_placeholder")}
                   value={organisation}
                   onChange={(org_id) => setDraft({ ...draft, org_id })}
                 />
                 <GrdrSelect
-                  label="Kind"
+                  label={t("operator.support.kind_label")}
                   value={draft.kind}
-                  options={KIND_OPTIONS}
+                  options={KIND_OPTIONS.map(({ value, label }) => ({ value, label: t(label) }))}
                   onChange={(kind) => setDraft({ ...draft, kind: kind as SupportGrantKind })}
                 />
                 {!emergency && durations.length > 0 && (
                   <GrdrSelect
-                    label="Duration"
+                    label={t("operator.support.duration_label")}
                     value={String(draft.duration_hours || defaultHours)}
                     options={durations}
                     onChange={(hours) => setDraft({ ...draft, duration_hours: Number(hours) })}
                   />
                 )}
                 <TextInput
-                  label="Ticket"
-                  placeholder="SUP-1042"
+                  label={t("operator.support.ticket_label")}
+                  placeholder={t("operator.support.ticket_placeholder")}
                   value={draft.ticket_ref}
                   onChange={(ticket_ref) => setDraft({ ...draft, ticket_ref })}
                 />
               </HStack>
               {emergency && (
                 <Text size="sm" color="secondary">
-                  {`Emergency access lasts ${query.data?.break_glass_hours ?? 0} hours. A second operator opens it with their passkey, and the organisation is notified at once.`}
+                  {t("operator.support.emergency_note", { hours: query.data?.break_glass_hours ?? 0 })}
                 </Text>
               )}
               <TextInput
-                label="Reason the organisation will read"
-                placeholder="Device check-ins have failed since the last upgrade."
+                label={t("operator.support.reason_label")}
+                placeholder={t("operator.support.reason_placeholder")}
                 value={draft.reason}
                 onChange={(reason) => setDraft({ ...draft, reason })}
                 width="100%"
               />
               <HStack>
-                <Button type="submit" variant="primary" label="Send request" isDisabled={!canSubmit || busy} />
+                <Button type="submit" variant="primary" label={t("operator.support.send")} isDisabled={!canSubmit || busy} />
               </HStack>
             </VStack>
           </form>
@@ -259,44 +294,38 @@ export function OperatorSupportView({ snapshot }: { snapshot: Pick<OperatorSessi
 
       <section className="ledger-section">
         <div className="ledger-header">
-          <Heading level={2}>Support grants</Heading>
+          <Heading level={2}>{t("operator.support.grants_heading")}</Heading>
         </div>
-        {query.isPending && (
-          <StatusInline tone="neutral" icon={<GrdrIcon name="refresh" size={14} />} label="Loading support grants..." />
+        {grantsState === "loading" && <ViewStateFrame state="loading" title={t("operator.support.grants_loading")} />}
+        {grantsState === "error" && (
+          <ViewStateFrame state="error" title={t("operator.support.grants_error")} actions={retry} />
         )}
-        {query.isError && (
-          <Banner
-            status="error"
-            title="Support grants could not be loaded."
-            collapsible={false}
-            endContent={<Button size="sm" label="Retry" onClick={() => void query.refetch()} />}
+        {grantsState === "empty" && (
+          <ViewStateFrame
+            state="empty"
+            title={t("operator.support.grants_empty_title")}
+            description={t("operator.support.grants_empty_description")}
           />
         )}
-        {query.isSuccess && (grants.length === 0 ? (
-          <EmptyState
-            title="No support grants"
-            description="Requests you and other operators send appear here with their approval state."
-            icon={<GrdrIcon name="shield" size={20} />}
-          />
-        ) : (
+        {grantsState === "ready" && (
           <div className="table-wrap">
             <table className="table responsive-table">
               <thead>
                 <tr>
-                  <th>Organisation</th>
-                  <th>Request</th>
-                  <th>Status</th>
-                  <th>When</th>
-                  <th aria-label="Actions" />
+                  <th>{t("operator.support.col_organisation")}</th>
+                  <th>{t("common.support.col_request")}</th>
+                  <th>{t("common.support.col_status")}</th>
+                  <th>{t("common.support.col_when")}</th>
+                  <th aria-label={t("common.support.col_actions")} />
                 </tr>
               </thead>
               <tbody>
                 {grants.map((grant) => (
                   <tr key={grant.grant_id}>
-                    <td data-label="Organisation" className="mono">{grant.org_id}</td>
-                    <td data-label="Request">
+                    <td data-label={t("operator.support.col_organisation")} className="mono">{grant.org_id}</td>
+                    <td data-label={t("common.support.col_request")}>
                       <VStack gap={0}>
-                        <Text weight="semibold">{`${grant.kind === "break_glass" ? "Emergency" : "Support"} access for ${grant.requested_by}, ticket ${grant.ticket_ref}`}</Text>
+                        <Text weight="semibold">{requestTitle(grant)}</Text>
                         <Quoted text={grant.reason} />
                         {readsText(grant) && (
                           <Text size="sm" color="secondary">
@@ -305,11 +334,11 @@ export function OperatorSupportView({ snapshot }: { snapshot: Pick<OperatorSessi
                         )}
                       </VStack>
                     </td>
-                    <td data-label="Status">
-                      <StatusInline tone={STATE_TONE[grant.state]} dot label={STATE_LABEL[grant.state]} />
+                    <td data-label={t("common.support.col_status")}>
+                      <StatusInline tone={STATE_TONE[grant.state]} dot label={t(STATE_LABEL[grant.state])} />
                     </td>
-                    <td data-label="When">{grantWhen(grant)}</td>
-                    <td data-label="Actions">
+                    <td data-label={t("common.support.col_when")}>{grantWhen(grant)}</td>
+                    <td data-label={t("common.support.col_actions")}>
                       <GrantRowActions
                         grant={grant}
                         me={me}
@@ -326,38 +355,42 @@ export function OperatorSupportView({ snapshot }: { snapshot: Pick<OperatorSessi
               </tbody>
             </table>
           </div>
-        ))}
+        )}
       </section>
 
       <section className="ledger-section">
         <div className="ledger-header">
-          <Heading level={2}>Support activity</Heading>
+          <Heading level={2}>{t("operator.support.activity_heading")}</Heading>
         </div>
-        {query.isError && (
-          <Banner status="error" title="Support activity could not be loaded." collapsible={false} />
+        {activityState === "loading" && (
+          <ViewStateFrame state="loading" title={t("operator.support.activity_loading")} />
         )}
-        {query.isSuccess && ((query.data?.activity.length ?? 0) === 0 ? (
-          <EmptyState
-            title="No support activity"
-            description="Requests, approvals and the first read of each kind under a grant are recorded here and in the organisation's audit log."
-            icon={<GrdrIcon name="file-text" size={20} />}
+        {activityState === "error" && (
+          <ViewStateFrame state="error" title={t("operator.support.activity_error")} actions={retry} />
+        )}
+        {activityState === "empty" && (
+          <ViewStateFrame
+            state="empty"
+            title={t("operator.support.activity_empty_title")}
+            description={t("operator.support.activity_empty_description")}
           />
-        ) : (
+        )}
+        {activityState === "ready" && (
           <div className="table-wrap">
             <table className="table responsive-table">
               <thead>
                 <tr>
-                  <th>Time</th>
-                  <th>Actor</th>
-                  <th>Summary</th>
+                  <th>{t("common.support.col_time")}</th>
+                  <th>{t("common.support.col_actor")}</th>
+                  <th>{t("common.support.col_summary")}</th>
                 </tr>
               </thead>
               <tbody>
-                {(query.data?.activity ?? []).map((entry) => (
+                {activity.map((entry) => (
                   <tr key={entry.id}>
-                    <td data-label="Time">{formatTimestamp(entry.timestamp)}</td>
-                    <td data-label="Actor">{entry.actor}</td>
-                    <td data-label="Summary">
+                    <td data-label={t("common.support.col_time")}>{formatTimestamp(entry.timestamp)}</td>
+                    <td data-label={t("common.support.col_actor")}>{entry.actor}</td>
+                    <td data-label={t("common.support.col_summary")}>
                       <Quoted text={entry.summary} />
                     </td>
                   </tr>
@@ -365,7 +398,7 @@ export function OperatorSupportView({ snapshot }: { snapshot: Pick<OperatorSessi
               </tbody>
             </table>
           </div>
-        ))}
+        )}
       </section>
       <OperatorSupportReadDrawer
         grant={reading}

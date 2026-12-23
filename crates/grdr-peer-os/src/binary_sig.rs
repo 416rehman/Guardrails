@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+#![deny(clippy::arithmetic_side_effects)]
+
+//! Pinned platform-native binary code signature verification (`D-22`):
+//! - Windows: offline cache-only `WinVerifyTrust` + leaf certificate SHA-256/subject pin
+//! - macOS: `Security.framework` `SecStaticCode` + designated Apple Team ID requirement + signing ID prefix
+//! - Linux: OpenPGP detached Ed25519 signature verification against pinned keyring bytes
+
+use std::fs;
+use std::io::Read as _;
+use std::path::Path;
+
+pub use grdr_ports::dist::{DistTrust, load_embedded_dist_manifest};
+use grdr_ports::dist::{
+    is_valid_apple_team_id, is_valid_macos_signing_id_prefix, is_valid_sha256_lower_hex,
+};
+
+use crate::PeerError;
+use crate::fs_open::{OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file};
+use crate::openpgp::verify_detached_openpgp;
+
+const MAX_BINARY_SIG_FILE_BYTES: usize = 64 * 1024;
+const MAX_SIGNED_BINARY_BYTES: usize = 64 * 1024 * 1024;
+
+/// Explicit per-OS publisher pin required for native binary signature verification (`D-22`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BinarySignaturePin<'a> {
+    pub windows_sha256_thumbprints: &'a [&'a str],
+    pub windows_subjects: &'a [&'a str],
+    pub macos_team_id: Option<&'a str>,
+    pub macos_signing_id_prefix: Option<&'a str>,
+    pub linux_pgp_keyring: Option<&'a [u8]>,
+}
+
+/// Verification result for a platform-native executable or shared binary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BinarySignatureOutcome {
+    Verified { platform: String, signer: String },
+    MissingSignature(String),
+    UntrustedChain(String),
+    InvalidSignature(String),
+}
+
+impl BinarySignatureOutcome {
+    #[must_use]
+    pub fn is_verified(&self) -> bool {
+        matches!(self, Self::Verified { .. })
+    }
+}
+
+/// Verify a staged binary using the host OS's native signature mechanism and explicit publisher pin.
+pub fn verify_platform_binary_signature(
+    binary_path: &Path,
+    detached_sig_path: Option<&Path>,
+    pin: &BinarySignaturePin<'_>,
+) -> Result<BinarySignatureOutcome, PeerError> {
+    check_no_ancestor_symlinks(binary_path)?;
+    #[cfg(windows)]
+    {
+        let _ = detached_sig_path;
+        crate::binary_sig_os::verify_windows_authenticode_cache_only(binary_path, pin)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = detached_sig_path;
+        crate::binary_sig_os::verify_macos_sec_static_code(binary_path, pin)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        verify_linux_openpgp_binary(binary_path, detached_sig_path, pin.linux_pgp_keyring)
+    }
+}
+
+/// Verify a Linux ELF binary against an OpenPGP detached signature and non-empty keyring.
+pub fn verify_linux_openpgp_binary(
+    binary_path: &Path,
+    detached_sig_path: Option<&Path>,
+    pgp_keyring: Option<&[u8]>,
+) -> Result<BinarySignatureOutcome, PeerError> {
+    let Some(keyring) = pgp_keyring.filter(|k| !k.is_empty()) else {
+        return Ok(BinarySignatureOutcome::UntrustedChain(
+            "OpenPGP verification keyring not supplied".into(),
+        ));
+    };
+    let payload = read_bounded_nofollow(binary_path, MAX_SIGNED_BINARY_BYTES)?;
+    let sig_path = match detached_sig_path {
+        Some(p) => p.to_path_buf(),
+        None => {
+            let asc = binary_path.with_extension(append_ext(binary_path, "asc"));
+            let sig = binary_path.with_extension(append_ext(binary_path, "sig"));
+            if fs::symlink_metadata(&sig).is_ok() {
+                sig
+            } else if fs::symlink_metadata(&asc).is_ok() {
+                asc
+            } else {
+                return Ok(BinarySignatureOutcome::MissingSignature(format!(
+                    "missing detached OpenPGP signature for {}",
+                    binary_path.display()
+                )));
+            }
+        }
+    };
+    let sig_bytes = match read_bounded_nofollow(&sig_path, MAX_BINARY_SIG_FILE_BYTES) {
+        Ok(b) => b,
+        Err(_) => {
+            return Ok(BinarySignatureOutcome::MissingSignature(format!(
+                "unreadable OpenPGP signature `{}`",
+                sig_path.display()
+            )));
+        }
+    };
+    match verify_detached_openpgp(&payload, &sig_bytes, keyring) {
+        Ok(key) => {
+            let fp: String = key.iter().take(8).map(|b| format!("{b:02x}")).collect();
+            Ok(BinarySignatureOutcome::Verified {
+                platform: "linux-openpgp".into(),
+                signer: format!("ed25519:{fp}"),
+            })
+        }
+        Err(err) => Ok(BinarySignatureOutcome::InvalidSignature(err.to_string())),
+    }
+}
+
+/// Pure-Rust validator checking Windows leaf Authenticode certificate claims against pinned allowlists.
+pub fn validate_windows_authenticode_claims(
+    leaf_sha256_hex: &str,
+    subject: &str,
+    is_test_cert: bool,
+    pin: &BinarySignaturePin<'_>,
+) -> Result<String, BinarySignatureOutcome> {
+    if let Err(reason) = validate_windows_authenticode_pin(pin) {
+        return Err(BinarySignatureOutcome::UntrustedChain(reason));
+    }
+    if is_test_cert {
+        return Err(BinarySignatureOutcome::UntrustedChain(
+            "Windows test-signed Authenticode certificate rejected".into(),
+        ));
+    }
+    if !is_valid_sha256_lower_hex(leaf_sha256_hex) {
+        return Err(BinarySignatureOutcome::UntrustedChain(
+            "invalid Windows Authenticode leaf signer SHA-256 digest".into(),
+        ));
+    }
+    let thumbprint_matched = pin.windows_sha256_thumbprints.iter().any(|expected| {
+        grdr_crypto::constant_time_eq(expected.as_bytes(), leaf_sha256_hex.as_bytes())
+    });
+    if !thumbprint_matched {
+        return Err(BinarySignatureOutcome::UntrustedChain(format!(
+            "Windows Authenticode leaf cert thumbprint `{leaf_sha256_hex}` is not in pinned allowlist"
+        )));
+    }
+    let clean_subject = subject.trim();
+    if !pin.windows_subjects.is_empty()
+        && (clean_subject.is_empty()
+            || !pin
+                .windows_subjects
+                .iter()
+                .any(|expected| expected.trim() == clean_subject))
+    {
+        return Err(BinarySignatureOutcome::UntrustedChain(format!(
+            "Windows Authenticode leaf cert subject `{clean_subject}` does not match pinned subjects"
+        )));
+    }
+    if clean_subject.is_empty() {
+        Ok(leaf_sha256_hex.to_owned())
+    } else {
+        Ok(format!("{clean_subject} ({leaf_sha256_hex})"))
+    }
+}
+
+/// Build an Apple Code Signing designated requirement DSL string anchored to Developer ID + Team ID.
+pub fn build_macos_requirement_dsl(
+    team_id: &str,
+    signing_id_prefix: Option<&str>,
+) -> Result<String, String> {
+    if !is_valid_apple_team_id(team_id) {
+        return Err("missing or malformed macOS Apple Team ID pin".into());
+    }
+    if let Some(prefix) = signing_id_prefix
+        && !is_valid_macos_signing_id_prefix(prefix)
+    {
+        return Err("malformed macOS signing identifier prefix pin".into());
+    }
+    Ok(format!(
+        "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = \"{team_id}\""
+    ))
+}
+
+/// Checks whether a macOS signing identifier matches the pinned reverse-DNS prefix.
+#[must_use]
+pub fn matches_macos_signing_id_prefix(signing_id: &str, prefix: &str) -> bool {
+    if !is_valid_macos_signing_id_prefix(prefix) || signing_id.is_empty() {
+        return false;
+    }
+    if prefix.ends_with('.') {
+        signing_id.starts_with(prefix) && signing_id.len() > prefix.len()
+    } else {
+        signing_id == prefix
+            || signing_id
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('.'))
+    }
+}
+
+/// Validate required Windows Authenticode pin syntax without invoking Win32 APIs.
+pub fn validate_windows_authenticode_pin(pin: &BinarySignaturePin<'_>) -> Result<(), String> {
+    if pin.windows_sha256_thumbprints.is_empty() {
+        return Err("Windows Authenticode SHA-256 thumbprint pin not supplied".into());
+    }
+    if pin
+        .windows_sha256_thumbprints
+        .iter()
+        .any(|tp| !is_valid_sha256_lower_hex(tp))
+    {
+        return Err("malformed Windows Authenticode SHA-256 thumbprint pin".into());
+    }
+    if pin
+        .windows_subjects
+        .iter()
+        .any(|s| s.trim().is_empty() || s.chars().any(char::is_control))
+    {
+        return Err("malformed Windows Authenticode subject pin".into());
+    }
+    Ok(())
+}
+
+pub fn validate_macos_pin<'a>(
+    pin: &BinarySignaturePin<'a>,
+) -> Result<(&'a str, Option<&'a str>), String> {
+    let team_id = pin
+        .macos_team_id
+        .filter(|tid| is_valid_apple_team_id(tid))
+        .ok_or_else(|| "missing or malformed macOS Apple Team ID pin".to_owned())?;
+    if let Some(prefix) = pin.macos_signing_id_prefix
+        && !is_valid_macos_signing_id_prefix(prefix)
+    {
+        return Err("malformed macOS signing identifier prefix pin".into());
+    }
+    Ok((team_id, pin.macos_signing_id_prefix))
+}
+
+fn append_ext(path: &Path, suffix: &str) -> String {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some(existing) if !existing.is_empty() => format!("{existing}.{suffix}"),
+        _ => suffix.to_owned(),
+    }
+}
+
+fn read_bounded_nofollow(path: &Path, max_bytes: usize) -> Result<Vec<u8>, PeerError> {
+    let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600)?;
+    let cap = max_bytes.saturating_add(1);
+    let mut out = Vec::new();
+    file.take(u64::try_from(cap).unwrap_or(u64::MAX))
+        .read_to_end(&mut out)
+        .map_err(|e| PeerError::Unverifiable(format!("read `{}`: {e}", path.display())))?;
+    if out.len() > max_bytes {
+        return Err(PeerError::Unverifiable(format!(
+            "`{}` exceeds {} byte cap",
+            path.display(),
+            max_bytes
+        )));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE_THUMBPRINT_A: &str =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const SAMPLE_THUMBPRINT_B: &str =
+        "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    #[test]
+    fn empty_or_malformed_pin_fails_closed_before_accepting_binary() {
+        let dir = std::env::temp_dir().join(format!("grdr-binsig-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let file_path = dir.join("unsigned-sample.bin");
+        fs::write(&file_path, b"not-a-signed-binary").unwrap();
+
+        let empty_out =
+            verify_platform_binary_signature(&file_path, None, &BinarySignaturePin::default())
+                .unwrap();
+        assert!(matches!(
+            empty_out,
+            BinarySignatureOutcome::UntrustedChain(_)
+        ));
+
+        #[cfg(windows)]
+        {
+            let bad_hex = BinarySignaturePin {
+                windows_sha256_thumbprints: &["not-64-hex"],
+                ..BinarySignaturePin::default()
+            };
+            let bad_out = verify_platform_binary_signature(&file_path, None, &bad_hex).unwrap();
+            assert!(matches!(bad_out, BinarySignatureOutcome::UntrustedChain(_)));
+
+            if let Ok(current_exe) = std::env::current_exe() {
+                let unpinned_exe = verify_platform_binary_signature(
+                    &current_exe,
+                    None,
+                    &BinarySignaturePin::default(),
+                )
+                .unwrap();
+                assert!(matches!(
+                    unpinned_exe,
+                    BinarySignatureOutcome::UntrustedChain(_)
+                ));
+
+                let pinned = BinarySignaturePin {
+                    windows_sha256_thumbprints: &[SAMPLE_THUMBPRINT_A],
+                    ..BinarySignaturePin::default()
+                };
+                let exe_out =
+                    verify_platform_binary_signature(&current_exe, None, &pinned).unwrap();
+                assert!(
+                    matches!(exe_out, BinarySignatureOutcome::MissingSignature(_)),
+                    "expected unsigned PE binary with valid pin to report MissingSignature, got {exe_out:?}"
+                );
+            }
+        }
+
+        let no_keyring = verify_linux_openpgp_binary(&file_path, None, None).unwrap();
+        assert!(matches!(
+            no_keyring,
+            BinarySignatureOutcome::UntrustedChain(_)
+        ));
+        let empty_keyring = verify_linux_openpgp_binary(&file_path, None, Some(b"")).unwrap();
+        assert!(matches!(
+            empty_keyring,
+            BinarySignatureOutcome::UntrustedChain(_)
+        ));
+        let linux_missing_sig =
+            verify_linux_openpgp_binary(&file_path, None, Some(b"nonempty-keyring")).unwrap();
+        assert!(matches!(
+            linux_missing_sig,
+            BinarySignatureOutcome::MissingSignature(_)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows_authenticode_claims_validator_enforces_thumbprint_subject_and_non_test_cert() {
+        let pin = BinarySignaturePin {
+            windows_sha256_thumbprints: &[SAMPLE_THUMBPRINT_A],
+            windows_subjects: &["Example Publisher"],
+            ..BinarySignaturePin::default()
+        };
+        assert!(
+            validate_windows_authenticode_claims(
+                SAMPLE_THUMBPRINT_A,
+                "Example Publisher",
+                false,
+                &pin
+            )
+            .is_ok()
+        );
+
+        // Test cert flag rejected even with matching thumbprint/subject.
+        assert!(matches!(
+            validate_windows_authenticode_claims(
+                SAMPLE_THUMBPRINT_A,
+                "Example Publisher",
+                true,
+                &pin
+            ),
+            Err(BinarySignatureOutcome::UntrustedChain(_))
+        ));
+
+        // Mismatched thumbprint rejected.
+        assert!(matches!(
+            validate_windows_authenticode_claims(
+                SAMPLE_THUMBPRINT_B,
+                "Example Publisher",
+                false,
+                &pin
+            ),
+            Err(BinarySignatureOutcome::UntrustedChain(_))
+        ));
+
+        // Mismatched subject rejected when windows_subjects is non-empty.
+        assert!(matches!(
+            validate_windows_authenticode_claims(SAMPLE_THUMBPRINT_A, "Impostor Corp", false, &pin),
+            Err(BinarySignatureOutcome::UntrustedChain(_))
+        ));
+    }
+
+    #[test]
+    fn macos_requirement_dsl_and_signing_id_prefix_enforce_strict_pins() {
+        let dsl = build_macos_requirement_dsl("ABCDE12345", Some("com.example.grdr")).unwrap();
+        assert!(dsl.contains("1[field.1.2.840.113635.100.6.2.6]"));
+        assert!(dsl.contains("leaf[field.1.2.840.113635.100.6.1.13]"));
+        assert!(dsl.contains("subject.OU] = \"ABCDE12345\""));
+        assert!(!dsl.contains('*') || dsl.contains("/* exists */"));
+
+        assert!(build_macos_requirement_dsl("short", None).is_err());
+        assert!(build_macos_requirement_dsl("abcde12345", None).is_err());
+        assert!(build_macos_requirement_dsl("ABCDE12345", Some("bad space")).is_err());
+
+        assert!(matches_macos_signing_id_prefix(
+            "com.example.grdr",
+            "com.example.grdr"
+        ));
+        assert!(matches_macos_signing_id_prefix(
+            "com.example.grdr.updater",
+            "com.example.grdr"
+        ));
+        assert!(!matches_macos_signing_id_prefix(
+            "com.example.grdr.evil",
+            "com.other.grdr"
+        ));
+        assert!(!matches_macos_signing_id_prefix(
+            "com.example.grdrspoof",
+            "com.example.grdr"
+        ));
+
+        let valid_mac_pin = BinarySignaturePin {
+            macos_team_id: Some("ABCDE12345"),
+            macos_signing_id_prefix: Some("com.example.grdr"),
+            ..BinarySignaturePin::default()
+        };
+        assert_eq!(
+            validate_macos_pin(&valid_mac_pin),
+            Ok(("ABCDE12345", Some("com.example.grdr")))
+        );
+        assert!(validate_macos_pin(&BinarySignaturePin::default()).is_err());
+        let bad_prefix_pin = BinarySignaturePin {
+            macos_team_id: Some("ABCDE12345"),
+            macos_signing_id_prefix: Some(""),
+            ..BinarySignaturePin::default()
+        };
+        assert!(validate_macos_pin(&bad_prefix_pin).is_err());
+    }
+}

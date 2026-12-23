@@ -885,8 +885,8 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
         "all T1..T17 test_green must be false without --acceptance-report",
     )?;
 
-    let enrol_file = dir.join("enrol.tok");
-    fs::write(&enrol_file, b"airgap-anchor-secret")?;
+    let key_file = dir.join("enrol.key");
+    fs::write(&key_file, b"airgap-anchor-secret")?;
     for bad_origin in [
         "http://server.airgap.test:8443",
         "https://[::ffff:169.254.169.254]/latest",
@@ -897,10 +897,8 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
             &[
                 "join",
                 bad_origin,
-                "--enrol-file",
-                p_str(&enrol_file)?,
-                "--state-dir",
-                p_str(&state_dir)?,
+                "--key-file",
+                p_str(&key_file)?,
                 "--json",
             ],
             &dir,
@@ -911,51 +909,67 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
         )?;
     }
 
-    let joined = run_cli(
+    // The server cannot be reached, so the key is never proven and never handed to the service.
+    let unreachable = run_cli(
         &[
             "join",
             "https://server.airgap.test:8443",
-            "--enrol-file",
-            p_str(&enrol_file)?,
+            "--key-file",
+            p_str(&key_file)?,
             "--network-mode",
             "isolated",
             "--allow",
             ".airgap.test",
+            "--json",
+        ],
+        &dir,
+    )?;
+    check(
+        !unreachable.status.success(),
+        "join must fail when the server cannot verify the key",
+    )?;
+    check(
+        key_file.exists(),
+        "the key file must stay when the join does not complete",
+    )?;
+    let outside_allow_list = run_cli(
+        &[
+            "join",
+            "https://server.airgap.test:8443",
+            "--key-file",
+            p_str(&key_file)?,
+            "--network-mode",
+            "isolated",
+            "--allow",
+            ".other.test",
+            "--json",
+        ],
+        &dir,
+    )?;
+    check(
+        !outside_allow_list.status.success(),
+        "an isolated join must refuse a server outside the allow list",
+    )?;
+
+    let protect = run_cli(
+        &[
+            "protect",
+            "--from",
+            p_str(&tar_path)?,
+            "--root",
+            p_str(&ceremony.root)?,
+            "--expected-fingerprint",
+            &fp,
+            "--accept-terms",
+            &manifest_sha,
             "--state-dir",
             p_str(&state_dir)?,
             "--json",
         ],
         &dir,
     )?;
-    check(joined.status.success(), "join failed")?;
-    let join_doc: serde_json::Value = serde_json::from_slice(&joined.stdout)?;
-    let has_locked = join_doc
-        .get("lifecycle")
-        .and_then(|v| v.get("locked_rules"))
-        .and_then(|v| v.as_array())
-        .is_some_and(|arr| !arr.is_empty());
-    check(has_locked, "join fallback locked_rules must not be empty")?;
-    check(
-        !enrol_file.exists(),
-        "enrol file must be removed after join",
-    )?;
-
-    let left = run_cli(
-        &["leave", "--state-dir", p_str(&state_dir)?, "--json"],
-        &dir,
-    )?;
-    check(left.status.success(), "leave failed")?;
-    let left_doc: serde_json::Value = serde_json::from_slice(&left.stdout)?;
-    check(
-        left_doc
-            .get("lifecycle")
-            .and_then(|v| v.get("history_preserved_entries"))
-            .and_then(|v| v.as_u64())
-            == Some(1),
-        "history count mismatch after leave",
-    )?;
-
-    let protect = run_cli(
+    check(protect.status.success(), "protect failed")?;
+    let protect_apply = run_cli(
         &[
             "protect",
             "--from",
@@ -973,7 +987,14 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
         ],
         &dir,
     )?;
-    check(protect.status.success(), "protect failed")?;
+    check(
+        !protect_apply.status.success(),
+        "protect --apply must refuse writing the service's enrolment record",
+    )?;
+    check(
+        !state_dir.join("enrolment-state.json").exists(),
+        "protect --apply must not write enrolment-state.json",
+    )?;
 
     #[cfg(unix)]
     {
@@ -1587,7 +1608,11 @@ fn spawn_mock_local_approvals_server(
         retry_token: format!("rty_{:032x}", 2u128),
         binding_code: "123abc".to_owned(),
         click_approval: LocalClickApproval::RequiresUserPresence,
+        requested_by: grdr_model::RequesterContainment::Standard,
     };
+    let mut contained = pending.clone();
+    contained.request.id = "apr-0196a3bc400070008000000000000003".to_owned();
+    contained.requested_by = grdr_model::RequesterContainment::Contained;
     let mut denied = pending.clone();
     denied.request.state = ApprovalState::Denied {
         decided_at: jiff::Timestamp::UNIX_EPOCH,
@@ -1599,7 +1624,8 @@ fn spawn_mock_local_approvals_server(
     let handle_req = move |req: grdr_wire::messages::LocalRequestFrame| -> Result<Vec<u8>, String> {
         match LocalCommandKind::try_from(req.kind).map_err(|e| e.to_string())? {
             LocalCommandKind::ListApprovals => {
-                serde_json::to_vec(&vec![pending.clone()]).map_err(|e| e.to_string())
+                serde_json::to_vec(&vec![pending.clone(), contained.clone()])
+                    .map_err(|e| e.to_string())
             }
             LocalCommandKind::GetApproval => {
                 if req.payload != expected_get_payload {
@@ -1625,9 +1651,9 @@ fn spawn_mock_local_approvals_server(
         use grdr_ipc_os::windows_pipe_server::{WindowsNamedPipeAcceptor, WindowsServerPipeStream};
         use grdr_wire::peer_auth::{Evidence, Refusal, accept_deferred_windows};
 
+        let sid = grdr_peer_os::win_peer::current_process_sid()?;
+        let sddl = format!("O:{sid}D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)");
         let pipe_name = format!(r"\\.\pipe\grdr-user-cliaprv-{}-{seq}", std::process::id());
-        let owner_sid = grdr_peer_os::win_peer::current_process_sid()?;
-        let sddl = format!("O:{owner_sid}D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)");
         let mut acceptor = WindowsNamedPipeAcceptor::bind(&pipe_name, &sddl)?;
         let handle = std::thread::spawn(move || -> Result<(), String> {
             for _ in 0..expected_calls {
@@ -1839,7 +1865,7 @@ fn verify_approvals_cli_flow() -> Result<(), Box<dyn Error>> {
     let dir = std::env::temp_dir().join(format!("grdr-cli-aprv-{}", uuid::Uuid::now_v7().simple()));
     fs::create_dir_all(&dir)?;
     let id = "apr-0196a3bc400070008000000000000002";
-    let (endpoint, srv) = spawn_mock_local_approvals_server(5)?;
+    let (endpoint, srv) = spawn_mock_local_approvals_server(6)?;
     let run = |args: &[&str]| -> Result<Output, Box<dyn Error>> {
         Ok(Command::new(grdr_bin())
             .args(args)
@@ -1859,8 +1885,33 @@ fn verify_approvals_cli_flow() -> Result<(), Box<dyn Error>> {
     )?;
     let list_doc: serde_json::Value = serde_json::from_slice(&list_json.stdout)?;
     check(
-        list_doc.get("type").and_then(|v| v.as_str()) == Some("approvals.list"),
-        "expected approvals.list envelope",
+        list_doc.get("type").and_then(|v| v.as_str()) == Some("approvals.list")
+            && list_doc
+                .pointer("/data/0/requested_by")
+                .and_then(|v| v.as_str())
+                == Some("standard")
+            && list_doc
+                .pointer("/data/1/requested_by")
+                .and_then(|v| v.as_str())
+                == Some("contained"),
+        "expected approvals.list envelope with requested_by origins",
+    )?;
+
+    let list_plain = run(&["approvals", "list", "--plain"])?;
+    check(
+        list_plain.status.success(),
+        &String::from_utf8_lossy(&list_plain.stderr),
+    )?;
+    let list_text = String::from_utf8_lossy(&list_plain.stdout);
+    let list_lines: Vec<&str> = list_text.lines().collect();
+    check(
+        matches!(
+            list_lines.as_slice(),
+            [first, second]
+                if !first.contains("Sandboxed process")
+                    && second.contains("[Sandboxed process]")
+        ),
+        &format!("unexpected approvals list --plain output: {list_text}"),
     )?;
 
     let show_plain = run(&["approvals", "show", id, "--plain"])?;

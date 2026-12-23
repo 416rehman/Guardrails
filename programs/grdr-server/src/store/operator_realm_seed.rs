@@ -4,7 +4,6 @@
 //! The operator plane's first-start state: the declared health targets, each unchecked until an
 //! operator probes it, and a runtime profile that narrows nothing.
 
-use grdr_comply::{PrivacyCeilingProfile, RetentionPreset, resolve_deployment_retention_default};
 use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
 use jiff::Timestamp;
@@ -20,8 +19,18 @@ use crate::store::surfaces_types::{
 pub(crate) enum TargetProbe {
     OperatorStore,
     OperatorAudit,
+    ObjectStore,
     EventLake,
     TelemetryExporter,
+}
+
+/// Whether a target's health decides the fate of a configuration revision just applied. A
+/// target whose health is itself an operator setting, such as an exporter the revision may
+/// switch off, only reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApplyHealth {
+    Gating,
+    Informational,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -31,6 +40,7 @@ pub(crate) struct TargetSpec {
     pub tier: u32,
     pub kind: &'static str,
     pub probe: TargetProbe,
+    pub apply_health: ApplyHealth,
 }
 
 pub(crate) const OPERATOR_TARGETS: &[TargetSpec] = &[
@@ -40,6 +50,7 @@ pub(crate) const OPERATOR_TARGETS: &[TargetSpec] = &[
         tier: 0,
         kind: "Tier 0 core",
         probe: TargetProbe::OperatorStore,
+        apply_health: ApplyHealth::Gating,
     },
     TargetSpec {
         id: "target-operator-audit",
@@ -47,6 +58,15 @@ pub(crate) const OPERATOR_TARGETS: &[TargetSpec] = &[
         tier: 0,
         kind: "Tier 0 core",
         probe: TargetProbe::OperatorAudit,
+        apply_health: ApplyHealth::Gating,
+    },
+    TargetSpec {
+        id: "target-object-store",
+        name: "Object store",
+        tier: 1,
+        kind: "Tier 1 storage",
+        probe: TargetProbe::ObjectStore,
+        apply_health: ApplyHealth::Gating,
     },
     TargetSpec {
         id: "target-lake-blob",
@@ -54,6 +74,7 @@ pub(crate) const OPERATOR_TARGETS: &[TargetSpec] = &[
         tier: 1,
         kind: "Tier 1 storage",
         probe: TargetProbe::EventLake,
+        apply_health: ApplyHealth::Gating,
     },
     TargetSpec {
         id: "target-otlp-fanout",
@@ -61,11 +82,10 @@ pub(crate) const OPERATOR_TARGETS: &[TargetSpec] = &[
         tier: 2,
         kind: "Tier 2 exporter",
         probe: TargetProbe::TelemetryExporter,
+        apply_health: ApplyHealth::Informational,
     },
 ];
 
-pub(crate) const BASELINE_CAPTURE_LEVEL: &str = "content-grant-only";
-const BASELINE_RELEASE_CHANNEL: &str = "stable";
 const NOT_CHECKED_DETAIL: &str = "Not checked yet. Run a probe to check this target.";
 
 pub(crate) fn target_spec(id: &str) -> Option<&'static TargetSpec> {
@@ -91,10 +111,18 @@ pub(crate) fn unchecked_target(spec: &TargetSpec) -> TargetHealthRecord {
 /// privacy, capture and export settings until an operator narrows them.
 pub(crate) fn seeded_operator_governance(
     now: Timestamp,
+    defaults: &grdr_wire::defaults::DefaultsConfig,
 ) -> Result<OperatorGovernanceState, CodedError> {
-    let preset = RetentionPreset::Default;
-    let profile = PrivacyCeilingProfile::Standard;
-    let retention = resolve_deployment_retention_default(&[preset], profile).map_err(|e| {
+    let preset = grdr_comply::parse_retention_preset(&defaults.retention.preset)
+        .map_err(super::super::surfaces_comply_helpers::comply_to_coded)?;
+    let profile = grdr_comply::parse_privacy_profile(&defaults.privacy.profile)
+        .map_err(super::super::surfaces_comply_helpers::comply_to_coded)?;
+    let retention = grdr_comply::resolve_deployment_retention_default_with_defaults(
+        &[preset],
+        profile,
+        &defaults.retention,
+    )
+    .map_err(|e| {
         CodedError::new(
             CODE_INVALID_INPUT,
             e.to_string(),
@@ -104,15 +132,15 @@ pub(crate) fn seeded_operator_governance(
     let baseline = OperatorConfigSnapshot {
         revision_id: "cfg-rev-1".to_owned(),
         version: 1,
-        capture_level: BASELINE_CAPTURE_LEVEL.to_owned(),
+        capture_level: defaults.capture.operator_ceiling.clone(),
         privacy_profile: profile_str(profile).to_owned(),
         retention_preset: preset_str(preset).to_owned(),
         hot_days: retention.hot_days,
         activity_days: retention.activity_days,
         decision_days: retention.decision_days,
         audit_days: retention.audit_days,
-        otlp_enabled: true,
-        release_channel: BASELINE_RELEASE_CHANNEL.to_owned(),
+        otlp_enabled: defaults.privacy.otlp_enabled,
+        release_channel: defaults.baseline.release_channel.clone(),
         summary: "Initial runtime profile: no deployment-wide narrowing".to_owned(),
     };
     Ok(OperatorGovernanceState {
@@ -125,10 +153,12 @@ pub(crate) fn seeded_operator_governance(
             summary: baseline.summary.clone(),
             created_at: now.to_string(),
             applied_at: Some(now.to_string()),
+            previous_revision_id: None,
+            apply_deadline_at: None,
             diff_lines: Vec::new(),
             config: baseline,
         }],
-        target_upgrade_version: env!("CARGO_PKG_VERSION").to_owned(),
+        target_upgrade_version: String::new(),
         targets: OPERATOR_TARGETS.iter().map(unchecked_target).collect(),
         drills: Vec::new(),
     })

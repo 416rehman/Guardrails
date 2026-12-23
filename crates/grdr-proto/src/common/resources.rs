@@ -9,7 +9,7 @@ use super::enums::{
     visibility_serde,
 };
 use super::enums_ext::{
-    artifact_kind_serde, artifact_risk_flag_serde, artifact_scope_serde, provenance_source_serde,
+    artifact_kind_serde, artifact_scope_serde, finding_severity_serde, provenance_source_serde,
     session_label_serde, span_kind_serde,
 };
 
@@ -70,6 +70,9 @@ pub struct McpServerEntry {
     pub config_path: String,
     #[prost(bool, tag = "6")]
     pub pinned: bool,
+    #[prost(string, repeated, tag = "7")]
+    #[serde(alias = "source_agents")]
+    pub source_agents: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -134,13 +137,6 @@ pub struct ArtifactEntry {
     pub usage_count: u32,
     #[prost(bool, tag = "11")]
     pub pinned: bool,
-    #[prost(
-        enumeration = "super::enums_ext::ArtifactRiskFlag",
-        repeated,
-        tag = "12"
-    )]
-    #[serde(with = "artifact_risk_flag_serde::vec", alias = "risk_flags")]
-    pub risk_flags: Vec<i32>,
     #[prost(string, tag = "13")]
     #[serde(alias = "device_id")]
     pub device_id: String,
@@ -156,6 +152,25 @@ pub struct ArtifactEntry {
     #[prost(string, optional, tag = "17")]
     #[serde(alias = "kind_other")]
     pub kind_other: Option<String>,
+    #[prost(string, repeated, tag = "18")]
+    #[serde(alias = "source_agents")]
+    pub source_agents: Vec<String>,
+    #[prost(message, repeated, tag = "19")]
+    #[serde(alias = "risk_signals")]
+    pub risk_signals: Vec<ArtifactRiskSignal>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ArtifactRiskSignal {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "rule_id")]
+    pub rule_id: String,
+    #[prost(enumeration = "super::enums_ext::FindingSeverity", tag = "2")]
+    #[serde(with = "finding_severity_serde")]
+    pub severity: i32,
+    #[prost(string, tag = "3")]
+    pub message: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -281,6 +296,46 @@ pub struct ActionAttempt {
     pub skill_used: Option<String>,
     #[prost(bool, tag = "21")]
     pub compaction: bool,
+    #[prost(message, optional, tag = "22")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workload: Option<Workload>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Workload {
+    #[prost(string, tag = "1")]
+    pub cluster: String,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "cluster_uid")]
+    pub cluster_uid: String,
+    #[prost(string, tag = "3")]
+    pub node: String,
+    #[prost(string, tag = "4")]
+    pub namespace: String,
+    #[prost(string, tag = "5")]
+    pub pod: String,
+    #[prost(string, tag = "6")]
+    #[serde(alias = "pod_uid")]
+    pub pod_uid: String,
+    #[prost(string, tag = "7")]
+    #[serde(alias = "container_name")]
+    pub container_name: String,
+    #[prost(string, tag = "8")]
+    #[serde(alias = "container_id")]
+    pub container_id: String,
+    #[prost(string, tag = "9")]
+    #[serde(alias = "image_digest")]
+    pub image_digest: String,
+    #[prost(string, tag = "10")]
+    #[serde(alias = "runtime_class")]
+    pub runtime_class: String,
+    #[prost(string, optional, tag = "11")]
+    #[serde(alias = "spiffe_id")]
+    pub spiffe_id: Option<String>,
+    #[prost(string, optional, tag = "12")]
+    #[serde(alias = "exec_id")]
+    pub exec_id: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -346,6 +401,12 @@ pub struct DecisionReceipt {
     #[prost(string, tag = "21")]
     #[serde(alias = "decided_at")]
     pub decided_at: String,
+    #[prost(string, optional, tag = "22")]
+    #[serde(alias = "claimed_session_id", skip_serializing_if = "Option::is_none")]
+    pub claimed_session_id: Option<String>,
+    #[prost(string, optional, tag = "23")]
+    #[serde(alias = "root_session_id", skip_serializing_if = "Option::is_none")]
+    pub root_session_id: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

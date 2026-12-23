@@ -7,6 +7,7 @@
 use std::sync::LazyLock;
 
 use crate::RunError;
+use grdr_agents::AgentCatalogue;
 use grdr_sandbox_engine::seccomp_catalogue::SeccompCatalogue;
 use serde::Serialize;
 
@@ -27,10 +28,12 @@ pub use crate::linux_runtime::{
 };
 use crate::planner::ContainmentStrategy;
 
-const EMBEDDED_CATALOGUE_YAML: &str = include_str!("../../../packs/catalogue/catalogue.yaml");
-
-static EMBEDDED_AGENT_CATALOGUE: LazyLock<AgentCataloguePolicy> =
-    LazyLock::new(|| AgentCataloguePolicy::from_yaml_str(EMBEDDED_CATALOGUE_YAML));
+static EMBEDDED_AGENT_CATALOGUE: LazyLock<Result<AgentCataloguePolicy, String>> =
+    LazyLock::new(|| {
+        AgentCatalogue::embedded()
+            .map(|catalogue| AgentCataloguePolicy::from_catalogue(&catalogue))
+            .map_err(|e| format!("{}: {}", e.code, e.message))
+    });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogueAgentEntry {
@@ -70,7 +73,7 @@ pub struct LinuxContainmentPlan {
     pub strategy: ContainmentStrategy,
     pub landlock_rw_paths: Vec<String>,
     pub landlock_deny_paths: Vec<String>,
-    pub seccomp_denied_syscalls: Vec<&'static str>,
+    pub seccomp_denied_syscalls: Vec<String>,
     pub cgroup_memory_bytes: u64,
     pub cgroup_pids_max: u32,
     pub unshare_network_except_proxy: bool,
@@ -83,62 +86,27 @@ pub struct LinuxContainmentPlan {
 }
 
 impl AgentCataloguePolicy {
-    #[must_use]
-    pub fn embedded() -> &'static Self {
-        &EMBEDDED_AGENT_CATALOGUE
+    /// The policy of the catalogue built into this binary. A catalogue that fails to load is a
+    /// plan error naming its code, never an empty catalogue that silently delegates nothing.
+    pub fn embedded() -> Result<&'static Self, RunError> {
+        EMBEDDED_AGENT_CATALOGUE
+            .as_ref()
+            .map_err(|e| RunError::InvalidPlan(format!("agent catalogue unavailable: {e}")))
     }
 
     #[must_use]
-    pub fn from_yaml_str(raw: &str) -> Self {
-        let mut entries = Vec::new();
-        let mut current: Option<CatalogueAgentEntry> = None;
-        let mut in_hook = false;
-
-        for line in raw.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            if let Some(id_val) = trimmed.strip_prefix("- id:") {
-                if let Some(prev) = current.take() {
-                    entries.push(prev);
-                }
-                in_hook = false;
-                let id = unquote_yaml(id_val);
-                if !id.is_empty() {
-                    current = Some(CatalogueAgentEntry {
-                        id,
-                        aliases: Vec::new(),
-                        catalogue_tier: String::new(),
-                        containment_default: String::new(),
-                        hook_supported: false,
-                    });
-                }
-                continue;
-            }
-            let Some(entry) = current.as_mut() else {
-                continue;
-            };
-            if trimmed == "hook:" {
-                in_hook = true;
-                continue;
-            }
-            if line.starts_with("    ") && !line.starts_with("      ") {
-                in_hook = false;
-            }
-            if let Some(raw_aliases) = trimmed.strip_prefix("aliases:") {
-                entry.aliases = parse_inline_yaml_list(raw_aliases);
-            } else if let Some(raw_tier) = trimmed.strip_prefix("catalogue_tier:") {
-                entry.catalogue_tier = unquote_yaml(raw_tier);
-            } else if let Some(raw_default) = trimmed.strip_prefix("containment_default:") {
-                entry.containment_default = unquote_yaml(raw_default);
-            } else if in_hook && let Some(raw_sup) = trimmed.strip_prefix("supported:") {
-                entry.hook_supported = unquote_yaml(raw_sup).eq_ignore_ascii_case("true");
-            }
-        }
-        if let Some(last) = current {
-            entries.push(last);
-        }
+    pub fn from_catalogue(catalogue: &AgentCatalogue) -> Self {
+        let entries = catalogue
+            .agents()
+            .iter()
+            .map(|agent| CatalogueAgentEntry {
+                id: agent.id.clone(),
+                aliases: agent.aliases.clone(),
+                catalogue_tier: agent.catalogue_tier.clone(),
+                containment_default: agent.containment_default.clone(),
+                hook_supported: agent.hook.supported,
+            })
+            .collect();
         Self { entries }
     }
 
@@ -261,15 +229,22 @@ pub fn build_linux_plan_with_snapshot(
     spec: &LinuxPlanSpec<'_>,
     snapshot: &LinuxProbeSnapshot,
 ) -> Result<LinuxContainmentPlan, RunError> {
+    let catalogue = SeccompCatalogue::embedded()
+        .map_err(|err| RunError::InvalidPlan(format!("seccomp syscall list: {err}")))?;
+    build_linux_plan(spec, snapshot, catalogue)
+}
+
+fn build_linux_plan(
+    spec: &LinuxPlanSpec<'_>,
+    snapshot: &LinuxProbeSnapshot,
+    catalogue: &SeccompCatalogue,
+) -> Result<LinuxContainmentPlan, RunError> {
     let mut rw_paths = vec![spec.workspace_root.to_string()];
     rw_paths.extend(spec.state_dirs.iter().cloned());
 
     let seccomp_available = !matches!(snapshot.profile.seccomp, SeccompKernelState::Unavailable);
-    let seccomp_denied_syscalls: Vec<&'static str> = if seccomp_available {
-        SeccompCatalogue::embedded()
-            .map_err(|err| RunError::InvalidPlan(format!("seccomp syscall list: {err}")))?
-            .default_denied()
-            .collect()
+    let seccomp_denied_syscalls: Vec<String> = if seccomp_available {
+        catalogue.default_denied().map(str::to_string).collect()
     } else {
         Vec::new()
     };
@@ -311,39 +286,15 @@ pub fn build_linux_plan_with_snapshot(
     })
 }
 
-fn parse_inline_yaml_list(raw: &str) -> Vec<String> {
-    let trimmed = raw.trim();
-    let inner = trimmed
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or("");
-    inner
-        .split(',')
-        .map(unquote_yaml)
-        .filter(|item| !item.is_empty())
-        .collect()
-}
-
-fn unquote_yaml(raw: &str) -> String {
-    let s = raw.trim();
-    if s.len() >= 2
-        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
-    {
-        return s
-            .get(1..s.len().saturating_sub(1))
-            .unwrap_or("")
-            .trim()
-            .to_string();
-    }
-    s.to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn plan_with_limit(max_seccomp_rules: usize) -> Result<LinuxContainmentPlan, RunError> {
-        build_linux_plan_with_snapshot(
+    fn plan_with(
+        catalogue: &SeccompCatalogue,
+        max_seccomp_rules: usize,
+    ) -> Result<LinuxContainmentPlan, RunError> {
+        build_linux_plan(
             &LinuxPlanSpec {
                 strategy: ContainmentStrategy::RequestOnly,
                 workspace_root: "/work",
@@ -356,7 +307,13 @@ mod tests {
                 host_is_current_linux: false,
             },
             &LinuxProbeSnapshot::offline_baseline(),
+            catalogue,
         )
+    }
+
+    fn plan_with_limit(max_seccomp_rules: usize) -> Result<LinuxContainmentPlan, RunError> {
+        let catalogue = SeccompCatalogue::embedded().expect("shipped list");
+        plan_with(catalogue, max_seccomp_rules)
     }
 
     #[test]
@@ -367,6 +324,40 @@ mod tests {
         assert!(plan_with_limit(count).is_ok());
         assert!(matches!(
             plan_with_limit(count.saturating_sub(1)),
+            Err(RunError::InvalidPlan(_))
+        ));
+    }
+
+    #[test]
+    fn a_custom_syscall_list_changes_the_denied_set_of_the_plan() {
+        let custom = SeccompCatalogue::from_yaml(
+            "format: grdr.seccomp-syscalls.v1\nsyscalls:\n  - name: reboot\n    x86_64: 169\n    aarch64: 142\n    action: eperm\n    default_denied: true\n  - name: ptrace\n    x86_64: 101\n    aarch64: 117\n    action: eperm\n    default_denied: false\n",
+        )
+        .expect("custom list");
+        let shipped = plan_with_limit(0).expect("shipped plan");
+        let custom_plan = plan_with(&custom, 0).expect("custom plan");
+        assert_eq!(custom_plan.seccomp_denied_syscalls, vec!["reboot"]);
+        assert_ne!(
+            custom_plan.seccomp_denied_syscalls,
+            shipped.seccomp_denied_syscalls
+        );
+        assert!(
+            shipped
+                .seccomp_denied_syscalls
+                .iter()
+                .any(|s| s == "ptrace")
+        );
+    }
+
+    #[test]
+    fn the_rule_limit_applies_to_a_custom_list() {
+        let custom = SeccompCatalogue::from_yaml(
+            "format: grdr.seccomp-syscalls.v1\nsyscalls:\n  - name: reboot\n    x86_64: 169\n    action: eperm\n    default_denied: true\n  - name: kexec_load\n    x86_64: 246\n    action: eperm\n    default_denied: true\n",
+        )
+        .expect("custom list");
+        assert!(plan_with(&custom, 2).is_ok());
+        assert!(matches!(
+            plan_with(&custom, 1),
             Err(RunError::InvalidPlan(_))
         ));
     }

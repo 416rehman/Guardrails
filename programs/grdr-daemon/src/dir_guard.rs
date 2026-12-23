@@ -297,6 +297,9 @@ pub(crate) fn default_principal() -> crate::state::CallerPrincipal {
         uid,
         windows_sid,
         containment: crate::types::Containment::Standard,
+        process_key: None,
+        logon_session: None,
+        peer_hold: None,
     }
 }
 
@@ -329,6 +332,9 @@ pub(crate) fn local_caller_access(
     local_caller_access_with_context(&claims, expected_win_sid.as_deref(), my_uid, agent_lineage)
 }
 
+/// The access a local caller gets: privileged administrators get everything, a protected-profile
+/// caller outside any agent's process tree and containment boundary may step up, everyone else
+/// reads status. A caller an agent started never gets more than read access.
 pub(crate) fn local_caller_access_with_context(
     claims: &LocalCallerClaims<'_>,
     expected_win_sid: Option<&str>,
@@ -462,7 +468,7 @@ pub(crate) fn is_protected_local_admin_sid(
         || win_elevated_admin == Some(true)
 }
 
-pub(crate) fn verify_private_dir_if_exists(dir: &Path) -> Result<(), String> {
+pub(crate) fn verify_private_dir_if_exists(dir: &Path, trust: DirTrust) -> Result<(), String> {
     check_no_ancestor_symlinks(dir)
         .map_err(|e| format!("unsafe path {}: {e}", redact_path_label(dir)))?;
     match std::fs::symlink_metadata(dir) {
@@ -479,16 +485,20 @@ pub(crate) fn verify_private_dir_if_exists(dir: &Path) -> Result<(), String> {
     }
     let handle =
         open_nofollow_dir(dir).map_err(|e| format!("open dir {}: {e}", redact_path_label(dir)))?;
-    verify_open_dir_trust(&handle, dir, false)
+    verify_open_dir_trust(&handle, dir, trust == DirTrust::PrivilegedOwned)
         .map_err(|e| format!("untrusted dir {}: {e}", redact_path_label(dir)))
 }
 
-pub(crate) fn read_verified_private_text(path: &Path, max_bytes: u64) -> Result<String, String> {
+pub(crate) fn read_verified_private_text(
+    path: &Path,
+    max_bytes: u64,
+    trust: DirTrust,
+) -> Result<String, String> {
     check_no_ancestor_symlinks(path)
         .map_err(|e| format!("unsafe path {}: {e}", redact_path_label(path)))?;
     let mut file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600)
         .map_err(|e| format!("open {}: {e}", redact_path_label(path)))?;
-    verify_open_file_trust(&file, false)
+    verify_open_file_trust(&file, trust == DirTrust::PrivilegedOwned)
         .map_err(|e| format!("trust check {}: {e}", redact_path_label(path)))?;
     let meta = file
         .metadata()

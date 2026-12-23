@@ -14,7 +14,7 @@ use grdr_core::detect::response::{
     ActiveKillEntry, ApprovalOutcomeSignal, GranularKillSwitchState, KillSwitchScope,
 };
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_UNAUTHORIZED};
-use grdr_model::{AuditEntry, CodedError, Finding, FindingLifecycle};
+use grdr_model::{AuditEntry, CodedError, Finding, FindingLifecycle, Suppression};
 use grdr_review::queue::ReviewCandidate;
 use grdr_review::verifier::ExtendedReviewSignals;
 
@@ -35,8 +35,8 @@ use crate::store::surfaces_respond_store::{
     operational_caps, push_bounded, validate_respond_snapshot,
 };
 use crate::store::surfaces_respond_triage::{
-    FindingSuppression, RespondIncident, TriageSessionEntry, classify_and_enqueue_session,
-    group_finding_into_incident, worth_a_look_within_cap,
+    RespondIncident, TriageSessionEntry, classify_and_enqueue_session, group_finding_into_incident,
+    worth_a_look_within_cap,
 };
 use crate::store::surfaces_respond_webauthn::{
     ApproverRole, ApproverRosterState, WebAuthnReplayState, WebAuthnStepUpAssertion,
@@ -54,10 +54,17 @@ pub struct RespondOperationsState {
     pub session_orgs: BTreeMap<String, String>,
     #[serde(default)]
     pub device_orgs: BTreeMap<String, String>,
+    /// Per-organisation device group memberships keyed by `"{org_id}::{device_id}"`.
+    #[serde(default)]
+    pub device_groups: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub finding_orgs: BTreeMap<String, String>,
     pub response_actions: Vec<ServerResponseActionRecord>,
     pub incidents: Vec<RespondIncident>,
     pub triage_queue: Vec<TriageSessionEntry>,
-    pub suppressions: Vec<FindingSuppression>,
+    /// Per-organisation suppressions; persisted in tenant-scoped KV rows, never in `respond-ops.json`.
+    #[serde(skip)]
+    pub suppressions: Vec<Suppression>,
     pub ticket_manifests: Vec<TicketSyncManifest>,
     pub ticket_links: Vec<ExternalTicketLink>,
     pub saved_hunts: Vec<SavedHuntRecord>,
@@ -230,6 +237,7 @@ impl AppState {
         guard.audit.insert(
             0,
             build_audit(
+                &org,
                 "roster.updated",
                 &org,
                 &format!("Roster updated ({digest})"),
@@ -287,6 +295,7 @@ impl AppState {
         guard.audit.insert(
             0,
             build_audit(
+                org_id,
                 "provider_delegation.revoked",
                 org_id,
                 "Provider responder delegation revoked",
@@ -347,6 +356,7 @@ impl AppState {
         guard.audit.insert(
             0,
             build_audit(
+                &org_id,
                 "response.action",
                 &org_id,
                 &format!(
@@ -358,7 +368,7 @@ impl AppState {
         self.persist_store(&guard)?;
         self.emit_live(
             &org_id,
-            "response:read",
+            crate::access::perm::FINDING_READ,
             "response.action",
             format!("Response containment {:?} persisted", entry.stage),
             None,
@@ -462,7 +472,7 @@ impl AppState {
     }
 }
 
-fn build_audit(kind: &str, target: &str, summary: &str) -> AuditEntry {
+fn build_audit(org_id: &str, kind: &str, target: &str, summary: &str) -> AuditEntry {
     AuditEntry {
         policy_change: None,
         id: format!("aud_{}", Uuid::now_v7().simple()),
@@ -471,5 +481,6 @@ fn build_audit(kind: &str, target: &str, summary: &str) -> AuditEntry {
         actor: "respond-control".to_owned(),
         summary: summary.to_owned(),
         target: target.to_owned(),
+        org_id: Some(org_id.to_owned()),
     }
 }

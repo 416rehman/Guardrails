@@ -346,7 +346,14 @@ async fn https_keeps_operator_mtls_and_enrolment_credentials_in_their_realms() {
     )
     .expect("Operator mTLS");
 
-    let state = AppState::init(StorageBackend::Memory, false).expect("initial state");
+    let state = AppState::init(StorageBackend::Memory, false)
+        .expect("initial state")
+        .with_placed_fleet_key();
+    state
+        .register_bootstrap_deployment_key("enrolment-test-token")
+        .expect("bootstrap enrolment key");
+    let fleet_root = state.trusted_keys()[0].clone();
+    let deployment_id = state.fleet_replies.deployment_id().to_owned();
     let security = ServerSecurityConfig {
         api_token: Some("console-test-token".into()),
         operator_token: Some("operator-test-token".into()),
@@ -383,16 +390,24 @@ async fn https_keeps_operator_mtls_and_enrolment_credentials_in_their_realms() {
             grdr_egress::verify_enrolment(
                 target,
                 "enrolment-test-token",
-                Some(&roots),
+                grdr_egress::EnrolmentTlsTrust {
+                    anchors: Some(&roots),
+                    spki_pins: &[],
+                },
                 Duration::from_secs(5),
+                64 * 1024,
             )
             .await
         }
     };
-    assert_eq!(
-        verify(ca.pem()).await.expect("trusted enrolment"),
-        StatusCode::NO_CONTENT.as_u16()
-    );
+    let grdr_egress::EnrolmentVerdict::Offered(signed) =
+        verify(ca.pem()).await.expect("trusted enrolment")
+    else {
+        panic!("an active enrolment key receives a signed offer");
+    };
+    let offer = signed.verify(&fleet_root).expect("signed by the fleet key");
+    assert_eq!(offer.deployment_id, deployment_id);
+    assert_eq!(offer.org_id, crate::auth::DEFAULT_TENANT);
     assert!(verify(client_ca.pem()).await.is_err());
     let tls12 = cert_client(&ca)
         .max_tls_version(reqwest::tls::Version::TLS_1_2)
@@ -407,7 +422,7 @@ async fn https_keeps_operator_mtls_and_enrolment_credentials_in_their_realms() {
     );
     assert!(no_client_cert.post(wrong_name).send().await.is_err());
     for (credential, status) in [
-        ("enrolment-test-token", StatusCode::NO_CONTENT),
+        ("enrolment-test-token", StatusCode::OK),
         ("console-test-token", StatusCode::UNAUTHORIZED),
         ("operator-test-token", StatusCode::UNAUTHORIZED),
         ("", StatusCode::UNAUTHORIZED),
@@ -523,7 +538,9 @@ async fn https_keeps_operator_mtls_and_enrolment_credentials_in_their_realms() {
 #[tokio::test]
 async fn enrolment_credential_verification_is_disabled_on_loopback_http() {
     let (tcp, address) = bind().await;
-    let state = AppState::init(StorageBackend::Memory, false).expect("initial state");
+    let state = AppState::init(StorageBackend::Memory, false)
+        .expect("initial state")
+        .with_placed_fleet_key();
     let security = ServerSecurityConfig {
         enroll_token: Some("enrolment-test-token".into()),
         ..Default::default()
@@ -835,7 +852,9 @@ async fn enrolment_verify_enforces_per_ip_rate_limit_over_https() {
         FipsStartupMode::BestEffort,
     )
     .expect("HTTPS");
-    let state = AppState::init(StorageBackend::Memory, false).expect("state");
+    let state = AppState::init(StorageBackend::Memory, false)
+        .expect("state")
+        .with_placed_fleet_key();
     let limit = state.limits.server.enrolment.verify_rate_per_min_per_ip;
     let security = ServerSecurityConfig {
         enroll_token: Some("enrolment-test-token".into()),

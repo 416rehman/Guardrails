@@ -7,9 +7,10 @@ use jiff::Timestamp;
 
 use grdr_comply::{
     ComplyError, EvidenceItem, EvidencePipelineInput, EvidenceResult, HoldLifecycle, HoldNotice,
-    PrivacyCeilingProfile, Responsibility, RetentionPolicy, RetentionPreset, RetentionProposal,
-    default_compliance_pack_digest, default_evidence_queries, evaluate_evidence_item,
-    format_utc_quarter, resolve_retention_policy, try_default_registry,
+    MIN_GROUP_SIZE_FOR_DISCLOSURE, PrivacyCeilingProfile, Responsibility, RetentionPolicy,
+    RetentionProposal, default_compliance_pack_digest, default_evidence_queries,
+    evaluate_evidence_item, format_utc_quarter, required_quorum_count,
+    resolve_retention_policy_with_defaults, try_default_registry,
 };
 use grdr_crypto::{SigningKeypair, sha256_hex};
 use grdr_model::error::CODE_INVALID_INPUT;
@@ -21,8 +22,11 @@ use grdr_proto::api::surfaces::{
     RetentionStateSummary,
 };
 use grdr_proto::common::ReidRequestStatus;
+use grdr_schema::setup::FactReading;
+use grdr_wire::defaults::RetentionDefaults;
 
 use super::StoreData;
+use super::setup_progress::{OrgSetupInputs, organisation_steps};
 use super::surfaces_types::{ComplianceGovernanceState, ReidLifecycle, ReidentificationRecord};
 
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -71,7 +75,7 @@ pub(crate) fn evaluate_live_evidence_with_lake(
         Ok(manifest) => compute_pipeline_lag_seconds(data, manifest, now),
         Err(()) => MAX_COMPLIANCE_LAG_SECONDS.saturating_add(1),
     };
-    let pack_digest = compute_live_pack_digest(data).map_err(comply_to_coded)?;
+    let pack_digest = compute_live_pack_digest(data, organisation).map_err(comply_to_coded)?;
     let pack_queries = default_evidence_queries().map_err(comply_to_coded)?;
 
     let specs = [
@@ -159,9 +163,9 @@ pub(crate) fn compute_pipeline_lag_seconds(
     lag
 }
 
-fn compute_live_pack_digest(data: &StoreData) -> Result<String, ComplyError> {
+fn compute_live_pack_digest(data: &StoreData, organisation: &str) -> Result<String, ComplyError> {
     let mut material = default_compliance_pack_digest()?;
-    for pack in &data.packs {
+    for pack in data.packs_for(organisation) {
         material.push(':');
         material.push_str(&pack.id);
         material.push('@');
@@ -181,6 +185,7 @@ pub(crate) fn clean_customer_basis(raw: &str) -> String {
 pub(crate) fn build_retention_summary(
     comp: &ComplianceGovernanceState,
     organisation: &str,
+    defaults: &RetentionDefaults,
 ) -> RetentionStateSummary {
     let mut basis_map = BTreeMap::new();
     for p in &comp.presets {
@@ -203,6 +208,7 @@ pub(crate) fn build_retention_summary(
                     backup_days_max: 0,
                     legal_basis: Vec::new(),
                     conflict_note: err.to_string(),
+                    capture_level: comp.capture_level.clone(),
                 };
             }
         };
@@ -224,19 +230,22 @@ pub(crate) fn build_retention_summary(
             basis_map.insert(*p, basis);
         }
     }
-    match resolve_retention_policy(&RetentionProposal {
-        organisation: organisation.to_owned(),
-        presets: comp.presets.clone(),
-        ceiling_profile: comp.privacy_profile,
-        legal_basis: basis_map,
-        override_legal_basis: comp.override_legal_basis.clone(),
-        content_days: None,
-        activity_days: None,
-        decision_days: None,
-        audit_days: None,
-        hot_days: None,
-    }) {
-        Ok(policy) => retention_summary_from_policy(&policy),
+    match resolve_retention_policy_with_defaults(
+        &RetentionProposal {
+            organisation: organisation.to_owned(),
+            presets: comp.presets.clone(),
+            ceiling_profile: comp.privacy_profile,
+            legal_basis: basis_map,
+            override_legal_basis: comp.override_legal_basis.clone(),
+            content_days: None,
+            activity_days: None,
+            decision_days: None,
+            audit_days: None,
+            hot_days: None,
+        },
+        defaults,
+    ) {
+        Ok(policy) => retention_summary_from_policy(&policy, &comp.capture_level),
         Err(err) => RetentionStateSummary {
             organisation: organisation.to_owned(),
             privacy_profile: profile_str(comp.privacy_profile).to_owned(),
@@ -245,19 +254,23 @@ pub(crate) fn build_retention_summary(
                 .iter()
                 .map(|p| preset_str(*p).to_owned())
                 .collect(),
-            content_days: 30,
-            activity_days: 90,
-            decision_days: 396,
-            audit_days: 396,
-            hot_days: 30,
-            backup_days_max: 35,
+            content_days: defaults.content_days,
+            activity_days: defaults.activity_days,
+            decision_days: defaults.decision_days,
+            audit_days: defaults.audit_days,
+            hot_days: defaults.hot_days,
+            backup_days_max: defaults.backup_days_max,
             legal_basis: Vec::new(),
             conflict_note: err.to_string(),
+            capture_level: comp.capture_level.clone(),
         },
     }
 }
 
-pub(crate) fn retention_summary_from_policy(policy: &RetentionPolicy) -> RetentionStateSummary {
+pub(crate) fn retention_summary_from_policy(
+    policy: &RetentionPolicy,
+    capture_level: &str,
+) -> RetentionStateSummary {
     RetentionStateSummary {
         organisation: policy.organisation.clone(),
         privacy_profile: profile_str(policy.ceilings_from).to_owned(),
@@ -278,13 +291,25 @@ pub(crate) fn retention_summary_from_policy(policy: &RetentionPolicy) -> Retenti
             .map(|b| clean_customer_basis(b))
             .collect(),
         conflict_note: String::new(),
+        capture_level: capture_level.to_owned(),
     }
 }
 
 pub(crate) fn compute_disclosure_metrics(
     entries: &[DisclosureLedgerEntry],
+    active_principals: usize,
     now: Timestamp,
 ) -> DisclosureMetrics {
+    // Counts activated holds only; renewals do not increment total_holds.
+    if active_principals < MIN_GROUP_SIZE_FOR_DISCLOSURE {
+        return DisclosureMetrics {
+            quarter: format_utc_quarter(now),
+            total_reidentifications: 0,
+            total_holds: 0,
+            total_erasures: 0,
+            total_exports: 0,
+        };
+    }
     let mut reids: u32 = 0;
     let mut holds: u32 = 0;
     let mut erasures: u32 = 0;
@@ -307,72 +332,45 @@ pub(crate) fn compute_disclosure_metrics(
     }
 }
 
-pub(crate) fn build_first_run_state(data: &StoreData) -> FirstRunState {
-    let fr = &data.surfaces.first_run;
-    let agent_count = data.devices.iter().map(|d| d.agents.len()).sum::<usize>();
-    let hook_count = data
-        .devices
-        .iter()
-        .flat_map(|d| d.agents.iter())
-        .filter(|a| a.hook_installed)
-        .count();
-    let rule_count = data.packs.iter().map(|p| p.rules.len()).sum::<usize>();
-
-    let steps = vec![
-        SetupStep {
-            id: "scan-agents".to_owned(),
-            label: "Read-only agent scan completed".to_owned(),
-            done: true,
-            detail: format!("{agent_count} local AI harnesses discovered"),
-        },
-        SetupStep {
-            id: "stage-baseline".to_owned(),
-            label: "Essentials protection rules staged".to_owned(),
-            done: true,
-            detail: format!("{rule_count} rules loaded with tamper locks"),
-        },
-        SetupStep {
-            id: "signing-ready".to_owned(),
-            label: "Local Ed25519 receipt signing ready".to_owned(),
-            done: true,
-            detail: "Every action writes a signed decision receipt".to_owned(),
-        },
-        SetupStep {
-            id: "confirm-profile".to_owned(),
-            label: "Confirm endpoint protection profile".to_owned(),
-            done: fr.confirmed,
-            detail: format!(
-                "Selected {} profile for enrolled hosts",
-                if fr.selected_profile == "protected" {
-                    "Protected"
-                } else {
-                    "User mode"
-                }
-            ),
-        },
-        SetupStep {
-            id: "verify-hooks".to_owned(),
-            label: "Prove pre-execution hooks in active session".to_owned(),
-            done: fr.confirmed && hook_count > 0,
-            detail: format!("{hook_count} of {agent_count} agents guarded by hooks"),
-        },
-        SetupStep {
-            id: "step-up-biometric".to_owned(),
-            label: "Enable OS step-up approval prompt".to_owned(),
-            done: fr.step_up_enabled,
-            detail: "Touch ID / Windows Hello / polkit verification".to_owned(),
-        },
-    ];
-
+pub(crate) fn build_first_run_state(
+    data: &StoreData,
+    evidence: &StoreData,
+    tenant_id: &str,
+    approval_method: FactReading,
+) -> FirstRunState {
+    let fr = data.first_run_for(tenant_id);
+    let inputs = OrgSetupInputs {
+        devices: &evidence.devices,
+        target_profile: fr.selected_profile.parse().ok(),
+        mode_confirmed: fr.confirmed,
+        enabled_rules: data
+            .packs_for(tenant_id)
+            .iter()
+            .map(|p| p.rules.iter().filter(|r| r.enabled).count())
+            .fold(0usize, usize::saturating_add),
+        approval_method,
+    };
     FirstRunState {
         selected_profile: fr.selected_profile.clone(),
         confirmed: fr.confirmed,
         step_up_enabled: fr.step_up_enabled,
-        steps,
+        steps: organisation_steps(&inputs)
+            .into_iter()
+            .map(|s| SetupStep {
+                id: s.id,
+                label: s.label,
+                done: s.done,
+                detail: s.detail,
+                action: s.action,
+            })
+            .collect(),
     }
 }
 
-pub(crate) fn reid_to_proto(r: &ReidentificationRecord) -> ReidentificationRequestEntry {
+pub(crate) fn reid_to_proto(
+    r: &ReidentificationRecord,
+    profile: PrivacyCeilingProfile,
+) -> ReidentificationRequestEntry {
     ReidentificationRequestEntry {
         request_id: r.request_id.clone(),
         pseudonym_id: r.pseudonym_id.clone(),
@@ -385,39 +383,10 @@ pub(crate) fn reid_to_proto(r: &ReidentificationRecord) -> ReidentificationReque
             ReidLifecycle::Denied => ReidRequestStatus::Denied as i32,
         },
         approvers: r.approvers.clone(),
-        required_approvals: 2,
+        required_approvals: u32::try_from(required_quorum_count(profile)).unwrap_or(u32::MAX),
         resolved_identity: r.resolved_identity.clone(),
         created_at: r.created_at.clone(),
         resolved_at: r.resolved_at.clone(),
-    }
-}
-
-pub(crate) fn parse_privacy_profile(raw: &str) -> Result<PrivacyCeilingProfile, CodedError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "standard" => Ok(PrivacyCeilingProfile::Standard),
-        "works-council" | "works_council" => Ok(PrivacyCeilingProfile::WorksCouncil),
-        _ => Err(CodedError::new(
-            CODE_INVALID_INPUT,
-            format!("Unsupported privacy profile `{raw}`."),
-            "Select `standard` or `works-council`.",
-        )),
-    }
-}
-
-pub(crate) fn parse_retention_preset(raw: &str) -> Result<RetentionPreset, CodedError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "default" => Ok(RetentionPreset::Default),
-        "eu-ai-act-deployer" => Ok(RetentionPreset::EuAiActDeployer),
-        "pci-dss-4" => Ok(RetentionPreset::PciDss4),
-        "hipaa" => Ok(RetentionPreset::Hipaa),
-        "nydfs-500" => Ok(RetentionPreset::Nydfs500),
-        "colorado-adm" => Ok(RetentionPreset::ColoradoAdm),
-        "sox-itgc" => Ok(RetentionPreset::SoxItgc),
-        _ => Err(CodedError::new(
-            CODE_INVALID_INPUT,
-            format!("Unsupported retention preset `{raw}`."),
-            "Pick default, eu-ai-act-deployer, pci-dss-4, hipaa, nydfs-500, colorado-adm, or sox-itgc.",
-        )),
     }
 }
 
@@ -461,21 +430,6 @@ pub(crate) fn comply_to_coded(err: ComplyError) -> CodedError {
     )
 }
 
-pub(crate) fn profile_str(profile: PrivacyCeilingProfile) -> &'static str {
-    match profile {
-        PrivacyCeilingProfile::Standard => "standard",
-        PrivacyCeilingProfile::WorksCouncil => "works-council",
-    }
-}
-
-pub(crate) fn preset_str(preset: RetentionPreset) -> &'static str {
-    match preset {
-        RetentionPreset::Default => "default",
-        RetentionPreset::EuAiActDeployer => "eu-ai-act-deployer",
-        RetentionPreset::PciDss4 => "pci-dss-4",
-        RetentionPreset::Hipaa => "hipaa",
-        RetentionPreset::Nydfs500 => "nydfs-500",
-        RetentionPreset::ColoradoAdm => "colorado-adm",
-        RetentionPreset::SoxItgc => "sox-itgc",
-    }
-}
+pub(crate) use grdr_comply::{
+    privacy_profile_str as profile_str, retention_preset_str as preset_str,
+};

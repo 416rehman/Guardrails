@@ -120,17 +120,6 @@ export const ARTIFACT_KIND_VALUES = {
   ],
 } as const satisfies ProtoEnumValueTable;
 
-export const ARTIFACT_RISK_FLAG_VALUES = {
-  enumName: "ArtifactRiskFlag",
-  unspecifiedName: "ARTIFACT_RISK_FLAG_UNSPECIFIED",
-  entries: [
-    { number: 1, protoName: "ARTIFACT_RISK_FLAG_HAS_SCRIPTS", wireName: "has_scripts" },
-    { number: 2, protoName: "ARTIFACT_RISK_FLAG_REQUESTS_BROAD_TOOLS", wireName: "requests_broad_tools" },
-    { number: 3, protoName: "ARTIFACT_RISK_FLAG_BIDI_OBFUSCATION", wireName: "bidi_obfuscation" },
-    { number: 4, protoName: "ARTIFACT_RISK_FLAG_UNPINNED_DIGEST", wireName: "unpinned_digest" },
-  ],
-} as const satisfies ProtoEnumValueTable;
-
 export const ARTIFACT_SCOPE_VALUES = {
   enumName: "ArtifactScope",
   unspecifiedName: "ARTIFACT_SCOPE_UNSPECIFIED",
@@ -309,6 +298,26 @@ export const CONTROL_STRENGTH_VALUES = {
   ],
 } as const satisfies ProtoEnumValueTable;
 
+export const COULD_NOT_LOOK_REASON_VALUES = {
+  enumName: "CouldNotLookReason",
+  unspecifiedName: "COULD_NOT_LOOK_REASON_UNSPECIFIED",
+  entries: [
+    { number: 1, protoName: "COULD_NOT_LOOK_REASON_DEVICE_GAP", wireName: "device_gap" },
+    { number: 2, protoName: "COULD_NOT_LOOK_REASON_RETENTION", wireName: "retention" },
+    { number: 3, protoName: "COULD_NOT_LOOK_REASON_PIPELINE_LAG", wireName: "pipeline_lag" },
+  ],
+} as const satisfies ProtoEnumValueTable;
+
+export const COVERAGE_SOURCE_VALUES = {
+  enumName: "CoverageSource",
+  unspecifiedName: "COVERAGE_SOURCE_UNSPECIFIED",
+  entries: [
+    { number: 1, protoName: "COVERAGE_SOURCE_RAW", wireName: "raw" },
+    { number: 2, protoName: "COVERAGE_SOURCE_ROLLUP_HOUR", wireName: "rollup_hour" },
+    { number: 3, protoName: "COVERAGE_SOURCE_ROLLUP_DAY", wireName: "rollup_day" },
+  ],
+} as const satisfies ProtoEnumValueTable;
+
 export const CREDENTIAL_MODE_VALUES = {
   enumName: "CredentialMode",
   unspecifiedName: "CREDENTIAL_MODE_UNSPECIFIED",
@@ -380,6 +389,15 @@ export const EVIDENCE_KIND_VALUES = {
   ],
 } as const satisfies ProtoEnumValueTable;
 
+export const FACET_VISIBILITY_VALUES = {
+  enumName: "FacetVisibility",
+  unspecifiedName: "FACET_VISIBILITY_UNSPECIFIED",
+  entries: [
+    { number: 1, protoName: "FACET_VISIBILITY_SHOWN", wireName: "shown" },
+    { number: 2, protoName: "FACET_VISIBILITY_COLLAPSED", wireName: "collapsed" },
+  ],
+} as const satisfies ProtoEnumValueTable;
+
 export const FACT_ORIGIN_VALUES = {
   enumName: "FactOrigin",
   unspecifiedName: "FACT_ORIGIN_UNSPECIFIED",
@@ -444,6 +462,15 @@ export const GRANT_SCOPE_VALUES = {
     { number: 1, protoName: "GRANT_SCOPE_ONCE", wireName: "once" },
     { number: 2, protoName: "GRANT_SCOPE_SESSION", wireName: "session" },
     { number: 3, protoName: "GRANT_SCOPE_ONE_HOUR", wireName: "one_hour" },
+  ],
+} as const satisfies ProtoEnumValueTable;
+
+export const GROUPING_VALUES = {
+  enumName: "Grouping",
+  unspecifiedName: "GROUPING_UNSPECIFIED",
+  entries: [
+    { number: 1, protoName: "GROUPING_OPEN", wireName: "open" },
+    { number: 2, protoName: "GROUPING_PERSON_LINKED", wireName: "person_linked" },
   ],
 } as const satisfies ProtoEnumValueTable;
 
@@ -583,6 +610,15 @@ export const ON_FAILURE_VALUES = {
   ],
 } as const satisfies ProtoEnumValueTable;
 
+export const ORG_INTEL_SIGNER_ROLE_VALUES = {
+  enumName: "OrgIntelSignerRole",
+  unspecifiedName: "ORG_INTEL_SIGNER_ROLE_UNSPECIFIED",
+  entries: [
+    { number: 1, protoName: "ORG_INTEL_SIGNER_ROLE_DEPLOYMENT", wireName: "deployment" },
+    { number: 2, protoName: "ORG_INTEL_SIGNER_ROLE_ORGANISATION", wireName: "organisation" },
+  ],
+} as const satisfies ProtoEnumValueTable;
+
 export const PATH_CLASS_VALUES = {
   enumName: "PathClass",
   unspecifiedName: "PATH_CLASS_UNSPECIFIED",
@@ -681,6 +717,15 @@ export const RISK_TIER_VALUES = {
     { number: 2, protoName: "RISK_TIER_ELEVATED", wireName: "elevated" },
     { number: 3, protoName: "RISK_TIER_HIGH", wireName: "high" },
     { number: 4, protoName: "RISK_TIER_CRITICAL", wireName: "critical" },
+  ],
+} as const satisfies ProtoEnumValueTable;
+
+export const ROLLUP_GRAIN_VALUES = {
+  enumName: "RollupGrain",
+  unspecifiedName: "ROLLUP_GRAIN_UNSPECIFIED",
+  entries: [
+    { number: 1, protoName: "ROLLUP_GRAIN_HOUR", wireName: "hour" },
+    { number: 2, protoName: "ROLLUP_GRAIN_DAY", wireName: "day" },
   ],
 } as const satisfies ProtoEnumValueTable;
 
@@ -802,7 +847,6 @@ export const ENUM_VALUE_TABLES = {
   ApprovalGrade: APPROVAL_GRADE_VALUES,
   ApprovalStatus: APPROVAL_STATUS_VALUES,
   ArtifactKind: ARTIFACT_KIND_VALUES,
-  ArtifactRiskFlag: ARTIFACT_RISK_FLAG_VALUES,
   ArtifactScope: ARTIFACT_SCOPE_VALUES,
   AssuranceLevel: ASSURANCE_LEVEL_VALUES,
   AttributionEvidenceKind: ATTRIBUTION_EVIDENCE_KIND_VALUES,
@@ -818,18 +862,22 @@ export const ENUM_VALUE_TABLES = {
   ContentKind: CONTENT_KIND_VALUES,
   ControlPoint: CONTROL_POINT_VALUES,
   ControlStrength: CONTROL_STRENGTH_VALUES,
+  CouldNotLookReason: COULD_NOT_LOOK_REASON_VALUES,
+  CoverageSource: COVERAGE_SOURCE_VALUES,
   CredentialMode: CREDENTIAL_MODE_VALUES,
   DataClass: DATA_CLASS_VALUES,
   DeploymentKeyStatus: DEPLOYMENT_KEY_STATUS_VALUES,
   Disposition: DISPOSITION_VALUES,
   ErrorClass: ERROR_CLASS_VALUES,
   EvidenceKind: EVIDENCE_KIND_VALUES,
+  FacetVisibility: FACET_VISIBILITY_VALUES,
   FactOrigin: FACT_ORIGIN_VALUES,
   FindingClass: FINDING_CLASS_VALUES,
   FindingLifecycle: FINDING_LIFECYCLE_VALUES,
   FindingSeverity: FINDING_SEVERITY_VALUES,
   GapReason: GAP_REASON_VALUES,
   GrantScope: GRANT_SCOPE_VALUES,
+  Grouping: GROUPING_VALUES,
   HashAlgorithm: HASH_ALGORITHM_VALUES,
   IdentityMode: IDENTITY_MODE_VALUES,
   IdentityProof: IDENTITY_PROOF_VALUES,
@@ -843,6 +891,7 @@ export const ENUM_VALUE_TABLES = {
   MdmFormat: MDM_FORMAT_VALUES,
   Mode: MODE_VALUES,
   OnFailure: ON_FAILURE_VALUES,
+  OrgIntelSignerRole: ORG_INTEL_SIGNER_ROLE_VALUES,
   PathClass: PATH_CLASS_VALUES,
   ProvenanceKind: PROVENANCE_KIND_VALUES,
   ProvenanceSource: PROVENANCE_SOURCE_VALUES,
@@ -852,6 +901,7 @@ export const ENUM_VALUE_TABLES = {
   ResolutionKind: RESOLUTION_KIND_VALUES,
   ReviewClusterStatus: REVIEW_CLUSTER_STATUS_VALUES,
   RiskTier: RISK_TIER_VALUES,
+  RollupGrain: ROLLUP_GRAIN_VALUES,
   SchemaDataClass: SCHEMA_DATA_CLASS_VALUES,
   ServerHealth: SERVER_HEALTH_VALUES,
   SessionLabel: SESSION_LABEL_VALUES,

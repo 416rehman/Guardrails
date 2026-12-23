@@ -7,22 +7,24 @@ use grdr_proto::common as pb;
 
 use super::bounds::{
     capped_collect, capped_collect_from_embedded, check_embedded_list_len,
-    model_repeated_item_limits,
+    model_repeated_item_limits, validate_optional_event_id,
 };
 use super::enums::{
-    action_class_to_proto, artifact_kind_to_proto, artifact_risk_to_proto, artifact_scope_to_proto,
-    assurance_to_proto, control_point_to_proto, control_strength_to_proto,
+    action_class_to_proto, artifact_kind_to_proto, artifact_scope_to_proto, assurance_to_proto,
+    control_point_to_proto, control_strength_to_proto, finding_severity_to_proto,
     install_profile_to_proto, mode_to_proto, on_failure_to_proto, proto_to_action_class,
-    proto_to_artifact_kind, proto_to_artifact_risk, proto_to_artifact_scope, proto_to_assurance,
-    proto_to_control_point, proto_to_control_strength, proto_to_install_profile, proto_to_mode,
-    proto_to_on_failure, proto_to_provenance, proto_to_span_kind, proto_to_tamper_grade,
-    proto_to_verdict, proto_to_visibility, provenance_to_proto, span_kind_to_proto,
-    tamper_grade_to_proto, validate_other_label, verdict_to_proto, visibility_to_proto,
+    proto_to_artifact_kind, proto_to_artifact_scope, proto_to_assurance, proto_to_control_point,
+    proto_to_control_strength, proto_to_install_profile, proto_to_mode, proto_to_on_failure,
+    proto_to_provenance, proto_to_span_kind, proto_to_tamper_grade, proto_to_verdict,
+    proto_to_visibility, provenance_to_proto, span_kind_to_proto, tamper_grade_to_proto,
+    validate_other_label, verdict_to_proto, visibility_to_proto,
 };
+use super::enums_ops::proto_to_artifact_risk_signals;
+use super::workload::{proto_to_workload, workload_to_proto};
 use crate::{
     ActionAttempt, ActionClass, ArtifactEntry, ArtifactKind, AssuranceRecord, CheckinRefusal,
     ControlPoint, DecisionReceipt, Device, DiscoveredAgent, McpServerEntry, SecondaryAction,
-    SessionSummary, TrustedKeyInfo, TurnSummary, Verdict, purposes_from_names,
+    SessionSummary, TrustedKeyInfo, TurnSummary, UpdateReport, Verdict, purposes_from_names,
 };
 
 pub fn parse_ts(raw: &str) -> Result<Timestamp, String> {
@@ -60,20 +62,27 @@ pub fn mcp_to_proto(m: &McpServerEntry) -> pb::McpServerEntry {
         transport: m.transport.clone(),
         command: m.command.clone(),
         source_agent: m.source_agent.clone(),
+        source_agents: m.source_agents.clone(),
         config_path: m.config_path.clone(),
         pinned: m.pinned,
     }
 }
 
-pub fn proto_to_mcp(m: pb::McpServerEntry) -> McpServerEntry {
-    McpServerEntry {
+pub fn proto_to_mcp(m: pb::McpServerEntry) -> Result<McpServerEntry, String> {
+    check_embedded_list_len(
+        m.source_agents.len(),
+        |l| l.device_agents,
+        "mcp_server.source_agents",
+    )?;
+    Ok(McpServerEntry {
         name: m.name,
         transport: m.transport,
         command: m.command,
         source_agent: m.source_agent,
+        source_agents: m.source_agents,
         config_path: m.config_path,
         pinned: m.pinned,
-    }
+    })
 }
 
 pub fn agent_to_proto(a: &DiscoveredAgent) -> pb::DiscoveredAgent {
@@ -127,32 +136,37 @@ pub fn artifact_to_proto(a: &ArtifactEntry) -> pb::ArtifactEntry {
             .flatten(),
         scope: artifact_scope_to_proto(a.scope),
         source_agent: a.source_agent.clone(),
+        source_agents: a.source_agents.clone(),
         path: a.path.clone(),
         content_digest: a.content_digest.clone(),
         file_count: u64::try_from(a.file_count).unwrap_or(u64::MAX),
         total_bytes: a.total_bytes,
         usage_count: a.usage_count,
         pinned: a.pinned,
-        risk_flags: a
-            .risk_flags
-            .iter()
-            .copied()
-            .map(artifact_risk_to_proto)
-            .collect(),
         device_id: a.device_id.clone(),
         device_name: a.device_name.clone(),
         user_id: a.user_id.clone(),
         detected_at: a.detected_at.to_string(),
+        risk_signals: a
+            .risk_signals
+            .iter()
+            .map(|signal| pb::ArtifactRiskSignal {
+                rule_id: signal.rule_id.clone(),
+                severity: finding_severity_to_proto(signal.severity),
+                message: signal.message.clone(),
+            })
+            .collect(),
     }
 }
 
 pub fn proto_to_artifact(a: pb::ArtifactEntry) -> Result<ArtifactEntry, String> {
     let kind = proto_to_artifact_kind(a.kind);
     let kind_other = validate_other_label(a.kind_other, kind == ArtifactKind::Other, "kind_other")?;
+    let risk_signals = proto_to_artifact_risk_signals(a.risk_signals)?;
     check_embedded_list_len(
-        a.risk_flags.len(),
-        |l| l.artifact_risk_flags,
-        "artifact.risk_flags",
+        a.source_agents.len(),
+        |l| l.device_agents,
+        "artifact.source_agents",
     )?;
     Ok(ArtifactEntry {
         id: a.id,
@@ -161,17 +175,14 @@ pub fn proto_to_artifact(a: pb::ArtifactEntry) -> Result<ArtifactEntry, String> 
         kind_other,
         scope: proto_to_artifact_scope(a.scope),
         source_agent: a.source_agent,
+        source_agents: a.source_agents,
         path: a.path,
         content_digest: a.content_digest,
         file_count: usize::try_from(a.file_count).unwrap_or(usize::MAX),
         total_bytes: a.total_bytes,
         usage_count: a.usage_count,
         pinned: a.pinned,
-        risk_flags: a
-            .risk_flags
-            .into_iter()
-            .filter_map(proto_to_artifact_risk)
-            .collect(),
+        risk_signals,
         device_id: a.device_id,
         device_name: a.device_name,
         user_id: a.user_id,
@@ -226,7 +237,7 @@ pub fn proto_to_device(d: pb::Device) -> Result<Device, String> {
         d.mcp_servers,
         limits.device_mcp_servers,
         "device.mcp_servers",
-        |s| Ok(proto_to_mcp(s)),
+        proto_to_mcp,
     )?;
     let artifacts = capped_collect(
         d.artifacts,
@@ -285,10 +296,12 @@ pub fn attempt_to_proto(a: &ActionAttempt) -> pb::ActionAttempt {
             .collect(),
         skill_used: a.skill_used.clone(),
         compaction: a.compaction,
+        workload: a.workload.as_deref().map(workload_to_proto),
     }
 }
 
 pub fn proto_to_attempt(a: pb::ActionAttempt) -> Result<ActionAttempt, String> {
+    validate_optional_event_id(&a.id, "attempt.id")?;
     let secondary = capped_collect_from_embedded(
         a.secondary_actions,
         |l| l.attempt_secondary_actions,
@@ -323,6 +336,7 @@ pub fn proto_to_attempt(a: pb::ActionAttempt) -> Result<ActionAttempt, String> {
         secondary_actions: secondary,
         skill_used: a.skill_used,
         compaction: a.compaction,
+        workload: a.workload.map(proto_to_workload).transpose()?.map(Box::new),
         ..ActionAttempt::default()
     })
 }
@@ -350,10 +364,13 @@ pub fn receipt_to_proto(r: &DecisionReceipt) -> pb::DecisionReceipt {
         signature: r.signature.clone(),
         signature_verified: r.signature_verified,
         decided_at: r.decided_at.to_string(),
+        claimed_session_id: r.claimed_session_id.clone(),
+        root_session_id: r.root_session_id.clone(),
     }
 }
 
 pub fn proto_to_receipt(r: pb::DecisionReceipt) -> Result<DecisionReceipt, String> {
+    validate_optional_event_id(&r.attempt_id, "receipt.attempt_id")?;
     Ok(DecisionReceipt {
         receipt_id: r.receipt_id,
         attempt_id: r.attempt_id,
@@ -377,6 +394,8 @@ pub fn proto_to_receipt(r: pb::DecisionReceipt) -> Result<DecisionReceipt, Strin
         signature: r.signature,
         signature_verified: r.signature_verified,
         decided_at: parse_ts(&r.decided_at)?,
+        claimed_session_id: r.claimed_session_id,
+        root_session_id: r.root_session_id,
     })
 }
 
@@ -418,4 +437,55 @@ pub fn session_to_proto(s: &SessionSummary) -> pb::SessionSummary {
             .map(super::enums::session_label_to_proto)
             .collect(),
     }
+}
+
+pub fn update_report_to_proto(
+    r: &UpdateReport,
+) -> grdr_proto::canonical::fleet::ReportUpdateRequest {
+    grdr_proto::canonical::fleet::ReportUpdateRequest {
+        device_id: r.device_id.clone(),
+        report_id: r.report_id.clone(),
+        channel: r.channel.clone(),
+        outcome: r.outcome.as_str().to_owned(),
+        from_version: r.from_version.clone(),
+        target_version: r.target_version.clone(),
+        active_slot: r.active_slot.clone(),
+        authority: r.authority.as_str().to_owned(),
+        reason_code: r.reason_code.clone(),
+        reason: r.reason.clone(),
+        reported_at: Some(grdr_proto::canonical::common_types::ProtoTimestamp {
+            seconds: r.reported_at.as_second(),
+            nanos: r.reported_at.subsec_nanosecond(),
+        }),
+    }
+}
+
+pub fn proto_to_update_report(
+    r: grdr_proto::canonical::fleet::ReportUpdateRequest,
+) -> Result<UpdateReport, String> {
+    let outcome = r
+        .outcome
+        .parse::<crate::update::UpdateAttemptOutcome>()
+        .map_err(|e| e.to_string())?;
+    let authority = r
+        .authority
+        .parse::<crate::update::UpdateAuthority>()
+        .map_err(|e| e.to_string())?;
+    let reported_at = match r.reported_at {
+        Some(ts) => Timestamp::new(ts.seconds, ts.nanos).map_err(|e| e.to_string())?,
+        None => Timestamp::UNIX_EPOCH,
+    };
+    Ok(UpdateReport {
+        device_id: r.device_id,
+        report_id: r.report_id,
+        channel: r.channel,
+        outcome,
+        from_version: r.from_version,
+        target_version: r.target_version,
+        active_slot: r.active_slot,
+        authority,
+        reason_code: r.reason_code,
+        reason: r.reason,
+        reported_at,
+    })
 }

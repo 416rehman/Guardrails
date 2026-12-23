@@ -6,54 +6,9 @@
 
 use grdr_model::FindingSeverity;
 use grdr_model::log_safe::sanitize_log_fragment;
+pub use grdr_schema::health::SensorReasonCode;
+use grdr_schema::health::{HealthCode, SENSOR_REDUCED, SENSOR_UNAVAILABLE};
 use serde::Serialize;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SensorReasonCode {
-    #[cfg(target_os = "linux")]
-    RingBufferNotAttached,
-    #[cfg(target_os = "linux")]
-    ProcfsPollOnly,
-    #[cfg(target_os = "linux")]
-    LimitsUnavailable,
-    #[cfg(target_os = "linux")]
-    KernelObjectFailed,
-    #[cfg(target_os = "linux")]
-    KernelProgramsSkipped,
-    #[cfg(target_os = "linux")]
-    BpfLsmInactive,
-    #[cfg(target_os = "linux")]
-    RingBufferDrops,
-    #[cfg(target_os = "linux")]
-    SelfProtectionUnavailable,
-    #[cfg(target_os = "linux")]
-    FanotifyFailed,
-    #[cfg(target_os = "linux")]
-    FanotifyPidsUnmapped,
-    #[cfg(target_os = "linux")]
-    DnsFrontFailed,
-    #[cfg(target_os = "linux")]
-    CriListingFailed,
-    #[cfg(target_os = "linux")]
-    SessionCgroupMarkFailed,
-    #[cfg(target_os = "linux")]
-    NotStartedObserveMode,
-    #[cfg(target_os = "macos")]
-    EndpointSecurityNotAttached,
-    #[cfg(target_os = "windows")]
-    EtwProvidersFailed,
-    #[cfg(target_os = "windows")]
-    EtwSessionDegraded,
-    #[cfg(target_os = "windows")]
-    EtwSessionNotRunning,
-    #[cfg(target_os = "windows")]
-    EtwStartFailed,
-    PollFailed,
-    DispatchFailed,
-    #[cfg(unix)]
-    AdoptedListenerPathMismatch,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SensorReason {
@@ -75,56 +30,6 @@ pub struct SensorReport {
     pub coverage: SensorCoverage,
 }
 
-impl SensorReasonCode {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            #[cfg(target_os = "linux")]
-            Self::RingBufferNotAttached => "ring_buffer_not_attached",
-            #[cfg(target_os = "linux")]
-            Self::ProcfsPollOnly => "procfs_poll_only",
-            #[cfg(target_os = "linux")]
-            Self::LimitsUnavailable => "limits_unavailable",
-            #[cfg(target_os = "linux")]
-            Self::KernelObjectFailed => "kernel_object_failed",
-            #[cfg(target_os = "linux")]
-            Self::KernelProgramsSkipped => "kernel_programs_skipped",
-            #[cfg(target_os = "linux")]
-            Self::BpfLsmInactive => "bpf_lsm_inactive",
-            #[cfg(target_os = "linux")]
-            Self::RingBufferDrops => "ring_buffer_drops",
-            #[cfg(target_os = "linux")]
-            Self::SelfProtectionUnavailable => "self_protection_unavailable",
-            #[cfg(target_os = "linux")]
-            Self::FanotifyFailed => "fanotify_failed",
-            #[cfg(target_os = "linux")]
-            Self::FanotifyPidsUnmapped => "fanotify_pids_unmapped",
-            #[cfg(target_os = "linux")]
-            Self::DnsFrontFailed => "dns_front_failed",
-            #[cfg(target_os = "linux")]
-            Self::CriListingFailed => "cri_listing_failed",
-            #[cfg(target_os = "linux")]
-            Self::SessionCgroupMarkFailed => "session_cgroup_mark_failed",
-            #[cfg(target_os = "linux")]
-            Self::NotStartedObserveMode => "not_started_observe_mode",
-            #[cfg(target_os = "macos")]
-            Self::EndpointSecurityNotAttached => "endpoint_security_not_attached",
-            #[cfg(target_os = "windows")]
-            Self::EtwProvidersFailed => "etw_providers_failed",
-            #[cfg(target_os = "windows")]
-            Self::EtwSessionDegraded => "etw_session_degraded",
-            #[cfg(target_os = "windows")]
-            Self::EtwSessionNotRunning => "etw_session_not_running",
-            #[cfg(target_os = "windows")]
-            Self::EtwStartFailed => "etw_start_failed",
-            Self::PollFailed => "poll_failed",
-            Self::DispatchFailed => "dispatch_failed",
-            #[cfg(unix)]
-            Self::AdoptedListenerPathMismatch => "adopted_listener_path_mismatch",
-        }
-    }
-}
-
 impl SensorReason {
     #[must_use]
     pub fn new(code: SensorReasonCode) -> Self {
@@ -136,9 +41,12 @@ impl SensorReason {
 
     #[must_use]
     pub fn with_detail(code: SensorReasonCode, detail: &str) -> Self {
+        let max_len = detail
+            .len()
+            .min(grdr_sensor_macos::MAX_DEGRADED_REASON_BYTES);
         Self {
             code,
-            detail: sanitize_log_fragment(detail, detail.len()),
+            detail: sanitize_log_fragment(detail, max_len),
         }
     }
 }
@@ -152,12 +60,13 @@ impl SensorCoverage {
         }
     }
 
+    /// The registered health condition for coverage below full, `None` at full coverage.
     #[must_use]
-    pub const fn label(&self) -> &'static str {
+    pub const fn health_code(&self) -> Option<HealthCode> {
         match self {
-            Self::Full => "full",
-            Self::Reduced(_) => "reduced",
-            Self::Unavailable(_) => "unavailable",
+            Self::Full => None,
+            Self::Reduced(_) => Some(SENSOR_REDUCED),
+            Self::Unavailable(_) => Some(SENSOR_UNAVAILABLE),
         }
     }
 
@@ -184,14 +93,8 @@ impl SensorReport {
     #[must_use]
     pub fn same_condition(&self, other: &Self) -> bool {
         self.source == other.source
-            && self.coverage.label() == other.coverage.label()
+            && self.coverage.health_code() == other.coverage.health_code()
             && self.coverage.reason().map(|r| r.code) == other.coverage.reason().map(|r| r.code)
-    }
-
-    /// Stable health code for this report, for example `sensor-unavailable`.
-    #[must_use]
-    pub fn health_code(&self) -> String {
-        format!("sensor-{}", self.coverage.label())
     }
 }
 
@@ -199,14 +102,14 @@ impl SensorReport {
 #[must_use]
 pub fn degraded_reason(reports: &[SensorReport]) -> Option<String> {
     reports.iter().find_map(|report| {
-        report.coverage.reason().map(|reason| {
-            format!(
-                "{}:{}:{}",
-                report.health_code(),
-                report.source,
-                reason.code.as_str()
-            )
-        })
+        let code = report.coverage.health_code()?;
+        let reason = report.coverage.reason()?;
+        Some(format!(
+            "{}:{}:{}",
+            code.as_str(),
+            report.source,
+            reason.code.as_str()
+        ))
     })
 }
 

@@ -3,6 +3,7 @@
 
 #![deny(clippy::arithmetic_side_effects)]
 
+mod catalogue_env_markers;
 pub mod env_policy;
 pub mod limits;
 pub mod linux;
@@ -21,6 +22,8 @@ pub mod seccomp_sockets;
 pub mod spawn;
 mod spawn_os;
 pub mod windows;
+#[cfg(windows)]
+mod windows_spawn;
 #[cfg(windows)]
 mod windows_sys_rt;
 pub mod worker;

@@ -400,6 +400,9 @@ pub(crate) unsafe fn read_floor_rules_c<'a>(
             2 => FastVerdict::Deny,
             _ => return Err(GrdrMacFfiStatus::ErrInvalidArg),
         };
+        // A rule with no prefix and no contains matches every action of its class. The floor's
+        // engine-unavailable rows (`FloorMatchKind::OnEngineLoss`) have no pattern and never
+        // apply at the sensor (D-15), so whoever fills this array must leave them out.
         out.push(DecodedFloorRule {
             rule_id,
             action_mask: rule.action_mask,

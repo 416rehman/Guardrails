@@ -5,20 +5,39 @@
 #[cfg(feature = "json-envelope")]
 pub mod approval;
 pub mod approval_frames;
+pub mod browser_allowlist;
+pub mod browser_frames;
+#[cfg(feature = "browser-native")]
+pub mod browser_native;
 #[cfg(feature = "json-envelope")]
 pub mod checkin_reply;
 pub mod codes;
 mod credit_flow;
 pub mod data_dirs;
+mod decision_target;
+pub mod defaults;
 #[cfg(feature = "json-envelope")]
 pub mod device_request;
 pub mod dialer;
 mod dialer_net;
 pub mod endpoint;
+#[cfg(feature = "json-envelope")]
 pub mod enrolment_file;
 pub mod hook_spool;
+pub mod host_refusal;
+pub mod install_descriptor;
+pub mod install_file;
 pub mod install_layout;
+pub mod install_settings;
+mod install_settings_toml;
 pub mod socket_units;
+pub mod tar_archive;
+#[cfg(feature = "json-envelope")]
+pub mod update_ipc;
+pub mod zstd_block;
+pub mod zstd_codec;
+pub mod zstd_fse;
+pub mod zstd_literals;
 pub use codes::{
     CODE_WIRE_CODEC, CODE_WIRE_CRYPTO, CODE_WIRE_EGRESS_BLOCKED, CODE_WIRE_EXPIRED_TIMESTAMP,
     CODE_WIRE_FLOOR_EMPTY_KEYS, CODE_WIRE_FLOOR_EXPIRED, CODE_WIRE_FLOOR_INVALID_HEADER,
@@ -41,13 +60,16 @@ pub use dialer::{
 #[cfg(feature = "json-envelope")]
 pub mod fleet_response;
 pub mod floor_bin;
+mod floor_canon;
 mod floor_cursor;
 pub mod frame;
 pub mod limits;
+mod local_messages;
 pub mod messages;
 pub mod peer_auth;
 pub mod peer_policy;
 pub mod peer_types;
+pub mod windows_identity;
 pub mod tls_fips {
     pub use grdr_crypto::{
         FipsStartupMode, FipsTlsPolicy, TlsCipherSuite, TlsKeyExchangeGroup,

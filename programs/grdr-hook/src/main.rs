@@ -4,7 +4,7 @@
 
 //! Thin fail-closed endpoint hook binary (`grdr-hook`) over OS IPC and signed binary floor cache.
 
-use std::io::{IsTerminal, Read};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -16,28 +16,33 @@ use grdr_os_clock::{Clock, SystemClock};
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::WireVerdict;
 
+use grdr_hook_capture::{AUTO_AGENT, AgentSelection, HookCodecError, HookDialect, is_shell_tool};
+
 use grdr_hook::dialect::{
-    AgentSelection, DecisionRenderExtras, HookDialect, PRE_ACTION_POINT, bound_control_point,
-    classify_action, is_shell_tool,
+    DecisionRenderExtras, PRE_ACTION_POINT, ScannedHookInput, bound_control_point, classify_action,
+    reply_block_supported, scan_hook_json,
 };
 use grdr_hook::floor_fallback::HookVerdictOutcome;
 use grdr_hook::ipc_client::{evaluate_against_daemon_or_floor, is_protected_profile_active};
-use grdr_hook::json_scan::{
-    HookCodecError, ScannedHookInput, max_hook_stdin_bytes, scan_hook_json,
+use grdr_hook::max_hook_stdin_bytes;
+use grdr_hook::native_messaging::{
+    HookLaunchMode, NativeHostOptions, classify_launch_mode, run_browser_native_host,
 };
 use grdr_hook::offline_spool::{
-    OfflineSpoolEntry, enqueue_offline_entry, resolve_offline_spool_dir,
-    resolve_protected_state_dir,
+    OfflineSpoolEntry, enqueue_offline_entry_within, resolve_offline_spool_dir,
+    resolve_protected_state_dir, shim_deadline_from,
 };
 use grdr_hook::provider_exec::read_native_messaging_frame_bounded;
 use grdr_hook::rehost::{apply_rehosted_providers, provider_deadline};
-use grdr_hook::respond::{emit_response, fail_no_hook_format, record_offline};
+use grdr_hook::respond::{
+    emit_response, emit_response_to, fail_no_hook_format_within, record_offline_within,
+};
 use grdr_hook::watchdog::{WatchdogWait, WorkerMessage, wait_for_worker};
 
 #[derive(Debug, Parser)]
 #[command(name = "grdr-hook", about = "Thin fail-closed endpoint hook shim")]
 struct Args {
-    #[arg(long, default_value = grdr_hook::dialect_pack::AUTO_AGENT)]
+    #[arg(long, default_value = AUTO_AGENT)]
     agent: String,
     /// The agent event this hook entry is installed for; it fixes the pre- or post-action phase.
     #[arg(long)]
@@ -56,6 +61,16 @@ struct Args {
     strict: bool,
     #[arg(long)]
     native_messaging: bool,
+    /// Passed by Chromium on Windows after the extension origin; the host does not use it.
+    #[arg(long = "parent-window")]
+    parent_window: Option<String>,
+    /// The extension origin or ID, when a launcher cannot pass it as a positional argument.
+    #[arg(long)]
+    extension_origin: Option<String>,
+    /// The extension origin (Chromium) or the manifest path and extension ID (Firefox) a browser
+    /// appends when it launches a native messaging host.
+    #[arg(value_name = "BROWSER_ARG")]
+    browser_args: Vec<String>,
 }
 
 type HeldVerdict = (Box<ScannedHookInput>, Box<HookVerdictOutcome>);
@@ -104,18 +119,40 @@ fn main() -> ExitCode {
             .map_or_else(|| resolve_protected_state_dir(false), PathBuf::from)
     };
     let sock_override = (!protected).then(|| args.socket.clone()).flatten();
+    let has_cli_action = args.action.is_some() && args.target.is_some();
+
+    match classify_launch_mode(
+        protected,
+        args.parent_window.as_deref(),
+        args.extension_origin.as_deref(),
+        &args.browser_args,
+    ) {
+        HookLaunchMode::BrowserNativeHost { caller } => {
+            return run_browser_native_host(NativeHostOptions {
+                state_dir: &state_dir,
+                socket_override: sock_override.as_deref(),
+                protected,
+                caller,
+            });
+        }
+        HookLaunchMode::RefusedBrowserCaller { detail } => {
+            eprintln!("{detail}");
+            return ExitCode::from(2);
+        }
+        HookLaunchMode::SingleShotHook => {}
+    }
 
     if selection == AgentSelection::Unknown {
-        return fail_no_hook_format(
+        return fail_no_hook_format_within(
             args.native_messaging,
             protected,
             &state_dir,
             &args.agent,
             args.session_id.as_deref(),
+            shim_deadline_from(started),
         );
     }
 
-    let has_cli_action = args.action.is_some() && args.target.is_some();
     if !has_cli_action && !args.native_messaging && std::io::stdin().is_terminal() {
         if !emit_response(
             false,
@@ -154,6 +191,9 @@ fn main() -> ExitCode {
         .saturating_sub(limits.watchdog_margin_ms);
     let watchdog_deadline = started
         .checked_add(Duration::from_millis(watchdog_ms))
+        .unwrap_or(started);
+    let shim_deadline = started
+        .checked_add(Duration::from_millis(limits.shim_hang_max_ms))
         .unwrap_or(started);
     let provider_deadline =
         provider_deadline(started, watchdog_deadline, limits.watchdog_margin_ms);
@@ -234,16 +274,39 @@ fn main() -> ExitCode {
 
     match wait_for_worker(&rx, watchdog_deadline) {
         WatchdogWait::Done(WorkerResult::Evaluated((input, outcome)))
-        | WatchdogWait::TimedOutHolding((input, outcome)) => {
-            finish_evaluated(cli_native_msg, protected, &state_dir, &input, &outcome)
-        }
-        WatchdogWait::Done(WorkerResult::NoHookFormat) => fail_no_hook_format(
+        | WatchdogWait::TimedOutHolding((input, outcome)) => finish_evaluated(
             cli_native_msg,
             protected,
             &state_dir,
-            &cli_agent_label,
-            cli_session.as_deref(),
+            &input,
+            &outcome,
+            shim_deadline,
         ),
+        WatchdogWait::Done(WorkerResult::NoHookFormat) => {
+            if let Some(dialect) = cli_dialect {
+                if !emit_response(
+                    cli_native_msg,
+                    Some(dialect),
+                    cli_event.as_deref(),
+                    WireVerdict::Block,
+                    &HookCodecError::NoHookFormat.to_string(),
+                    "HOOK-FAIL-CLOSED",
+                    DecisionRenderExtras::default(),
+                ) {
+                    let _ = writeln!(std::io::stderr(), "failed writing no-hook-format response");
+                }
+                ExitCode::from(2)
+            } else {
+                fail_no_hook_format_within(
+                    cli_native_msg,
+                    protected,
+                    &state_dir,
+                    &cli_agent_label,
+                    cli_session.as_deref(),
+                    shim_deadline,
+                )
+            }
+        }
         WatchdogWait::Done(WorkerResult::InputRejected { dialect, message }) => {
             if !emit_response(
                 cli_native_msg,
@@ -284,20 +347,18 @@ fn main() -> ExitCode {
             );
             if !cli_strict {
                 let spool_dir = resolve_offline_spool_dir(protected, &state_dir);
-                if let Err(err) = enqueue_offline_entry(
+                if let Err(err) = enqueue_offline_entry_within(
                     protected,
                     &spool_dir,
                     OfflineSpoolEntry {
-                        agent: cli_dialect.map_or(
-                            grdr_hook::dialect_pack::AUTO_AGENT,
-                            HookDialect::as_agent_str,
-                        ),
+                        agent: cli_dialect.map_or(AUTO_AGENT, HookDialect::as_agent_str),
                         session_id: cli_session.as_deref().unwrap_or_default(),
                         target: "watchdog-timeout",
                         verdict: "hook-timeout-open",
                         reason: timeout_reason,
                         ts_unix_ms: now_wall.as_millisecond(),
                     },
+                    shim_deadline,
                 ) {
                     eprintln!("hook timeout offline spool write failed: {}", err.kind());
                 }
@@ -318,11 +379,12 @@ fn finish_evaluated(
     state_dir: &Path,
     input: &ScannedHookInput,
     outcome: &HookVerdictOutcome,
+    deadline: Instant,
 ) -> ExitCode {
     let code = emit_evaluated(native_messaging, input, outcome);
     if outcome.floor_fallback || !outcome.degraded_reason.is_empty() {
         let spool_dir = resolve_offline_spool_dir(protected, state_dir);
-        record_offline(protected, &spool_dir, input, outcome);
+        record_offline_within(protected, &spool_dir, input, outcome, deadline);
     }
     code
 }
@@ -332,7 +394,25 @@ fn emit_evaluated(
     input: &ScannedHookInput,
     outcome: &HookVerdictOutcome,
 ) -> ExitCode {
-    if !emit_response(
+    emit_evaluated_to(
+        &mut std::io::stdout().lock(),
+        &mut std::io::stderr().lock(),
+        native_messaging,
+        input,
+        outcome,
+    )
+}
+
+fn emit_evaluated_to(
+    out: &mut dyn std::io::Write,
+    err: &mut dyn std::io::Write,
+    native_messaging: bool,
+    input: &ScannedHookInput,
+    outcome: &HookVerdictOutcome,
+) -> ExitCode {
+    if !emit_response_to(
+        out,
+        err,
         native_messaging,
         Some(input.dialect),
         Some(&input.event_name),
@@ -349,17 +429,30 @@ fn emit_evaluated(
     ) {
         return ExitCode::from(2);
     }
-    match outcome.verdict {
-        WireVerdict::Allow => ExitCode::SUCCESS,
-        WireVerdict::Ask | WireVerdict::Block | WireVerdict::Unspecified => ExitCode::from(2),
+    if outcome.verdict == WireVerdict::Allow
+        || reply_block_supported(input.dialect, &input.event_name)
+    {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
     }
 }
 
 fn has_protected_override_tamper(args: &Args) -> bool {
+    has_protected_override_tamper_with(args, |key| {
+        std::env::var_os(key).is_some_and(|v| !v.is_empty())
+    })
+}
+
+fn has_protected_override_tamper_with<F>(args: &Args, env_non_empty: F) -> bool
+where
+    F: Fn(&str) -> bool,
+{
     args.state_dir.is_some()
         || args.socket.is_some()
-        || std::env::var_os("GRDR_STATE_DIR").is_some_and(|v| !v.is_empty())
-        || std::env::var_os("GRDR_DECIDE_ENDPOINT").is_some_and(|v| !v.is_empty())
+        || env_non_empty("GRDR_DATA_DIR")
+        || env_non_empty("GRDR_STATE_DIR")
+        || env_non_empty("GRDR_DECIDE_ENDPOINT")
 }
 
 fn parse_invocation(
@@ -397,9 +490,11 @@ fn parse_invocation(
                 } else {
                     String::new()
                 },
-                cwd: String::new(),
+                cwd: process_cwd(),
                 payload_sha256: sha256_hex(&raw_bytes),
                 raw_payload: String::new(),
+                search_rules: Vec::new(),
+                search_hidden: false,
                 action_class: classify_action(action, &event_name, ""),
                 control_point: PRE_ACTION_POINT,
             },
@@ -427,10 +522,122 @@ fn parse_invocation(
         other => InvocationError::Rejected(other.to_string()),
     })?;
     scanned.control_point = bound_control_point(event_override, &scanned.event_name);
+    fill_missing_cwd(&mut scanned);
     if scanned.event_name.is_empty()
         && let Some(ev) = event_override
     {
         scanned.event_name = ev.to_string();
     }
     Ok((scanned, raw))
+}
+
+// Payload `cwd` is an untrusted agent hint; process_cwd() is only a fallback when omitted.
+// When both are empty, downstream policy marks relative search-tool FileRead scopes as unresolved.
+fn fill_missing_cwd(scanned: &mut ScannedHookInput) {
+    if scanned.cwd.trim().is_empty() {
+        scanned.cwd = process_cwd();
+    }
+}
+
+fn process_cwd() -> String {
+    std::env::current_dir()
+        .ok()
+        .and_then(|p| p.into_os_string().into_string().ok())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_override_tamper_blocks_data_state_and_endpoint_overrides() {
+        let clean = Args::parse_from(["grdr-hook"]);
+        assert!(!has_protected_override_tamper_with(&clean, |_| false));
+        for blocked in ["GRDR_DATA_DIR", "GRDR_STATE_DIR", "GRDR_DECIDE_ENDPOINT"] {
+            assert!(
+                has_protected_override_tamper_with(&clean, |key| key == blocked),
+                "{blocked} must be refused in Protected mode"
+            );
+        }
+    }
+
+    #[test]
+    fn payload_without_cwd_uses_process_working_directory() {
+        let expected = process_cwd();
+        assert!(!expected.is_empty());
+
+        let Ok((cli_scanned, _)) = parse_invocation(
+            "claude",
+            Some("PreToolUse"),
+            Some("Bash"),
+            Some("rg token"),
+            Some("s-1"),
+            false,
+            Duration::from_secs(1),
+        ) else {
+            panic!("cli invocation failed");
+        };
+        assert_eq!(cli_scanned.cwd, expected);
+
+        let mut payload_scanned = cli_scanned;
+        payload_scanned.cwd = "   ".to_owned();
+        fill_missing_cwd(&mut payload_scanned);
+        assert_eq!(payload_scanned.cwd, expected);
+
+        payload_scanned.cwd = "/explicit/dir".to_owned();
+        fill_missing_cwd(&mut payload_scanned);
+        assert_eq!(payload_scanned.cwd, "/explicit/dir");
+    }
+
+    #[test]
+    fn emit_evaluated_falls_back_to_exit_two_on_write_failure_or_unconfirmed_event() {
+        struct FailWriter;
+        impl std::io::Write for FailWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "broken pipe",
+                ))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let outcome = HookVerdictOutcome {
+            verdict: WireVerdict::Block,
+            rule_id: "R1".into(),
+            reason: "blocked".into(),
+            receipt_id: String::new(),
+            floor_fallback: false,
+            degraded_reason: String::new(),
+            retry_token: None,
+            approval_request_id: None,
+            required_grade: None,
+            binding_code: None,
+            modified_target: None,
+            run_provider_ids: Vec::new(),
+        };
+        let mut input = scan_hook_json(
+            br#"{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"id"}}"#,
+            "claude-code",
+        )
+        .expect("scan");
+        let mut err = Vec::new();
+        assert_eq!(
+            emit_evaluated_to(&mut FailWriter, &mut err, false, &input, &outcome),
+            ExitCode::from(2)
+        );
+        let mut ok_out = Vec::new();
+        assert_eq!(
+            emit_evaluated_to(&mut ok_out, &mut err, false, &input, &outcome),
+            ExitCode::SUCCESS
+        );
+        input.event_name = "PostToolUse".into();
+        ok_out.clear();
+        assert_eq!(
+            emit_evaluated_to(&mut ok_out, &mut err, false, &input, &outcome),
+            ExitCode::from(2)
+        );
+    }
 }

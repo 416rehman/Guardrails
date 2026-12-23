@@ -71,6 +71,33 @@ pub(crate) fn resolve_decide_address(
     profile: Profile,
     socket_override: Option<&str>,
 ) -> Result<LocalEndpointAddress, String> {
+    resolve_service_address(
+        EndpointServiceKind::Decide,
+        "GRDR_DECIDE_ENDPOINT",
+        profile,
+        socket_override,
+    )
+}
+
+/// The address of the proxy's control endpoint, which the proxy serves as its `Local` service.
+pub(crate) fn resolve_proxy_control_address(
+    profile: Profile,
+    endpoint_override: Option<&str>,
+) -> Result<LocalEndpointAddress, String> {
+    resolve_service_address(
+        EndpointServiceKind::Local,
+        "GRDR_LOCAL_ENDPOINT",
+        profile,
+        endpoint_override,
+    )
+}
+
+fn resolve_service_address(
+    service: EndpointServiceKind,
+    override_env: &str,
+    profile: Profile,
+    explicit_override: Option<&str>,
+) -> Result<LocalEndpointAddress, String> {
     let mut overrides = EndpointOverrides {
         home_dir: std::env::var_os("HOME").map(PathBuf::from),
         xdg_runtime_dir: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
@@ -83,11 +110,11 @@ pub(crate) fn resolve_decide_address(
     };
 
     if profile != Profile::Protected {
-        let raw_override = socket_override
+        let raw_override = explicit_override
             .filter(|v| !v.trim().is_empty())
             .map(str::to_string)
             .or_else(|| {
-                std::env::var("GRDR_DECIDE_ENDPOINT")
+                std::env::var(override_env)
                     .ok()
                     .filter(|v| !v.trim().is_empty())
             });
@@ -100,13 +127,8 @@ pub(crate) fn resolve_decide_address(
         }
     }
 
-    let resolved = resolve_endpoint(
-        EndpointServiceKind::Decide,
-        profile,
-        &overrides,
-        current_platform(),
-    )
-    .map_err(|err| format!("endpoint-resolve: {err}"))?;
+    let resolved = resolve_endpoint(service, profile, &overrides, current_platform())
+        .map_err(|err| format!("endpoint-resolve: {err}"))?;
     to_local_address(&resolved)
 }
 
@@ -174,13 +196,15 @@ pub(crate) fn verify_unix_server_path_post(
 }
 
 #[cfg(unix)]
-pub(crate) fn probe_guardrails_scm() -> ScmProbeResult {
+pub(crate) fn probe_product_services() -> ScmProbeResult {
     Vec::new()
 }
 
 #[cfg(windows)]
-pub(crate) fn probe_guardrails_scm() -> ScmProbeResult {
-    grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"])
+pub(crate) fn probe_product_services() -> ScmProbeResult {
+    let names = grdr_wire::windows_identity::declared_scm_probe_names().unwrap_or_default();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    grdr_peer_os::win_peer::probe_scm_services(&refs)
 }
 
 #[cfg(unix)]
@@ -211,10 +235,12 @@ pub(crate) fn extract_server_claims(
     pre_scm: &ScmProbeResult,
 ) -> Result<(OsPeerClaims, u64, PeerHoldGuard), String> {
     let connected_at = grdr_peer_os::win_peer::current_filetime_100ns();
+    let names = grdr_wire::windows_identity::declared_scm_probe_names()?;
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let claims = grdr_peer_os::win_peer::read_windows_pipe_server(
         link.borrowed_handle(),
         profile,
-        &["Guardrails", "GuardrailsHandover"],
+        &refs,
         pre_scm,
     )
     .map_err(|e| e.to_string())?;
@@ -224,11 +250,7 @@ pub(crate) fn extract_server_claims(
 pub(crate) fn client_identity_policy(profile: Profile) -> Result<ClientIdentityPolicy, String> {
     #[cfg(windows)]
     let expected_windows_sids = if profile == Profile::Protected {
-        vec![
-            "S-1-5-18".to_string(),
-            "S-1-5-19".to_string(),
-            "S-1-5-20".to_string(),
-        ]
+        grdr_wire::windows_identity::protected_daemon_expected_sids()?
     } else {
         vec![grdr_peer_os::win_peer::current_process_sid().map_err(|e| e.to_string())?]
     };

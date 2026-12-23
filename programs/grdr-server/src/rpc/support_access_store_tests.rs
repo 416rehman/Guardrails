@@ -11,8 +11,8 @@ use axum::http::StatusCode;
 use futures_util::future::join_all;
 use grdr_model::AuditEntry;
 use grdr_ports::operator_namespaces::{
-    OPERATOR_ACCESS_AUDIT, OPERATOR_AUDIT, OPERATOR_AUDIT_HWM, SUPPORT_GRANTS,
-    SUPPORT_PENDING_AUDIT, SUPPORT_QUOTAS, SUPPORT_READS, SUPPORT_SETTINGS,
+    OPERATOR_ACCESS_AUDIT, OPERATOR_AUDIT, SUPPORT_GRANTS, SUPPORT_PENDING_AUDIT, SUPPORT_QUOTAS,
+    SUPPORT_READS, SUPPORT_SETTINGS,
 };
 use grdr_proto::api::operator_support::RequestSupportAccessRequest;
 use jiff::{SignedDuration, Timestamp};
@@ -23,7 +23,7 @@ use super::support_access_tests::{
     planes, planes_on, read_audit, read_overview, request,
 };
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT};
-use crate::store::kv::{DurableKv, Expect};
+use crate::store::kv::{DurableKv, Expect, KvError};
 use crate::store::support_access::{
     Approval, Decision, GrantKind, GrantLifecycle, SupportGrantRecord,
 };
@@ -36,12 +36,11 @@ use crate::store::support_access_store::{
 use crate::store::support_policy::{Caller, CallerKind, SecondFactor};
 use crate::store::{AppState, StorageBackend};
 
-const OPERATOR_NAMESPACES: [&str; 5] = [
+const OPERATOR_NAMESPACES: [&str; 4] = [
     SUPPORT_GRANTS,
     SUPPORT_SETTINGS,
     SUPPORT_READS,
     OPERATOR_AUDIT,
-    OPERATOR_AUDIT_HWM,
 ];
 
 /// Every row the handle holds in `namespace`.
@@ -194,7 +193,13 @@ async fn support_rows_stay_out_of_the_organisation_rows_on_a_relational_store() 
     assert_eq!(rows(operator, OPERATOR_AUDIT), 1);
     let tenant = &planes.state.kv;
     for namespace in OPERATOR_NAMESPACES {
-        assert_eq!(rows(tenant, namespace), 0, "{namespace} in the tenant rows");
+        assert!(
+            matches!(
+                tenant.list::<Value>(namespace, ""),
+                Err(KvError::Storage(ref err)) if err.code == grdr_model::error::CODE_POLICY_DENIED
+            ),
+            "{namespace} must be refused through the tenant KV handle"
+        );
     }
     let storage = planes.state.storage.as_deref().unwrap();
     for namespace in OPERATOR_NAMESPACES {
@@ -260,14 +265,14 @@ async fn the_organisation_never_sees_the_operator_ticket_or_reason() {
     for finding in planes.state.inner.read().await.findings.iter() {
         assert!(!leaks(&finding.summary), "{}", finding.summary);
     }
-    let operator: Vec<_> = planes
+    let operator = planes
         .state
         .operator_audit_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|r| r.target == grant)
-        .collect();
-    assert_eq!(operator.len(), 2, "the operator chain keeps its own record");
+        .count();
+    assert_eq!(operator, 2, "the operator chain keeps its own record");
 }
 
 #[tokio::test]
@@ -278,6 +283,7 @@ async fn support_records_leave_the_organisation_log_by_age_only() {
     state.limits = Arc::new(limits);
     let entry = |n: u32, kind: &str, age_days: i64| AuditEntry {
         id: format!("aud_{kind}_{n}"),
+        org_id: None,
         timestamp: Timestamp::now()
             .checked_sub(SignedDuration::from_hours(age_days * 24))
             .unwrap(),
@@ -704,7 +710,10 @@ async fn concurrent_requests_cannot_exceed_open_or_daily_caps() {
         principal_id: "opr_alice".into(),
         tenant_id: crate::bff::OPERATOR_TENANT.into(),
         plane: AuthPlane::Operator,
-        scopes: vec!["operator:support".into()],
+        kind: crate::auth::PrincipalKind::Person,
+        roles: vec!["support-staff".into()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     };
     let req = RequestSupportAccessRequest {
@@ -1005,6 +1014,7 @@ async fn support_retention_prunes_on_read_and_post_commit_prune_error_does_not_f
         let mut guard = state.inner.write().await;
         guard.audit.push(AuditEntry {
             id: "aud_old_support".into(),
+            org_id: None,
             timestamp: old_ts,
             kind: "support.access.approved".into(),
             actor: "acc_owner".into(),
@@ -1014,6 +1024,7 @@ async fn support_retention_prunes_on_read_and_post_commit_prune_error_does_not_f
         });
         guard.audit.push(AuditEntry {
             id: "aud_fresh_support".into(),
+            org_id: None,
             timestamp: fresh_ts,
             kind: "support.break_glass.opened".into(),
             actor: "opr_dave".into(),
@@ -1023,6 +1034,7 @@ async fn support_retention_prunes_on_read_and_post_commit_prune_error_does_not_f
         });
         guard.audit.push(AuditEntry {
             id: "aud_old_device".into(),
+            org_id: None,
             timestamp: old_ts,
             kind: "device.enrolled".into(),
             actor: "acc_admin".into(),
@@ -1250,7 +1262,7 @@ async fn refused_sensitive_read_on_access_audit_failure_leaves_read_state_clean_
         .state
         .operator_audit_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|e| e.kind.ends_with(".read"))
         .count();
     assert_eq!(op_entries, 0);
@@ -1342,7 +1354,7 @@ async fn failed_support_read_commit_rolls_back_operator_access_audit() {
             .state
             .operator_audit_entries()
             .unwrap()
-            .into_iter()
+            .iter()
             .all(|e| !e.kind.ends_with(".read")),
         "failed SUPPORT_READS commit must not write support.*.read into operator audit log"
     );
@@ -1375,7 +1387,7 @@ async fn failed_support_read_commit_rolls_back_operator_access_audit() {
             .state
             .operator_audit_entries()
             .unwrap()
-            .into_iter()
+            .iter()
             .filter(|e| e.kind == "support.access.read")
             .count(),
         1
@@ -1398,7 +1410,7 @@ async fn failed_support_read_commit_rolls_back_operator_access_audit() {
             .state
             .operator_audit_entries()
             .unwrap()
-            .into_iter()
+            .iter()
             .filter(|e| e.kind == "support.access.read")
             .count(),
         1,
@@ -1490,11 +1502,23 @@ async fn restore_grant_delete_on_none_is_version_guarded() {
 }
 
 fn person_auth(principal_id: &str, tenant_id: &str, plane: AuthPlane) -> AuthContext {
+    let role = match plane {
+        AuthPlane::Console => "owner",
+        AuthPlane::Operator => "platform-operator",
+        AuthPlane::Device => "",
+    };
     AuthContext {
         principal_id: principal_id.into(),
         tenant_id: tenant_id.into(),
         plane,
-        scopes: vec!["*".into()],
+        kind: crate::auth::PrincipalKind::Person,
+        roles: if role.is_empty() {
+            Vec::new()
+        } else {
+            vec![role.into()]
+        },
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     }
 }

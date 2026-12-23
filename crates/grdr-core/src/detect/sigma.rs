@@ -18,12 +18,13 @@ use crate::detect::sigma_fields::{
     opt_str_field, parse_ceiling, parse_correlation, parse_finding_class, parse_mode_default,
     parse_modifier, parse_origin, parse_scope_str, parse_status, req_str,
 };
+use crate::detect::tunables_parse::parse_x_grdr_tunables;
 use crate::detect::types::{
     CorrelationSpec, DeploymentScope, DetectError, FieldPredicate, FindingCeiling, LogSourceSpec,
     ResponseBinding, ResponseExecutionMode, RuleOrigin, SelectionBlock, SigmaModifier, SigmaRule,
     SigmaStatus,
 };
-use crate::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 
 const MAX_REGEX_COMPILED_BYTES: usize = 256 * 1024;
 const CONTENT_FIELDS: &[&str] = &[
@@ -244,11 +245,11 @@ pub(crate) fn parse_sigma_rule_for_verified_pack(
             .map(str::to_owned),
         atlas: match x_grdr.get("atlas") {
             None => Vec::new(),
-            Some(v) => v.try_to_string_list()?,
+            Some(v) => v.try_to_string_list().map_err(DetectError::InvalidRule)?,
         },
         owasp_asi: match x_grdr.get("owasp_asi") {
             None => Vec::new(),
-            Some(v) => v.try_to_string_list()?,
+            Some(v) => v.try_to_string_list().map_err(DetectError::InvalidRule)?,
         },
         logsource,
         selections,
@@ -261,6 +262,7 @@ pub(crate) fn parse_sigma_rule_for_verified_pack(
             .and_then(YamlValue::as_str)
             .map(str::to_owned),
         has_tests: x_grdr.get("tests").is_some(),
+        tunables: parse_x_grdr_tunables(x_grdr.get("tunables"))?,
     })
 }
 

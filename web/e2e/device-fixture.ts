@@ -2,12 +2,25 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { APIRequestContext } from "@playwright/test";
-import { getBaseUrl, rpcPost } from "./helpers";
+import { getBaseUrl, rpcConfirmedPost } from "./helpers";
 
 const INVENTORY = "/grdr.api.inventory.v1alpha1.InventoryService";
 const ENROL_TOKEN_HEADER = "x-guardrails-enroll-token";
 const SIGNATURE_TTL_SECONDS = 300;
+const UPGRADE_PATH_CONTRACT = resolve(__dirname, "..", "..", "contracts", "upgrade-path.json");
+
+function currentDaemonVersion(): string {
+  const upgradePath = JSON.parse(readFileSync(UPGRADE_PATH_CONTRACT, "utf8")) as {
+    current_version?: unknown;
+  };
+  if (typeof upgradePath.current_version !== "string" || !upgradePath.current_version.trim()) {
+    throw new Error("contracts/upgrade-path.json is missing current_version");
+  }
+  return upgradePath.current_version.trim();
+}
 
 function deviceKey() {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -23,7 +36,10 @@ function deviceKey() {
   };
 }
 
-export async function enrolTestDevice(request: APIRequestContext) {
+export async function enrolTestDevice(
+  request: APIRequestContext,
+  opts: { hostname?: string; requiresApproval?: boolean } = {},
+) {
   const deploymentId = process.env.GRDR_E2E_DEPLOYMENT_ID?.trim();
   if (!deploymentId) {
     throw new Error("GRDR_E2E_DEPLOYMENT_ID is required to enrol the Playwright device");
@@ -36,7 +52,7 @@ export async function enrolTestDevice(request: APIRequestContext) {
   const transport = deviceKey();
   const idHash = createHash("sha256").update(identity.publicKeyB64).digest("hex");
   const id = `dev-${idHash.slice(0, 24)}`;
-  const hostname = "trace-test-device";
+  const hostname = opts.hostname ?? "trace-test-device";
   const now = Math.floor(Date.now() / 1000);
   const certificate = {
     cert_version: 1,
@@ -100,11 +116,12 @@ export async function enrolTestDevice(request: APIRequestContext) {
     }
   }
 
-  const key = await rpcPost(request, `${INVENTORY}/CreateDeploymentKey`, {
+  const key = await rpcConfirmedPost(request, `${INVENTORY}/CreateDeploymentKey`, {
     label: "Playwright trace fixture",
     installProfile: "user",
     maxUses: 1,
     ttlDays: 1,
+    requiresApproval: opts.requiresApproval ?? false,
   });
   if (typeof key.plaintextToken !== "string" || !key.plaintextToken) {
     throw new Error("The server did not issue a fixture enrolment token");
@@ -112,6 +129,7 @@ export async function enrolTestDevice(request: APIRequestContext) {
   await post(`${INVENTORY}/EnrolDevice`, {
     deviceId: id,
     hostname,
+    daemonVersion: currentDaemonVersion(),
     devicePublicKey: {
       keyId: identity.keyId,
       publicKeyB64: identity.publicKeyB64,

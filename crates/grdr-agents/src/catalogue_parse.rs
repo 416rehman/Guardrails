@@ -6,14 +6,19 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use grdr_core::detect::yaml::YamlValue;
+use grdr_discover::yaml::YamlValue;
 use grdr_model::CodedError;
 use grdr_ports::LocalFsPort;
 
 use crate::catalogue::{
-    AdminConfigPaths, AgentArtifactRoutes, AgentFlagMode, AgentManifest, AgentRoutes,
-    HookEntryStyle, HookSpec, MdmIds, TimeoutUnit,
+    AdminConfigPaths, AgentArtifactRoutes, AgentIcon, AgentManifest, AgentRoutes, AgentSupportTier,
+    HookEntryStyle, HookSpec, MacosSandbox, MdmIds, NativeSandbox, SandboxDelegation, TimeoutUnit,
 };
+use crate::catalogue_attribution::parse_attribution_spec;
+use crate::catalogue_hook::{all_registered_events, parse_hook_script, parse_install_layout};
+use crate::catalogue_keys::check_entry_keys;
+use crate::catalogue_parse_hook::parse_hook_format;
+use crate::catalogue_routes::{SectionDefault, parse_route_list};
 use crate::fs_safe;
 
 const MAX_MANIFEST_BYTES: u64 = 1_048_576;
@@ -189,6 +194,7 @@ fn validate_admin_path(opt: &Option<String>) -> Result<(), CodedError> {
 pub(crate) fn parse_agent_map(
     m: &BTreeMap<String, YamlValue>,
 ) -> Result<AgentManifest, CodedError> {
+    check_entry_keys(m)?;
     let id = req_str(m, "id", "GRDR-AGENTS-0004")?;
     validate_slug_id(&id, "GRDR-AGENTS-0004")?;
 
@@ -262,36 +268,49 @@ pub(crate) fn parse_agent_map(
     } else {
         TimeoutUnit::Milliseconds
     };
-    let agent_flag = if opt_bool(hook_map, "append_agent_flag", true, "GRDR-AGENTS-0004")? {
-        AgentFlagMode::Append
-    } else {
-        AgentFlagMode::Omit
-    };
+    let install_layout = parse_install_layout(hook_map, &id)?;
+    let script = parse_hook_script(hook_map, install_layout, &id)?;
+    let events = hook_event_list(hook_map, "events")?;
+    let format = parse_hook_format(hook_map, install_layout, &id)?;
+    if format.is_some() && !supported {
+        return Err(cat_err(
+            "GRDR-AGENTS-0004",
+            format!("agent `{id}` declares a hook response_format but hook.supported is false"),
+        ));
+    }
+
+    let surfaces = str_list(m, "surfaces");
+    let attribution = parse_attribution_spec(m, &id, &surfaces)?;
 
     Ok(AgentManifest {
+        support_tier: parse_support_tier(m, &id)?,
+        icon: parse_icon(m)?,
+        macos_sandbox: parse_macos_sandbox(m, &id)?,
         id,
         aliases: str_list(m, "aliases"),
         name: req_str(m, "name", "GRDR-AGENTS-0004")?,
         vendor: opt_str(m, "vendor"),
         kind: opt_str(m, "kind"),
         catalogue_tier: opt_str(m, "catalogue_tier"),
-        surfaces: str_list(m, "surfaces"),
+        surfaces,
         declared_action_classes: str_list(m, "declared_action_classes"),
         containment_default: opt_str(m, "containment_default"),
         adapter: opt_str(m, "adapter"),
         routes,
         hook: HookSpec {
             supported,
-            dialect: opt_clean_str(hook_map, "dialect", "GRDR-AGENTS-0004")?.unwrap_or_default(),
+            format,
             config_rel,
             config_format: opt_str(hook_map, "config_format"),
             root_key: opt_clean_str(hook_map, "root_key", "GRDR-AGENTS-0004")?.unwrap_or_default(),
             version_field,
+            install_layout,
+            script,
             entry_style,
             matcher: opt_clean_str(hook_map, "matcher", "GRDR-AGENTS-0004")?,
             entry_name: opt_clean_str(hook_map, "entry_name", "GRDR-AGENTS-0004")?,
-            events: hook_event_list(hook_map, "events")?,
-            all_events: hook_event_list(hook_map, "all_events")?,
+            all_events: all_registered_events(&events, hook_event_list(hook_map, "all_events")?),
+            events,
             payload_session_keys: clean_str_list(
                 hook_map,
                 "payload_session_keys",
@@ -299,13 +318,13 @@ pub(crate) fn parse_agent_map(
             )?,
             timeout_ms,
             timeout_unit,
-            agent_flag,
             fail_mode: opt_str(hook_map, "fail_mode"),
             mdm_ids: MdmIds {
                 plist_domain,
                 registry_subkey,
             },
         },
+        attribution,
     })
 }
 
@@ -322,22 +341,15 @@ fn parse_routes_map(
     validate_rel_list(&mcp_config_paths, true, true)?;
 
     let artifacts = AgentArtifactRoutes {
-        skills: art_map.map(|a| str_list(a, "skills")).unwrap_or_default(),
-        plugins: art_map.map(|a| str_list(a, "plugins")).unwrap_or_default(),
-        rules: art_map.map(|a| str_list(a, "rules")).unwrap_or_default(),
-        commands: art_map.map(|a| str_list(a, "commands")).unwrap_or_default(),
-        subagents: art_map
-            .map(|a| str_list(a, "subagents"))
-            .unwrap_or_default(),
+        skills: parse_route_list(art_map, "skills", SectionDefault::SkillDirs)?,
+        plugins: parse_route_list(art_map, "plugins", SectionDefault::PluginDirs)?,
+        rules: parse_route_list(art_map, "rules", SectionDefault::Explicit)?,
+        commands: parse_route_list(art_map, "commands", SectionDefault::MarkdownFiles)?,
+        subagents: parse_route_list(art_map, "subagents", SectionDefault::MarkdownFiles)?,
         transcripts: art_map
             .map(|a| str_list(a, "transcripts"))
             .unwrap_or_default(),
     };
-    validate_rel_list(&artifacts.skills, true, false)?;
-    validate_rel_list(&artifacts.plugins, true, false)?;
-    validate_rel_list(&artifacts.rules, true, false)?;
-    validate_rel_list(&artifacts.commands, true, false)?;
-    validate_rel_list(&artifacts.subagents, true, false)?;
     validate_rel_list(&artifacts.transcripts, true, false)?;
 
     let admin_config_paths = AdminConfigPaths {
@@ -375,5 +387,64 @@ fn parse_routes_map(
         net: str_list(routes_map, "net"),
         artifacts,
         autonomy_flags: str_list(routes_map, "autonomy_flags"),
+    })
+}
+
+fn parse_support_tier(
+    m: &BTreeMap<String, YamlValue>,
+    id: &str,
+) -> Result<AgentSupportTier, CodedError> {
+    match opt_str(m, "support_tier").as_str() {
+        "tier1" => Ok(AgentSupportTier::Tier1),
+        "tier2" | "" => Ok(AgentSupportTier::Tier2),
+        other => Err(cat_err(
+            "GRDR-AGENTS-0004",
+            format!("agent `{id}` names unknown support_tier `{other}`; use tier1 or tier2"),
+        )),
+    }
+}
+
+fn parse_icon(m: &BTreeMap<String, YamlValue>) -> Result<AgentIcon, CodedError> {
+    let Some(icon) = m.get("icon").and_then(YamlValue::as_map) else {
+        return Ok(AgentIcon::default());
+    };
+    Ok(AgentIcon {
+        simple_icon: opt_clean_str(icon, "simple_icon", "GRDR-AGENTS-0004")?.unwrap_or_default(),
+        lucide: req_str(icon, "lucide", "GRDR-AGENTS-0004")?,
+        tone: req_str(icon, "tone", "GRDR-AGENTS-0004")?,
+    })
+}
+
+fn parse_macos_sandbox(
+    m: &BTreeMap<String, YamlValue>,
+    id: &str,
+) -> Result<MacosSandbox, CodedError> {
+    let Some(map) = m.get("macos_sandbox").and_then(YamlValue::as_map) else {
+        return Ok(MacosSandbox::default());
+    };
+    let native_sandbox = match opt_str(map, "native_sandbox").as_str() {
+        "seatbelt" => NativeSandbox::Seatbelt,
+        "none" | "" => NativeSandbox::None,
+        other => {
+            return Err(cat_err(
+                "GRDR-AGENTS-0004",
+                format!("agent `{id}` names unknown macos_sandbox.native_sandbox `{other}`"),
+            ));
+        }
+    };
+    let delegation_mode = match opt_str(map, "delegation_mode").as_str() {
+        "delegate" => SandboxDelegation::Delegate,
+        "wrap-tools" => SandboxDelegation::WrapTools,
+        "wrap-agent" | "" => SandboxDelegation::WrapAgent,
+        other => {
+            return Err(cat_err(
+                "GRDR-AGENTS-0004",
+                format!("agent `{id}` names unknown macos_sandbox.delegation_mode `{other}`"),
+            ));
+        }
+    };
+    Ok(MacosSandbox {
+        native_sandbox,
+        delegation_mode,
     })
 }

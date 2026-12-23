@@ -15,29 +15,33 @@ import { gitContextArgs, gitOptionalBuffer, gitRequiredLinesZ, readBatchBytesFor
 import { normalizeRepoRelPath } from "./security-audit-glob.mjs";
 import { loadTrustCoreMatchers } from "./security-audit-check.mjs";
 import { isFolderClaudeFile, isImportOnly } from "../../scripts/dev/agent-context.mjs";
+import {
+  findThirdPartyViolation,
+  loadDocsRulesContract,
+  matchDesignReference,
+  matchesPipeToShell,
+} from "../../scripts/docs-rules.mjs";
 
 // Rule 1 enforces deleting outdated unreleased dev-version code/shims during pre-release development
 // (while data schemas and wire contracts remain cleanly modeled for post-GA evolution).
 // Flip to false once Guardrails ships out of beta (GA release) to retire the pre-release Rule 1 check.
 export const PRE_RELEASE_BETA = true;
 
-const PRODUCT_PAGE = /^docs\/product\/(?!reference\/_generated\/).+\.mdx?$/;
-const PUBLISHED = /^(site|docs\/product|docs\/runbooks|docs\/training)\/.+\.(mdx?|[cm]?[jt]sx?|json|ya?ml|css|html)$/;
-const PRODUCT_SOURCE_RE = /^(?:crates|programs|desktop|web\/(?:apps|packages))\/.+\.(?:rs|[cm]?[jt]sx?)$/;
+const PRODUCT_PAGE = /^resources\/docs\/content\/.+\.mdx?$/;
+const PUBLISHED =
+  /^(?:docs\/(?:product|runbooks|training)\/.+|resources\/(?!docs\/(?:dist(?:-pages)?\/|\.source\/|\.tanstack\/|node_modules\/|tests?\/|test-results\/|playwright-report\/|blob-report\/)).+)\.(mdx?|[cm]?[jt]sx?|json|ya?ml|css|html)$/;
+const PRODUCT_SOURCE_RE =
+  /^(?:crates|programs|desktop|web\/(?:apps|packages)|resources\/docs\/(?:src|scripts))\/.+\.(?:rs|[cm]?[jt]sx?)$/;
 const SOURCE_TEST_RE = /(?:^|\/)(?:tests?\/|.*(?:\.test\.|_test\.))[^/]+$/;
 const DEPRECATED_OR_COMPAT_RE =
   /#\[deprecated\b|@deprecated\b|\b(?:backwards?[_ -]?compat(?:ibility)?|compat[_ -]?shim|legacy[_ -]?fallback|migration[_ -]?shim|kept for compatibility|deprecated alias)\b/i;
 const STOPGAP_RE =
   /\b(?:make it work for now|deal with it later|temporary workaround|temp hack|stopgap)\b|(?:\/\/|\/\*)\s*(?:HACK|FIXME|XXX):/i;
 const SPECULATIVE_COMMENT_RE = /(?:\/\/|\/\*).*?\b(?:just in case|for future use)\b/i;
-const FRONT_MATTER_KEYS = ["id", "type", "personas", "shapes", "covers", "owner_squad", "stability"];
-const THIRD_PARTY =
-  /googletagmanager|google-analytics|gtag\(|fonts\.googleapis|fonts\.gstatic|use\.typekit|plausible\.io|segment\.(io|com)|hotjar|cdn\.jsdelivr|unpkg\.com|cdnjs\.cloudflare/;
-const PIPE_TO_SHELL = /curl[^\n|]*\|\s*(sudo\s+)?(ba|z)?sh\b/;
 const BRANCH_RULES_PATH = fileURLToPath(new URL("./branch-rules.json", import.meta.url));
-const DESIGN_REF_RE = /(?:\bD-\d+\b|\bP\d+\b|docs\/design\/)/;
 const GH_SKIP_VAL_FLAGS = new Set(["-B", "-F", "-H", "-R", "-T", "-a", "-b", "-l", "-m", "-p", "-r", "-t", "--assignee", "--base", "--body", "--body-file", "--head", "--label", "--milestone", "--project", "--recover", "--repo", "--reviewer", "--template", "--title"]);
 const WEB_PACKAGE_JSON_RE = /^web\/(?:.+\/)?package\.json$/;
+const RESOURCES_PACKAGE_JSON_RE = /^resources\/(?:.+\/)?package\.json$/;
 const DEP_SECTIONS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 const BANNED_WEB_PACKAGES = new Set([
   "next",
@@ -196,11 +200,12 @@ function extractPrBodyText(tokens, cwd) {
 }
 
 export function checkPrBodyAlignment(body) {
+  const rules = loadDocsRulesContract();
   const found = [];
   if (typeof body !== "string" || !/(?:Closes|Fixes|Resolves|Refs?)\s+#\d+/i.test(body)) {
     found.push("pr rule: every PR must have an accompanying GitHub issue linked in the PR body (for example, Closes #42).");
   }
-  if (typeof body !== "string" || !DESIGN_REF_RE.test(body)) {
+  if (typeof body !== "string" || !matchDesignReference(body, rules)) {
     found.push(
       "pr rule: every PR must cite a governing docs/design/ path or decision/principle ID (for example, D-42, P14, or docs/design/00-decisions.md).",
     );
@@ -273,15 +278,30 @@ export function isProductSourcePath(relPath) {
   return PRODUCT_SOURCE_RE.test(relPath) && !SOURCE_TEST_RE.test(relPath);
 }
 
+export function isPublishedDocPath(relPath) {
+  return PUBLISHED.test(relPath);
+}
+
 export function isWebPackageJsonPath(relPath) {
   return WEB_PACKAGE_JSON_RE.test(relPath) && !/(?:^|\/)node_modules\//.test(relPath);
 }
 
-function isBannedWebPackage(pkgName) {
-  return (
+export function isResourcesPackageJsonPath(relPath) {
+  return RESOURCES_PACKAGE_JSON_RE.test(relPath) && !/(?:^|\/)node_modules\//.test(relPath);
+}
+
+function isManagedJsPackageJsonPath(relPath) {
+  return isWebPackageJsonPath(relPath) || isResourcesPackageJsonPath(relPath);
+}
+
+function isBannedPackageForPath(pkgName, isResources) {
+  if (
     BANNED_WEB_PACKAGES.has(pkgName) ||
     BANNED_WEB_PACKAGE_PREFIXES.some((prefix) => pkgName.startsWith(prefix))
-  );
+  ) {
+    return true;
+  }
+  return isResources && (pkgName === "docusaurus" || pkgName.startsWith("@docusaurus/"));
 }
 
 function extractPackageNamesFromManifest(content) {
@@ -310,16 +330,21 @@ function extractPackageNamesFromManifest(content) {
 }
 
 export function checkWebStack(relPath, content) {
-  if (!isWebPackageJsonPath(relPath) || typeof content !== "string") {
+  const isWeb = isWebPackageJsonPath(relPath);
+  const isResources = isResourcesPackageJsonPath(relPath);
+  if ((!isWeb && !isResources) || typeof content !== "string") {
     return [];
   }
   const found = [];
   const seen = new Set();
+  const scopeNote = isResources
+    ? "resources/ uses static Vite + React 19 + TanStack Start + Fumadocs per design/34."
+    : "web/ is a static Vite + React 19 bundle on pnpm served by Rust programs/grdr-server.";
   for (const pkg of extractPackageNamesFromManifest(content)) {
-    if (seen.has(pkg) || !isBannedWebPackage(pkg)) continue;
+    if (seen.has(pkg) || !isBannedPackageForPath(pkg, isResources)) continue;
     seen.add(pkg);
     found.push(
-      `stack alignment (${relPath}, D-33/D-42): unapproved package "${pkg}" is forbidden; web/ is a static Vite + React 19 bundle on pnpm served by Rust programs/grdr-server.`,
+      `stack alignment (${relPath}, D-33/D-42): unapproved package "${pkg}" is forbidden; ${scopeNote}`,
     );
   }
   return found;
@@ -352,10 +377,33 @@ export function checkEngineeringContent(
   return found;
 }
 
+export function checkPublishedDocContent(relPath, content, { checkFrontMatter = false } = {}) {
+  const isProductPage = PRODUCT_PAGE.test(relPath);
+  const isPublished = PUBLISHED.test(relPath);
+  if ((!isProductPage && !isPublished) || typeof content !== "string") {
+    return [];
+  }
+  const rules = loadDocsRulesContract();
+  const found = [];
+  if (checkFrontMatter && isProductPage) {
+    const keys = frontMatterKeys(content);
+    const missing = (rules.required_front_matter_keys ?? []).filter((key) => !keys.includes(key));
+    if (missing.length) found.push(`docs: ${relPath} front matter lacks ${missing.join(", ")}.`);
+  }
+  if (findThirdPartyViolation(content, rules)) {
+    found.push(`docs: ${relPath} loads a third-party script, font or analytics.`);
+  }
+  if (matchesPipeToShell(content, rules.pipe_to_shell)) {
+    found.push(`docs: ${relPath} pipes a download into a shell; show signed installation instructions.`);
+  }
+  return found;
+}
+
 function checkFileContent(relPath, content, options) {
   return [
     ...checkEngineeringContent(relPath, content, options),
     ...checkWebStack(relPath, content),
+    ...checkPublishedDocContent(relPath, content, { checkFrontMatter: options?.checkFrontMatter ?? false }),
   ];
 }
 
@@ -364,7 +412,12 @@ export function evaluateEngineeringScope(scope, options = {}) {
     return [`docs: cannot inspect files for git ${scope?.subcommand ?? "commit"} (${scope?.error ?? "unknown"}).`];
   }
   const targets = scope.files.filter(
-    (rel) => !scope.deleted?.has(rel) && (isProductSourcePath(rel) || isWebPackageJsonPath(rel)),
+    (rel) =>
+      !scope.deleted?.has(rel) &&
+      (isProductSourcePath(rel) ||
+        isManagedJsPackageJsonPath(rel) ||
+        isPublishedDocPath(rel) ||
+        PRODUCT_PAGE.test(rel)),
   );
   if (targets.length === 0) return [];
   const bytesByPath = readBatchBytesForSource(scope.rootDir, targets, {
@@ -429,7 +482,7 @@ export function findings({ files, ref, error }, cwd = process.cwd()) {
     if (!path) continue;
     if (PRODUCT_PAGE.test(path) || PUBLISHED.test(path)) docPaths.push(path);
     if (isProductSourcePath(path)) srcPaths.push(path);
-    if (isWebPackageJsonPath(path)) pkgPaths.push(path);
+    if (isManagedJsPackageJsonPath(path)) pkgPaths.push(path);
   }
   const candidates = [...new Set([...docPaths, ...srcPaths, ...pkgPaths])];
   if (candidates.length === 0) return [];
@@ -438,14 +491,7 @@ export function findings({ files, ref, error }, cwd = process.cwd()) {
   for (const path of docPaths) {
     const buf = bytesByPath.get(path);
     if (buf === undefined) continue;
-    const text = buf.toString("utf8");
-    if (PRODUCT_PAGE.test(path)) {
-      const keys = frontMatterKeys(text);
-      const missing = FRONT_MATTER_KEYS.filter((key) => !keys.includes(key));
-      if (missing.length) found.push(`docs: ${path} front matter lacks ${missing.join(", ")}.`);
-    }
-    if (THIRD_PARTY.test(text)) found.push(`docs: ${path} loads a third-party script, font or analytics.`);
-    if (PIPE_TO_SHELL.test(text)) found.push(`docs: ${path} pipes a download into a shell; show signed installation instructions.`);
+    found.push(...checkPublishedDocContent(path, buf.toString("utf8"), { checkFrontMatter: true }));
   }
   for (const path of srcPaths) {
     const buf = bytesByPath.get(path);

@@ -45,7 +45,7 @@ use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
 const CONSOLE_TOK: &str = "console-admin-tok-e2e";
-const OP_TOK: &str = "operator-admin-tok-e2e";
+pub(crate) const OP_TOK: &str = "operator-admin-tok-e2e";
 const OP_STEPUP_TOK: &str = "operator-step-up-tok-e2e";
 const ALICE_TOK: &str = "alice-reviewer-tok";
 const BOB_TOK: &str = "bob-reviewer-tok";
@@ -53,10 +53,20 @@ const CHARLIE_TOK: &str = "charlie-reviewer-tok";
 const DPO_STEPUP_TOK: &str = "dpo-step-up-tok";
 const TENANT_B_TOK: &str = "tenant-b-admin-tok";
 
-fn test_security() -> ServerSecurityConfig {
+pub(crate) fn test_security() -> ServerSecurityConfig {
     let mut principal_tokens = BTreeMap::new();
+    principal_tokens.insert(
+        ALICE_TOK.to_owned(),
+        PrincipalIdentity {
+            principal_id: "alice@acme.example".to_owned(),
+            tenant_id: "org-default".to_owned(),
+            plane: AuthPlane::Console,
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: crate::access::builtin_roles_without_response(),
+            assurance: ConfirmAssertion::ConfirmedIntent,
+        },
+    );
     for (tok, id) in [
-        (ALICE_TOK, "alice@acme.example"),
         (BOB_TOK, "bob@acme.example"),
         (CHARLIE_TOK, "charlie@acme.example"),
     ] {
@@ -66,8 +76,9 @@ fn test_security() -> ServerSecurityConfig {
                 principal_id: id.to_owned(),
                 tenant_id: "org-default".to_owned(),
                 plane: AuthPlane::Console,
-                scopes: vec!["*".into()],
-                assurance: ConfirmAssertion::ConfirmedIntent,
+                kind: crate::auth::PrincipalKind::ServiceAccount,
+                roles: crate::access::builtin_roles_without_response(),
+                assurance: ConfirmAssertion::StepUpVerified,
             },
         );
     }
@@ -77,7 +88,8 @@ fn test_security() -> ServerSecurityConfig {
             principal_id: "dpo@acme.example".to_owned(),
             tenant_id: "org-default".to_owned(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: crate::access::builtin_roles_without_response(),
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -87,7 +99,8 @@ fn test_security() -> ServerSecurityConfig {
             principal_id: "op-stepup@acme.example".to_owned(),
             tenant_id: "operator-realm".to_owned(),
             plane: AuthPlane::Operator,
-            scopes: vec!["operator:*".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: vec!["platform-operator".into(), "gitops-operator".into()],
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -97,15 +110,16 @@ fn test_security() -> ServerSecurityConfig {
             principal_id: "admin@beta.example".to_owned(),
             tenant_id: "org-tenant-b".to_owned(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
-            assurance: ConfirmAssertion::ConfirmedIntent,
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: crate::access::builtin_roles_without_response(),
+            assurance: ConfirmAssertion::StepUpVerified,
         },
     );
     ServerSecurityConfig {
         api_token: Some(CONSOLE_TOK.into()),
         operator_token: Some(OP_TOK.into()),
         enroll_token: Some("enroll-tok-test".into()),
-        cors_origins: Vec::new(),
+        allowed_origins: Vec::new(),
         operator_cors_origins: Vec::new(),
         max_body_bytes: 1024 * 1024,
         principal_tokens,
@@ -145,27 +159,42 @@ async fn narrow_operator_baseline(operator_app: &Router, token: &str) {
     assert_eq!(st, StatusCode::OK, "a narrowing apply needs no step-up");
 }
 
-async fn post_json<Req: Serialize, Resp: DeserializeOwned>(
+pub(crate) async fn post_json<Req: Serialize, Resp: DeserializeOwned>(
     app: &Router,
     path: &str,
     token: &str,
     confirm: bool,
     req: &Req,
 ) -> (StatusCode, Resp) {
+    let auth_header = format!("Bearer {token}");
+    let body_bytes = serde_json::to_vec(req).unwrap();
+    let confirm_hdrs = if confirm {
+        let src = crate::confirm::test_support::pair_headers(&[
+            ("authorization", &auth_header),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+        ]);
+        crate::confirm::test_support::preview_confirm_headers(
+            app,
+            axum::http::Method::POST,
+            path,
+            &src,
+            &body_bytes,
+        )
+        .await
+    } else {
+        Vec::new()
+    };
     let mut builder = Request::post(path)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::AUTHORIZATION, auth_header)
         .header(header::CONTENT_TYPE, "application/json")
         .header("connect-protocol-version", "1");
-    if confirm {
-        builder = builder.header("x-grdr-confirm", "confirmed");
+    for (k, v) in confirm_hdrs {
+        builder = builder.header(k, v);
     }
     let resp = app
         .clone()
-        .oneshot(
-            builder
-                .body(Body::from(serde_json::to_vec(req).unwrap()))
-                .unwrap(),
-        )
+        .oneshot(builder.body(Body::from(body_bytes)).unwrap())
         .await
         .unwrap();
     let status = resp.status();
@@ -189,25 +218,40 @@ async fn post_raw_json_with_headers<Req: Serialize>(
     step_up_header: Option<&str>,
     req: &Req,
 ) -> (StatusCode, String) {
+    let body_bytes = serde_json::to_vec(req).unwrap();
+    let confirm_hdrs = if confirm {
+        let auth_str = token.map(|t| format!("Bearer {t}")).unwrap_or_default();
+        let src = crate::confirm::test_support::pair_headers(&[
+            ("authorization", &auth_str),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+        ]);
+        crate::confirm::test_support::preview_confirm_headers(
+            app,
+            axum::http::Method::POST,
+            path,
+            &src,
+            &body_bytes,
+        )
+        .await
+    } else {
+        Vec::new()
+    };
     let mut builder = Request::post(path)
         .header(header::CONTENT_TYPE, "application/json")
         .header("connect-protocol-version", "1");
     if let Some(tok) = token {
         builder = builder.header(header::AUTHORIZATION, format!("Bearer {tok}"));
     }
-    if confirm {
-        builder = builder.header("x-grdr-confirm", "confirmed");
+    for (k, v) in confirm_hdrs {
+        builder = builder.header(k, v);
     }
     if let Some(su) = step_up_header {
         builder = builder.header("x-grdr-step-up", su);
     }
     let resp = app
         .clone()
-        .oneshot(
-            builder
-                .body(Body::from(serde_json::to_vec(req).unwrap()))
-                .unwrap(),
-        )
+        .oneshot(builder.body(Body::from(body_bytes)).unwrap())
         .await
         .unwrap();
     let status = resp.status();
@@ -217,7 +261,7 @@ async fn post_raw_json_with_headers<Req: Serialize>(
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-async fn post_raw_json<Req: Serialize>(
+pub(crate) async fn post_raw_json<Req: Serialize>(
     app: &Router,
     path: &str,
     token: Option<&str>,
@@ -229,7 +273,22 @@ async fn post_raw_json<Req: Serialize>(
 
 #[tokio::test]
 async fn surfaces_and_operator_rpcs_exercise_live_domains() {
-    let mut state = AppState::init(StorageBackend::Memory, true).expect("init store");
+    let state_dir = std::env::temp_dir().join(format!(
+        "grdr-surfaces-live-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let releases = state_dir.join("releases");
+    std::fs::create_dir_all(&releases).expect("releases folder");
+    for version in ["0.3.0", "0.4.0"] {
+        std::fs::write(
+            releases.join(format!("{version}.json")),
+            format!(
+                r#"{{"schema_version":"grdr.release-manifest.v1","bundle_version":"{version}","channel":"stable","released_at":"2026-12-01T00:00:00Z","avoid":false,"wire_major":1,"schema_rev":1}}"#
+            ),
+        )
+        .expect("release manifest");
+    }
+    let mut state = AppState::init(StorageBackend::Disk(state_dir), true).expect("init store");
     state.ephemeral_outbox = true;
     let sec = test_security();
     let console_app = routes::build_console_router_with_security(state.clone(), None, sec.clone());
@@ -289,7 +348,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         true,
         &DecideReviewClusterRequest {
             id: first_cluster.id.clone(),
-            decision: "suppress".into(),
+            decision: "dismiss".into(),
             target_mode: None,
             note: Some("Expected dev test read".into()),
             actor: None,
@@ -366,7 +425,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     assert_eq!(hold.lifecycle, "pending_quorum");
     assert_eq!(hold.created_by, "alice@acme.example");
 
-    let (st_self_hold, _) = post_raw_json(
+    let (st_unstepped_hold, _) = post_raw_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveLegalHold",
         Some(ALICE_TOK),
@@ -377,12 +436,42 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         },
     )
     .await;
-    assert_eq!(st_self_hold, StatusCode::BAD_REQUEST);
+    assert_eq!(st_unstepped_hold, StatusCode::PRECONDITION_FAILED);
+
+    let (st_bob_hold, pending_hold2): (_, ApproveLegalHoldResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveLegalHold",
+        BOB_TOK,
+        true,
+        &ApproveLegalHoldRequest {
+            hold_id: hold.hold_id.clone(),
+            note: None,
+        },
+    )
+    .await;
+    assert_eq!(st_bob_hold, StatusCode::OK);
+    assert_eq!(
+        pending_hold2.hold.expect("1/2 hold").lifecycle,
+        "pending_quorum"
+    );
+
+    let (st_dup_hold, _) = post_raw_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveLegalHold",
+        Some(BOB_TOK),
+        true,
+        &ApproveLegalHoldRequest {
+            hold_id: hold.hold_id.clone(),
+            note: None,
+        },
+    )
+    .await;
+    assert_eq!(st_dup_hold, StatusCode::BAD_REQUEST);
 
     let (st_cosign, active_hold): (_, ApproveLegalHoldResponse) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveLegalHold",
-        BOB_TOK,
+        CHARLIE_TOK,
         true,
         &ApproveLegalHoldRequest {
             hold_id: hold.hold_id,
@@ -392,6 +481,32 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     .await;
     assert_eq!(st_cosign, StatusCode::OK);
     assert_eq!(active_hold.hold.expect("active hold").lifecycle, "active");
+
+    let (st_dpo_hold, dpo_hold): (_, CreateLegalHoldResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/CreateLegalHold",
+        DPO_STEPUP_TOK,
+        true,
+        &CreateLegalHoldRequest {
+            matter_ref: "MATTER-SELF-CHECK".into(),
+            reason: "Creator self check".into(),
+            pseudonym_or_session: "prn_alice_01".into(),
+        },
+    )
+    .await;
+    assert_eq!(st_dpo_hold, StatusCode::OK);
+    let (st_self_hold, _) = post_raw_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveLegalHold",
+        Some(DPO_STEPUP_TOK),
+        true,
+        &ApproveLegalHoldRequest {
+            hold_id: dpo_hold.hold.expect("dpo hold").hold_id,
+            note: None,
+        },
+    )
+    .await;
+    assert_eq!(st_self_hold, StatusCode::BAD_REQUEST);
 
     // Re-identification 2-approver quorum enforced via authenticated principals
     let (st, reid_req): (_, RequestReidentificationResponse) = post_json(
@@ -409,7 +524,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     assert_eq!(st, StatusCode::OK);
     let reid_id = reid_req.request.expect("req").request_id;
 
-    let (st_self_reid, _) = post_raw_json(
+    let (st_unstepped_reid, _) = post_raw_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveReidentification",
         Some(ALICE_TOK),
@@ -420,7 +535,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         },
     )
     .await;
-    assert_eq!(st_self_reid, StatusCode::BAD_REQUEST);
+    assert_eq!(st_unstepped_reid, StatusCode::PRECONDITION_FAILED);
 
     let (st_bob, _) = post_raw_json(
         &console_app,
@@ -1194,7 +1309,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         true,
         &DecideReviewClusterRequest {
             id: locked_cluster.id.clone(),
-            decision: "suppress".into(),
+            decision: "dismiss".into(),
             target_mode: None,
             note: Some("Tenant A note".into()),
             actor: None,
@@ -1212,12 +1327,26 @@ async fn security_planes_fail_closed_and_block_downgrades() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let b_cluster = queue_b
-        .clusters
-        .iter()
-        .find(|c| c.id == locked_cluster.id)
-        .expect("tenant b cluster");
-    assert_eq!(b_cluster.status, 1);
+    assert!(
+        !queue_b.clusters.iter().any(|c| c.id == locked_cluster.id),
+        "tenant b must not see tenant a review clusters"
+    );
+
+    let (st_cross_decide, _) = post_raw_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
+        Some(TENANT_B_TOK),
+        true,
+        &DecideReviewClusterRequest {
+            id: locked_cluster.id.clone(),
+            decision: "dismiss".into(),
+            target_mode: None,
+            note: Some("Cross-tenant override attempt".into()),
+            actor: None,
+        },
+    )
+    .await;
+    assert_eq!(st_cross_decide, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -1390,7 +1519,7 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         let guard = state.inner.read().await;
         (
             guard.privacy.clone(),
-            guard.surfaces.compliance.clone(),
+            guard.surfaces.compliance_by_org.clone(),
             guard.devices.clone(),
             guard.receipts.clone(),
             guard.otlp_config.clone(),
@@ -1464,13 +1593,13 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         // tenant's own stored setting is left untouched.
         let guard = state.inner.read().await;
         assert_eq!(guard.privacy, privacy_before);
-        let effective = guard.effective_privacy();
+        let effective = guard.effective_privacy_for(crate::auth::DEFAULT_TENANT);
         assert_eq!(
             effective.identity_mode,
             grdr_model::IdentityMode::Pseudonymous
         );
         assert!(!effective.user_risk_scoring);
-        if let Some(comp) = guard.effective_compliance() {
+        if let Some(comp) = guard.effective_compliance_for(crate::auth::DEFAULT_TENANT) {
             assert_eq!(
                 comp.privacy_profile,
                 grdr_comply::PrivacyCeilingProfile::WorksCouncil
@@ -1478,7 +1607,10 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         }
     }
     assert_eq!(
-        state.privacy_config().await.identity_mode,
+        state
+            .privacy_config_for(crate::auth::DEFAULT_TENANT)
+            .await
+            .identity_mode,
         grdr_model::IdentityMode::Pseudonymous
     );
     assert!(
@@ -1567,7 +1699,7 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
     {
         let guard = state.inner.read().await;
         assert_eq!(guard.privacy, privacy_before);
-        assert_eq!(guard.surfaces.compliance, compliance_before);
+        assert_eq!(guard.surfaces.compliance_by_org, compliance_before);
         assert_eq!(guard.devices, devices_before);
         assert_eq!(guard.receipts, receipts_before);
         assert_eq!(guard.otlp_config, otlp_before);
@@ -1625,7 +1757,8 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
     assert_eq!(st, StatusCode::OK);
     assert_eq!(listed.entries.len(), 2);
     assert_eq!(
-        listed.entries[0].entry_id, op_audit[0].id,
+        listed.entries[0].entry_id,
+        op_audit.first().unwrap().id,
         "newest entry first"
     );
     assert!(!listed.entries[0].chain_digest.is_empty());
@@ -1647,6 +1780,22 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         StatusCode::OK,
         "the console realm has no route to the operator ledger"
     );
+    let (st_con_on_op, _) = post_raw_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
+        Some(CONSOLE_TOK),
+        false,
+        &grdr_proto::canonical::operator::ListOperatorAuditRequest {
+            page_size: 2,
+            page_token: String::new(),
+        },
+    )
+    .await;
+    assert_eq!(
+        st_con_on_op,
+        StatusCode::UNAUTHORIZED,
+        "the operator audit route must reject a console principal"
+    );
 
     // Empty/unseeded customer store must not break operator preflight or backup drill.
     let clean_state = AppState::init(StorageBackend::Memory, false).expect("init unseeded store");
@@ -1665,7 +1814,15 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
     .await;
     assert_eq!(st, StatusCode::OK);
     assert!(clean_drill.drill.expect("drill").record_count > 0);
-    assert!(clean_state.inner.read().await.surfaces.compliance.is_none());
+    assert!(
+        clean_state
+            .inner
+            .read()
+            .await
+            .surfaces
+            .compliance_by_org
+            .is_empty()
+    );
     assert!(clean_state.inner.read().await.audit.is_empty());
 }
 
@@ -1725,13 +1882,29 @@ async fn post_signed_operator_raw<Req: Serialize>(
             },
         ),
     );
+    let auth_hdr = format!("Bearer {token}");
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &auth_hdr),
+        ("content-type", "application/json"),
+        ("connect-protocol-version", "1"),
+    ]);
+    let confirm_hdrs = crate::confirm::test_support::preview_confirm_headers(
+        app,
+        axum::http::Method::POST,
+        spec.path,
+        &src,
+        &body_bytes,
+    )
+    .await;
     let mut builder = Request::post(spec.path)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::AUTHORIZATION, auth_hdr)
         .header(header::CONTENT_TYPE, "application/json")
         .header("connect-protocol-version", "1")
-        .header("x-grdr-confirm", "confirmed")
         .header(crate::step_up::CHALLENGE_HEADER, nonce)
         .header(crate::step_up::PROOF_HEADER, proof);
+    for (k, v) in confirm_hdrs {
+        builder = builder.header(k, v);
+    }
     if let Some(tag) = spec.if_match {
         builder = builder.header(header::IF_MATCH, tag);
     }
@@ -1784,11 +1957,26 @@ async fn send_rest_json(
     step_up: Option<(&str, &str)>,
     body: &[u8],
 ) -> (StatusCode, serde_json::Value) {
+    let auth_hdr = format!("Bearer {token}");
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &auth_hdr),
+        ("content-type", "application/json"),
+    ]);
+    let confirm_hdrs = crate::confirm::test_support::preview_confirm_headers(
+        app,
+        axum::http::Method::POST,
+        path,
+        &src,
+        body,
+    )
+    .await;
     let mut builder = Request::post(path)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::AUTHORIZATION, auth_hdr)
         .header(header::CONTENT_TYPE, "application/json")
-        .header("x-grdr-confirm", "confirmed")
         .header("idempotency-key", idem);
+    for (k, v) in confirm_hdrs {
+        builder = builder.header(k, v);
+    }
     if let Some((nonce, proof)) = step_up {
         builder = builder
             .header(crate::step_up::CHALLENGE_HEADER, nonce)
@@ -1822,7 +2010,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
                 "id": "op-su",
                 "tenant": "operator-realm",
                 "plane": "operator",
-                "scopes": ["operator:read", "operator:write"],
+                "roles": ["platform-operator"],
                 "token_sha256": grdr_crypto::encode_lower_hex(&sha256_digest(op_tok.as_bytes())),
                 "step_up_public_key": op_key.public_key_b64(),
             },
@@ -1830,14 +2018,14 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
                 "id": "op-ro",
                 "tenant": "operator-realm",
                 "plane": "operator",
-                "scopes": ["operator:read"],
+                "roles": ["platform-observer"],
                 "token_sha256": grdr_crypto::encode_lower_hex(&sha256_digest(ro_tok.as_bytes())),
             },
             {
                 "id": "con-su",
                 "tenant": "org-default",
                 "plane": "console",
-                "scopes": ["step-up:challenge", "policy:write", "policy:approve"],
+                "roles": ["policy-author", "policy-approver"],
                 "token_sha256": grdr_crypto::encode_lower_hex(&sha256_digest(con_tok.as_bytes())),
                 "step_up_public_key": con_key.public_key_b64(),
             },
@@ -1845,7 +2033,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
                 "id": "con-viewer",
                 "tenant": "org-default",
                 "plane": "console",
-                "scopes": ["step-up:challenge", "overview:read"],
+                "roles": ["auditor"],
                 "token_sha256": grdr_crypto::encode_lower_hex(&sha256_digest(agent_tok.as_bytes())),
             }
         ]
@@ -1861,6 +2049,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
         ..Default::default()
     };
 
+    let state = AppState::init(StorageBackend::Memory, true).expect("init store");
     let resolved = crate::auth_principals::resolve_operator_principal(
         &security,
         OP_TOK,
@@ -1868,23 +2057,34 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
     )
     .expect("resolve operator token");
     assert_eq!(resolved.plane, AuthPlane::Operator);
-    assert_eq!(resolved.scopes, vec!["operator:*".to_owned()]);
-    for console_scope in [
-        "*",
-        "overview:read",
-        "keys:read",
-        "audit:read",
-        "audit:export",
-        "policy:write",
-        "step-up:challenge",
+    assert_eq!(resolved.roles, vec!["platform-operator".to_owned()]);
+    for console_permission in [
+        "overview.read",
+        "keys.read",
+        "audit.read",
+        "audit.export",
+        "policy.draft.write",
+        "step_up.request",
     ] {
-        assert!(!resolved.allows_scope(console_scope));
+        assert!(!crate::access::permits(
+            &state,
+            &resolved,
+            console_permission
+        ));
     }
-    assert!(resolved.allows_scope("operator:read"));
-    assert!(resolved.allows_scope("operator:write"));
-    assert!(resolved.allows_scope("operator:backup"));
+    for operator_permission in [
+        "deployment.read",
+        "setting.write",
+        "backup.run",
+        "operator_step_up.request",
+    ] {
+        assert!(crate::access::permits(
+            &state,
+            &resolved,
+            operator_permission
+        ));
+    }
 
-    let state = AppState::init(StorageBackend::Memory, true).expect("init store");
     let console_app =
         routes::build_console_router_with_security(state.clone(), None, security.clone());
     let operator_app = routes::build_operator_router_with_security(state, None, security);
@@ -2360,21 +2560,20 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
         StatusCode::OK
     );
 
-    // RunBackupDrill enforces operator:backup scope; size bounds & sanitized errors hold.
-    for lacking_backup_tok in [ro_tok, op_tok] {
-        let (st_drill_denied, _) = post_raw_json(
-            &operator_app,
-            "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
-            Some(lacking_backup_tok),
-            true,
-            &RunBackupDrillRequest {
-                kind: "backup".into(),
-                note: None,
-            },
-        )
-        .await;
-        assert_eq!(st_drill_denied, StatusCode::FORBIDDEN);
-    }
+    // RunBackupDrill needs backup.run, which the platform observer lacks; size bounds and
+    // sanitized errors hold.
+    let (st_drill_denied, _) = post_raw_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
+        Some(ro_tok),
+        true,
+        &RunBackupDrillRequest {
+            kind: "backup".into(),
+            note: None,
+        },
+    )
+    .await;
+    assert_eq!(st_drill_denied, StatusCode::FORBIDDEN);
     let (st_drill_con, _) = post_raw_json(
         &operator_app,
         "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
@@ -2582,7 +2781,11 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         state.limits.server.operator.max_backup_drills
     );
 
-    // Exceed max_audit_entries so rotation checkpoint signing activates and verifies cleanly.
+    // Exceed max_audit_entries so entries move to the archive and the whole history verifies.
+    let recorded_before = state
+        .operator_audit_entries()
+        .expect("verified ledger")
+        .len();
     for i in 0..420_usize {
         let (st, _): (_, StageConfigRevisionResponse) = post_json(
             &operator_app,
@@ -2603,21 +2806,37 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
     }
     let rotated = state
         .operator_audit_entries()
-        .expect("rotated ledger still verifies");
-    assert!(rotated.len() <= state.limits.server.operator.max_audit_entries);
+        .expect("archived ledger still verifies");
+    assert_eq!(
+        rotated.len(),
+        recorded_before + 420,
+        "no operator audit entry is dropped"
+    );
+    assert!(rotated.len() > state.limits.server.operator.max_audit_entries);
 
     // Drive operator GitOps binding, operator step-up challenge, and console state on disk.
+    let bind_src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &format!("Bearer {OP_STEPUP_TOK}")),
+        ("content-type", "application/json"),
+    ]);
+    let bind_confirm = crate::confirm::test_support::preview_confirm_headers(
+        &operator_app,
+        axum::http::Method::PUT,
+        "/v1/gitops-binding",
+        &bind_src,
+        br#"{"source":"none"}"#,
+    )
+    .await;
+    let mut bind_req = Request::put("/v1/gitops-binding")
+        .header(header::AUTHORIZATION, format!("Bearer {OP_STEPUP_TOK}"))
+        .header("idempotency-key", "idem-sqlite-bind")
+        .header(header::CONTENT_TYPE, "application/json");
+    for (k, v) in bind_confirm {
+        bind_req = bind_req.header(k, v);
+    }
     let bind_resp = operator_app
         .clone()
-        .oneshot(
-            Request::put("/v1/gitops-binding")
-                .header(header::AUTHORIZATION, format!("Bearer {OP_TOK}"))
-                .header("x-grdr-confirm", "confirmed")
-                .header("idempotency-key", "idem-sqlite-bind")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(r#"{"source":"none"}"#))
-                .unwrap(),
-        )
+        .oneshot(bind_req.body(Body::from(r#"{"source":"none"}"#)).unwrap())
         .await
         .unwrap();
     assert_eq!(bind_resp.status(), StatusCode::OK);
@@ -2725,28 +2944,39 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
             .any(|r| r.summary == "Restart propagation check")
     );
 
+    let stage_req_bytes = serde_json::to_vec(&StageConfigRevisionRequest {
+        capture_level: "metadata-only".into(),
+        privacy_profile: "standard".into(),
+        retention_preset: "default".into(),
+        otlp_enabled: false,
+        release_channel: "stable".into(),
+        summary: "Stale replica ETag".into(),
+    })
+    .unwrap();
+    let op_src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &format!("Bearer {OP_TOK}")),
+        ("content-type", "application/json"),
+        ("connect-protocol-version", "1"),
+    ]);
+    let stage_confirm = crate::confirm::test_support::preview_confirm_headers(
+        &operator_b,
+        axum::http::Method::POST,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        &op_src,
+        &stage_req_bytes,
+    )
+    .await;
+    let mut stage_b = Request::post("/grdr.operator.v1alpha1.OperatorService/StageConfigRevision")
+        .header(header::AUTHORIZATION, format!("Bearer {OP_TOK}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("connect-protocol-version", "1")
+        .header(header::IF_MATCH, etag_a1.as_str());
+    for (k, v) in stage_confirm {
+        stage_b = stage_b.header(k, v);
+    }
     let stage_stale_on_b = operator_b
         .clone()
-        .oneshot(
-            Request::post("/grdr.operator.v1alpha1.OperatorService/StageConfigRevision")
-                .header(header::AUTHORIZATION, format!("Bearer {OP_TOK}"))
-                .header(header::CONTENT_TYPE, "application/json")
-                .header("connect-protocol-version", "1")
-                .header("x-grdr-confirm", "confirmed")
-                .header(header::IF_MATCH, etag_a1.as_str())
-                .body(Body::from(
-                    serde_json::to_vec(&StageConfigRevisionRequest {
-                        capture_level: "metadata-only".into(),
-                        privacy_profile: "standard".into(),
-                        retention_preset: "default".into(),
-                        otlp_enabled: false,
-                        release_channel: "stable".into(),
-                        summary: "Stale replica ETag".into(),
-                    })
-                    .unwrap(),
-                ))
-                .unwrap(),
-        )
+        .oneshot(stage_b.body(Body::from(stage_req_bytes)).unwrap())
         .await
         .unwrap();
     assert!(matches!(
@@ -2754,24 +2984,30 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         StatusCode::CONFLICT | StatusCode::PRECONDITION_FAILED
     ));
 
+    let drill_req_bytes = serde_json::to_vec(&RunBackupDrillRequest {
+        kind: "backup".into(),
+        note: Some("HA replica drill".into()),
+    })
+    .unwrap();
+    let drill_confirm = crate::confirm::test_support::preview_confirm_headers(
+        &operator_b,
+        axum::http::Method::POST,
+        "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
+        &op_src,
+        &drill_req_bytes,
+    )
+    .await;
+    let mut drill_b = Request::post("/grdr.operator.v1alpha1.OperatorService/RunBackupDrill")
+        .header(header::AUTHORIZATION, format!("Bearer {OP_TOK}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("connect-protocol-version", "1")
+        .header(header::IF_MATCH, etag_b2.as_str());
+    for (k, v) in drill_confirm {
+        drill_b = drill_b.header(k, v);
+    }
     let drill_fresh_on_b = operator_b
         .clone()
-        .oneshot(
-            Request::post("/grdr.operator.v1alpha1.OperatorService/RunBackupDrill")
-                .header(header::AUTHORIZATION, format!("Bearer {OP_TOK}"))
-                .header(header::CONTENT_TYPE, "application/json")
-                .header("connect-protocol-version", "1")
-                .header("x-grdr-confirm", "confirmed")
-                .header(header::IF_MATCH, etag_b2.as_str())
-                .body(Body::from(
-                    serde_json::to_vec(&RunBackupDrillRequest {
-                        kind: "backup".into(),
-                        note: Some("HA replica drill".into()),
-                    })
-                    .unwrap(),
-                ))
-                .unwrap(),
-        )
+        .oneshot(drill_b.body(Body::from(drill_req_bytes)).unwrap())
         .await
         .unwrap();
     assert_eq!(drill_fresh_on_b.status(), StatusCode::OK);
@@ -2779,4 +3015,1251 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
     drop(operator_b);
     drop(replica_b);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
+    use grdr_model::{ActionClass, AuditEntry, DecideInput, Mode};
+    use grdr_proto::api::policy::{
+        CreateRuleRequest, CreateRuleResponse, UpdateRuleModeRequest, UpdateRuleModeResponse,
+        UpdateRuleRequest, UpdateRuleResponse,
+    };
+    use grdr_proto::common::{ActionClass as ProtoActionClass, Mode as ProtoMode, RuleMatch};
+
+    const TECH_A_TOK: &str = "tech-a-secret";
+    const TECH_B_TOK: &str = "tech-b-secret";
+    const AUTHOR_ONLY_TOK: &str = "author-only-secret";
+    const CUSTOM_A_TOK: &str = "custom-a-secret";
+    const CUSTOM_B_TOK: &str = "custom-b-secret";
+
+    let state = AppState::init(StorageBackend::Memory, true).expect("init");
+    let owner_ctx = crate::auth::AuthContext {
+        principal_id: "acc_owner".into(),
+        tenant_id: "org-default".into(),
+        plane: AuthPlane::Console,
+        kind: crate::auth::PrincipalKind::Person,
+        roles: vec!["owner".into()],
+        token_scopes: None,
+        sponsor: None,
+        confirmation: crate::auth::ConfirmAssertion::StepUpVerified,
+    };
+    crate::access::custom_roles::create(
+        &state,
+        &owner_ctx,
+        16,
+        crate::access::custom_roles::RoleDraft {
+            id: "custom-review".into(),
+            name: "Custom Review Role".into(),
+            summary: "Can draft rules and approve policy changes".into(),
+            permissions: vec![
+                "policy.read".into(),
+                "policy.draft.write".into(),
+                "policy.change.approve".into(),
+            ],
+        },
+    )
+    .await
+    .expect("create custom review role");
+
+    let mut sec = test_security();
+    for (tok, id, role) in [
+        (
+            TECH_A_TOK,
+            "tech-a@acme.example",
+            "provider-policy-technician",
+        ),
+        (
+            TECH_B_TOK,
+            "tech-b@acme.example",
+            "provider-policy-technician",
+        ),
+        (AUTHOR_ONLY_TOK, "author-only@acme.example", "policy-author"),
+        (CUSTOM_A_TOK, "custom-a@acme.example", "custom-review"),
+        (CUSTOM_B_TOK, "custom-b@acme.example", "custom-review"),
+    ] {
+        sec.principal_tokens.insert(
+            tok.to_owned(),
+            PrincipalIdentity {
+                principal_id: id.to_owned(),
+                tenant_id: "org-default".to_owned(),
+                plane: AuthPlane::Console,
+                kind: crate::auth::PrincipalKind::Person,
+                roles: vec![role.to_owned()],
+                assurance: crate::auth::ConfirmAssertion::None,
+            },
+        );
+    }
+
+    let console_app = routes::build_console_router_with_security(state.clone(), None, sec);
+    let (pack_id, device_id) = {
+        let guard = state.inner.read().await;
+        (
+            guard.packs_for("org-default")[0].id.clone(),
+            guard.devices[0].id.clone(),
+        )
+    };
+
+    let create_watch_rule = |tok: &str, marker: &str, mode: ProtoMode| {
+        let app = console_app.clone();
+        let pack_id = pack_id.clone();
+        let tok = tok.to_owned();
+        let marker = marker.to_owned();
+        async move {
+            let (st, resp): (StatusCode, CreateRuleResponse) = post_json(
+                &app,
+                "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",
+                &tok,
+                true,
+                &CreateRuleRequest {
+                    pack_id: Some(pack_id),
+                    title: format!("Review auth test {marker}"),
+                    description: format!("Matches {marker}"),
+                    mode: mode as i32,
+                    min_grade: None,
+                    matcher: Some(RuleMatch {
+                        action_classes: vec![ProtoActionClass::FileRead as i32],
+                        target_prefixes: vec![],
+                        target_contains: vec![marker],
+                        agents: vec![],
+                    }),
+                    reason_template: "Review queue promotion test".into(),
+                    cedar: None,
+                },
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            resp.rule.expect("created rule").id
+        }
+    };
+
+    let trigger_watch_cluster = |marker: &str, rule_id: &str| {
+        let state = state.clone();
+        let app = console_app.clone();
+        let device_id = device_id.clone();
+        let marker = marker.to_owned();
+        let rule_id = rule_id.to_owned();
+        async move {
+            state
+                .evaluate_and_record(DecideInput {
+                    session_id: Some(format!("sess-{marker}")),
+                    device_id: Some(device_id),
+                    device_name: None,
+                    agent_name: "claude-code".into(),
+                    action_class: ActionClass::FileRead,
+                    control_point: None,
+                    target: format!("/workspace/notes/{marker}.txt"),
+                    summary: None,
+                })
+                .await
+                .expect("evaluate watch rule");
+            let (st_q, queue): (_, ListReviewQueueResponse) = post_json(
+                &app,
+                "/grdr.api.surfaces.v1alpha1.SurfaceService/ListReviewQueue",
+                CONSOLE_TOK,
+                false,
+                &ListReviewQueueRequest::default(),
+            )
+            .await;
+            assert_eq!(st_q, StatusCode::OK);
+            queue
+                .clusters
+                .into_iter()
+                .find(|c| c.rule_id == rule_id)
+                .expect("cluster for watch rule")
+                .id
+        }
+    };
+
+    // 1. Built-in `provider-policy-technician` cannot self-promote a rule it created, even with a spoofed actor.
+    let rule_tech = create_watch_rule(TECH_A_TOK, "review-marker-tech-a", ProtoMode::Watch).await;
+    let cluster_tech = trigger_watch_cluster("review-marker-tech-a", &rule_tech).await;
+
+    let (st_self, err_self) = post_raw_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
+        Some(TECH_A_TOK),
+        true,
+        &DecideReviewClusterRequest {
+            id: cluster_tech.clone(),
+            decision: "promote".into(),
+            target_mode: Some("ask".into()),
+            note: None,
+            actor: Some("someone-else@acme.example".into()),
+        },
+    )
+    .await;
+    assert_eq!(st_self, StatusCode::FORBIDDEN);
+    assert!(
+        err_self.contains("PROPOSER_SELF_APPROVAL_FORBIDDEN"),
+        "expected self-approval refusal, got {err_self}"
+    );
+
+    // Caller without `policy.change.approve` cannot promote out of Watch.
+    let (st_no_perm, _) = post_raw_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
+        Some(AUTHOR_ONLY_TOK),
+        true,
+        &DecideReviewClusterRequest {
+            id: cluster_tech.clone(),
+            decision: "promote".into(),
+            target_mode: Some("ask".into()),
+            note: None,
+            actor: None,
+        },
+    )
+    .await;
+    assert_eq!(st_no_perm, StatusCode::FORBIDDEN);
+
+    // Distinct `provider-policy-technician` can promote the rule to Ask.
+    let (st_ok, promoted_tech): (_, DecideReviewClusterResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
+        TECH_B_TOK,
+        true,
+        &DecideReviewClusterRequest {
+            id: cluster_tech,
+            decision: "promote".into(),
+            target_mode: Some("ask".into()),
+            note: Some("Peer verified".into()),
+            actor: None,
+        },
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::OK);
+    assert_eq!(
+        promoted_tech.cluster.expect("decided cluster").status,
+        grdr_proto::common::ReviewClusterStatus::Promoted as i32
+    );
+    {
+        let guard = state.inner.read().await;
+        let rule = guard
+            .packs_for("org-default")
+            .iter()
+            .flat_map(|p| p.rules.iter())
+            .find(|r| r.id == rule_tech)
+            .expect("rule_tech");
+        assert_eq!(rule.mode, Mode::Ask);
+    }
+
+    // 2. Custom-role `UpdateRule` updates rule author from `auth.principal_id` (ignoring client `actor`).
+    let rule_upd = create_watch_rule(CUSTOM_A_TOK, "review-marker-upd", ProtoMode::Watch).await;
+    let (st_upd, _): (StatusCode, UpdateRuleResponse) = post_json(
+        &console_app,
+        "/grdr.api.policy.v1alpha1.PolicyService/UpdateRule",
+        CUSTOM_B_TOK,
+        true,
+        &UpdateRuleRequest {
+            id: rule_upd.clone(),
+            title: Some("Updated watch rule".into()),
+            description: None,
+            mode: None,
+            min_grade: None,
+            matcher: None,
+            reason_template: None,
+            cedar: None,
+        },
+    )
+    .await;
+    assert_eq!(st_upd, StatusCode::OK);
+    let cluster_upd = trigger_watch_cluster("review-marker-upd", &rule_upd).await;
+    let (st_upd_self, err_upd_self) = post_raw_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
+        Some(CUSTOM_B_TOK),
+        true,
+        &DecideReviewClusterRequest {
+            id: cluster_upd.clone(),
+            decision: "promote".into(),
+            target_mode: Some("ask".into()),
+            note: None,
+            actor: Some("other@acme.example".into()),
+        },
+    )
+    .await;
+    assert_eq!(st_upd_self, StatusCode::FORBIDDEN);
+    assert!(
+        err_upd_self.contains("PROPOSER_SELF_APPROVAL_FORBIDDEN"),
+        "expected UpdateRule modifier self-approval refusal, got {err_upd_self}"
+    );
+    let (st_upd_peer, _) = post_json::<_, DecideReviewClusterResponse>(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
+        CUSTOM_A_TOK,
+        true,
+        &DecideReviewClusterRequest {
+            id: cluster_upd,
+            decision: "promote".into(),
+            target_mode: Some("ask".into()),
+            note: None,
+            actor: None,
+        },
+    )
+    .await;
+    assert_eq!(st_upd_peer, StatusCode::OK);
+
+    // 3. `UpdateRuleMode` (`Off -> Watch`) attributes authorship and survives >500 audit events.
+    let rule_mode = create_watch_rule(CUSTOM_A_TOK, "review-marker-mode", ProtoMode::Off).await;
+    let (st_mode, _): (StatusCode, UpdateRuleModeResponse) = post_json(
+        &console_app,
+        "/grdr.api.policy.v1alpha1.PolicyService/UpdateRuleMode",
+        CUSTOM_B_TOK,
+        true,
+        &UpdateRuleModeRequest {
+            id: rule_mode.clone(),
+            mode: ProtoMode::Watch as i32,
+            replay_confirmed: None,
+        },
+    )
+    .await;
+    assert_eq!(st_mode, StatusCode::OK);
+    let cluster_mode = trigger_watch_cluster("review-marker-mode", &rule_mode).await;
+    {
+        let mut guard = state.inner.write().await;
+        guard.audit.retain(|e| e.target != rule_mode);
+        let now = jiff::Timestamp::now();
+        for idx in 0..510 {
+            guard.audit.push(AuditEntry {
+                id: format!("aud-noise-{idx}"),
+                timestamp: now,
+                kind: "decision.recorded".into(),
+                actor: "sensor".into(),
+                summary: "noise".into(),
+                target: "unrelated".into(),
+                org_id: None,
+                policy_change: None,
+            });
+        }
+    }
+    let (st_mode_self, err_mode_self) = post_raw_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
+        Some(CUSTOM_B_TOK),
+        true,
+        &DecideReviewClusterRequest {
+            id: cluster_mode.clone(),
+            decision: "promote".into(),
+            target_mode: Some("block".into()),
+            note: None,
+            actor: None,
+        },
+    )
+    .await;
+    assert_eq!(st_mode_self, StatusCode::FORBIDDEN);
+    assert!(
+        err_mode_self.contains("PROPOSER_SELF_APPROVAL_FORBIDDEN"),
+        "expected UpdateRuleMode author refusal after audit eviction, got {err_mode_self}"
+    );
+    let (st_mode_peer, _) = post_json::<_, DecideReviewClusterResponse>(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
+        CUSTOM_A_TOK,
+        true,
+        &DecideReviewClusterRequest {
+            id: cluster_mode,
+            decision: "promote".into(),
+            target_mode: Some("block".into()),
+            note: None,
+            actor: None,
+        },
+    )
+    .await;
+    assert_eq!(st_mode_peer, StatusCode::OK);
+    {
+        let guard = state.inner.read().await;
+        let rule = guard
+            .packs_for("org-default")
+            .iter()
+            .flat_map(|p| p.rules.iter())
+            .find(|r| r.id == rule_mode)
+            .expect("rule_mode");
+        assert_eq!(rule.mode, Mode::Block);
+    }
+
+    // 4. Legacy `"review.promote"` audit fallback still blocks that actor when `rule_authors` is absent.
+    let rule_legacy =
+        create_watch_rule(TECH_A_TOK, "review-marker-legacy-promo", ProtoMode::Watch).await;
+    let cluster_legacy = trigger_watch_cluster("review-marker-legacy-promo", &rule_legacy).await;
+    {
+        let mut guard = state.inner.write().await;
+        guard.rule_authors.remove(&rule_legacy);
+        guard.audit.retain(|e| e.target != rule_legacy);
+        guard.audit.push(AuditEntry {
+            id: "aud-legacy-promo".into(),
+            timestamp: jiff::Timestamp::now(),
+            kind: "review.promote".into(),
+            actor: "tech-a@acme.example".into(),
+            summary: "Legacy promotion".into(),
+            target: rule_legacy.clone(),
+            org_id: None,
+            policy_change: None,
+        });
+    }
+    let (st_leg_self, err_leg_self) = post_raw_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
+        Some(TECH_A_TOK),
+        true,
+        &DecideReviewClusterRequest {
+            id: cluster_legacy.clone(),
+            decision: "promote".into(),
+            target_mode: Some("ask".into()),
+            note: None,
+            actor: None,
+        },
+    )
+    .await;
+    assert_eq!(st_leg_self, StatusCode::FORBIDDEN);
+    assert!(
+        err_leg_self.contains("PROPOSER_SELF_APPROVAL_FORBIDDEN"),
+        "expected legacy review.promote self-approval refusal, got {err_leg_self}"
+    );
+    let (st_leg_peer, _) = post_json::<_, DecideReviewClusterResponse>(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
+        TECH_B_TOK,
+        true,
+        &DecideReviewClusterRequest {
+            id: cluster_legacy,
+            decision: "promote".into(),
+            target_mode: Some("ask".into()),
+            note: None,
+            actor: None,
+        },
+    )
+    .await;
+    assert_eq!(st_leg_peer, StatusCode::OK);
+
+    // 5. Non-baseline rule without recorded author metadata cannot be promoted out of Watch.
+    let rule_unknown =
+        create_watch_rule(TECH_A_TOK, "review-marker-unknown-author", ProtoMode::Watch).await;
+    let cluster_unknown =
+        trigger_watch_cluster("review-marker-unknown-author", &rule_unknown).await;
+    {
+        let mut guard = state.inner.write().await;
+        guard.rule_authors.remove(&rule_unknown);
+        guard.audit.retain(|e| e.target != rule_unknown);
+    }
+    let (st_unknown, err_unknown) = post_raw_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
+        Some(TECH_B_TOK),
+        true,
+        &DecideReviewClusterRequest {
+            id: cluster_unknown,
+            decision: "promote".into(),
+            target_mode: Some("ask".into()),
+            note: None,
+            actor: None,
+        },
+    )
+    .await;
+    assert_eq!(st_unknown, StatusCode::FORBIDDEN);
+    assert!(
+        err_unknown.contains("requires recorded rule authorship"),
+        "expected unknown-author refusal, got {err_unknown}"
+    );
+}
+
+#[tokio::test]
+async fn browser_policies_and_verdicts_are_partitioned_per_org() {
+    use grdr_proto::api::policy::{
+        ListBrowserPoliciesRequest, ListBrowserPoliciesResponse, UpdateBrowserPolicyRequest,
+        UpdateBrowserPolicyResponse,
+    };
+    use grdr_proto::api::verdict::{EvaluateBrowserRequest, EvaluateBrowserResponse};
+    use grdr_proto::common::{BrowserDlpClass, Mode, Verdict};
+
+    let mut state = AppState::init(StorageBackend::Memory, true).expect("init store");
+    state.ephemeral_outbox = true;
+    let sec = test_security();
+    let console_app = routes::build_console_router_with_security(state.clone(), None, sec);
+
+    let (st_a0, list_a0): (_, ListBrowserPoliciesResponse) = post_json(
+        &console_app,
+        "/grdr.api.policy.v1alpha1.PolicyService/ListBrowserPolicies",
+        ALICE_TOK,
+        false,
+        &ListBrowserPoliciesRequest {},
+    )
+    .await;
+    assert_eq!(st_a0, StatusCode::OK);
+    let first = list_a0
+        .policies
+        .first()
+        .expect("seeded browser policy")
+        .clone();
+    let domain = first.domains.first().expect("policy domain").clone();
+    let orig_mode_b = first.mode;
+    let orig_uploads_b = first.block_file_uploads;
+    let orig_blocked_b = first.blocked_24h;
+
+    // Org A locks down the browser app to Block via Connect RPC.
+    let (st_upd_a, upd_a): (_, UpdateBrowserPolicyResponse) = post_json(
+        &console_app,
+        "/grdr.api.policy.v1alpha1.PolicyService/UpdateBrowserPolicy",
+        ALICE_TOK,
+        true,
+        &UpdateBrowserPolicyRequest {
+            id: first.id.clone(),
+            mode: Some(Mode::Block as i32),
+            block_file_uploads: Some(true),
+            block_secret_paste: Some(true),
+            managed_extension_only: None,
+        },
+    )
+    .await;
+    assert_eq!(st_upd_a, StatusCode::OK);
+    assert_eq!(upd_a.policy.as_ref().unwrap().mode, Mode::Block as i32);
+
+    // Org B's view over both Connect RPC and REST remains untouched.
+    let (st_b0, list_b0): (_, ListBrowserPoliciesResponse) = post_json(
+        &console_app,
+        "/grdr.api.policy.v1alpha1.PolicyService/ListBrowserPolicies",
+        TENANT_B_TOK,
+        false,
+        &ListBrowserPoliciesRequest {},
+    )
+    .await;
+    assert_eq!(st_b0, StatusCode::OK);
+    let policy_b0 = list_b0
+        .policies
+        .iter()
+        .find(|p| p.id == first.id)
+        .expect("tenant b policy");
+    assert_eq!(policy_b0.mode, orig_mode_b);
+    assert_eq!(policy_b0.block_file_uploads, orig_uploads_b);
+
+    // Org B updates the same policy ID via REST PUT to Watch without uploads blocking.
+    let put_b_path = format!("/v1/browser-policies/{}", first.id);
+    let put_b_auth = format!("Bearer {TENANT_B_TOK}");
+    let put_b_body = serde_json::to_vec(&serde_json::json!({
+        "mode": "watch",
+        "blockFileUploads": false,
+        "blockSecretPaste": false,
+        "managedExtensionOnly": false
+    }))
+    .unwrap();
+    let put_b_src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &put_b_auth),
+        ("content-type", "application/json"),
+    ]);
+    let put_b_confirm = crate::confirm::test_support::preview_confirm_headers(
+        &console_app,
+        axum::http::Method::PUT,
+        &put_b_path,
+        &put_b_src,
+        &put_b_body,
+    )
+    .await;
+    let mut put_b_builder = Request::put(&put_b_path)
+        .header(header::AUTHORIZATION, &put_b_auth)
+        .header("idempotency-key", "idem-bp-tenant-b-watch")
+        .header(header::CONTENT_TYPE, "application/json");
+    for (k, v) in put_b_confirm {
+        put_b_builder = put_b_builder.header(k, v);
+    }
+    let put_b_resp = console_app
+        .clone()
+        .oneshot(put_b_builder.body(Body::from(put_b_body)).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(put_b_resp.status(), StatusCode::OK);
+
+    // Org A still retains Block via Connect RPC and REST GET while Org B sees Watch.
+    let get_a_rest = console_app
+        .clone()
+        .oneshot(
+            Request::get("/v1/browser-policies")
+                .header(header::AUTHORIZATION, format!("Bearer {ALICE_TOK}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_a_rest.status(), StatusCode::OK);
+    let rest_a_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(get_a_rest.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let rest_a_policy = rest_a_json["policies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == first.id)
+        .unwrap();
+    assert_eq!(
+        rest_a_policy["blockFileUploads"],
+        serde_json::Value::Bool(true)
+    );
+
+    let get_b_rest = console_app
+        .clone()
+        .oneshot(
+            Request::get("/v1/browser-policies")
+                .header(header::AUTHORIZATION, format!("Bearer {TENANT_B_TOK}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_b_rest.status(), StatusCode::OK);
+    let rest_b_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(get_b_rest.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let rest_b_policy = rest_b_json["policies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == first.id)
+        .unwrap();
+    assert_eq!(
+        rest_b_policy["blockFileUploads"],
+        serde_json::Value::Bool(false)
+    );
+
+    // EvaluateBrowser uses caller tenant policy and only increments caller audit/counters.
+    let eval_req = EvaluateBrowserRequest {
+        app_id: first.id.clone(),
+        domain,
+        dlp_class: BrowserDlpClass::FileUpload as i32,
+        file_extension: Some("txt".into()),
+        has_secret_match: true,
+    };
+    let (st_eval_a, eval_a): (_, EvaluateBrowserResponse) = post_json(
+        &console_app,
+        "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
+        ALICE_TOK,
+        false,
+        &eval_req,
+    )
+    .await;
+    assert_eq!(st_eval_a, StatusCode::OK);
+    assert_eq!(eval_a.verdict, Verdict::Deny as i32);
+
+    let (st_eval_b, eval_b): (_, EvaluateBrowserResponse) = post_json(
+        &console_app,
+        "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
+        TENANT_B_TOK,
+        false,
+        &eval_req,
+    )
+    .await;
+    assert_eq!(st_eval_b, StatusCode::OK);
+    assert_ne!(eval_b.verdict, Verdict::Deny as i32);
+
+    let guard = state.inner.read().await;
+    let policies_a = guard.browser_policies_for("org-default");
+    let policies_b = guard.browser_policies_for("org-tenant-b");
+    let a_entry = policies_a.iter().find(|p| p.id == first.id).unwrap();
+    let b_entry = policies_b.iter().find(|p| p.id == first.id).unwrap();
+    assert_eq!(a_entry.mode, grdr_model::Mode::Block);
+    assert_eq!(b_entry.mode, grdr_model::Mode::Watch);
+    assert_eq!(a_entry.blocked_24h, orig_blocked_b + 1);
+    assert_eq!(b_entry.blocked_24h, orig_blocked_b);
+}
+
+#[tokio::test]
+async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_are_isolated_per_org()
+{
+    use grdr_model::{
+        ActionAttempt, ActionClass, ControlPoint, Device, Finding, FindingClass, FindingLifecycle,
+        FindingSeverity, InstallProfile, ProvenanceSource, SpanKind,
+    };
+    use grdr_proto::api::surfaces::UpdateCompliancePolicyResponse;
+
+    const DPO_A2_TOK: &str = "dpo-a2-stepup-tok";
+    const REP_A_TOK: &str = "rep-a-stepup-tok";
+    const DPO_B_TOK: &str = "dpo-b-stepup-tok";
+    const DPO_B2_TOK: &str = "dpo-b2-stepup-tok";
+    const REP_B_TOK: &str = "rep-b-stepup-tok";
+    const SHARED_A_TOK: &str = "shared-principal-org-a-tok";
+    const SHARED_B_TOK: &str = "shared-principal-org-b-tok";
+
+    let mut sec = test_security();
+    for (tok, id, tenant_id, assurance) in [
+        (
+            DPO_A2_TOK,
+            "dpo-a2@acme.example",
+            "org-default",
+            ConfirmAssertion::StepUpVerified,
+        ),
+        (
+            REP_A_TOK,
+            "rep-a@acme.example",
+            "org-default",
+            ConfirmAssertion::StepUpVerified,
+        ),
+        (
+            DPO_B_TOK,
+            "dpo-b@beta.example",
+            "org-tenant-b",
+            ConfirmAssertion::StepUpVerified,
+        ),
+        (
+            DPO_B2_TOK,
+            "dpo-b2@beta.example",
+            "org-tenant-b",
+            ConfirmAssertion::StepUpVerified,
+        ),
+        (
+            REP_B_TOK,
+            "rep-b@beta.example",
+            "org-tenant-b",
+            ConfirmAssertion::StepUpVerified,
+        ),
+        (
+            SHARED_A_TOK,
+            "shared-admin@acme.example",
+            "org-default",
+            ConfirmAssertion::ConfirmedIntent,
+        ),
+        (
+            SHARED_B_TOK,
+            "shared-admin@acme.example",
+            "org-tenant-b",
+            ConfirmAssertion::ConfirmedIntent,
+        ),
+    ] {
+        sec.principal_tokens.insert(
+            tok.to_owned(),
+            PrincipalIdentity {
+                principal_id: id.to_owned(),
+                tenant_id: tenant_id.to_owned(),
+                plane: AuthPlane::Console,
+                kind: crate::auth::PrincipalKind::ServiceAccount,
+                roles: crate::access::builtin_roles_without_response(),
+                assurance,
+            },
+        );
+    }
+
+    let mut state = AppState::init(StorageBackend::Memory, false).expect("init store");
+    state.ephemeral_outbox = true;
+    let now = jiff::Timestamp::now();
+    {
+        let mut g = state.inner.write().await;
+        crate::store::surfaces_comply_seed::ensure_compliance_seeded_for(
+            &mut g,
+            "org-default",
+            now,
+        );
+        crate::store::surfaces_comply_seed::ensure_compliance_seeded_for(
+            &mut g,
+            "org-tenant-b",
+            now,
+        );
+        g.compliance_mut("org-default")
+            .unwrap()
+            .co_approver_group
+            .push("rep-a@acme.example".into());
+        g.compliance_mut("org-tenant-b")
+            .unwrap()
+            .co_approver_group
+            .push("rep-b@beta.example".into());
+
+        g.respond
+            .register_tenant_binding("org-default", Some("sess-alpha-iso"), Some("dev-alpha-iso"))
+            .unwrap();
+        g.respond
+            .register_tenant_binding("org-tenant-b", Some("sess-beta-iso"), Some("dev-beta-iso"))
+            .unwrap();
+
+        for (uid, name, email, pseudonym, dev_id, host) in [
+            (
+                "usr-alpha-iso",
+                "Alpha Iso",
+                "alpha-iso@acme.example",
+                "prn_alpha_iso",
+                "dev-alpha-iso",
+                "alpha-host",
+            ),
+            (
+                "usr-beta-iso",
+                "Beta Iso",
+                "beta-iso@beta.example",
+                "prn_beta_iso",
+                "dev-beta-iso",
+                "beta-host",
+            ),
+        ] {
+            g.user_directory
+                .push(crate::store::users::DirectoryUserRecord {
+                    id: uid.into(),
+                    display_name: name.into(),
+                    email: email.into(),
+                    department: "Security".into(),
+                    idp_source: "scim".into(),
+                    pseudonym_id: pseudonym.into(),
+                });
+            g.devices.push(Device {
+                id: dev_id.into(),
+                hostname: host.into(),
+                os: "macOS".into(),
+                arch: "arm64".into(),
+                install_profile: InstallProfile::User,
+                daemon_version: "0.1.0".into(),
+                online: true,
+                hook_effective: true,
+                agents: vec![],
+                mcp_servers: vec![],
+                artifacts: vec![],
+                user_id: Some(uid.into()),
+                user_display: Some(name.into()),
+                last_seen: now,
+                public_key: None,
+                last_refusal: None,
+            });
+        }
+        g.attempts.push(ActionAttempt {
+            id: "att-alpha-iso".into(),
+            session_id: "sess-alpha-iso".into(),
+            device_id: "dev-alpha-iso".into(),
+            device_name: "alpha-host".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::Exec,
+            control_point: ControlPoint::Hook,
+            target: "env".into(),
+            summary: "Alpha attempt".into(),
+            timestamp: now,
+            user_id: Some("usr-alpha-iso".into()),
+            user_display: Some("Alpha Iso".into()),
+            turn_index: 1,
+            span_id: None,
+            parent_span_id: None,
+            span_kind: SpanKind::ExecuteTool,
+            duration_ms: 5,
+            provenance: ProvenanceSource::Mediated,
+            secondary_actions: vec![],
+            skill_used: None,
+            compaction: false,
+            ..Default::default()
+        });
+        g.findings.push(Finding {
+            id: "fnd-alpha-iso".into(),
+            session_id: "sess-alpha-iso".into(),
+            device_id: "dev-alpha-iso".into(),
+            device_name: "alpha-host".into(),
+            agent_name: "claude-code".into(),
+            class: FindingClass::Threat,
+            finding_class_other: None,
+            severity: FindingSeverity::High,
+            lifecycle: FindingLifecycle::Open,
+            rule_id: None,
+            title: "Alpha finding".into(),
+            summary: "Alpha finding summary".into(),
+            target: "env".into(),
+            detected_at: now,
+        });
+    }
+
+    let console_app = routes::build_console_router_with_security(state.clone(), None, sec);
+
+    // 1. UpdateCompliancePolicy + pending_profile_downgrade non-collision across orgs.
+    let (st, upd_wc_a): (_, UpdateCompliancePolicyResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/UpdateCompliancePolicy",
+        DPO_STEPUP_TOK,
+        true,
+        &UpdateCompliancePolicyRequest {
+            privacy_profile: "works-council".into(),
+            presets: vec!["default".into()],
+            override_legal_basis: None,
+            capture_level: None,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(upd_wc_a.retention.unwrap().privacy_profile, "works-council");
+
+    let (st, ws_b_init): (_, GetComplianceWorkspaceResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
+        TENANT_B_TOK,
+        false,
+        &GetComplianceWorkspaceRequest {},
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ws_b_init.retention.unwrap().privacy_profile, "standard");
+
+    let (st, _): (_, UpdateCompliancePolicyResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/UpdateCompliancePolicy",
+        DPO_B_TOK,
+        true,
+        &UpdateCompliancePolicyRequest {
+            privacy_profile: "works-council".into(),
+            presets: vec!["default".into()],
+            override_legal_basis: None,
+            capture_level: None,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Org A DPO stages downgrade; Org B co-approver cannot complete Org A's pending downgrade.
+    let (st, a_staged): (_, UpdateCompliancePolicyResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/UpdateCompliancePolicy",
+        DPO_STEPUP_TOK,
+        true,
+        &UpdateCompliancePolicyRequest {
+            privacy_profile: "standard".into(),
+            presets: vec!["default".into()],
+            override_legal_basis: Some("Legal basis A".into()),
+            capture_level: None,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(a_staged.retention.unwrap().privacy_profile, "works-council");
+
+    let (st, b_only_stages): (_, UpdateCompliancePolicyResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/UpdateCompliancePolicy",
+        REP_B_TOK,
+        true,
+        &UpdateCompliancePolicyRequest {
+            privacy_profile: "standard".into(),
+            presets: vec!["default".into()],
+            override_legal_basis: Some("Legal basis B".into()),
+            capture_level: None,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        b_only_stages.retention.unwrap().privacy_profile,
+        "works-council"
+    );
+
+    let (st, a_two_of_three): (_, UpdateCompliancePolicyResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/UpdateCompliancePolicy",
+        DPO_A2_TOK,
+        true,
+        &UpdateCompliancePolicyRequest {
+            privacy_profile: "standard".into(),
+            presets: vec!["default".into()],
+            override_legal_basis: Some("Legal basis A".into()),
+            capture_level: None,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        a_two_of_three.retention.unwrap().privacy_profile,
+        "works-council"
+    );
+
+    let (st, a_completed): (_, UpdateCompliancePolicyResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/UpdateCompliancePolicy",
+        REP_A_TOK,
+        true,
+        &UpdateCompliancePolicyRequest {
+            privacy_profile: "standard".into(),
+            presets: vec!["default".into()],
+            override_legal_basis: Some("Legal basis A".into()),
+            capture_level: None,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(a_completed.retention.unwrap().privacy_profile, "standard");
+
+    let (st, ws_b_still_wc): (_, GetComplianceWorkspaceResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
+        TENANT_B_TOK,
+        false,
+        &GetComplianceWorkspaceRequest {},
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        ws_b_still_wc.retention.unwrap().privacy_profile,
+        "works-council"
+    );
+
+    // 2. CompleteFirstRun sets only org-default's target mode and never edits a device record.
+    let (st, fr_a): (_, CompleteFirstRunResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/CompleteFirstRun",
+        ALICE_TOK,
+        true,
+        &CompleteFirstRunRequest {
+            profile: "protected".into(),
+            confirm_protection: true,
+            step_up_enabled: true,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(fr_a.first_run.expect("first run a").confirmed);
+
+    let (st, ws_b_fr): (_, GetComplianceWorkspaceResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
+        TENANT_B_TOK,
+        false,
+        &GetComplianceWorkspaceRequest {},
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!ws_b_fr.first_run.expect("first run b").confirmed);
+    {
+        let g = state.inner.read().await;
+        assert_eq!(
+            g.devices
+                .iter()
+                .find(|d| d.id == "dev-alpha-iso")
+                .unwrap()
+                .install_profile,
+            InstallProfile::User
+        );
+        assert_eq!(
+            g.devices
+                .iter()
+                .find(|d| d.id == "dev-beta-iso")
+                .unwrap()
+                .install_profile,
+            InstallProfile::User
+        );
+    }
+
+    // 3. ExportComplianceArtifact & PushGrcEvidence disclosures stay scoped to caller org.
+    let (st, _): (_, ExportComplianceArtifactResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/ExportComplianceArtifact",
+        ALICE_TOK,
+        true,
+        &ExportComplianceArtifactRequest {
+            format: "oscal-component".into(),
+            framework_id: None,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _): (_, PushGrcEvidenceResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/PushGrcEvidence",
+        ALICE_TOK,
+        true,
+        &PushGrcEvidenceRequest {
+            target: "ciso-assistant".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, ws_a_after_export): (_, GetComplianceWorkspaceResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
+        ALICE_TOK,
+        false,
+        &GetComplianceWorkspaceRequest {},
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        ws_a_after_export
+            .disclosures
+            .iter()
+            .any(|d| d.kind == "export" && d.actor == "alice@acme.example")
+    );
+
+    let (st, ws_b_after_export): (_, GetComplianceWorkspaceResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
+        TENANT_B_TOK,
+        false,
+        &GetComplianceWorkspaceRequest {},
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        !ws_b_after_export
+            .disclosures
+            .iter()
+            .any(|d| d.actor == "alice@acme.example" || d.kind == "export")
+    );
+    assert!(
+        ws_b_after_export
+            .connectors
+            .iter()
+            .all(|c| c.queued_items == 0)
+    );
+
+    // 4. LegalHold & Reidentification isolation across tenants.
+    let (st, hold_a_resp): (_, CreateLegalHoldResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/CreateLegalHold",
+        ALICE_TOK,
+        true,
+        &CreateLegalHoldRequest {
+            matter_ref: "M-ISO-A".into(),
+            reason: "Tenant A hold".into(),
+            pseudonym_or_session: "prn_alpha_iso".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let hold_a_id = hold_a_resp.hold.expect("hold a").hold_id;
+
+    let (st_cross_hold, _) = post_raw_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveLegalHold",
+        Some(TENANT_B_TOK),
+        true,
+        &ApproveLegalHoldRequest {
+            hold_id: hold_a_id.clone(),
+            note: None,
+        },
+    )
+    .await;
+    assert_eq!(st_cross_hold, StatusCode::NOT_FOUND);
+
+    // Org B requesting re-identification on Org A's pseudonym never discloses Org A's user.
+    let (st, reid_b_resp): (_, RequestReidentificationResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/RequestReidentification",
+        TENANT_B_TOK,
+        true,
+        &RequestReidentificationRequest {
+            pseudonym_id: "prn_alpha_iso".into(),
+            reason: "Cross-org probe".into(),
+            legal_basis: "Art. 6(1)(f)".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let reid_b_id = reid_b_resp.request.expect("reid b").request_id;
+    let (st, _): (_, ApproveReidentificationResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveReidentification",
+        DPO_B_TOK,
+        true,
+        &ApproveReidentificationRequest {
+            request_id: reid_b_id.clone(),
+            note: None,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _): (_, ApproveReidentificationResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveReidentification",
+        DPO_B2_TOK,
+        true,
+        &ApproveReidentificationRequest {
+            request_id: reid_b_id.clone(),
+            note: None,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, reid_b_done): (_, ApproveReidentificationResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveReidentification",
+        REP_B_TOK,
+        true,
+        &ApproveReidentificationRequest {
+            request_id: reid_b_id,
+            note: None,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let resolved_b = reid_b_done
+        .request
+        .expect("resolved b")
+        .resolved_identity
+        .unwrap_or_default();
+    assert!(!resolved_b.contains("Alpha Iso"));
+    assert!(!resolved_b.contains("alpha-iso@acme.example"));
+
+    // 5. Provider workspace acting-as session and ring promotion isolation (even for same principal_id).
+    let (st, switched_shared_a): (_, SwitchProviderOrgResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
+        SHARED_A_TOK,
+        true,
+        &SwitchProviderOrgRequest {
+            org_id: Some("org-acme-core".into()),
+            reason: Some("Tenant A delegation".into()),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        switched_shared_a.acting_as_org_id.as_deref(),
+        Some("org-acme-core")
+    );
+
+    let (st, prov_shared_b): (_, GetProviderWorkspaceResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace",
+        SHARED_B_TOK,
+        false,
+        &GetProviderWorkspaceRequest::default(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(prov_shared_b.acting_as_org_id.is_none());
+    let beta_findings_sum: u32 = prov_shared_b.orgs.iter().map(|o| o.open_findings).sum();
+    let (st, prov_shared_a): (_, GetProviderWorkspaceResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace",
+        SHARED_A_TOK,
+        false,
+        &GetProviderWorkspaceRequest::default(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let alpha_acme_findings = prov_shared_a
+        .orgs
+        .iter()
+        .find(|o| o.org_id == "org-acme-core")
+        .unwrap()
+        .open_findings;
+    assert!(alpha_acme_findings >= 1);
+    assert_eq!(beta_findings_sum, 1);
+
+    let (st, promoted_a): (_, AdvanceProviderRingResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
+        ALICE_TOK,
+        true,
+        &AdvanceProviderRingRequest {
+            ring: "canary".into(),
+            target_version: "1.3.0".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(promoted_a.ring.expect("ring a").target_version, "1.3.0");
+
+    let (st, prov_b_after_ring): (_, GetProviderWorkspaceResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace",
+        TENANT_B_TOK,
+        false,
+        &GetProviderWorkspaceRequest::default(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let canary_b = prov_b_after_ring
+        .rings
+        .iter()
+        .find(|r| r.ring == "canary")
+        .expect("canary ring b");
+    assert_eq!(canary_b.target_version, "1.2.0");
 }

@@ -234,7 +234,9 @@ fn pin(cert: &Leaf) -> String {
 }
 
 fn memory() -> AppState {
-    AppState::init(StorageBackend::Memory, false).expect("state")
+    AppState::init(StorageBackend::Memory, false)
+        .expect("state")
+        .with_placed_fleet_key()
 }
 
 /// A store directory that successive server processes open, one at a time.
@@ -242,16 +244,18 @@ fn shared_store() -> (PathBuf, impl Fn() -> AppState) {
     let dir = std::env::temp_dir().join(format!("grdr-rotation-{}", uuid::Uuid::now_v7()));
     let open_dir = dir.clone();
     (dir, move || {
+        crate::fleet_key::ensure_online_keys(&open_dir);
         AppState::init(StorageBackend::Disk(open_dir.clone()), false).expect("state")
     })
 }
 
-fn principal(scopes: &[&str], assurance: ConfirmAssertion) -> PrincipalIdentity {
+fn principal(roles: &[&str], assurance: ConfirmAssertion) -> PrincipalIdentity {
     PrincipalIdentity {
         principal_id: "op-rotation@acme.example".to_owned(),
         tenant_id: "operator-realm".to_owned(),
         plane: AuthPlane::Operator,
-        scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+        kind: crate::auth::PrincipalKind::ServiceAccount,
+        roles: roles.iter().map(|r| (*r).to_owned()).collect(),
         assurance,
     }
 }
@@ -260,15 +264,15 @@ fn operator_router(state: &AppState) -> Router {
     let principal_tokens = BTreeMap::from([
         (
             OPERATOR_TOKEN.to_owned(),
-            principal(&["operator:*"], ConfirmAssertion::StepUpVerified),
+            principal(&["platform-operator"], ConfirmAssertion::StepUpVerified),
         ),
         (
             READER_TOKEN.to_owned(),
-            principal(&["operator:read"], ConfirmAssertion::StepUpVerified),
+            principal(&["platform-observer"], ConfirmAssertion::StepUpVerified),
         ),
         (
             NO_STEP_UP_TOKEN.to_owned(),
-            principal(&["operator:*"], ConfirmAssertion::None),
+            principal(&["platform-operator"], ConfirmAssertion::None),
         ),
     ]);
     routes::build_operator_router_with_security(
@@ -291,16 +295,35 @@ async fn operator_call(
     confirm: bool,
     body: Value,
 ) -> (StatusCode, Value) {
+    let auth_header = format!("Bearer {token}");
+    let raw = body.to_string();
+    let confirm_hdrs = if confirm {
+        let src = crate::confirm::test_support::pair_headers(&[
+            ("authorization", &auth_header),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+        ]);
+        crate::confirm::test_support::preview_confirm_headers(
+            app,
+            axum::http::Method::POST,
+            path,
+            &src,
+            raw.as_bytes(),
+        )
+        .await
+    } else {
+        Vec::new()
+    };
     let mut request = Request::post(path)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::AUTHORIZATION, auth_header)
         .header(header::CONTENT_TYPE, "application/json")
         .header("connect-protocol-version", "1");
-    if confirm {
-        request = request.header("x-grdr-confirm", "confirmed");
+    for (k, v) in confirm_hdrs {
+        request = request.header(k, v);
     }
     let response = app
         .clone()
-        .oneshot(request.body(Body::from(body.to_string())).expect("request"))
+        .oneshot(request.body(Body::from(raw)).expect("request"))
         .await
         .expect("response");
     let status = response.status();
@@ -482,7 +505,7 @@ async fn revoked_devices_are_not_waited_for_and_unreported_ones_are() {
 
     server
         .state
-        .revoke_endpoint(&lost.id)
+        .revoke_endpoint(crate::auth::DEFAULT_TENANT, &lost.id)
         .await
         .expect("revoke");
     server.refresh();
@@ -553,7 +576,7 @@ async fn an_operator_with_step_up_can_switch_before_the_last_device_confirms() {
             READER_TOKEN,
             true,
             StatusCode::FORBIDDEN,
-            "operator:read cannot approve",
+            "a platform observer cannot approve",
         ),
         (
             NO_STEP_UP_TOKEN,
@@ -664,23 +687,53 @@ async fn read_rotation(app: &Router, if_none_match: Option<&str>) -> (StatusCode
     (response.status(), etag)
 }
 
-async fn approve_if_match(app: &Router, next_pin: &str, if_match: &str) -> (StatusCode, Value) {
-    let request = Request::post(APPROVE_RPC)
-        .header(header::AUTHORIZATION, format!("Bearer {OPERATOR_TOKEN}"))
+async fn approve_if_match(
+    app: &Router,
+    next_pin: &str,
+    if_match: &str,
+) -> (StatusCode, Value, String) {
+    let auth_header = format!("Bearer {OPERATOR_TOKEN}");
+    let raw = json!({ "nextPin": next_pin }).to_string();
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &auth_header),
+        ("content-type", "application/json"),
+        ("connect-protocol-version", "1"),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
+        app,
+        axum::http::Method::POST,
+        APPROVE_RPC,
+        &src,
+        raw.as_bytes(),
+    )
+    .await;
+    let mut request = Request::post(APPROVE_RPC)
+        .header(header::AUTHORIZATION, auth_header)
         .header(header::CONTENT_TYPE, "application/json")
         .header("connect-protocol-version", "1")
-        .header("x-grdr-confirm", "confirmed")
-        .header(header::IF_MATCH, if_match)
-        .body(Body::from(json!({ "nextPin": next_pin }).to_string()))
-        .expect("request");
-    let response = app.clone().oneshot(request).await.expect("response");
+        .header(header::IF_MATCH, if_match);
+    for (k, v) in confirm {
+        request = request.header(k, v);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::from(raw)).expect("request"))
+        .await
+        .expect("response");
     let status = response.status();
+    let etag = response
+        .headers()
+        .get(header::ETAG)
+        .and_then(|tag| tag.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("body");
     (
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        etag,
     )
 }
 
@@ -703,7 +756,7 @@ async fn an_approval_honours_if_match_and_changes_the_rotation_etag() {
     let (status, _) = read_rotation(&operator, Some(&before)).await;
     assert_eq!(status, StatusCode::NOT_MODIFIED);
 
-    let (status, body) = approve_if_match(&operator, &new_pin, "\"0000000000000000-v0\"").await;
+    let (status, body, _) = approve_if_match(&operator, &new_pin, "\"0000000000000000-v0\"").await;
     assert_eq!(
         status,
         StatusCode::CONFLICT,
@@ -717,7 +770,7 @@ async fn an_approval_honours_if_match_and_changes_the_rotation_etag() {
             .switch_approved
     );
 
-    let (status, body) = approve_if_match(&operator, &new_pin, &before).await;
+    let (status, body, approved) = approve_if_match(&operator, &new_pin, &before).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, after) = read_rotation(&operator, Some(&before)).await;
     assert_eq!(
@@ -726,7 +779,8 @@ async fn an_approval_honours_if_match_and_changes_the_rotation_etag() {
         "a cached read does not outlive the approval"
     );
     assert_ne!(after, before);
-    let (status, body) = approve_if_match(&operator, &new_pin, &before).await;
+    assert_eq!(approved, after, "the approval returns the new ETag");
+    let (status, body, _) = approve_if_match(&operator, &new_pin, &before).await;
     assert_eq!(
         status,
         StatusCode::CONFLICT,
@@ -743,8 +797,12 @@ async fn an_approval_honours_if_match_and_changes_the_rotation_etag() {
         "the decision is operator state"
     );
     assert!(
-        !stored(&server.state.kv),
-        "the decision never reaches tenant_kv"
+        server
+            .state
+            .kv
+            .get::<Value>(SERVER_TLS_ROTATION, "switch")
+            .is_err(),
+        "the tenant realm cannot reach the decision"
     );
 }
 

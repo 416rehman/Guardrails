@@ -1,0 +1,35 @@
+---
+id: verify-install
+type: how-to
+personas:
+  - developer
+  - operator
+shapes:
+  - solo
+  - team
+  - self-hosted
+covers:
+  - docs-site
+  - cli
+owner_squad: platform
+stability: beta
+title: Workspace checks
+description: Build and verify offline documentation bundles and contracts locally.
+---
+
+Use the package workspace commands below to check types, unit invariants, and static outputs.
+
+<Tabs items={["Typecheck & Test", "Build Version"]}>
+  <Tab value="Typecheck & Test">
+    ```bash
+    pnpm --dir resources/docs typecheck
+    pnpm --dir resources/docs test
+    ```
+  </Tab>
+  <Tab value="Build Version">
+    ```bash
+    pnpm --dir resources/docs build -- --version next
+    pnpm --dir resources/docs build -- --version 0.1
+    ```
+  </Tab>
+</Tabs>

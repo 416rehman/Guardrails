@@ -18,6 +18,7 @@ use super::caps::Obligation;
 use super::engine_bundle::{compute_bundle_hash_parts, verify_bundle_contents};
 use super::layers::PolicyLayerSpec;
 use super::request::{ActorKind, CredUseMode, RequestBuildOptions, SessionFreezeState};
+use super::schedule::ScheduleContext;
 use crate::analyze::path::{OsKind, VolumeCase};
 use crate::session::baseline::{
     MassChangeBreakerState, WorkspaceBaselineFile, WorkspaceBaselineTracker,
@@ -92,6 +93,10 @@ pub enum EngineInput {
     IssueDeclassificationGrant {
         grant: DigestDeclassificationGrant,
     },
+    RecordSessionLabels {
+        session_id: String,
+        labels: BTreeSet<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,7 +142,17 @@ pub struct SessionSnapshotEntry {
     pub session_id: String,
     pub labels: BTreeSet<SessionLabel>,
     #[serde(default)]
+    pub inherited_labels: BTreeSet<SessionLabel>,
+    #[serde(default)]
+    pub inherited_extra_labels: BTreeSet<String>,
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
+    #[serde(default)]
+    pub root_session_id: Option<String>,
+    #[serde(default)]
     pub extra_labels: BTreeSet<String>,
+    #[serde(default)]
+    pub advisory_labels: BTreeSet<String>,
     #[serde(default)]
     pub taint: TwoAxisTaintState,
     #[serde(default)]
@@ -292,6 +307,7 @@ pub(crate) fn verdict_cache_key(
     effective_hash: &str,
     session_epoch: u64,
     session_event_seq: u64,
+    schedule_ctx: Option<&ScheduleContext>,
     attempt: &ActionAttempt,
     options: &RequestBuildOptions,
 ) -> String {
@@ -299,6 +315,19 @@ pub(crate) fn verdict_cache_key(
     push_len(&mut buf, effective_hash);
     push_len(&mut buf, &session_epoch.to_string());
     push_len(&mut buf, &session_event_seq.to_string());
+    match schedule_ctx {
+        Some(sc) => {
+            buf.push('1');
+            push_len(&mut buf, &sc.window_tags.len().to_string());
+            for tag in &sc.window_tags {
+                push_len(&mut buf, tag);
+            }
+            push_len(&mut buf, &sc.utc_hour.to_string());
+            push_len(&mut buf, &sc.utc_weekday.to_string());
+            buf.push(if sc.in_maintenance { '1' } else { '0' });
+        }
+        None => buf.push('0'),
+    }
     push_len(&mut buf, &attempt.id);
     push_len(&mut buf, &attempt.device_id);
     push_len(&mut buf, &attempt.session_id);
@@ -307,7 +336,19 @@ pub(crate) fn verdict_cache_key(
     push_opt(&mut buf, attempt.skill_used.as_deref());
     push_len(&mut buf, attempt.action_class.as_str());
     push_len(&mut buf, &format!("{:?}", attempt.control_point));
+    push_len(&mut buf, &format!("{:?}", attempt.provenance));
     push_len(&mut buf, &attempt.target);
+    push_len(&mut buf, &attempt.attributes.len().to_string());
+    for (k, v) in &attempt.attributes {
+        push_len(&mut buf, k);
+        push_len(&mut buf, v);
+    }
+    push_len(&mut buf, &attempt.secondary_actions.len().to_string());
+    for effect in &attempt.secondary_actions {
+        push_len(&mut buf, effect.action_class.as_str());
+        push_len(&mut buf, &effect.command);
+        push_len(&mut buf, &effect.target);
+    }
     append_options_key(&mut buf, options);
     domain_sha256_hex("grdr.engine.verdict-cache.v2", buf.as_bytes())
 }
@@ -345,6 +386,7 @@ fn append_options_key(buf: &mut String, o: &RequestBuildOptions) {
     push_len(buf, cred);
     push_len(buf, freeze);
     push_len(buf, obs);
+    push_opt(buf, o.cwd.as_deref());
     buf.push_str(&format!(
         "{}:{:?}:{:?}:{}:{}:{}:{}:{}:{:?}:{}:{:?}:{:?}:{:?}:{}:{}:{}:{}:{:?};",
         o.agent_capable_host,
@@ -390,13 +432,14 @@ fn append_options_key(buf: &mut String, o: &RequestBuildOptions) {
             push_len(buf, &sk.id);
             push_len(buf, &sk.kind);
             buf.push_str(&format!(
-                "{}:{}:{}:{}:{};",
+                "{}:{}:{};",
                 sk.digest_pinned,
-                sk.has_scripts,
-                sk.requests_broad_tools,
-                sk.bidi_obfuscation,
+                sk.risk_rules.len(),
                 sk.classes.len(),
             ));
+            for rule in &sk.risk_rules {
+                push_len(buf, rule);
+            }
             for c in &sk.classes {
                 push_len(buf, c);
             }
@@ -408,6 +451,13 @@ fn append_options_key(buf: &mut String, o: &RequestBuildOptions) {
     }
     for f in &o.extra_pending {
         buf.push_str(&format!("{f:?},"));
+    }
+    push_len(buf, o.state_scope_prefix.as_deref().unwrap_or(""));
+    push_opt(buf, o.root_session_id.as_deref());
+    push_opt(buf, o.parent_session_id.as_deref());
+    buf.push_str(&format!("AN{};", o.ancestor_session_ids.len()));
+    for anc in &o.ancestor_session_ids {
+        push_len(buf, anc);
     }
     push_opt(buf, o.content_sha256.as_deref());
     match &o.egress_payload {

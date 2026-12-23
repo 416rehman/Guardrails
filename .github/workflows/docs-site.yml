@@ -1,0 +1,120 @@
+name: docs-site
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+    paths:
+      - resources/docs/**
+      - contracts/interface/docs-rules.json
+      - scripts/check-docs-gen.mjs
+      - contracts/interface/brand/**
+      - .github/workflows/docs-site.yml
+  push:
+    branches: [main]
+    paths:
+      - resources/docs/**
+      - contracts/interface/docs-rules.json
+      - scripts/check-docs-gen.mjs
+      - contracts/interface/brand/**
+      - .github/workflows/docs-site.yml
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: docs-site-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Build and link-check docs site
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - name: Install dependencies and run docs site checks
+        run: |
+          if ! command -v pnpm >/dev/null 2>&1; then
+            mkdir -p "$HOME/.local/bin"
+            corepack enable --install-directory "$HOME/.local/bin"
+            corepack prepare pnpm@10.6.1 --activate
+            export PATH="$HOME/.local/bin:$PATH"
+          fi
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir resources/docs run check
+          pnpm --dir resources/docs test
+
+  deploy:
+    name: Build, check, and deploy docs site
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - name: Install dependencies and run default docs site checks
+        run: |
+          if ! command -v pnpm >/dev/null 2>&1; then
+            mkdir -p "$HOME/.local/bin"
+            corepack enable --install-directory "$HOME/.local/bin"
+            corepack prepare pnpm@10.6.1 --activate
+            export PATH="$HOME/.local/bin:$PATH"
+          fi
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir resources/docs run check
+      - id: pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - name: Build and verify Pages bundle
+        env:
+          BASE_PATH: ${{ steps.pages.outputs.base_path }}
+        run: |
+          node ./resources/docs/scripts/cli.mjs build --version next --base-path "${BASE_PATH}" --outDir dist-pages
+          node ./resources/docs/scripts/check-site.mjs --check-only --version next --base-path "${BASE_PATH}" --outDir dist-pages
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: resources/docs/dist-pages/next
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

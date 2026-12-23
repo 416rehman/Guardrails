@@ -12,13 +12,13 @@ use crate::connect_error::ApiError;
 
 use super::AppState;
 use super::support_access::require_named_operator;
-use super::support_access_audit::{LIVE_SCOPE, LIVE_TOPIC};
+use super::support_access_audit::LIVE_TOPIC;
 use super::support_access_ops::{OperatorCall, summary};
 use super::support_access_store::{
     StoredGrant, all_grants, begin_counted_read, find_grant, mark_read_recorded, settings,
     undo_counted_read,
 };
-use super::support_policy::{SupportAction, authorize};
+use super::support_policy::{SupportAction, SupportTarget, authorize};
 
 /// Verified grant and timestamp held between pre-read authorisation and post-audit commit.
 pub(crate) struct PreparedSupportRead {
@@ -36,17 +36,19 @@ impl AppState {
         let now = Timestamp::now();
         let grants = all_grants(&self.operator_kv)?;
         let activity: Vec<_> = self
-            .operator_audit_entries()?
-            .into_iter()
+            .operator_audit_history()
+            .await?
+            .iter()
             .filter(|record| record.kind.starts_with("support."))
             .take(self.limits.server.operator.max_audit_entries)
             .map(|record| AuditEntry {
-                id: record.id,
+                id: record.id.clone(),
+                org_id: None,
                 timestamp: record.recorded_at,
-                kind: record.kind,
-                actor: record.actor,
-                summary: record.summary,
-                target: record.target,
+                kind: record.kind.clone(),
+                actor: record.actor.clone(),
+                summary: record.summary.clone(),
+                target: record.target.clone(),
                 policy_change: None,
             })
             .collect();
@@ -77,16 +79,19 @@ impl AppState {
         let org = stored.record.org_id.clone();
         let (_, cfg) = settings(&self.operator_kv, &org)?;
         authorize(
+            self,
             call.auth,
             call.caller,
             SupportAction::Read,
-            self.served_organisation(),
-            Some(&stored.record),
-            cfg.break_glass_allowed,
+            SupportTarget {
+                org_id: self.served_organisation(),
+                grant: Some(&stored.record),
+                break_glass_allowed: cfg.break_glass_allowed,
+            },
             now,
         )?;
         self.operator_realm
-            .verified_ledger(&self.operator_kv)
+            .verified_history(&self.operator_kv)
             .map_err(ApiError::from)?;
         Ok((org, PreparedSupportRead { stored, now }))
     }
@@ -117,7 +122,13 @@ impl AppState {
             undo_counted_read(kv, s, what, &counted);
             return Err(err);
         }
-        self.emit_live(&grant.org_id, LIVE_SCOPE, LIVE_TOPIC, text, None);
+        self.emit_live(
+            &grant.org_id,
+            crate::access::perm::OVERVIEW_READ,
+            LIVE_TOPIC,
+            text,
+            None,
+        );
         Ok(())
     }
 }

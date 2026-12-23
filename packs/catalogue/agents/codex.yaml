@@ -5,6 +5,13 @@ name: Codex CLI
 vendor: OpenAI
 kind: coding-agent
 catalogue_tier: A
+support_tier: tier1
+icon:
+  lucide: key-round
+  tone: accent
+macos_sandbox:
+  native_sandbox: seatbelt
+  delegation_mode: delegate
 surfaces: [cli, ide-extension]
 declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request, child.spawn]
 containment_default: guided
@@ -30,14 +37,15 @@ routes:
   artifacts:
     skills: [.codex/skills, $WORKSPACE/.codex/skills]
     plugins: []
-    rules: [.codex/AGENTS.md, $WORKSPACE/AGENTS.md]
+    rules:
+      - {path: .codex/AGENTS.md, mode: file}
+      - {path: $WORKSPACE/AGENTS.md, mode: file}
     commands: []
     subagents: []
     transcripts: [.codex/sessions]
   autonomy_flags: [--dangerously-bypass-approvals-and-sandbox, --full-auto]
 hook:
   supported: true
-  dialect: codex
   config_rel: .codex/hooks.json
   config_format: json
   root_key: hooks
@@ -45,8 +53,32 @@ hook:
   events: [PreToolUse]
   all_events: [PreToolUse, PostToolUse, SessionStart, exec]
   payload_session_keys: [thread_id]
+  response_format: hook-specific-output
+  observe_response:
+    stdout: ""
+    exit_code: 0
+  modify_field: updatedInput
+  default_event: PreToolUse
+  event_hints: [PreModelRequest]
   timeout_ms: 250
   fail_mode: closed
   mdm_ids:
     plist_domain: com.openai.codex
     registry_subkey: 'Software\Policies\OpenAI\Codex'
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: [CODEX_SESSION_ID, CODEX_TOOL_CALL_ID]
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child
+    - surface: ide-extension
+      shared_host: vscode
+      exclusivity: shared-host
+      min_attribution_grade: 2
+      attribution_scope: instance-level
+      binding_mode: strict-k5-and-direct-child

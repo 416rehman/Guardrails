@@ -1,47 +1,44 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::sync::Arc;
-
 use axum::body::Body;
-use axum::extract::{Extension, State};
+use axum::extract::State;
 use axum::http::Request;
 use axum::response::Response;
 
 use grdr_model::proto_conv::{
     agent_to_proto, artifact_to_proto, connect_config_to_proto, deployment_key_to_proto,
-    device_to_proto, integration_to_proto, mcp_to_proto, mdm_render_to_proto, proto_to_mdm_format,
+    device_to_proto, integration_to_proto, inventory_summary_to_proto, mcp_to_proto,
+    mdm_render_to_proto, proto_to_mdm_format, proto_to_requested_install_profile,
 };
 use grdr_model::{
     CreateDeploymentKeyRequest as ModelCreateKeyReq, MdmRenderRequest as ModelMdmReq,
 };
 use grdr_proto::api::inventory::{
     AgentInventoryItem, CheckIntegrationReadinessRequest, CheckIntegrationReadinessResponse,
-    CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, DeviceCheckinRequest,
-    GetConnectConfigRequest, ListAgentsRequest, ListAgentsResponse, ListArtifactsRequest,
+    CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, GetConnectConfigRequest,
+    GetInventorySummaryRequest, ListAgentsRequest, ListAgentsResponse, ListArtifactsRequest,
     ListArtifactsResponse, ListDevicesRequest, ListDevicesResponse, ListIntegrationsRequest,
     ListIntegrationsResponse, ListMcpServersRequest, ListMcpServersResponse, McpInventoryItem,
     RenderMdmConfigRequest, RevokeDeploymentKeyRequest, RevokeDeploymentKeyResponse,
 };
 use grdr_proto::common::CollectionKind;
-use grdr_wire::checkin_reply::checkin_reply_to_proto;
-use grdr_wire::device_request::{CHECKIN_PATH, ENROL_DEVICE_PATH};
-use jiff::Timestamp;
 
 use crate::aip::collections::{
     AGENT_DEFAULT_ORDER, AGENT_FILTERS, AGENT_SORT, ARTIFACT_DEFAULT_ORDER, ARTIFACT_FILTERS,
-    ARTIFACT_SORT, AgentInventoryRow, DEVICE_DEFAULT_ORDER, DEVICE_FILTERS, DEVICE_SORT,
-    MCP_DEFAULT_ORDER, MCP_FILTERS, MCP_SORT, McpInventoryRow,
+    ARTIFACT_SORT, DEVICE_DEFAULT_ORDER, DEVICE_FILTERS, DEVICE_SORT, MCP_DEFAULT_ORDER,
+    MCP_FILTERS, MCP_SORT,
 };
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
-use crate::device_auth::{
-    EndpointRequest, audit_denial, require_device_administrator, require_tenant_console,
-};
-use crate::fleet_reply::{RequestBinding, sign_checkin_response};
+use crate::device_auth::{require_device_administrator, require_tenant_console};
 use crate::rpc::{
-    CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc, run_rpc_ctx,
+    CollectionPageSpec, PageParams, page_collection_bound, page_collection_ctx,
+    privacy_page_binding, revision_for_ctx, run_rpc_ctx,
 };
 use crate::store::AppState;
+
+pub use super::inventory_checkin::{device_checkin, enrol_device};
+pub use super::inventory_fleet::{pending_commands, report_update};
 
 pub async fn list_devices(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
@@ -50,8 +47,10 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
         request,
         |state, auth, req: ListDevicesRequest| async move {
             require_tenant_console(&auth)?;
-            let devices = state.inner.read().await.devices.clone();
-            let (paged, rev) = page_collection_ctx(
+            let (devices, identity_mode) = state
+                .devices_in_filtered(&auth.tenant_id, &req.filter)
+                .await?;
+            let (paged, rev) = page_collection_bound(
                 &state,
                 &auth,
                 devices,
@@ -68,6 +67,7 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
                     allowed_sort: DEVICE_SORT,
                     default_order: DEVICE_DEFAULT_ORDER,
                 },
+                privacy_page_binding(identity_mode),
             )?;
             Ok((
                 ListDevicesResponse {
@@ -82,64 +82,6 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
     .await
 }
 
-pub async fn device_checkin(
-    State(state): State<AppState>,
-    Extension(endpoint): Extension<Arc<EndpointRequest>>,
-    request: Request<Body>,
-) -> Response {
-    run_device_checkin(CHECKIN_PATH, state, endpoint, request).await
-}
-
-pub async fn enrol_device(
-    State(state): State<AppState>,
-    Extension(endpoint): Extension<Arc<EndpointRequest>>,
-    request: Request<Body>,
-) -> Response {
-    run_device_checkin(ENROL_DEVICE_PATH, state, endpoint, request).await
-}
-
-async fn run_device_checkin(
-    path: &'static str,
-    state: AppState,
-    endpoint: Arc<EndpointRequest>,
-    request: Request<Body>,
-) -> Response {
-    let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
-    let signing_state = state.clone();
-    let server_time = Timestamp::now();
-    let reply = run_rpc(
-        path,
-        state,
-        request,
-        move |state, req: DeviceCheckinRequest| async move {
-            let model_req = super::inventory_checkin::decode_checkin_request(&state.limits, req)?;
-            let kind = if endpoint.enrol_token.is_some() {
-                "device.enrol_denied"
-            } else {
-                "device.checkin_denied"
-            };
-            let res = audit_denial(
-                &state,
-                kind,
-                &endpoint,
-                state
-                    .checkin_device(&endpoint, model_req, server_time)
-                    .await,
-            )
-            .await?;
-            state.bump_revision(CollectionKind::Devices);
-            state.bump_revision(CollectionKind::Agents);
-            state.bump_revision(CollectionKind::McpServers);
-            state.bump_revision(CollectionKind::Artifacts);
-            state.bump_revision(CollectionKind::Users);
-            state.bump_revision(CollectionKind::Keys);
-            Ok((checkin_reply_to_proto(&res), None))
-        },
-    )
-    .await;
-    sign_checkin_response(&signing_state, &binding, reply, server_time).await
-}
-
 pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
         "/grdr.api.inventory.v1alpha1.InventoryService/ListAgents",
@@ -147,19 +89,7 @@ pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) 
         request,
         |state, auth, req: ListAgentsRequest| async move {
             require_tenant_console(&auth)?;
-            let guard = state.inner.read().await;
-            let mut rows = Vec::new();
-            for dev in &guard.devices {
-                for agent in &dev.agents {
-                    rows.push(AgentInventoryRow {
-                        composite_id: format!("{}:{}", dev.id, agent.id),
-                        device_id: dev.id.clone(),
-                        device_name: dev.hostname.clone(),
-                        agent: agent.clone(),
-                    });
-                }
-            }
-            drop(guard);
+            let rows = state.agent_rows_in(&auth.tenant_id).await?;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -206,19 +136,7 @@ pub async fn list_mcp_servers(State(state): State<AppState>, request: Request<Bo
         request,
         |state, auth, req: ListMcpServersRequest| async move {
             require_tenant_console(&auth)?;
-            let guard = state.inner.read().await;
-            let mut rows = Vec::new();
-            for dev in &guard.devices {
-                for server in &dev.mcp_servers {
-                    rows.push(McpInventoryRow {
-                        composite_id: format!("{}:{}:{}", dev.id, server.source_agent, server.name),
-                        device_id: dev.id.clone(),
-                        device_name: dev.hostname.clone(),
-                        server: server.clone(),
-                    });
-                }
-            }
-            drop(guard);
+            let rows = state.mcp_rows_in(&auth.tenant_id).await?;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -265,8 +183,10 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
         request,
         |state, auth, req: ListArtifactsRequest| async move {
             require_tenant_console(&auth)?;
-            let artifacts = state.artifacts().await;
-            let (paged, rev) = page_collection_ctx(
+            let (artifacts, identity_mode) = state
+                .artifacts_in_filtered(&auth.tenant_id, &req.filter)
+                .await?;
+            let (paged, rev) = page_collection_bound(
                 &state,
                 &auth,
                 artifacts,
@@ -283,6 +203,7 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
                     allowed_sort: ARTIFACT_SORT,
                     default_order: ARTIFACT_DEFAULT_ORDER,
                 },
+                privacy_page_binding(identity_mode),
             )?;
             Ok((
                 ListArtifactsResponse {
@@ -290,6 +211,27 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
                     page_info: Some(paged.page_info),
                     revision: Some(rev.clone()),
                 },
+                Some(rev),
+            ))
+        },
+    )
+    .await
+}
+
+pub async fn get_inventory_summary(
+    State(state): State<AppState>,
+    request: Request<Body>,
+) -> Response {
+    run_rpc_ctx(
+        "/grdr.api.inventory.v1alpha1.InventoryService/GetInventorySummary",
+        state,
+        request,
+        |state, auth, _req: GetInventorySummaryRequest| async move {
+            require_tenant_console(&auth)?;
+            let rev = revision_for_ctx(&state, &auth, CollectionKind::Devices, "inventory_summary");
+            let summary = state.inventory_summary_in(&auth.tenant_id).await?;
+            Ok((
+                inventory_summary_to_proto(&summary, Some(rev.clone())),
                 Some(rev),
             ))
         },
@@ -310,7 +252,7 @@ pub async fn get_connect_config(State(state): State<AppState>, request: Request<
                 CollectionKind::ConnectConfig,
                 "connect_config",
             );
-            let cfg = state.connect_config().await?;
+            let cfg = state.connect_config(&auth.tenant_id).await?;
             Ok((connect_config_to_proto(&cfg, Some(rev.clone())), Some(rev)))
         },
     )
@@ -327,21 +269,26 @@ pub async fn create_deployment_key(
         request,
         |state, auth, req: CreateDeploymentKeyRequest| async move {
             require_device_administrator(&auth)?;
-            let out = state
-                .create_deployment_key(ModelCreateKeyReq {
-                    label: req.label,
-                    wave: req.wave,
-                    install_profile: req.install_profile,
-                    max_uses: req.max_uses,
-                    ttl_days: req.ttl_days,
-                })
+            let mut out = state
+                .create_deployment_key_as(
+                    &auth,
+                    ModelCreateKeyReq {
+                        label: req.label,
+                        wave: req.wave,
+                        install_profile: proto_to_requested_install_profile(req.install_profile)?,
+                        max_uses: req.max_uses,
+                        ttl_days: req.ttl_days,
+                        requires_approval: req.requires_approval,
+                        readers: req.readers,
+                    },
+                )
                 .await?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 CreateDeploymentKeyResponse {
                     key: Some(deployment_key_to_proto(&out.key)),
-                    plaintext_token: out.plaintext_token,
+                    plaintext_token: std::mem::take(&mut out.plaintext_token),
                 },
                 None,
             ))
@@ -360,7 +307,7 @@ pub async fn revoke_deployment_key(
         request,
         |state, auth, req: RevokeDeploymentKeyRequest| async move {
             require_device_administrator(&auth)?;
-            let key = state.revoke_deployment_key(&req.id).await?;
+            let key = state.revoke_deployment_key_as(&auth, &req.id).await?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
@@ -390,12 +337,16 @@ pub async fn render_mdm_config(State(state): State<AppState>, request: Request<B
                 )
             })?;
             let rendered = state
-                .render_mdm_config(ModelMdmReq {
-                    format,
-                    deployment_key_id: req.deployment_key_id,
-                    include_browser_extension: req.include_browser_extension,
-                    update_authority: req.update_authority,
-                })
+                .render_mdm_config(
+                    &auth.tenant_id,
+                    ModelMdmReq {
+                        format,
+                        deployment_key_id: req.deployment_key_id,
+                        include_browser_extension: req.include_browser_extension,
+                        update_authority: req.update_authority,
+                        enrolment_key: Some(req.enrolment_key).filter(|key| !key.is_empty()),
+                    },
+                )
                 .await?;
             Ok((mdm_render_to_proto(&rendered), None))
         },
@@ -411,7 +362,7 @@ pub async fn list_integrations(State(state): State<AppState>, request: Request<B
         |state, auth, _req: ListIntegrationsRequest| async move {
             let rev = revision_for_ctx(&state, &auth, CollectionKind::Integrations, "integrations");
             let integrations = state
-                .list_integrations()
+                .list_integrations(&auth.tenant_id)
                 .await
                 .iter()
                 .map(integration_to_proto)
@@ -432,12 +383,14 @@ pub async fn check_integration_readiness(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
         state,
         request,
-        |state, req: CheckIntegrationReadinessRequest| async move {
-            let entry = state.check_integration_readiness(&req.id).await?;
+        |state, auth, req: CheckIntegrationReadinessRequest| async move {
+            let entry = state
+                .check_integration_readiness(&auth.tenant_id, &req.id, &auth.principal_id)
+                .await?;
             state.bump_revision(CollectionKind::Integrations);
             state.bump_revision(CollectionKind::ConnectConfig);
             Ok((

@@ -7,14 +7,16 @@ use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
 use grdr_model::CodedError;
 use grdr_ports::transport::BackendTransportPolicy;
 use grdr_ports::{
-    FencingToken, JobPort, KvSnapshotRepo, LeaseAcquireOutcome, LeaseState, ProfileKind, SingleCtx,
-    TenantCtx,
+    FencingToken, JobPort, KvSnapshotRepo, LeaseAcquireOutcome, LeaseState, OperatorKvRepo,
+    OutboxImportPort, OutboxRowCount, ProfileKind, SingleCtx, TenantCtx,
 };
-use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
+use grdr_rel_postgres::{PostgresConfig, PostgresOperatorStore, PostgresRelationalStore};
 use grdr_server_config::state_layout::{EVENT_STORE_LEASE, IMPORT_LEASE};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::server_migrate::lake::ClusterLayout;
+use crate::server_migrate::objects::LakeBucket;
 use crate::server_migrate::{
     CODE_MIGRATE_INVALID_TARGET, CODE_MIGRATE_TARGET_NOT_EMPTY, CODE_MIGRATE_TARGET_UNREADY,
     MigrateOptions,
@@ -48,9 +50,19 @@ pub(super) struct Marker {
 /// The cluster a migration writes into.
 pub(super) struct Targets {
     pub(super) relational: Arc<PostgresRelationalStore>,
+    /// The operator realm's own database connection; the tenant one holds no grant on it.
+    pub(super) operator: Arc<dyn OperatorKvRepo>,
     /// The database's lease table, through which the import fences off cluster servers.
     pub(super) leases: Arc<dyn JobPort>,
     pub(super) bus: Option<NatsJetStreamBus>,
+    /// The shared outbox, sealed under the cluster's outbox key; set when the source outbox
+    /// holds anything to move.
+    pub(super) outbox: Option<Arc<dyn OutboxImportPort>>,
+    /// The shared outbox's row count, which needs no key, so a populated target is refused
+    /// even when nothing moves into it.
+    pub(super) outbox_rows: Arc<dyn OutboxRowCount>,
+    /// The lake bucket, when the cluster keeps its lake in one rather than a directory.
+    pub(super) lake_bucket: Option<Box<dyn LakeBucket>>,
 }
 
 /// The deployment-scoped lease this run holds while it writes.
@@ -80,20 +92,35 @@ pub(super) fn required_targets(
     profile: ProfileKind,
     opts: &MigrateOptions<'_>,
 ) -> Result<(), CodedError> {
-    let missing = |flag: &str, env: &str| {
-        CodedError::new(
-            CODE_MIGRATE_INVALID_TARGET,
-            format!("Migrating to `{}` needs {flag}.", profile.as_str()),
-            format!("Pass {flag} or set {env}."),
-        )
-    };
     if opts.postgres_dsn.is_none_or(|d| d.trim().is_empty()) {
-        return Err(missing("--postgres-dsn", "GRDR_POSTGRES_DSN"));
+        return Err(missing_target(
+            profile,
+            "--postgres-dsn",
+            "GRDR_POSTGRES_DSN",
+        ));
+    }
+    if opts
+        .operator_postgres_dsn
+        .is_none_or(|d| d.trim().is_empty())
+    {
+        return Err(missing_target(
+            profile,
+            "--operator-postgres-dsn",
+            "GRDR_OPERATOR_POSTGRES_DSN",
+        ));
     }
     if profile == ProfileKind::Distributed && opts.nats_url.is_none_or(|u| u.trim().is_empty()) {
-        return Err(missing("--nats-url", "GRDR_NATS_URL"));
+        return Err(missing_target(profile, "--nats-url", "GRDR_NATS_URL"));
     }
     Ok(())
+}
+
+fn missing_target(profile: ProfileKind, flag: &str, env: &str) -> CodedError {
+    CodedError::new(
+        CODE_MIGRATE_INVALID_TARGET,
+        format!("Migrating to `{}` needs {flag}.", profile.as_str()),
+        format!("Pass {flag} or set {env}."),
+    )
 }
 
 /// Runs the same database and bus probes as `grdr server preflight` and refuses to write
@@ -101,14 +128,15 @@ pub(super) fn required_targets(
 pub(super) fn preflight_gate(
     profile: ProfileKind,
     opts: &MigrateOptions<'_>,
-    object_store_dir: &std::path::Path,
+    layout: &ClusterLayout,
 ) -> Result<(), CodedError> {
     let mut pf = PreflightOptions::for_profile(profile.as_str());
     pf.postgres_dsn = opts.postgres_dsn;
+    pf.operator_postgres_dsn = opts.operator_postgres_dsn;
     pf.boot_ca_pem = opts.ca_pem;
     pf.nats_url = opts.nats_url;
     pf.nats_credentials = opts.nats_credentials;
-    pf.object_store_dir = Some(object_store_dir);
+    layout.apply_to_preflight(&mut pf);
     let report = build_preflight_report_with_probes(&pf, true);
     let failed: Vec<String> = report
         .checks
@@ -136,24 +164,49 @@ pub(super) fn preflight_gate(
 pub(super) fn connect(
     profile: ProfileKind,
     opts: &MigrateOptions<'_>,
+    layout: &ClusterLayout,
 ) -> Result<Targets, CodedError> {
     let policy = BackendTransportPolicy::for_profile(profile)?;
-    let dsn = opts.postgres_dsn.unwrap_or_default();
+    let dsn = opts
+        .postgres_dsn
+        .filter(|d| !d.trim().is_empty())
+        .ok_or_else(|| missing_target(profile, "--postgres-dsn", "GRDR_POSTGRES_DSN"))?;
+    let operator_dsn = opts
+        .operator_postgres_dsn
+        .filter(|d| !d.trim().is_empty())
+        .ok_or_else(|| {
+            missing_target(
+                profile,
+                "--operator-postgres-dsn",
+                "GRDR_OPERATOR_POSTGRES_DSN",
+            )
+        })?;
     let config = PostgresConfig::parse_dsn_for_policy(dsn, policy, opts.ca_pem)?;
     let relational = Arc::new(PostgresRelationalStore::connect(config)?);
     relational.check_runtime_schema()?;
+    let operator_config =
+        PostgresOperatorStore::config_for(dsn, operator_dsn, policy, opts.ca_pem)?;
+    let operator = Arc::new(PostgresOperatorStore::connect(operator_config)?);
+    operator.verify_paired_with(&relational)?;
     let bus = match profile {
         ProfileKind::Distributed => {
-            let url = opts.nats_url.unwrap_or_default();
+            let url = opts
+                .nats_url
+                .filter(|u| !u.trim().is_empty())
+                .ok_or_else(|| missing_target(profile, "--nats-url", "GRDR_NATS_URL"))?;
             let cfg = NatsConfig::for_policy(url, opts.ca_pem, opts.nats_credentials, policy)?;
             Some(NatsJetStreamBus::connect(cfg)?)
         }
         ProfileKind::Embedded | ProfileKind::Ha => None,
     };
     Ok(Targets {
+        operator,
         leases: relational.clone(),
+        outbox_rows: relational.clone(),
         relational,
         bus,
+        outbox: None,
+        lake_bucket: layout.open_bucket()?,
     })
 }
 

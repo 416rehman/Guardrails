@@ -15,8 +15,8 @@ use crate::auth::AuthContext;
 
 use super::ledger_revocation::{RevokedTarget, RevokedTargetKind};
 use super::runtime::{
-    api_bad_request, api_conflict, api_denied, api_not_found, auth_actor, default_instance_ceiling,
-    planned_lease_revocations, require_console_scope, revoke_tenant_leases, tenant_trust_domain,
+    api_bad_request, api_conflict, api_denied, api_not_found, auth_actor, console_caller,
+    default_instance_ceiling, planned_lease_revocations, revoke_tenant_leases, tenant_trust_domain,
     update_tenant_persisted,
 };
 use super::types::{FedError, FederationState};
@@ -29,6 +29,8 @@ pub struct RegisterInstanceRequest {
     pub sponsor_id: Option<String>,
     pub sponsor_kind: Option<InstanceSponsorKind>,
     pub ceiling: Option<Ceiling>,
+    #[serde(default)]
+    pub device_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -62,7 +64,7 @@ pub async fn list_instances(
     auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<Vec<AgentInstanceRecord>>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:read")?;
+    let ctx = console_caller(auth.as_deref())?;
     let rt = st.runtime.read().await;
     let out = rt
         .tenant(&ctx.tenant_id)
@@ -77,7 +79,7 @@ pub async fn register_instance(
     Json(req): Json<RegisterInstanceRequest>,
 ) -> Result<Json<RegisterInstanceResponse>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
+    let ctx = console_caller(auth.as_deref())?;
     let expected_dom = tenant_trust_domain(&ctx.tenant_id);
     if tenant_trust_domain(&req.org_id) != expected_dom {
         return Err(api_denied(
@@ -89,7 +91,24 @@ pub async fn register_instance(
         .map_err(|e| api_bad_request(&e.to_string()))?;
     let now = Timestamp::now();
 
+    let max_id_chars = st.app.limits.server.integrations.identifier_max_chars;
+    let bound_device_id = match req.device_id.as_deref().map(str::trim) {
+        Some("") => return Err(api_bad_request("device_id cannot be empty")),
+        Some(id) if id.chars().count() > max_id_chars => {
+            return Err(api_bad_request("device_id exceeds identifier length bound"));
+        }
+        Some(id) => Some(id.to_owned()),
+        None => None,
+    };
+
     let mut rt = st.runtime.write().await;
+    if let Some(dev_id) = bound_device_id.as_deref()
+        && !rt
+            .tenant(&ctx.tenant_id)
+            .is_some_and(|tenant| tenant.enrolled_devices.contains_key(dev_id))
+    {
+        return Err(api_denied("device_id is not enrolled in this tenant"));
+    }
     let issuer_url = rt.issuer_url.clone();
     let mut retired_resighted = false;
     let (rec, aliased_spiffe_id) = {
@@ -103,8 +122,9 @@ pub async fn register_instance(
             && existing.lifecycle == AgentLifecycle::Retired
         {
             retired_resighted = true;
-            let resighted =
+            let mut resighted =
                 AgentInstanceRecord::new_discovered(&req.local_agi_id, spiffe_id.clone());
+            resighted.device_id = bound_device_id;
             (resighted, spiffe_id.as_str().to_owned())
         } else {
             let mut rec = tenant
@@ -116,6 +136,9 @@ pub async fn register_instance(
             rec.spiffe_id = spiffe_id.clone();
             if req.aid_id.is_some() {
                 rec.aid_id = req.aid_id;
+            }
+            if let Some(dev_id) = bound_device_id {
+                rec.device_id = Some(dev_id);
             }
             if let Some(sponsor_id) = req.sponsor_id.filter(|s| !s.trim().is_empty()) {
                 rec.sponsor = Some(SponsorRef {
@@ -142,6 +165,7 @@ pub async fn register_instance(
     st.persist_runtime(&rt)?;
     drop(rt);
     st.append_audit(
+        &ctx.tenant_id,
         if retired_resighted {
             "identity.retired-seen"
         } else {
@@ -176,7 +200,7 @@ pub async fn transfer_sponsor(
     Json(req): Json<TransferSponsorRequest>,
 ) -> Result<Json<AgentInstanceRecord>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
+    let ctx = console_caller(auth.as_deref())?;
     let actor = ctx.principal_id.clone();
     let now = Timestamp::now();
     let mut rt = st.runtime.write().await;
@@ -202,9 +226,11 @@ pub async fn transfer_sponsor(
                 .map_err(|e| api_conflict(&e.to_string()))?;
             }
             "accept" => {
-                if ctx.principal_id != req.target_sponsor_id || !ctx.confirmation.is_confirmed() {
+                if ctx.principal_id != req.target_sponsor_id
+                    || !ctx.confirmation.is_server_confirmed()
+                {
                     return Err(api_denied(
-                        "sponsor acceptance requires target sponsor identity and confirmed intent",
+                        "sponsor acceptance requires target sponsor identity and server confirmation",
                     ));
                 }
                 inst.accept_sponsor_transfer(&req.target_sponsor_id)
@@ -224,7 +250,7 @@ pub async fn retire_instance(
     Json(req): Json<RetireInstanceRequest>,
 ) -> Result<Json<AgentInstanceRecord>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
+    let ctx = console_caller(auth.as_deref())?;
     let now = Timestamp::now();
     let now_sec = now.as_second();
     let (planned, target) = {
@@ -276,7 +302,7 @@ pub async fn report_retired_seen(
     Json(req): Json<ReportRetiredSeenRequest>,
 ) -> Result<Json<Option<RetiredSeenEvent>>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
+    let ctx = console_caller(auth.as_deref())?;
     let now = Timestamp::now();
     let rt = st.runtime.read().await;
     let tenant = rt
@@ -290,6 +316,7 @@ pub async fn report_retired_seen(
     drop(rt);
     if let Some(ref event) = ev {
         st.append_audit(
+            &ctx.tenant_id,
             "identity.retired-seen",
             auth_actor(auth.as_deref()),
             format!(

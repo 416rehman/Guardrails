@@ -18,16 +18,18 @@ use grdr_proto::api::surfaces::{
 };
 use grdr_proto::common::CollectionKind;
 
-use crate::rpc::{revision_for_ctx, run_rpc, run_rpc_ctx};
+use crate::rpc::{revision_for_ctx, run_rpc_ctx};
 use crate::store::AppState;
 
 pub async fn explain_receipt(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ExplainReceipt",
         state,
         request,
-        |state, req: ExplainReceiptRequest| async move {
-            let exp = state.explain_receipt(&req.reference).await?;
+        |state, auth, req: ExplainReceiptRequest| async move {
+            let exp = state
+                .explain_receipt(&auth.tenant_id, &req.reference)
+                .await?;
             Ok((
                 ExplainReceiptResponse {
                     explanation: Some(exp),
@@ -113,12 +115,18 @@ pub async fn update_compliance_policy(
         request,
         |state, auth, req: UpdateCompliancePolicyRequest| async move {
             let retention = state.update_compliance_policy(req, &auth).await?;
+            let setting_sources = state.compliance_setting_sources(&auth.tenant_id).await;
             state.bump_revision(CollectionKind::ComplianceWorkspace);
             state.bump_revision(CollectionKind::PrivacyConfig);
+            state.bump_revision(CollectionKind::Users);
+            state.bump_revision(CollectionKind::Sessions);
+            state.bump_revision(CollectionKind::Devices);
+            state.bump_revision(CollectionKind::Artifacts);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 UpdateCompliancePolicyResponse {
                     retention: Some(retention),
+                    setting_sources,
                 },
                 None,
             ))
@@ -217,6 +225,9 @@ pub async fn approve_reidentification(
         state,
         request,
         |state, auth, req: ApproveReidentificationRequest| async move {
+            state
+                .require_reidentification_decider(&auth, req.request_id.trim())
+                .await?;
             let out = state.approve_reidentification(req, &auth).await?;
             state.bump_revision(CollectionKind::ComplianceWorkspace);
             state.bump_revision(CollectionKind::AuditEvents);
@@ -259,7 +270,7 @@ pub async fn get_provider_workspace(
             let rev =
                 revision_for_ctx(&state, &auth, CollectionKind::ProviderWorkspace, "provider");
             let mut out = state
-                .get_provider_workspace(req.org_set.as_deref(), &auth.principal_id)
+                .get_provider_workspace(req.org_set.as_deref(), &auth)
                 .await;
             out.revision = Some(rev.clone());
             Ok((out, Some(rev)))

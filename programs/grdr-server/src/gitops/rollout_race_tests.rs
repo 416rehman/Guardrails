@@ -23,7 +23,10 @@ fn human(name: &str, step_up: bool) -> AuthContext {
         principal_id: name.into(),
         tenant_id: "org-1".into(),
         plane: AuthPlane::Console,
-        scopes: vec!["*".into()],
+        kind: crate::auth::PrincipalKind::ServiceAccount,
+        roles: crate::access::builtin_roles_without_response(),
+        token_scopes: None,
+        sponsor: None,
         confirmation: if step_up {
             ConfirmAssertion::StepUpVerified
         } else {
@@ -193,12 +196,15 @@ async fn resuming_a_halted_widening_requires_a_distinct_approver() {
         .unwrap();
 
     let writer = AuthContext {
-        scopes: vec!["policy:write".into()],
+        kind: crate::auth::PrincipalKind::Person,
+        roles: vec!["gitops-operator".into()],
+        token_scopes: None,
+        sponsor: None,
         ..human("bob", true)
     };
     for (actor, reason) in [
         (&author, "PROPOSER_SELF_APPROVAL_FORBIDDEN"),
-        (&writer, "MISSING_APPROVE_SCOPE"),
+        (&writer, "PERMISSION_DENIED"),
     ] {
         let error = store
             .resume_change(&state, actor, &checked.id)
@@ -221,13 +227,17 @@ async fn a_lock_taken_after_the_pre_check_stops_the_rollout() {
         .save_change(&mut loaded.value, loaded.version)
         .unwrap();
     let seen = loaded.value.version;
-    let before = compute_effective_hash(&state.inner.read().await.packs).unwrap();
+    let before =
+        compute_effective_hash(state.inner.read().await.packs_for(&alice.tenant_id)).unwrap();
 
     let operator = AuthContext {
         principal_id: "op-alice".into(),
         tenant_id: "operator-realm".into(),
         plane: AuthPlane::Operator,
-        scopes: vec!["operator:write".into()],
+        kind: crate::auth::PrincipalKind::Person,
+        roles: vec!["gitops-operator".into()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     };
     let binding = serde_json::from_value(git_binding_body()).unwrap();
@@ -248,7 +258,7 @@ async fn a_lock_taken_after_the_pre_check_stops_the_rollout() {
         .unwrap_err();
     assert_eq!(err.reason(), "GITOPS_LOCKED");
     assert_eq!(
-        compute_effective_hash(&state.inner.read().await.packs).unwrap(),
+        compute_effective_hash(state.inner.read().await.packs_for(&alice.tenant_id)).unwrap(),
         before,
         "no pack may be written under an active lock"
     );
@@ -259,7 +269,10 @@ fn operator() -> AuthContext {
         principal_id: "op-alice".into(),
         tenant_id: "operator-realm".into(),
         plane: AuthPlane::Operator,
-        scopes: vec!["operator:write".into()],
+        kind: crate::auth::PrincipalKind::Person,
+        roles: vec!["gitops-operator".into()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     }
 }
@@ -304,7 +317,8 @@ async fn concurrent_rollout_and_binding_never_leave_the_lock_pinned_to_stale_pac
         let operator_store = GitopsStore::new(&state);
         let alice = human("alice", true);
         let (change_id, seen) = approved_change(&state, &console, &alice).await;
-        let before = compute_effective_hash(&state.inner.read().await.packs).unwrap();
+        let before =
+            compute_effective_hash(state.inner.read().await.packs_for(&alice.tenant_id)).unwrap();
         let binding = serde_json::from_value(git_binding_body()).unwrap();
         let op = operator();
         let (rolled, bound) = tokio::join!(
@@ -318,7 +332,9 @@ async fn concurrent_rollout_and_binding_never_leave_the_lock_pinned_to_stale_pac
             operator_store.upsert_binding(&state, &op, binding, None),
         );
         let bound = bound.unwrap();
-        let after = compute_effective_hash(&state.inner.read().await.packs).unwrap();
+        let guard = state.inner.read().await;
+        let after = compute_effective_hash(guard.packs_for(&alice.tenant_id)).unwrap();
+        let global_after = compute_effective_hash(&guard.packs).unwrap();
         match rolled {
             Ok(_) => assert_ne!(after, before, "an applied rollout changes the packs"),
             Err(err) => {
@@ -327,8 +343,8 @@ async fn concurrent_rollout_and_binding_never_leave_the_lock_pinned_to_stale_pac
             }
         }
         assert_eq!(
-            bound.expected_effective_hash, after,
-            "the lock pins the packs that are actually enforced"
+            bound.expected_effective_hash, global_after,
+            "the lock pins the server-wide baseline packs"
         );
     }
 }

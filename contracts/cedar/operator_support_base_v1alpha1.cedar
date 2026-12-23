@@ -101,6 +101,5 @@ unless {
   context.grant_holder == context.caller ||
   (context.grant_kind == "break_glass" &&
     (context.grant_approver == context.caller ||
-     context.token_scopes.contains("operator:break_glass") ||
-     context.token_scopes.contains("operator:*")))
+     principal in Grdr::Operator::Permission::"break_glass.revoke"))
 };

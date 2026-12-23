@@ -210,7 +210,7 @@ fn resolve_trusted_grdr_mcp_bin(protected: bool) -> Option<PathBuf> {
         "grdr-mcp"
     };
     let exe = std::env::current_exe().ok()?;
-    let parent = exe.parent()?;
+    let parent = crate::version_install::canonical_exe_bin_dir(&exe)?;
     let sibling = parent.join(bin_name);
     if sibling.is_file() && check_binary_trust(&sibling, protected) {
         return Some(sibling);
@@ -302,6 +302,8 @@ pub(crate) fn verdict_to_receipt(
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
     }
 }
 
@@ -548,6 +550,7 @@ mod tests {
                 reason_template: "Destructive MCP tool call blocked.".into(),
                 cedar: None,
             }],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };

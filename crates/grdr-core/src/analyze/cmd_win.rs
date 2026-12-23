@@ -491,6 +491,7 @@ fn push_cmd_clause(
         assignments: Vec::new(),
         redirects: Vec::new(),
         separator: sep,
+        subshell_depth: 0,
     });
     Ok(())
 }

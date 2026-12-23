@@ -118,18 +118,22 @@ pub struct YankRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RootKeyRole {
     pub key_ids: Vec<String>,
     pub threshold: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RootMetadata {
     pub root_kind: TufRootKind,
     pub version: u64,
     pub expires: Timestamp,
     pub keys: BTreeMap<String, TrustedKeyInfo>,
     pub roles: BTreeMap<TufRole, RootKeyRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consistent_snapshot: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,6 +155,8 @@ pub struct SnapshotMetadata {
     pub version: u64,
     pub expires: Timestamp,
     pub meta: BTreeMap<TufRole, SnapshotTargetRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_unix_s: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,12 +190,14 @@ pub struct FreshnessStatement {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TufSignature {
     pub keyid: String,
     pub sig: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SignedMetadata<T> {
     pub signed: T,
     pub signatures: Vec<TufSignature>,
@@ -208,8 +216,10 @@ pub struct TrustVerificationResult {
     pub root_kind: TufRootKind,
     pub freshness: UpdateFreshness,
     pub enforcement_active: bool,
+    pub timestamp_version: u64,
     pub snapshot_version: u64,
     pub targets_version: u64,
+    pub binaries_version: Option<u64>,
 }
 
 #[must_use]
@@ -514,11 +524,12 @@ pub fn enforce_root_separation(
     Ok(())
 }
 
-/// Validates a non-empty `deployment_id` containing no whitespace or control characters.
+/// Validates a `deployment_id` against the shared RFC 9421 token rules and length bound.
 pub fn validate_deployment_id(deployment_id: &str) -> Result<(), UpdateError> {
     if !grdr_model::enrolment::is_valid_deployment_id(deployment_id) {
         return Err(UpdateError::MalformedMetadata(
-            "deployment_id must be non-empty without whitespace or control characters".into(),
+            "deployment_id must be a bounded printable ASCII identifier without spaces, quotes, or backslashes"
+                .into(),
         ));
     }
     Ok(())

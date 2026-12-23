@@ -3,19 +3,30 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::limits_activity::ActivityLimits;
 pub use crate::limits_airgap::AirgapLimits;
+pub use crate::limits_attribution::EndpointAttributionLimits;
+use crate::limits_detect::DetectLimits;
+use crate::limits_discovery::EndpointDiscoveryLimits;
 use crate::limits_egress::EgressLimits;
 pub use crate::limits_federation::ServerFederationLimits;
+pub use crate::limits_filter::FilterLimits;
 pub use crate::limits_ipc::EndpointIpcLimits;
 pub use crate::limits_keys::ServerKeysLimits;
+pub use crate::limits_latency::EndpointLatencyMs;
 pub use crate::limits_local_identity::{EndpointLocalIdentityLimits, TcbRevocationOffline};
 use crate::limits_model::ModelLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 pub use crate::limits_rpc::ServerRpcLimits;
+pub use crate::limits_scale::{
+    ScaleProfile, ServerRouterLimits, ServerScaleLimits, ServerTierLimits, TierLimits,
+};
+pub use crate::limits_session_join::EndpointSessionJoinLimits;
 pub use crate::limits_tls::ServerTlsLimits;
 pub use crate::limits_types_ops::{
-    LimitsError, ServerEnrolmentLimits, ServerIntegrationsLimits, ServerOperatorLimits,
-    ServerOutboxLimits,
+    LimitsError, ServerDetectLimits, ServerEnrolmentLimits, ServerIntegrationsLimits,
+    ServerOperatorLimits, ServerOutboxLimits, ServerPreflightLimits, ServerRelationalLimits,
+    ServerTenancyLimits,
 };
 pub use crate::limits_updater::UpdaterLimits;
 
@@ -33,8 +44,14 @@ pub struct LimitsConfig {
     pub airgap: AirgapLimits,
     pub updater: UpdaterLimits,
     pub egress: EgressLimits,
+    pub detect: DetectLimits,
     pub cli: CliLimits,
+    pub activity: ActivityLimits,
+    pub filter: FilterLimits,
     pub model: ModelLimits,
+    pub docs: crate::limits_docs::DocsLimits,
+    pub workspace_baseline: crate::limits_workspace_baseline::WorkspaceBaselineLimits,
+    pub release_tuf: crate::limits_release_tuf::ReleaseTufLimits,
 }
 
 /// Bounds of the `grdr` command line program.
@@ -74,9 +91,14 @@ pub struct EndpointLimits {
     pub macos_sensor: EndpointMacOsSensorLimits,
     pub windows_sensor: EndpointWindowsSensorLimits,
     pub local_identity: EndpointLocalIdentityLimits,
+    pub session_join: EndpointSessionJoinLimits,
+    pub attribution: EndpointAttributionLimits,
     pub hook: crate::limits_hook::EndpointHookLimits,
     pub sandbox: EndpointSandboxLimits,
+    pub discovery: EndpointDiscoveryLimits,
     pub proxy_mitm: EndpointProxyMitmLimits,
+    pub mcp: crate::limits_mcp::EndpointMcpLimits,
+    pub session: crate::limits_session::EndpointSessionLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +142,12 @@ pub struct EndpointLinuxSensorLimits {
     pub dns_listen_poll_ms: u32,
     pub dns_failure_backoff_ms: u32,
     pub seccomp_send_max_bytes: u32,
+    pub seccheck_frame_max_bytes: u32,
+    pub seccheck_connections_max: u32,
+    pub seccheck_accept_poll_ms: u32,
+    pub seccheck_queue_max: u32,
+    pub seccheck_pending_max: u32,
+    pub seccheck_memory_max_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +199,20 @@ pub struct EndpointWindowsSensorLimits {
     pub wsl_guest_max_connections: usize,
     pub wsl_guest_max_connections_per_vm: usize,
     pub wsl_pipe_poll_ms: u32,
+    /// Largest event payload, in bytes, a guest may send in one stream frame.
+    pub wsl_stream_max_payload_bytes: usize,
+    /// Frames per second one guest connection may send before the host drops it.
+    pub wsl_stream_max_frames_per_s: u32,
+    /// How often a guest sends a heartbeat, in milliseconds.
+    pub wsl_stream_heartbeat_ms: u32,
+    /// How often the guest sensor is polled for events, in milliseconds.
+    pub wsl_guest_poll_ms: u32,
+    /// Silence on a guest connection, in milliseconds, after which the guest counts as missing.
+    pub wsl_stream_heartbeat_timeout_ms: u32,
+    /// Guest events the host holds for the engine before it drops the newest and reports it.
+    pub wsl_stream_queue_events: usize,
+    /// Seconds a missing guest stays reported before the host forgets it.
+    pub wsl_guest_gap_retention_s: u64,
     pub eventlog_xml_queue_max: usize,
     pub ai_payload_max_chars: usize,
     pub odr_output_max_bytes: usize,
@@ -218,30 +260,21 @@ pub struct EndpointDiskMb {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EndpointLatencyMs {
-    pub hook_linux_p50: u32,
-    pub hook_linux_p99: u32,
-    pub hook_macos_p50: u32,
-    pub hook_macos_p99: u32,
-    pub hook_windows_p50: u32,
-    pub hook_windows_p99: u32,
-    pub shim_hang_max: u32,
-    pub watchdog_margin: u32,
-    pub policy_1000_p99: u32,
-    pub fastpath_cached_us: u32,
-    pub fastpath_uncached_us: u32,
-    pub proxy_added_p99: u32,
-    pub proxy_first_byte_p99: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointEnrolmentLimits {
     pub record_max_bytes: u64,
     pub credential_file_max_bytes: u64,
     pub audit_scan_max_bytes: u64,
     pub verify_timeout_ms: u64,
+    pub join_timeout_ms: u64,
+    pub join_checkin_interval_ms: u64,
+    pub join_poll_interval_ms: u64,
+    pub service_wait_ms: u64,
+    pub key_min_chars: u64,
+    pub key_max_chars: u64,
     pub state_reset_request_ttl_s: u64,
     pub state_reset_request_max_future_s: u64,
+    pub server_list_max_items: usize,
+    pub server_text_max_chars: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -291,6 +324,14 @@ pub struct PackLimits {
     pub intel_base_max_mb: u32,
     pub intel_daily_segment_max_kb: u32,
     pub max_pack_bundle_mb: u32,
+    pub artifact_inspection_max_kb: u32,
+    pub artifact_scan_max_mb: u32,
+    pub artifact_scan_max_files: u32,
+    pub schedule_windows_per_layer_max: usize,
+    pub schedule_ranges_per_window_max: usize,
+    pub schedule_windows_per_bundle_max: usize,
+    pub org_intel_max_kb: u32,
+    pub org_intel_max_files: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -342,7 +383,9 @@ pub struct RetryPolicy {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServerLimits {
     pub federation: ServerFederationLimits,
+    pub connector_wasm: crate::limits_connector_wasm::WasmComponentLimits,
     pub ingest: ServerIngestLimits,
+    pub detect: ServerDetectLimits,
     pub lake: ServerLakeLimits,
     pub relational: ServerRelationalLimits,
     pub tenancy: ServerTenancyLimits,
@@ -354,8 +397,12 @@ pub struct ServerLimits {
     pub rest: ServerRestLimits,
     pub mcp: ServerMcpLimits,
     pub rpc: ServerRpcLimits,
+    pub tiers: ServerTierLimits,
+    pub router: ServerRouterLimits,
+    pub scale: ServerScaleLimits,
     pub outbox: ServerOutboxLimits,
     pub integrations: ServerIntegrationsLimits,
+    pub judge: crate::limits_judge::ServerJudgeLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -391,7 +438,9 @@ pub struct ServerRestLimits {
     pub idempotency_in_flight_secs: u64,
     pub edit_anyway_ttl_secs: u64,
     pub step_up_challenge_secs: u64,
+    pub confirmation_nonce_secs: u64,
     pub console_launch_secs: u64,
+    pub cors_preflight_max_age_secs: u64,
     pub shutdown_drain_ms: u64,
     pub console_session_secs: u64,
     pub console_session_idle_secs: u64,
@@ -399,6 +448,7 @@ pub struct ServerRestLimits {
     pub policy_changes_per_tenant: usize,
     pub managed_resources_per_collection: usize,
     pub mcp_proposals_per_tenant: usize,
+    pub audit_ring_total_entries: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -435,56 +485,16 @@ pub struct ServerLakeLimits {
     pub archive_lag_p99_s: u32,
     pub row_group_max_rows: u32,
     pub segment_max_bytes: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServerRelationalLimits {
-    pub transaction_life_ms: u64,
-    pub set_transaction_life_ms: u64,
-    pub migration_lock_wait_ms: u64,
-    pub migration_lock_poll_ms: u64,
-    pub sqlite_busy_timeout_ms: u64,
-    pub schema_health_interval_ms: u64,
-    pub migration_copy_chunk_bytes: usize,
-    pub migration_bus_batch: usize,
-    pub writer_lease_ttl_ms: u64,
-    pub writer_lease_renew_ms: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServerTenancyLimits {
-    pub confirm_interval_s: u64,
-    pub copy_life_days: u32,
-    pub pitr_window_days: u32,
-    pub erasure_cancel_window_days: u32,
-    pub payment_retry_days: u32,
-    pub suspended_grace_days: u32,
-    pub free_inactive_days: u32,
-    pub structural_default_retention_days: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServerPreflightLimits {
-    pub backup_max_age_hours: u32,
-    pub wal_lag_max_minutes: u32,
-    pub sqlite_backup_max_age_minutes: u32,
-    pub restore_drill_warn_days: u32,
-    pub restore_drill_fail_days: u32,
-    pub cert_min_validity_days: u32,
-    pub clock_skew_pg_fail_s: u64,
-    pub clock_skew_http_warn_s: u64,
-    pub clock_skew_http_fail_s: u64,
-    pub disk_headroom_min_pct: u32,
-    pub synthetic_alarm_max_age_days: u32,
-    pub tcp_probe_timeout_ms: u64,
-    pub pg_wire_timeout_ms: u64,
-    pub probe_http_timeout_s: u64,
-    pub s3_data_probe_timeout_s: u64,
-    pub max_pg_wire_frame_bytes: usize,
-    pub max_pg_frames: usize,
-    pub max_pg_query_rows: usize,
-    pub max_ca_chain_depth: usize,
-    pub max_s3_response_bytes: usize,
-    pub max_cert_pem_bytes: usize,
-    pub max_drill_marker_bytes: usize,
+    pub segment_max_rows: u32,
+    pub zstd_level: u32,
+    pub bloom_filter_fpp: f64,
+    pub bloom_filter_min_rows: u32,
+    pub query_memory_bytes: u64,
+    pub query_prefetch_batches: u32,
+    pub query_batch_rows: u32,
+    pub read_merge_gap_bytes: u32,
+    pub query_default_rows: u32,
+    pub query_max_rows: u32,
+    pub query_max_group_by_keys: u32,
+    pub compaction_merge_buffer_rows: u32,
 }

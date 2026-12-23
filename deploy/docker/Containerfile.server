@@ -14,6 +14,7 @@ COPY platform/browser-ext/package.json /src/platform/browser-ext/
 RUN pnpm fetch
 COPY web/ ./
 COPY platform/browser-ext/data/ /src/platform/browser-ext/data/
+COPY contracts/interface/brand/ /src/contracts/interface/brand/
 RUN pnpm install --offline --frozen-lockfile --ignore-scripts --filter "@grdr/console..." --filter "@grdr/operator..." \
     && pnpm run build
 
@@ -46,6 +47,9 @@ RUN case "${TARGETARCH}" in \
          /rootfs/usr/share/grdr/operator-web \
          /rootfs/etc/ssl/certs \
          /rootfs/etc/grdr \
+         /rootfs/etc/grdr/tls/console \
+         /rootfs/etc/grdr/tls/operator \
+         /rootfs/etc/grdr/tls/operator-client-ca \
          /rootfs/var/lib/grdr \
          /rootfs/var/lib/grdr-objects \
          /rootfs/tmp \
@@ -56,6 +60,7 @@ RUN case "${TARGETARCH}" in \
     && printf 'grdr:x:65532:\n' > /rootfs/etc/group \
     && chown -R 65532:65532 /rootfs/var/lib/grdr /rootfs/var/lib/grdr-objects \
     && chmod 0750 /rootfs/var/lib/grdr /rootfs/var/lib/grdr-objects \
+    && chmod 0755 /rootfs/etc/grdr /rootfs/etc/grdr/tls /rootfs/etc/grdr/tls/console /rootfs/etc/grdr/tls/operator /rootfs/etc/grdr/tls/operator-client-ca \
     && chmod 1777 /rootfs/tmp
 
 COPY --from=web-builder /src/web/dist /rootfs/usr/share/grdr/web

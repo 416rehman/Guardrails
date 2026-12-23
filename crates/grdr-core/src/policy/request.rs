@@ -3,6 +3,7 @@
 //! Builds schema-validated Cedar 4.x Requests, uncertainty sets, and derived `data.flow` checks.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use cedar_policy::{Entities, Request};
 use grdr_model::{
@@ -15,10 +16,13 @@ use jiff::Timestamp;
 use super::PolicyError;
 use super::compiler::{CompiledRuleMeta, runtime_schema};
 use super::entities::{build_entities, entity_uid, req_err};
-use super::request_ctx::{build_context, populate_uncertainty};
+use super::request_ctx::{ContextSource, build_context, populate_uncertainty};
+use super::request_effects::{EffectRequest, attempt_effects, build_effect_requests};
+pub use super::request_mcp::McpRequestHints;
+use super::schedule::{ScheduleContext, ScheduleWindowCatalog, default_schedule_window_catalog};
 use super::signals::extract_cedar_signals;
 use crate::analyze::pack_lists::default_signal_pattern_catalog;
-use crate::analyze::{classify_target, normalize_attempt_target};
+use crate::analyze::{classify_attempt_with_cwd, normalize_attempt_target};
 use crate::session::SessionRuleState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -32,12 +36,15 @@ pub enum ContextField {
     CloudMeta,
     LlmTenant,
     McpServerPin,
+    McpServerApproval,
     McpToolPin,
+    McpWriteCapable,
     McpArgs,
     ChildAgentMeta,
     ConfigClasses,
     UserIdentity,
     TargetClasses,
+    Schedule,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -55,24 +62,14 @@ pub struct AssuranceHints {
     pub fail_closed: bool,
 }
 
-// grdr:allow-s4 orthogonal Cedar Skill entity attributes matching v1alpha1.cedarschema
+// grdr:allow-s4 orthogonal Cedar Skill entity attributes matching v1alpha2.cedarschema
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillRequestMeta {
     pub id: String,
     pub kind: String,
     pub digest_pinned: bool,
-    pub has_scripts: bool,
-    pub requests_broad_tools: bool,
-    pub bidi_obfuscation: bool,
+    pub risk_rules: BTreeSet<String>,
     pub classes: BTreeSet<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct McpRequestHints {
-    pub server_pinned: Option<bool>,
-    pub tool_pinned: Option<bool>,
-    pub args_extracted: bool,
-    pub read_only_hint: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -81,37 +78,7 @@ pub struct VerificationHints {
     pub cloud_verified: bool,
 }
 
-impl RequestBuildOptions {
-    /// Resolves whether cloud tenant/account headers are verified, trusting explicit
-    /// proxy-mediated attributes over empty defaults.
-    #[must_use]
-    pub fn effective_cloud_verified(&self, attempt: &ActionAttempt) -> bool {
-        proxy_bool_attribute(attempt, "cloud.verified").unwrap_or(self.verification.cloud_verified)
-    }
-
-    /// Resolves whether LLM or SaaS tenant restriction headers are verified, trusting
-    /// explicit proxy-mediated attributes over empty defaults.
-    #[must_use]
-    pub fn effective_llm_tenant_verified(&self, attempt: &ActionAttempt) -> bool {
-        proxy_bool_attribute(attempt, "tenant.verified")
-            .unwrap_or(self.verification.llm_tenant_verified)
-    }
-}
-
-fn proxy_bool_attribute(attempt: &ActionAttempt, key: &str) -> Option<bool> {
-    if attempt.control_point != ControlPoint::Proxy
-        || attempt.provenance != ProvenanceSource::Mediated
-    {
-        return None;
-    }
-    match attempt.attributes.get(key).map(String::as_str) {
-        Some("true") => Some(true),
-        Some("false") => Some(false),
-        _ => None,
-    }
-}
-
-// grdr:allow-s4 orthogonal Cedar request build inputs matching v1alpha1.cedarschema
+// grdr:allow-s4 orthogonal Cedar request build inputs matching v1alpha2.cedarschema
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestBuildOptions {
     pub identity_mode: IdentityMode,
@@ -148,12 +115,28 @@ pub struct RequestBuildOptions {
     pub skill_meta: Option<SkillRequestMeta>,
     /// When set, the caller admits and consumes the grants after the final verdict.
     pub eligible_grant_ids: Option<BTreeSet<String>>,
+    /// Client-claimed session identifier recorded separately from the state key.
+    pub claimed_session_id: Option<String>,
+    /// Observed process-tree root session identifier recorded on the receipt.
+    pub root_session_id: Option<String>,
+    /// Immediate parent session identifier when observed inside a child process tree.
+    pub parent_session_id: Option<String>,
+    /// Ordered root-to-leaf ancestor session identifiers for multi-hop lineage inheritance.
+    pub ancestor_session_ids: Vec<String>,
+    /// Optional principal/logon isolation prefix applied to engine session-state lookup keys.
+    pub state_scope_prefix: Option<String>,
     /// Optional outbound payload bytes verified against `DigestDeclassificationGrant`.
     pub egress_payload: Option<Vec<u8>>,
     /// Optional content SHA-256 digest for written/read file label lookup and tracking.
     pub content_sha256: Option<String>,
     /// Additional deterministic enforcing labels resolved outside `session_state` (for example shared written files).
     pub extra_session_labels: BTreeSet<String>,
+    /// Starting working directory for resolving relative paths and shell `cd` commands.
+    pub cwd: Option<String>,
+    /// Schedule windows the decision time is resolved against; the shipped catalogue when unset.
+    pub schedule_windows: Option<Arc<ScheduleWindowCatalog>>,
+    /// When true, evaluate without mutating session state, grants, lineage, or verdict cache.
+    pub dry_run: bool,
 }
 
 #[derive(Debug)]
@@ -164,10 +147,43 @@ pub struct CedarRequest {
     pub data_flow_request_without_grants: Option<Request>,
     pub lifted_grant_by_rule_id: BTreeMap<String, String>,
     pub data_flow_request: Option<Request>,
+    pub effect_requests: Vec<EffectRequest>,
     pub absent: BTreeSet<ContextField>,
     pub pending: BTreeSet<ContextField>,
     pub principal_is_process: bool,
     pub command_status: grdr_model::CommandParseStatus,
+}
+
+/// A request derived from the primary one, with the entities it is judged against.
+pub(crate) struct DerivedRef<'a> {
+    pub(crate) action_class: ActionClass,
+    pub(crate) request: &'a Request,
+    pub(crate) request_without_grants: Option<&'a Request>,
+    pub(crate) entities: &'a Entities,
+}
+
+impl CedarRequest {
+    /// The derived data flow request and one request per file effect.
+    pub(crate) fn derived(&self) -> impl Iterator<Item = DerivedRef<'_>> {
+        let data_flow = self.data_flow_request.as_ref().map(|request| DerivedRef {
+            action_class: ActionClass::DataFlow,
+            request,
+            request_without_grants: self.data_flow_request_without_grants.as_ref(),
+            entities: &self.entities,
+        });
+        data_flow
+            .into_iter()
+            .chain(self.effect_requests.iter().map(|effect| DerivedRef {
+                action_class: effect.action_class,
+                request: &effect.request,
+                request_without_grants: effect.request_without_grants.as_ref(),
+                entities: &effect.entities,
+            }))
+    }
+
+    pub(crate) fn derived_classes(&self) -> Vec<ActionClass> {
+        self.derived().map(|d| d.action_class).collect()
+    }
 }
 
 impl Default for RequestBuildOptions {
@@ -206,10 +222,68 @@ impl Default for RequestBuildOptions {
             extra_pending: BTreeSet::new(),
             skill_meta: None,
             eligible_grant_ids: None,
+            claimed_session_id: None,
+            root_session_id: None,
+            parent_session_id: None,
+            ancestor_session_ids: Vec::new(),
+            state_scope_prefix: None,
             egress_payload: None,
             content_sha256: None,
             extra_session_labels: BTreeSet::new(),
+            cwd: None,
+            schedule_windows: None,
+            dry_run: false,
         }
+    }
+}
+
+impl RequestBuildOptions {
+    /// Resolves whether cloud tenant/account headers are verified, trusting explicit
+    /// proxy-mediated attributes over empty defaults.
+    #[must_use]
+    pub fn effective_cloud_verified(&self, attempt: &ActionAttempt) -> bool {
+        proxy_bool_attribute(attempt, "cloud.verified").unwrap_or(self.verification.cloud_verified)
+    }
+
+    /// Resolves whether LLM or SaaS tenant restriction headers are verified, trusting
+    /// explicit proxy-mediated attributes over empty defaults.
+    #[must_use]
+    pub fn effective_llm_tenant_verified(&self, attempt: &ActionAttempt) -> bool {
+        proxy_bool_attribute(attempt, "tenant.verified")
+            .unwrap_or(self.verification.llm_tenant_verified)
+    }
+
+    pub(crate) fn schedule_context_at(
+        &self,
+        at: Timestamp,
+    ) -> Result<ScheduleContext, PolicyError> {
+        match &self.schedule_windows {
+            Some(catalog) => Ok(catalog.context_at(at)),
+            None => Ok(default_schedule_window_catalog()?.context_at(at)),
+        }
+    }
+
+    #[must_use]
+    pub fn scoped_session_key<'a>(&self, session_id: &'a str) -> std::borrow::Cow<'a, str> {
+        match self.state_scope_prefix.as_deref() {
+            Some(prefix) if !prefix.is_empty() => {
+                std::borrow::Cow::Owned(format!("scope:{prefix}:{session_id}"))
+            }
+            _ => std::borrow::Cow::Borrowed(session_id),
+        }
+    }
+}
+
+fn proxy_bool_attribute(attempt: &ActionAttempt, key: &str) -> Option<bool> {
+    if attempt.control_point != ControlPoint::Proxy
+        || attempt.provenance != ProvenanceSource::Mediated
+    {
+        return None;
+    }
+    match attempt.attributes.get(key).map(String::as_str) {
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        _ => None,
     }
 }
 
@@ -242,7 +316,7 @@ pub fn build_cedar_request_with_options(
     now: Timestamp,
 ) -> Result<CedarRequest, PolicyError> {
     let schema = runtime_schema()?;
-    let analysis = classify_target(attempt.action_class, &attempt.target);
+    let analysis = classify_attempt_with_cwd(attempt, opts.cwd.as_deref());
     let signals = extract_cedar_signals(attempt, &analysis, packs, opts)?;
 
     let (granted_rule_ids, lifted_grant_by_rule_id) = collect_matching_grants(
@@ -272,15 +346,16 @@ pub fn build_cedar_request_with_options(
         graph.session_uid.clone()
     };
 
-    let ctx_grants = build_context(
+    let schedule = opts.schedule_context_at(now)?;
+    let source = ContextSource {
         attempt,
-        analysis.command_status,
-        &signals,
+        command_status: analysis.command_status,
+        signals: &signals,
         session_state,
-        &granted_rule_ids,
         opts,
-        attempt.action_class,
-    )?;
+        schedule: &schedule,
+    };
+    let ctx_grants = build_context(&source, &granted_rule_ids, attempt.action_class)?;
     let request = Request::new(
         principal_uid.clone(),
         action_uid.clone(),
@@ -294,15 +369,7 @@ pub fn build_cedar_request_with_options(
         None
     } else {
         let empty = BTreeSet::new();
-        let ctx_none = build_context(
-            attempt,
-            analysis.command_status,
-            &signals,
-            session_state,
-            &empty,
-            opts,
-            attempt.action_class,
-        )?;
+        let ctx_none = build_context(&source, &empty, attempt.action_class)?;
         Some(
             Request::new(
                 principal_uid,
@@ -315,6 +382,10 @@ pub fn build_cedar_request_with_options(
         )
     };
 
+    let effects = attempt_effects(attempt, &analysis);
+    let effect_requests =
+        build_effect_requests(&effects, packs, &source, &granted_rule_ids, schema)?;
+
     let signal_cat =
         default_signal_pattern_catalog().map_err(|detail| PolicyError::RequestBuildFailed {
             detail: detail.to_owned(),
@@ -326,15 +397,7 @@ pub fn build_cedar_request_with_options(
             .any(|c| signal_cat.sink_classes.iter().any(|s| s == c));
     let (data_flow_request, data_flow_request_without_grants) = if has_data_flow {
         let df_action = entity_uid("Grdr::Action", ActionClass::DataFlow.as_str())?;
-        let df_ctx = build_context(
-            attempt,
-            analysis.command_status,
-            &signals,
-            session_state,
-            &granted_rule_ids,
-            opts,
-            ActionClass::DataFlow,
-        )?;
+        let df_ctx = build_context(&source, &granted_rule_ids, ActionClass::DataFlow)?;
         let df_req = Request::new(
             graph.session_uid.clone(),
             df_action.clone(),
@@ -347,15 +410,7 @@ pub fn build_cedar_request_with_options(
             None
         } else {
             let empty = BTreeSet::new();
-            let df_ctx_none = build_context(
-                attempt,
-                analysis.command_status,
-                &signals,
-                session_state,
-                &empty,
-                opts,
-                ActionClass::DataFlow,
-            )?;
+            let df_ctx_none = build_context(&source, &empty, ActionClass::DataFlow)?;
             Some(
                 Request::new(
                     graph.session_uid,
@@ -379,6 +434,7 @@ pub fn build_cedar_request_with_options(
         data_flow_request_without_grants,
         lifted_grant_by_rule_id,
         data_flow_request,
+        effect_requests,
         absent,
         pending,
         principal_is_process: graph.principal_is_process,

@@ -23,16 +23,12 @@ use super::types::{
 use super::{GitopsStore, api_error_json_response};
 
 const OPERATOR_READ: RestPolicy = RestPolicy {
-    scope: "operator:read",
-    alt_scope: Some("operator:write"),
     assurance: AssuranceRule::None,
     actor: ActorRule::HumanOnly,
     plane: PlaneRule::OperatorOnly,
 };
 
 const OPERATOR_WRITE: RestPolicy = RestPolicy {
-    scope: "operator:write",
-    alt_scope: None,
     assurance: AssuranceRule::Confirmed,
     actor: ActorRule::HumanOnly,
     plane: PlaneRule::OperatorOnly,
@@ -161,7 +157,7 @@ pub(crate) async fn gitops_operation_action(
         .map(String::as_str);
     match action {
         "challenge" => match gitops
-            .issue_challenge(&auth, key.is_some(), operation_id)
+            .issue_challenge(&state, &auth, key.is_some(), operation_id)
             .await
         {
             Ok(challenge) => {

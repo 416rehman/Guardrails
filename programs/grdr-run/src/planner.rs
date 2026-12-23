@@ -28,6 +28,8 @@ use crate::linux_probe::{
 use crate::planner_macos::{
     MacOsSuperviseConfig, MacOsSupervisorPlan, build_macos_plan, resolve_macos_delegate_strategy,
 };
+use crate::steering::{NetworkConfinement, SteeringReport, SteeringRoute, resolve_steering};
+use crate::trust_bundle::TrustBundleGrant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -66,6 +68,9 @@ pub struct LaunchRequestSpec {
     pub extra_allow_env: Vec<String>,
     #[serde(default)]
     pub macos_supervise: Option<MacOsSuperviseConfig>,
+    /// The inspection certificate the proxy exported for this session, when it is inspected.
+    #[serde(default)]
+    pub trust_bundle: Option<TrustBundleGrant>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -99,6 +104,7 @@ pub struct PreparedLaunchPlan {
     pub tool_call_id: Option<String>,
     pub sandbox_report: SandboxReport,
     pub platform: PlatformContainmentPlan,
+    pub steering: SteeringReport,
     pub proxy_env: BTreeMap<String, String>,
 }
 
@@ -161,7 +167,7 @@ pub fn build_launch_plan_with_linux_snapshot(
 ) -> Result<(Command, PreparedLaunchPlan), RunError> {
     validate_launch_request(req)?;
 
-    let effective_strategy = resolve_effective_strategy(req);
+    let effective_strategy = resolve_effective_strategy(req)?;
     let mut allow_env = req.extra_allow_env.clone();
     for key in ["GRDR_SESSION_ID", "GRDR_RUN_STRATEGY", "GRDR_TOOL_CALL_ID"] {
         if !allow_env.iter().any(|existing| existing == key) {
@@ -195,15 +201,17 @@ pub fn build_launch_plan_with_linux_snapshot(
     if let Some(call_id) = req.tool_call_id.as_deref() {
         proxy_env.insert("GRDR_TOOL_CALL_ID".into(), call_id.to_owned());
     }
-    if req.proxy_port > 0 {
-        let local_host = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
-        let url = format!("http://{local_host}:{}", req.proxy_port);
-        proxy_env.insert("GRDR_PROXY_URL".into(), url.clone());
-        proxy_env.insert("HTTPS_PROXY".into(), url.clone());
-        proxy_env.insert("HTTP_PROXY".into(), url);
-    }
-
     let platform = build_platform_plan(req, effective_strategy, &mut proxy_env, linux_snapshot)?;
+    let route = SteeringRoute::select(
+        NetworkConfinement::of(req.profile, effective_strategy, &platform),
+        req.proxy_port,
+    );
+    let (steering_env, steering) = resolve_steering(route, req.proxy_port)?;
+    proxy_env.extend(steering_env);
+    if let Some(grant) = &req.trust_bundle {
+        grant.check_readable_under(&platform)?;
+        proxy_env.extend(grant.env.clone());
+    }
     for (k, v) in &proxy_env {
         cmd.env(k, v);
     }
@@ -216,6 +224,7 @@ pub fn build_launch_plan_with_linux_snapshot(
         tool_call_id: req.tool_call_id.clone(),
         sandbox_report,
         platform,
+        steering,
         proxy_env,
     };
     Ok((cmd, plan))
@@ -250,6 +259,7 @@ fn validate_launch_request(req: &LaunchRequestSpec) -> Result<(), RunError> {
     }
     validate_sid_syntax(&req.sandbox_sid)
         .map_err(|e| RunError::InvalidPlan(format!("invalid sandbox_sid: {e}")))?;
+    validate_trust_bundle(req, check_symlinks)?;
     if req.strategy == ContainmentStrategy::WrapTools
         && req
             .tool_call_id
@@ -265,6 +275,20 @@ fn validate_launch_request(req: &LaunchRequestSpec) -> Result<(), RunError> {
             "tool_call_id is permitted only with wrap_tools strategy".into(),
         ));
     }
+    Ok(())
+}
+
+fn validate_trust_bundle(req: &LaunchRequestSpec, check_symlinks: bool) -> Result<(), RunError> {
+    let Some(grant) = &req.trust_bundle else {
+        return Ok(());
+    };
+    grant.check_shape()?;
+    validate_path_entry(
+        "trust_bundle.path",
+        &grant.path,
+        Some(req.host_os),
+        check_symlinks,
+    )?;
     Ok(())
 }
 
@@ -335,22 +359,27 @@ fn compute_runtime_enforced_level(
     }
 }
 
-fn resolve_effective_strategy(req: &LaunchRequestSpec) -> ContainmentStrategy {
+fn resolve_effective_strategy(req: &LaunchRequestSpec) -> Result<ContainmentStrategy, RunError> {
     if req.strategy != ContainmentStrategy::Delegate {
-        return req.strategy;
+        return Ok(req.strategy);
     }
     if req.host_os == HostOsKind::MacOs {
-        return resolve_macos_delegate_strategy(&req.agent_name, req.agent_has_native_sandbox);
+        return Ok(resolve_macos_delegate_strategy(
+            &req.agent_name,
+            req.agent_has_native_sandbox,
+        ));
     }
-    if AgentCataloguePolicy::embedded()
-        .supports_delegation(&req.agent_name, req.agent_has_native_sandbox)
-    {
-        ContainmentStrategy::Delegate
-    } else if req.agent_has_native_sandbox {
-        ContainmentStrategy::WrapTools
-    } else {
-        ContainmentStrategy::WrapAgent
-    }
+    Ok(
+        if AgentCataloguePolicy::embedded()?
+            .supports_delegation(&req.agent_name, req.agent_has_native_sandbox)
+        {
+            ContainmentStrategy::Delegate
+        } else if req.agent_has_native_sandbox {
+            ContainmentStrategy::WrapTools
+        } else {
+            ContainmentStrategy::WrapAgent
+        },
+    )
 }
 
 fn build_platform_plan(

@@ -9,7 +9,7 @@ import { AGENT_ENDPOINTS } from "./generated/endpoints.ts";
 import {
   ActionBlocked,
   ApprovalRequired,
-  GuardrailsError,
+  GrdrError,
   canonicalDeclarationJson,
   parseFailurePolicy,
   parseVerdict,
@@ -32,11 +32,11 @@ export interface ClientConfig {
 }
 
 export class SessionHandle {
-  private readonly client: GuardrailsClient;
+  private readonly client: GrdrClient;
   readonly agentName: string;
   readonly sessionId: string;
 
-  constructor(client: GuardrailsClient, agentName: string, sessionId: string) {
+  constructor(client: GrdrClient, agentName: string, sessionId: string) {
     this.client = client;
     this.agentName = agentName;
     this.sessionId = sessionId;
@@ -72,12 +72,12 @@ function stripTrailingSlashes(value: string): string {
 function requireEndpoint(raw: string | undefined): string {
   const endpoint = raw ? stripTrailingSlashes(raw.trim()) : "";
   if (!endpoint) {
-    throw new GuardrailsError("endpoint required: set GRDR_ENDPOINT or pass `endpoint`");
+    throw new GrdrError("endpoint required: set GRDR_ENDPOINT or pass `endpoint`");
   }
   return endpoint;
 }
 
-export class GuardrailsClient {
+export class GrdrClient {
   private readonly config: Required<ClientConfig>;
   private readonly declarations: AgentDeclaration[] = [];
 
@@ -226,7 +226,7 @@ export class GuardrailsClient {
         degraded: candidate.degraded === true,
       };
     } catch (err) {
-      if (err instanceof GuardrailsError) {
+      if (err instanceof GrdrError) {
         throw err;
       }
       return this.handleUnreachable(attempt, err);
@@ -257,7 +257,7 @@ export class GuardrailsClient {
       });
       const text = await resp.text();
       if ((resp.status >= 300 && resp.status < 500) || resp.type === "opaqueredirect") {
-        throw new GuardrailsError(`gateway rejected request (${resp.status || 302}): ${text}`);
+        throw new GrdrError(`gateway rejected request (${resp.status || 302}): ${text}`);
       }
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status}: ${text}`);
@@ -266,10 +266,10 @@ export class GuardrailsClient {
       try {
         parsed = text ? JSON.parse(text) : {};
       } catch {
-        throw new GuardrailsError("gateway returned a response that is not valid JSON");
+        throw new GrdrError("gateway returned a response that is not valid JSON");
       }
       if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new GuardrailsError("expected JSON object from gateway");
+        throw new GrdrError("expected JSON object from gateway");
       }
       return parsed as Record<string, unknown>;
     } finally {

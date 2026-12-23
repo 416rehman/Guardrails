@@ -9,51 +9,86 @@
   },
   "wsl_plugin": {
     "name": "grdr-wsl",
-    "dll_name": "grdr-wsl.dll",
-    "registry_key": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss\\Plugins\\GuardrailsADR"
+    "dll_name": "grdr_wsl.dll",
+    "registry_key": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss\\Plugins"
+  },
+  "wsl_guest": {
+    "package": "grdr-wsl-guest",
+    "targets": {
+      "x64": "x86_64-unknown-linux-musl",
+      "arm64": "aarch64-unknown-linux-musl"
+    }
+  },
+  "amsi_provider": {
+    "dll_name": "grdr_amsi.dll",
+    "clsid": "{9D4B6C21-3E7A-4F8B-9C12-7A1E4D5B8F01}"
   },
   "services": [
     {
-      "name": "grdr-daemon",
+      "role": "daemon",
+      "var_prefix": "Daemon",
+      "brand_key": "windows_daemon_service",
+      "feature": "Core",
       "display_name": "Guardrails ADR Daemon",
+      "description": "Core endpoint decision broker and sensor coordinator.",
       "binary": "grdr-daemon.exe",
       "args": ["--service", "--profile", "protected"],
-      "account": "NT SERVICE\\grdr-daemon",
+      "msi_args": ["--service", "--profile", "protected", "--data-dir", "\"[DataDir].\""],
+      "account_kind": "local_system",
       "start_type": "auto",
-      "sid_type": "restricted",
-      "outbound_network": false
+      "started_by": "scm",
+      "sid_type": "unrestricted",
+      "network": "none",
+      "outbound_network": false,
+      "dir_acls": {
+        "DataDir": "generic_all",
+        "StateDir": "generic_all"
+      },
+      "service_dacl": {
+        "allow_system": true,
+        "allow_administrators": true,
+        "allow_service_sid_query": true,
+        "allow_daemon_service_sid": false
+      },
+      "service_control": {
+        "start_on_install": true,
+        "stop": "both",
+        "remove": "uninstall"
+      }
     }
   ],
-  "child_workers": [
+  "daemon_children": [
     {
-      "name": "grdr-engine",
-      "display_name": "Guardrails ADR Rule Engine",
+      "role": "engine",
       "binary": "grdr-engine.exe",
-      "args": ["--device-id", "local-endpoint"],
-      "transport": "inherited_stdio",
-      "account": "NT SERVICE\\grdr-engine",
-      "sid_type": "restricted",
-      "outbound_network": false
+      "network": "none",
+      "outbound_network": false,
+      "integrity": "low",
+      "mitigations": "strict"
     },
     {
-      "name": "grdr-uplink",
-      "display_name": "Guardrails ADR Fleet Uplink",
+      "role": "uplink",
       "binary": "grdr-uplink.exe",
-      "args": ["daemon-worker"],
-      "transport": "inherited_stdio",
-      "account": "NT SERVICE\\grdr-daemon",
-      "sid_type": "restricted",
-      "outbound_network": true
+      "network": "outbound_server_and_updates",
+      "outbound_network": true,
+      "integrity": "medium",
+      "mitigations": "strict"
     },
     {
-      "name": "grdr-proxy",
-      "display_name": "Guardrails ADR Local Proxy",
+      "role": "proxy",
       "binary": "grdr-proxy.exe",
-      "args": ["--protected"],
-      "transport": "on_demand",
-      "account": "NT SERVICE\\grdr-proxy",
-      "sid_type": "restricted",
-      "outbound_network": true
+      "network": "loopback_and_policy_upstreams",
+      "outbound_network": true,
+      "integrity": "medium",
+      "mitigations": "strict"
+    },
+    {
+      "role": "updater",
+      "binary": "grdr-updater.exe",
+      "network": "none",
+      "outbound_network": false,
+      "integrity": "inherit",
+      "mitigations": "baseline"
     }
   ]
 }

@@ -19,8 +19,8 @@ fn bundle_request<'a>(packs: &'a Path, out: &'a Path) -> AirgapFullBuildRequest<
     crate::airgap::airgap_s31_extended::empty_s31_req(packs, out, "test-airgap", "1.0.0")
 }
 
-fn options(work: &Path, name: &str, mirror: Option<PathBuf>) -> ImportOptions {
-    ImportOptions {
+fn options(work: &Path, name: &str, mirror: Option<PathBuf>) -> CommonImportOptions {
+    CommonImportOptions {
         root: None,
         expected_fingerprint: None,
         state_dir: work.join(format!("{name}-state")),
@@ -34,9 +34,6 @@ fn options(work: &Path, name: &str, mirror: Option<PathBuf>) -> ImportOptions {
         operator_id: "op".into(),
         yanks_file: None,
         deployment_root: None,
-        deployment_key_dir: None,
-        deployment_keys: Vec::new(),
-        valid_hours: None,
         resume_session: None,
         pause_after_blobs: None,
         json: false,
@@ -154,7 +151,7 @@ fn sources_are_classified_and_a_halting_metadata_export_refuses_the_halted_relea
         o.root = Some(authority.root_path.clone());
         o.expected_fingerprint = Some(authority.fingerprint.clone());
         o.accept_terms = Some(summary.manifest_sha256.clone());
-        o
+        ImportOptions::from_common(o)
     };
     run_server_airgap_import(&ServerAirgapImportArgs {
         bundle: tar.clone(),
@@ -185,29 +182,12 @@ fn sources_are_classified_and_a_halting_metadata_export_refuses_the_halted_relea
     let _ = fs::remove_dir_all(&work);
 }
 
-fn enrol(state_dir: &Path, work: &Path, project_root_fingerprint: &str) {
-    let enrol_file = work.join(format!("enrol-{}.json", uuid::Uuid::now_v7().simple()));
-    fs::write(
-        &enrol_file,
-        serde_json::to_vec(&serde_json::json!({
-            "token": format!("enrol-token-{}", uuid::Uuid::now_v7().simple()),
-            "server_url": "https://server.airgap.test:8443",
-            "project_root_fingerprint": project_root_fingerprint,
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    crate::enrol::execute_join(&crate::enrol::JoinOptions {
-        server: "https://server.airgap.test:8443".into(),
-        enrol_file: Some(enrol_file),
-        readers: Vec::new(),
-        packs_dir: None,
-        backfill: false,
-        network_mode: NetworkMode::Isolated,
-        allow_patterns: vec![".airgap.test".into()],
-        state_dir: Some(state_dir.to_path_buf()),
-    })
-    .unwrap();
+fn enrol(state_dir: &Path, _work: &Path, project_root_fingerprint: &str) {
+    crate::enrol_state::write_enrolled_record_for_tests(
+        state_dir,
+        Some(project_root_fingerprint),
+        None,
+    );
 }
 
 #[test]

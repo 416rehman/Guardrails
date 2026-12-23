@@ -368,8 +368,11 @@ async fn ipc_client_rejects_protected_overrides_and_evaluates_signed_floor() {
         dir.join("decide.sock").to_string_lossy().into_owned()
     };
     let srv_ep = live_ep.clone();
-    let srv_thread = std::thread::spawn(move || serve_one_decide_ipc(&srv_ep));
-    std::thread::sleep(Duration::from_millis(60));
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let srv_thread = std::thread::spawn(move || serve_one_decide_ipc(&srv_ep, ready_tx));
+    ready_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("decide IPC test server failed before binding");
     let live_client =
         IpcProxyDecisionClient::new(Profile::User, Some(live_ep), None, Some(dir.clone()), 1_500)
             .unwrap();
@@ -382,7 +385,10 @@ async fn ipc_client_rejects_protected_overrides_and_evaluates_signed_floor() {
 }
 
 #[cfg(windows)]
-fn serve_one_decide_ipc(pipe_name: &str) -> Result<(), String> {
+fn serve_one_decide_ipc(
+    pipe_name: &str,
+    ready_tx: std::sync::mpsc::SyncSender<()>,
+) -> Result<(), String> {
     use grdr_ipc_os::proto_io::ProtoIpcStream;
     use grdr_ipc_os::windows_pipe_server::WindowsNamedPipeAcceptor;
     use grdr_wire::messages::{DecideVerdictFrame, HandoverStage, WireVerdict};
@@ -391,8 +397,10 @@ fn serve_one_decide_ipc(pipe_name: &str) -> Result<(), String> {
     };
 
     let sid = grdr_peer_os::win_peer::current_process_sid().map_err(|e| e.to_string())?;
-    let sddl = format!("D:(A;;GA;;;{sid})");
+    // Pin pipe owner to current user SID so elevated admin tokens satisfy owner parity.
+    let sddl = format!("O:{sid}D:P(A;;GA;;;{sid})");
     let mut acc = WindowsNamedPipeAcceptor::bind(pipe_name, &sddl).map_err(|e| e.to_string())?;
+    let _ = ready_tx.send(());
     let stream = acc
         .accept(Duration::from_secs(3))
         .map_err(|e| e.to_string())?;
@@ -464,13 +472,19 @@ fn serve_one_decide_ipc(pipe_name: &str) -> Result<(), String> {
             floor_fallback: false,
             audit_fsynced: true,
             labels: vec![],
+            claimed_session_id: None,
+            root_session_id: None,
+            approval_denied: false,
         }),
     );
     chan.send_frame(reply).map_err(|e| e.to_string())
 }
 
 #[cfg(unix)]
-fn serve_one_decide_ipc(sock_path: &str) -> Result<(), String> {
+fn serve_one_decide_ipc(
+    sock_path: &str,
+    ready_tx: std::sync::mpsc::SyncSender<()>,
+) -> Result<(), String> {
     use grdr_ipc_os::LocalEndpointAddress;
     use grdr_ipc_os::proto_io::ProtoIpcStream;
     use grdr_ipc_os::transport::{Acceptor, FixedTimestampSource, IpcDeadline};
@@ -486,6 +500,7 @@ fn serve_one_decide_ipc(sock_path: &str) -> Result<(), String> {
         0o600,
     )
     .map_err(|e| e.to_string())?;
+    let _ = ready_tx.send(());
     let clock = SystemClock::new();
     let link = acc
         .accept(
@@ -554,6 +569,9 @@ fn serve_one_decide_ipc(sock_path: &str) -> Result<(), String> {
             floor_fallback: false,
             audit_fsynced: true,
             labels: vec![],
+            claimed_session_id: None,
+            root_session_id: None,
+            approval_denied: false,
         }),
     );
     chan.send_frame(reply).map_err(|e| e.to_string())
@@ -664,6 +682,7 @@ async fn local_control_ipc_registers_session_credential_and_cuts_active_tunnel()
                 credential_id: Some("cred-1".into()),
                 tenant_headers: BTreeMap::new(),
             }],
+            session_owner: None,
         }),
         ProxyControlUpdate::UpsertCredential(ControlCredentialSpec {
             credential_id: "cred-1".into(),
@@ -809,6 +828,7 @@ async fn incremental_sse_streaming_flows_without_buffering_and_rejects_gzip_bomb
                 credential_id: None,
                 tenant_headers: BTreeMap::new(),
             }],
+            session_owner: None,
         }),
     )
     .await
@@ -1083,6 +1103,7 @@ async fn grdr_session_tag_web_bot_auth_mcp_relay_and_otlp_shipper_work() {
                     tenant_headers: BTreeMap::new(),
                 },
             ],
+            session_owner: None,
         }),
     )
     .await
@@ -1323,6 +1344,7 @@ async fn tls_client_hello_peeking_selective_mitm_and_connect_sni_mismatch_work()
             has_session_container: true,
             expected_phantom_tokens: BTreeMap::new(),
             routes: vec![],
+            session_owner: None,
         }),
     )
     .await

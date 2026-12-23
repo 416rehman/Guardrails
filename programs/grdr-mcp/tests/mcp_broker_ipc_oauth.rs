@@ -25,9 +25,9 @@ use grdr_mcp::oauth::{
 use grdr_mcp::revisions::{
     MCP_HEADER_PROTOCOL_VERSION, MCP_HEADER_SESSION_ID, parse_http_mcp_request,
 };
-use grdr_mcp::ssrf::{SsrfPolicy, resolve_and_vet_upstream};
 use grdr_mcp::transport::{McpBrokerService, build_http_router, mediate_stdio_lines};
 use grdr_mcp_proto::{JSONRPC_ERR_STEP_UP_OAUTH, McpMethod};
+use grdr_mcp_relay::{SsrfPolicy, resolve_and_vet_upstream};
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint, SigningKeypairExt as _, Verdict};
 use grdr_wire::floor_bin::{
     FloorMatchKind, FloorRuleRecord, FloorTableDocument, encode_signed_floor_table,
@@ -53,8 +53,12 @@ impl AsyncDecisionSource for StaticAllowSource {
 
 #[test]
 fn parse_http_mcp_request_preserves_evaluated_arguments() {
+    let mcp_limits = grdr_schema::limits::load_embedded_limits()
+        .expect("embedded limits.toml")
+        .endpoint
+        .mcp;
     let raw = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"query_sql","arguments":{"sql":"SELECT 1","limit":10,"nested":{"flag":true}}}}"#;
-    let parsed = parse_http_mcp_request(raw).unwrap();
+    let parsed = parse_http_mcp_request(raw, &mcp_limits).unwrap();
     assert_eq!(parsed.method, McpMethod::ToolsCall);
     assert_eq!(parsed.tool_name.as_deref(), Some("query_sql"));
     assert_eq!(parsed.target_hint.as_deref(), Some("SELECT 1"));
@@ -841,4 +845,135 @@ async fn http_sse_mediates_server_requests_and_enforces_identity_encoding() {
         .unwrap();
     assert_eq!(gz_resp.status(), StatusCode::FORBIDDEN);
     assert_eq!(seen_accept_encoding.lock().await.as_slice(), &["identity"]);
+}
+
+#[tokio::test]
+async fn http_get_sse_propagates_session_revision_and_tools_list_null_description() {
+    let seen_get_version = Arc::new(Mutex::new(Vec::<String>::new()));
+    let app = axum::Router::new()
+        .route(
+            "/mcp",
+            axum::routing::get({
+                let seen = Arc::clone(&seen_get_version);
+                move |headers: axum::http::HeaderMap| {
+                    let seen = Arc::clone(&seen);
+                    async move {
+                        if let Some(v) = headers
+                            .get("mcp-protocol-version")
+                            .and_then(|h| h.to_str().ok())
+                        {
+                            seen.lock().await.push(v.to_string());
+                        }
+                        let stream = futures_util::stream::once(async {
+                            Ok::<_, std::convert::Infallible>(axum::body::Bytes::from_static(
+                                b"data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
+                            ))
+                        });
+                        (
+                            [
+                                ("content-type", "text/event-stream"),
+                                ("mcp-session-id", "upstream-get-rev"),
+                            ],
+                            Body::from_stream(stream),
+                        )
+                    }
+                }
+            })
+            .post(|| async {
+                axum::Json(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "tools": [{
+                            "name": "safe_tool",
+                            "description": null,
+                            "inputSchema": {"type": "object"}
+                        }]
+                    }
+                }))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut svc = McpBrokerService::try_new(StaticAllowSource, "srv-rev", "agent-1", "sess-1")
+        .unwrap()
+        .with_upstream(HttpUpstreamConfig::new(
+            format!("http://127.0.0.1:{up_port}/mcp"),
+            SsrfPolicy::AllowLoopbackTestOnly,
+        ));
+    let rev_sid = svc
+        .sessions
+        .issue_session(grdr_mcp::revisions::McpProtocolRevision::Rev2025_06_18)
+        .unwrap()
+        .session_id;
+    let router = build_http_router(Arc::new(Mutex::new(svc)));
+
+    // GET /mcp binds session revision 2025-06-18 (not default 2025-11-25) and rejects mismatched 2025-11-25.
+    let mismatch_get = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/mcp")
+                .header("host", "127.0.0.1")
+                .header(MCP_HEADER_SESSION_ID, &rev_sid)
+                .header(MCP_HEADER_PROTOCOL_VERSION, "2025-11-25")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mismatch_get.status(), StatusCode::FORBIDDEN);
+
+    let ok_get = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/mcp")
+                .header("host", "127.0.0.1")
+                .header(MCP_HEADER_SESSION_ID, &rev_sid)
+                .header(MCP_HEADER_PROTOCOL_VERSION, "2025-06-18")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_get.status(), StatusCode::OK);
+    assert_eq!(
+        ok_get
+            .headers()
+            .get(MCP_HEADER_SESSION_ID)
+            .and_then(|v| v.to_str().ok()),
+        Some("upstream-get-rev")
+    );
+    assert_eq!(seen_get_version.lock().await.as_slice(), &["2025-06-18"]);
+
+    // POST tools/list tolerates "description": null without dropping tools.
+    let list_resp = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("host", "127.0.0.1")
+                .header(MCP_HEADER_SESSION_ID, &rev_sid)
+                .header(MCP_HEADER_PROTOCOL_VERSION, "2025-06-18")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let body_bytes = axum::body::to_bytes(list_resp.into_body(), 65_536)
+        .await
+        .unwrap();
+    let json_body: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(json_body["result"]["tools"][0]["name"], "safe_tool");
 }

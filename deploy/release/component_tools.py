@@ -12,22 +12,22 @@ from pathlib import Path
 import re
 import subprocess
 import tomllib
+import sys
 from typing import Any
-import xml.etree.ElementTree as ET
+from urllib.parse import urlsplit, urlunsplit
+
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from asset_kind_tools import validate_binaries_targets
+from dist_tools import dist_targets_origin as dist_targets_origin
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPONENTS_REL = "deploy/release/components.toml"
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
-NFPM_BIN_SRC_RE = re.compile(r"\$\{GRDR_BIN_DIR\}/([A-Za-z0-9_.-]+)")
 REQUIRED_COMPONENT_FIELDS = (
-    "package",
-    "manifest_path",
-    "workspace",
-    "artifact_stem",
-    "kind",
-    "fips_capable",
-    "os",
-    "archives",
+    "package", "manifest_path", "workspace", "artifact_stem", "kind", "fips_capable", "os", "archives",
 )
 
 
@@ -66,13 +66,42 @@ def load_brand_contract(
         raise ValueError("components.toml missing brand.contract path")
     brand_path = confine_repo_path(root, rel)
     brand = tomllib.loads(brand_path.read_text("utf-8"))
+    if brand.get("schema") != "grdr.brand.v1alpha1":
+        raise ValueError(f"unexpected brand schema: {brand.get('schema')!r}")
     if not brand.get("identity", {}).get("namespace"):
         raise ValueError("brand contract missing identity.namespace")
-    if not brand.get("hosts", {}).get("releases", {}).get("value"):
-        raise ValueError("brand contract missing hosts.releases.value")
-    if not brand.get("repository", {}).get("full"):
-        raise ValueError("brand contract missing repository.full")
+    if not brand.get("identity", {}).get("domain"):
+        raise ValueError("brand contract missing identity.domain")
+    if "repository" in brand:
+        raise ValueError("brand contract must not define [repository] (moved to dist.toml)")
+    if "releases" in brand.get("hosts", {}):
+        raise ValueError("brand contract must not define hosts.releases (moved to dist.toml)")
     return brand
+
+
+def load_dist_contract(
+    root: Path = ROOT, components_cfg: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    cfg = components_cfg or load_components_config(root)
+    rel = str(cfg.get("dist", {}).get("contract", ""))
+    if not rel:
+        raise ValueError("components.toml missing dist.contract path")
+    dist_path = confine_repo_path(root, rel)
+    dist = tomllib.loads(dist_path.read_text("utf-8"))
+    if dist.get("schema") != "grdr.dist.v1alpha1":
+        raise ValueError(f"unexpected dist schema: {dist.get('schema')!r}")
+    brand_rel = str(cfg.get("brand", {}).get("contract", ""))
+    if brand_rel and dist.get("brand_manifest") != brand_rel:
+        raise ValueError(
+            f"dist.toml brand_manifest ({dist.get('brand_manifest')!r}) != components.toml ({brand_rel!r})"
+        )
+    targets_origin = dist_targets_origin(dist)
+    if not targets_origin.startswith("https://"):
+        raise ValueError(f"dist.toml missing https:// targets update source: {targets_origin!r}")
+    workflow_repo = str(dist.get("signing", {}).get("workflow_repository", "")).strip()
+    if not REPO_SLUG_RE.match(workflow_repo):
+        raise ValueError(f"dist.toml signing.workflow_repository invalid: {workflow_repo!r}")
+    return dist
 
 
 def bundle_tag_for_version(
@@ -95,15 +124,17 @@ def release_uri_for_asset(
     if not REPO_SLUG_RE.match(repo):
         raise ValueError(f"invalid repository slug: {repo!r}")
     cfg = components_cfg or load_components_config(root)
-    brand = load_brand_contract(root, cfg)
-    brand_repo = str(brand["repository"]["full"])
-    releases_base = str(brand["hosts"]["releases"]["value"]).rstrip("/")
-    if repo != brand_repo:
-        if brand_repo not in releases_base:
-            raise ValueError(f"cannot substitute repo {repo!r} in releases base {releases_base!r}")
-        releases_base = releases_base.replace(brand_repo, repo, 1)
+    dist = load_dist_contract(root, cfg)
+    dist_repo = str(dist["signing"]["workflow_repository"]).strip()
+    release_origin = dist_targets_origin(dist)
+    if repo != dist_repo:
+        parsed = urlsplit(release_origin)
+        if f"/{dist_repo}/" not in f"{parsed.path}/":
+            raise ValueError(f"cannot substitute repo {repo!r} in targets update source {release_origin!r}")
+        new_path = parsed.path.replace(dist_repo, repo, 1)
+        release_origin = urlunsplit((parsed.scheme, parsed.netloc, new_path, parsed.query, parsed.fragment)).rstrip("/")
     tag = bundle_tag_for_version(bundle_version, root=root, components_cfg=cfg)
-    return f"https://{releases_base}/download/{tag}/{asset_name}"
+    return f"{release_origin}/{tag}/{asset_name}"
 
 
 def component_filename(
@@ -292,18 +323,17 @@ def classify_artefact_name(
         return os_k, arch_k
 
     # Check longest explicit suffixes first so compound suffixes (.o.manifest.json) precede .o.
-    suffix_pairs: list[tuple[str, str]] = []
+    suffix_pairs: list[tuple[str, dict[str, Any]]] = []
     for key, spec in cfg.get("artefact_kinds", {}).items():
         if key == "provenance":
             continue
-        kind_name = str(spec["kind"])
         for suf in spec.get("suffixes", []):
-            suffix_pairs.append((str(suf), kind_name))
+            suffix_pairs.append((str(suf), spec))
     suffix_pairs.sort(key=lambda item: len(item[0]), reverse=True)
-    for suf, kind_name in suffix_pairs:
+    for suf, spec in suffix_pairs:
         if name.endswith(suf):
-            os_k, arch_k = _infer_os_arch(name)
-            return kind_name, os_k, arch_k
+            inferred_os, inferred_arch = _infer_os_arch(name)
+            return str(spec["kind"]), str(spec.get("os", inferred_os)), str(spec.get("arch", inferred_arch))
 
     ver_prefix = re.escape(f"-{bundle_version}-")
     for spec in cfg.get("archives", {}).values():
@@ -393,74 +423,17 @@ def resolve_built_component_paths(
     return results
 
 
-def extract_wix_binaries(path: Path) -> set[str]:
-    tree = ET.parse(path)
-    names: set[str] = set()
-    for elem in tree.getroot().iter():
-        if not elem.tag.endswith("File"):
-            continue
-        src = elem.attrib.get("Source", "")
-        if "$(var.BinDir)" not in src:
-            continue
-        leaf = src.replace("\\", "/").rsplit("/", 1)[-1].strip()
-        if leaf:
-            names.add(leaf)
-    return names
-
-
-def extract_nfpm_binaries(path: Path) -> set[str]:
-    return set(NFPM_BIN_SRC_RE.findall(path.read_text("utf-8")))
-
-
-def check_component_manifest_drift(
-    root: Path = ROOT,
-    components_path: Path | None = None,
-    wix_paths: list[Path] | None = None,
-    nfpm_paths: list[Path] | None = None,
-) -> list[str]:
-    cfg = load_components_config(root, components_path=components_path)
-    known: set[str] = set()
-    for comp in cfg.get("components", []):
-        known.add(str(comp["artifact_stem"]))
-        known.add(str(comp["package"]))
-        for os_name in comp.get("os", []):
-            known.add(component_filename(comp, str(os_name), cfg))
-        for alias in comp.get("aliases", []):
-            known.add(str(alias))
-
-    drift_cfg = cfg.get("drift_checks", {})
-    w_paths = (
-        wix_paths
-        if wix_paths is not None
-        else [confine_repo_path(root, p) for p in drift_cfg.get("wix_manifests", [])]
-    )
-    n_paths = (
-        nfpm_paths
-        if nfpm_paths is not None
-        else [confine_repo_path(root, p) for p in drift_cfg.get("nfpm_manifests", [])]
-    )
-
-    referenced: set[str] = set()
-    for wp in w_paths:
-        referenced |= extract_wix_binaries(wp)
-    for np in n_paths:
-        referenced |= extract_nfpm_binaries(np)
-
-    missing = sorted(referenced - known)
-    if missing:
-        raise ValueError(f"packaging manifests reference programs absent from components.toml: {missing}")
-    return sorted(referenced)
-
-
 def validate_components_config(
     root: Path = ROOT, components_path: Path | None = None
 ) -> dict[str, Any]:
     cfg = load_components_config(root, components_path=components_path)
     load_brand_contract(root, cfg)
+    load_dist_contract(root, cfg)
     targets = cfg.get("targets", {})
     archives = cfg.get("archives", {})
     if not targets or not archives or not cfg.get("artefact_kinds"):
         raise ValueError("components.toml must declare targets, archives, and artefact_kinds")
+    binaries_target_kinds = validate_binaries_targets(cfg)
     seen_pkgs: set[str] = set()
     user_count = 0
     server_count = 0
@@ -497,4 +470,17 @@ def validate_components_config(
         "user_count": user_count,
         "server_count": server_count,
         "packaging_referenced": len(referenced),
+        "binaries_target_kinds": binaries_target_kinds,
     }
+
+
+from component_drift import (
+    NFPM_BIN_SRC_RE,
+    WINDOWS_SERVICES_REL,
+    WIX_SERVICE_VARS,
+    WIX_VAR_REF_RE,
+    check_component_manifest_drift,
+    extract_nfpm_binaries,
+    extract_wix_binaries,
+    load_wix_service_vars,
+)

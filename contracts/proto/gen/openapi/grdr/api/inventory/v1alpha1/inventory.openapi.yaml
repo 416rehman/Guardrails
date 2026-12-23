@@ -1,0 +1,3721 @@
+openapi: 3.1.0
+info:
+  title: grdr.api.inventory.v1alpha1
+  description: API documentation for grdr.api.inventory.v1alpha1
+  version: 1.0.0
+paths:
+  /grdr.api.inventory.v1alpha1.InventoryService/AllowDeviceReenrolment:
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: AllowDeviceReenrolment
+      description: Authorizes an explicitly named replacement key for a revoked device.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.AllowDeviceReenrolment
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.AllowDeviceReenrolmentRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.AllowDeviceReenrolmentResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/ApproveDeviceAdmission:
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ApproveDeviceAdmission
+      description: Admits a waiting device so organisation packs and grants reach it.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ApproveDeviceAdmission
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness:
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: CheckIntegrationReadiness
+      description: Runs live readiness probes for a configured integration.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.CheckIntegrationReadiness
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.CheckIntegrationReadinessRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.CheckIntegrationReadinessResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/CreateDeploymentKey:
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: CreateDeploymentKey
+      description: Creates a new enrolment deployment key.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.CreateDeploymentKey
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.CreateDeploymentKeyRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.CreateDeploymentKeyResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/DeleteSuppressedAddress:
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: DeleteSuppressedAddress
+      description: Takes an address off the suppression list so alerts are sent to it again.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.DeleteSuppressedAddress
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeleteSuppressedAddressRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeleteSuppressedAddressResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin:
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: DeviceCheckin
+      description: Refreshes inventory from an authenticated endpoint and returns signed policy packs and grants.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.DeviceCheckin
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeviceCheckinRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeviceCheckinResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/EnrolDevice:
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: EnrolDevice
+      description: Exchanges an enrol-only credential and proof of possession for device registration.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.EnrolDevice
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.EnrolDeviceRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.EnrolDeviceResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/GetConnectConfig:
+    get:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: GetConnectConfig
+      description: Returns endpoint onboarding installers, deployment keys, OTLP fanout, and integrations.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.GetConnectConfig.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.GetConnectConfigRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.GetConnectConfigResponse'
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: GetConnectConfig
+      description: Returns endpoint onboarding installers, deployment keys, OTLP fanout, and integrations.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.GetConnectConfig
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.GetConnectConfigRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.GetConnectConfigResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/GetInventorySummary:
+    get:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: GetInventorySummary
+      description: Returns fleet-wide device, agent, MCP server and artifact totals, with the agent protection breakdown.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.GetInventorySummary.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.GetInventorySummaryRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.GetInventorySummaryResponse'
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: GetInventorySummary
+      description: Returns fleet-wide device, agent, MCP server and artifact totals, with the agent protection breakdown.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.GetInventorySummary
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.GetInventorySummaryRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.GetInventorySummaryResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/ListAgents:
+    get:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListAgents
+      description: Lists discovered AI coding agents across the fleet with keyset pagination.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListAgents.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListAgentsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListAgentsResponse'
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListAgents
+      description: Lists discovered AI coding agents across the fleet with keyset pagination.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListAgents
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListAgentsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListAgentsResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/ListArtifacts:
+    get:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListArtifacts
+      description: Lists discovered skills, rules, plugins, commands, and subagents with keyset pagination.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListArtifacts.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListArtifactsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListArtifactsResponse'
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListArtifacts
+      description: Lists discovered skills, rules, plugins, commands, and subagents with keyset pagination.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListArtifacts
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListArtifactsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListArtifactsResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/ListDeviceAdmissions:
+    get:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListDeviceAdmissions
+      description: Lists devices that joined with a key that needs approval and wait for an administrator.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListDeviceAdmissions.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListDeviceAdmissionsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListDeviceAdmissionsResponse'
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListDeviceAdmissions
+      description: Lists devices that joined with a key that needs approval and wait for an administrator.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListDeviceAdmissions
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListDeviceAdmissionsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListDeviceAdmissionsResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/ListDevices:
+    get:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListDevices
+      description: Lists enrolled devices with keyset pagination and AIP-160 filters.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListDevices.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListDevicesRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListDevicesResponse'
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListDevices
+      description: Lists enrolled devices with keyset pagination and AIP-160 filters.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListDevices
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListDevicesRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListDevicesResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/ListIntegrations:
+    get:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListIntegrations
+      description: Lists configured directory, SaaS, and export integrations.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListIntegrations.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListIntegrationsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListIntegrationsResponse'
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListIntegrations
+      description: Lists configured directory, SaaS, and export integrations.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListIntegrations
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListIntegrationsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListIntegrationsResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/ListMcpServers:
+    get:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListMcpServers
+      description: Lists discovered MCP servers across the fleet with keyset pagination.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListMcpServers.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListMcpServersRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListMcpServersResponse'
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListMcpServers
+      description: Lists discovered MCP servers across the fleet with keyset pagination.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListMcpServers
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListMcpServersRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListMcpServersResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/ListSuppressedAddresses:
+    get:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListSuppressedAddresses
+      description: Lists the email addresses the organisation's alerts no longer reach after a bounce or complaint.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListSuppressedAddresses.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListSuppressedAddressesRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListSuppressedAddressesResponse'
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListSuppressedAddresses
+      description: Lists the email addresses the organisation's alerts no longer reach after a bounce or complaint.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListSuppressedAddresses
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListSuppressedAddressesRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListSuppressedAddressesResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/ReleaseDevice:
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ReleaseDevice
+      description: Releases a device from the organisation; its next check-in returns it to standalone.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ReleaseDevice
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ReleaseDeviceRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ReleaseDeviceResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/RenderMdmConfig:
+    get:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: RenderMdmConfig
+      description: Renders an enterprise MDM or browser GPO deployment artifact.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.RenderMdmConfig.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.RenderMdmConfigRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.RenderMdmConfigResponse'
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: RenderMdmConfig
+      description: Renders an enterprise MDM or browser GPO deployment artifact.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.RenderMdmConfig
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.RenderMdmConfigRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.RenderMdmConfigResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/RevokeDeploymentKey:
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: RevokeDeploymentKey
+      description: Revokes an active enrolment deployment key.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.RevokeDeploymentKey
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.RevokeDeploymentKeyRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.RevokeDeploymentKeyResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/RevokeDevice:
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: RevokeDevice
+      description: Revokes one device's access to check-in and ingest.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.RevokeDevice
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.RevokeDeviceRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.RevokeDeviceResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/RotateDeviceKey:
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: RotateDeviceKey
+      description: Changes the key for an enrolled device after both keys authorize the transition.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.RotateDeviceKey
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.RotateDeviceKeyRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.RotateDeviceKeyResponse'
+components:
+  schemas:
+    base64:
+      type: boolean
+      examples:
+        - false
+      title: base64
+      description: Specifies if the message query param is base64 encoded, which may be required for binary data
+    compression:
+      examples:
+        - gzip
+      title: compression
+      enum:
+        - identity
+        - gzip
+        - br
+      description: Which compression algorithm to use for this request
+    connect:
+      examples:
+        - v1
+      title: connect
+      enum:
+        - v1
+      description: Define the version of the Connect protocol
+    connect-protocol-version:
+      type: number
+      examples:
+        - 1
+      title: Connect-Protocol-Version
+      description: Define the version of the Connect protocol
+      const: 1
+    connect-timeout-header:
+      type: number
+      examples:
+        - 1000
+      title: Connect-Timeout-Ms
+      description: Define the timeout, in ms
+    connect.error:
+      type: object
+      properties:
+        code:
+          type: string
+          examples:
+            - not_found
+          enum:
+            - canceled
+            - unknown
+            - invalid_argument
+            - deadline_exceeded
+            - not_found
+            - already_exists
+            - permission_denied
+            - resource_exhausted
+            - failed_precondition
+            - aborted
+            - out_of_range
+            - unimplemented
+            - internal
+            - unavailable
+            - data_loss
+            - unauthenticated
+          description: The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code].
+        message:
+          type: string
+          description: A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/connect.error_details.Any'
+          description: A list of messages that carry the error details. There is no limit on the number of messages.
+      title: Connect Error
+      additionalProperties: true
+      description: 'Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation'
+    connect.error_details.Any:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`.'
+        value:
+          type: string
+          format: byte
+          description: The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field.
+        debug:
+          type: object
+          title: Debug
+          additionalProperties: true
+          description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+      additionalProperties: true
+      description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    encoding:
+      examples:
+        - json
+      title: encoding
+      enum:
+        - proto
+        - json
+      description: Define which encoding or 'Message-Codec' to use
+    grdr.api.inventory.v1alpha1.AgentInventoryItem:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: Owning device identifier.
+        deviceName:
+          type: string
+          title: device_name
+          description: Owning device hostname.
+        agent:
+          title: agent
+          description: Discovered agent details.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.DiscoveredAgent'
+      title: AgentInventoryItem
+      additionalProperties: false
+      description: Discovered agent view paired with owning device metadata for flat fleet queries.
+    grdr.api.inventory.v1alpha1.AgentKindCount:
+      type: object
+      properties:
+        kind:
+          type: string
+          title: kind
+          description: Agent harness family kind, in the spelling first seen.
+        count:
+          type: string
+          title: count
+          format: int64
+          description: Agents of this kind across all devices.
+      title: AgentKindCount
+      additionalProperties: false
+      description: How many discovered agents belong to one agent harness kind.
+    grdr.api.inventory.v1alpha1.AllowDeviceReenrolmentRequest:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: Identifier of the revoked device permitted to re-enrol.
+        replacementKey:
+          title: replacement_key
+          description: Replacement Ed25519 public key authorized to re-enrol the device.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.TrustedKeyInfo'
+      title: AllowDeviceReenrolmentRequest
+      additionalProperties: false
+      description: Names the only replacement key allowed to re-enrol a device.
+    grdr.api.inventory.v1alpha1.AllowDeviceReenrolmentResponse:
+      type: object
+      title: AllowDeviceReenrolmentResponse
+      additionalProperties: false
+      description: Empty acknowledgement returned once replacement-key authorization is recorded.
+    grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionRequest:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: The device to admit.
+      title: ApproveDeviceAdmissionRequest
+      additionalProperties: false
+      description: Request for ApproveDeviceAdmission.
+    grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionResponse:
+      type: object
+      properties:
+        admission:
+          title: admission
+          description: The device that was admitted.
+          $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeviceAdmission'
+      title: ApproveDeviceAdmissionResponse
+      additionalProperties: false
+      description: Response for ApproveDeviceAdmission.
+    grdr.api.inventory.v1alpha1.CheckIntegrationReadinessRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Integration identifier to probe.
+      title: CheckIntegrationReadinessRequest
+      additionalProperties: false
+      description: Request for CheckIntegrationReadiness.
+    grdr.api.inventory.v1alpha1.CheckIntegrationReadinessResponse:
+      type: object
+      properties:
+        integration:
+          title: integration
+          description: Updated integration entry with fresh readiness checks.
+          $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.IntegrationEntry'
+      title: CheckIntegrationReadinessResponse
+      additionalProperties: false
+      description: Response for CheckIntegrationReadiness.
+    grdr.api.inventory.v1alpha1.CreateDeploymentKeyRequest:
+      type: object
+      properties:
+        label:
+          type: string
+          title: label
+          description: Operator label.
+        wave:
+          type: string
+          title: wave
+          description: Target deployment wave name.
+        maxUses:
+          type: integer
+          title: max_uses
+          description: Maximum permitted uses.
+        ttlDays:
+          type: integer
+          title: ttl_days
+          description: Validity duration in days.
+        requiresApproval:
+          type: boolean
+          title: requires_approval
+          description: An administrator approves each machine that joins with this key before organisation packs apply.
+        readers:
+          type: array
+          items:
+            type: string
+          title: readers
+          description: Who can read the activity of machines that join with this key.
+        installProfile:
+          title: install_profile
+          description: Install profile for machines that join with this key; the server default applies when unspecified.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.InstallProfile'
+      title: CreateDeploymentKeyRequest
+      additionalProperties: false
+      description: Request for CreateDeploymentKey.
+    grdr.api.inventory.v1alpha1.CreateDeploymentKeyResponse:
+      type: object
+      properties:
+        key:
+          title: key
+          description: Created deployment key metadata.
+          $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeploymentKey'
+        plaintextToken:
+          type: string
+          title: plaintext_token
+          description: One-time plaintext enrolment secret shown once to the creator.
+      title: CreateDeploymentKeyResponse
+      additionalProperties: false
+      description: Response for CreateDeploymentKey.
+    grdr.api.inventory.v1alpha1.DeleteSuppressedAddressRequest:
+      type: object
+      properties:
+        address:
+          type: string
+          title: address
+          description: The address to try again.
+      title: DeleteSuppressedAddressRequest
+      additionalProperties: false
+      description: Request for DeleteSuppressedAddress.
+    grdr.api.inventory.v1alpha1.DeleteSuppressedAddressResponse:
+      type: object
+      title: DeleteSuppressedAddressResponse
+      additionalProperties: false
+      description: Response for DeleteSuppressedAddress.
+    grdr.api.inventory.v1alpha1.DeploymentKey:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique deployment key identifier.
+        label:
+          type: string
+          title: label
+          description: Operator label.
+        tokenPreview:
+          type: string
+          title: token_preview
+          description: Redacted token preview prefix.
+        wave:
+          type: string
+          title: wave
+          description: Rollout wave name.
+        maxUses:
+          type: integer
+          title: max_uses
+          description: Maximum permitted enrolments.
+        usedCount:
+          type: integer
+          title: used_count
+          description: Consumed enrolment count.
+        status:
+          title: status
+          description: Key status.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.DeploymentKeyStatus'
+        createdAt:
+          type: string
+          title: created_at
+          description: RFC 3339 creation timestamp.
+        expiresAt:
+          type: string
+          title: expires_at
+          description: RFC 3339 expiry timestamp.
+        createdBy:
+          type: string
+          title: created_by
+          description: Creator identity.
+        requiresApproval:
+          type: boolean
+          title: requires_approval
+          description: An administrator approves each machine that joins with this key before organisation packs apply.
+        readers:
+          type: array
+          items:
+            type: string
+          title: readers
+          description: Who can read the activity of machines that join with this key, shown to the person joining.
+        installProfile:
+          title: install_profile
+          description: Install profile given to machines that join with this key.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.InstallProfile'
+      title: DeploymentKey
+      additionalProperties: false
+      description: Endpoint enrolment deployment key metadata (never carries plaintext secret after creation).
+    grdr.api.inventory.v1alpha1.DeviceAdmission:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: The waiting device.
+        hostname:
+          type: string
+          title: hostname
+          description: The hostname the device reported.
+        deploymentKeyId:
+          type: string
+          title: deployment_key_id
+          description: The deployment key the device joined with.
+        deploymentKeyLabel:
+          type: string
+          title: deployment_key_label
+          description: The label of that deployment key.
+        os:
+          type: string
+          title: os
+          description: The device's operating system.
+      title: DeviceAdmission
+      additionalProperties: false
+      description: A machine that joined with a key that needs approval, waiting for an administrator.
+    grdr.api.inventory.v1alpha1.DeviceCheckinRequest:
+      type: object
+      properties:
+        deviceId:
+          type:
+            - string
+            - "null"
+          title: device_id
+          description: Previously assigned device identifier if already enrolled.
+        hostname:
+          type: string
+          title: hostname
+          description: Endpoint hostname.
+        os:
+          type: string
+          title: os
+          description: Operating system identifier.
+        arch:
+          type: string
+          title: arch
+          description: CPU architecture.
+        installProfile:
+          title: install_profile
+          description: Daemon install profile.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.InstallProfile'
+        daemonVersion:
+          type: string
+          title: daemon_version
+          description: Daemon version string.
+        hookEffective:
+          type: boolean
+          title: hook_effective
+          description: Whether Guardrails hooks are active on the host.
+        agents:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.DiscoveredAgent'
+          title: agents
+          description: Agents discovered during local scan.
+        mcpServers:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.McpServerEntry'
+          title: mcp_servers
+          description: MCP servers discovered during local scan.
+        artifacts:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ArtifactEntry'
+          title: artifacts
+          description: Artifacts discovered during local scan.
+        userId:
+          type:
+            - string
+            - "null"
+          title: user_id
+          description: Optional attributed user identifier.
+        userDisplay:
+          type:
+            - string
+            - "null"
+          title: user_display
+          description: Optional attributed user display name.
+        devicePublicKey:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.TrustedKeyInfo'
+            - type: "null"
+          title: device_public_key
+          description: Endpoint Ed25519 signing public key metadata.
+        lastRefusal:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.CheckinRefusal'
+            - type: "null"
+          title: last_refusal
+          description: Last check-in reply the device refused, sent until a later reply is accepted.
+        serverTls:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ServerTlsReport'
+            - type: "null"
+          title: server_tls
+          description: Whether the endpoint pins the server certificate, and which published keys it accepts.
+        leaving:
+          type: boolean
+          title: leaving
+          description: The machine is leaving; the server records it and its reply releases the machine.
+        inventoryDelta:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.InventoryDelta'
+            - type: "null"
+          title: inventory_delta
+          description: 'Set when the agents, MCP servers and artifacts hold only what changed since the inventory the server last held for this device. Unset: they are the whole inventory.'
+      title: DeviceCheckinRequest
+      additionalProperties: false
+      description: Request for DeviceCheckin submitted by grdr-daemon endpoints.
+    grdr.api.inventory.v1alpha1.DeviceCheckinResponse:
+      type: object
+      properties:
+        device:
+          title: device
+          description: Authoritative enrolled device record.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Device'
+        packs:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.PolicyPack'
+          title: packs
+          description: Signed active policy packs to enforce locally.
+        grants:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.Grant'
+          title: grants
+          description: Active signed temporary grants targeting this device.
+        killSwitch:
+          title: kill_switch
+          description: Current emergency kill-switch state.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.KillSwitchState'
+        serverTime:
+          type: string
+          title: server_time
+          description: RFC 3339 authoritative server timestamp.
+        trustedKeys:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.TrustedKeyInfo'
+          title: trusted_keys
+          description: Trusted Ed25519 public keys for local signature verification.
+        tlsPins:
+          type: array
+          items:
+            type: string
+          title: tls_pins
+          description: 'SHA-256 hashes (hex) of the server certificate public keys: the serving one first, then the next one while it waits.'
+        enrolment:
+          title: enrolment
+          description: The machine's enrolment as the server records it.
+          $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeviceEnrolment'
+        orgIntelPacks:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.SignedOrgIntelPack'
+          title: org_intel_packs
+          description: Signed organisation threat-intelligence packs delivered to this device.
+      title: DeviceCheckinResponse
+      additionalProperties: false
+      description: Response for DeviceCheckin.
+    grdr.api.inventory.v1alpha1.DeviceEnrolment:
+      type: object
+      properties:
+        orgId:
+          type: string
+          title: org_id
+          description: Organisation of the deployment key that enrolled the machine.
+        admission:
+          type: string
+          title: admission
+          description: 'Admission state: pending, admitted or released.'
+        readers:
+          type: array
+          items:
+            type: string
+          title: readers
+          description: Who may read this machine's activity, as the deployment key names them.
+        lockedRules:
+          type: array
+          items:
+            type: string
+          title: locked_rules
+          description: Rule ids the organisation locks on this machine.
+      title: DeviceEnrolment
+      additionalProperties: false
+      description: The server's word on one machine's enrolment, carried in every signed check-in reply.
+    grdr.api.inventory.v1alpha1.EnrolDeviceRequest:
+      type: object
+      properties:
+        deviceId:
+          type:
+            - string
+            - "null"
+          title: device_id
+          description: Previously assigned device identifier if re-enrolling a revoked endpoint.
+        hostname:
+          type: string
+          title: hostname
+          description: Endpoint hostname.
+        os:
+          type: string
+          title: os
+          description: Operating system identifier.
+        arch:
+          type: string
+          title: arch
+          description: CPU architecture.
+        installProfile:
+          title: install_profile
+          description: Daemon install profile.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.InstallProfile'
+        daemonVersion:
+          type: string
+          title: daemon_version
+          description: Daemon version string.
+        hookEffective:
+          type: boolean
+          title: hook_effective
+          description: Whether Guardrails hooks are active on the host.
+        agents:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.DiscoveredAgent'
+          title: agents
+          description: Agents discovered during initial local scan.
+        mcpServers:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.McpServerEntry'
+          title: mcp_servers
+          description: MCP servers discovered during initial local scan.
+        artifacts:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ArtifactEntry'
+          title: artifacts
+          description: Artifacts discovered during initial local scan.
+        userId:
+          type:
+            - string
+            - "null"
+          title: user_id
+          description: Optional attributed user identifier.
+        userDisplay:
+          type:
+            - string
+            - "null"
+          title: user_display
+          description: Optional attributed user display name.
+        devicePublicKey:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.TrustedKeyInfo'
+            - type: "null"
+          title: device_public_key
+          description: Endpoint Ed25519 signing public key metadata.
+        lastRefusal:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.CheckinRefusal'
+            - type: "null"
+          title: last_refusal
+          description: Last check-in reply the device refused, if retrying after a reset.
+        serverTls:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ServerTlsReport'
+            - type: "null"
+          title: server_tls
+          description: Whether the endpoint pins the server certificate, and which published keys it accepts.
+      title: EnrolDeviceRequest
+      additionalProperties: false
+      description: Initial registration request submitted by grdr-daemon endpoints on EnrolDevice.
+    grdr.api.inventory.v1alpha1.EnrolDeviceResponse:
+      type: object
+      properties:
+        device:
+          title: device
+          description: Authoritative enrolled device record.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Device'
+        packs:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.PolicyPack'
+          title: packs
+          description: Signed active policy packs to enforce locally.
+        grants:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.Grant'
+          title: grants
+          description: Active signed temporary grants targeting this device.
+        killSwitch:
+          title: kill_switch
+          description: Current emergency kill-switch state.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.KillSwitchState'
+        serverTime:
+          type: string
+          title: server_time
+          description: RFC 3339 authoritative server timestamp.
+        trustedKeys:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.TrustedKeyInfo'
+          title: trusted_keys
+          description: Trusted Ed25519 public keys for local signature verification.
+        tlsPins:
+          type: array
+          items:
+            type: string
+          title: tls_pins
+          description: 'SHA-256 hashes (hex) of the server certificate public keys: the serving one first, then the next one while it waits.'
+        enrolment:
+          title: enrolment
+          description: The machine's enrolment as the server records it.
+          $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeviceEnrolment'
+      title: EnrolDeviceResponse
+      additionalProperties: false
+      description: Initial registration response returned for EnrolDevice.
+    grdr.api.inventory.v1alpha1.GetConnectConfigRequest:
+      type: object
+      title: GetConnectConfigRequest
+      additionalProperties: false
+      description: Request for GetConnectConfig.
+    grdr.api.inventory.v1alpha1.GetConnectConfigResponse:
+      type: object
+      properties:
+        serverOrigin:
+          type: string
+          title: server_origin
+          description: Authoritative server origin URL.
+        installers:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.InstallerSpec'
+          title: installers
+          description: Supported endpoint installer commands.
+        deploymentKeys:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeploymentKey'
+          title: deployment_keys
+          description: Provisioned enrolment deployment keys.
+        otlp:
+          title: otlp
+          description: Local OTLP telemetry fanout state.
+          $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.OtlpFanoutConfig'
+        integrations:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.IntegrationEntry'
+          title: integrations
+          description: Configured directory, SaaS, and export integrations.
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+        deploymentKeyProfileOptions:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: deployment_key_profile_options
+          description: Allowed deployment key profile options served from defaults.toml.
+        defaultKeyProfile:
+          type: string
+          title: default_key_profile
+          description: Default deployment key profile identifier.
+        defaultKeyWave:
+          type: string
+          title: default_key_wave
+          description: Default rollout wave label for newly issued deployment keys.
+        defaultKeyMaxUses:
+          type: integer
+          title: default_key_max_uses
+          description: Default max-uses count for newly issued deployment keys.
+        defaultKeyTtlDays:
+          type: integer
+          title: default_key_ttl_days
+          description: Default TTL in days for newly issued deployment keys.
+      title: GetConnectConfigResponse
+      additionalProperties: false
+      description: Response for GetConnectConfig.
+    grdr.api.inventory.v1alpha1.GetInventorySummaryRequest:
+      type: object
+      title: GetInventorySummaryRequest
+      additionalProperties: false
+      description: Request for GetInventorySummary.
+    grdr.api.inventory.v1alpha1.GetInventorySummaryResponse:
+      type: object
+      properties:
+        deviceCount:
+          type: string
+          title: device_count
+          format: int64
+          description: Enrolled devices.
+        onlineDeviceCount:
+          type: string
+          title: online_device_count
+          format: int64
+          description: Devices that checked in recently.
+        agentCount:
+          type: string
+          title: agent_count
+          format: int64
+          description: Discovered agents across all devices.
+        agentDiscoveryOnlyCount:
+          type: string
+          title: agent_discovery_only_count
+          format: int64
+          description: Agents with no hook installed and no containment boundary.
+        agentHookCount:
+          type: string
+          title: agent_hook_count
+          format: int64
+          description: Agents with a hook installed and no containment boundary.
+        agentSandboxedCount:
+          type: string
+          title: agent_sandboxed_count
+          format: int64
+          description: Agents running inside a containment boundary (AL3 or AL4).
+        mcpServerCount:
+          type: string
+          title: mcp_server_count
+          format: int64
+          description: Discovered MCP servers across all devices.
+        mcpPinnedCount:
+          type: string
+          title: mcp_pinned_count
+          format: int64
+          description: MCP servers pinned to an approved digest or manifest.
+        mcpStdioCount:
+          type: string
+          title: mcp_stdio_count
+          format: int64
+          description: MCP servers reached over the stdio transport.
+        artifactCount:
+          type: string
+          title: artifact_count
+          format: int64
+          description: Discovered skills, rules, plugins, commands and subagents.
+        artifactFlaggedCount:
+          type: string
+          title: artifact_flagged_count
+          format: int64
+          description: Artifacts carrying at least one risk flag.
+        artifactPinnedCount:
+          type: string
+          title: artifact_pinned_count
+          format: int64
+          description: Artifacts pinned by policy or digest.
+        agentKinds:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.AgentKindCount'
+          title: agent_kinds
+          description: Agent harness kinds with their agent counts, most common first.
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: GetInventorySummaryResponse
+      additionalProperties: false
+      description: |-
+        Fleet-wide inventory totals for the caller's organisation, counted over every machine and
+         independent of any list filter or page.
+    grdr.api.inventory.v1alpha1.InstallerSpec:
+      type: object
+      properties:
+        platform:
+          type: string
+          title: platform
+          description: Target OS identifier.
+        label:
+          type: string
+          title: label
+          description: Human-readable installer title.
+        version:
+          type: string
+          title: version
+          description: Distributed binary version.
+        command:
+          type: string
+          title: command
+          description: Shell or package install command.
+        sha256:
+          type: string
+          title: sha256
+          description: SHA-256 verification digest.
+        doctorCommand:
+          type: string
+          title: doctor_command
+          description: Verification doctor command.
+        notes:
+          type: string
+          title: notes
+          description: Deployment notes.
+      title: InstallerSpec
+      additionalProperties: false
+      description: Platform endpoint installer specification for onboarding teams.
+    grdr.api.inventory.v1alpha1.IntegrationEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique integration identifier.
+        name:
+          type: string
+          title: name
+          description: Integration display name.
+        provider:
+          type: string
+          title: provider
+          description: Vendor or protocol provider name.
+        category:
+          title: category
+          description: Integration category.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.IntegrationCategory'
+        state:
+          title: state
+          description: Computed operational health state.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.IntegrationHealthState'
+        syncedUsers:
+          type: integer
+          title: synced_users
+          description: Synchronised user count.
+        lastSyncAt:
+          type:
+            - string
+            - "null"
+          title: last_sync_at
+          description: RFC 3339 timestamp of the last sync if any.
+        credentialExpiresInDays:
+          type:
+            - integer
+            - "null"
+          title: credential_expires_in_days
+          description: Remaining credential lifetime in days if known.
+        detail:
+          type: string
+          title: detail
+          description: Operational status detail.
+        readinessChecks:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ReadinessCheck'
+          title: readiness_checks
+          description: Executed readiness checks.
+      title: IntegrationEntry
+      additionalProperties: false
+      description: Configured external directory, SaaS, or SIEM integration entry.
+    grdr.api.inventory.v1alpha1.InventoryDelta:
+      type: object
+      properties:
+        removedItemKeys:
+          type: array
+          items:
+            type: string
+          title: removed_item_keys
+          description: Keys of the items that no longer exist on the endpoint.
+        inventoryDigest:
+          type: string
+          title: inventory_digest
+          description: SHA-256 (hex) digest of the endpoint's whole inventory after this change; the server refuses the merge when its result hashes differently.
+      title: InventoryDelta
+      additionalProperties: false
+      description: What a check-in changed in a device's inventory, so an unchanged rescan sends no item bodies.
+    grdr.api.inventory.v1alpha1.ListAgentsRequest:
+      type: object
+      properties:
+        pageSize:
+          type: integer
+          title: page_size
+          description: Requested page size (default 50, maximum 1000).
+        pageToken:
+          type: string
+          title: page_token
+          description: AEAD-sealed opaque page cursor token.
+        filter:
+          type: string
+          title: filter
+          description: Bounded AIP-160 filter expression.
+        orderBy:
+          type: string
+          title: order_by
+          description: Sort specification over sortable agent fields.
+      title: ListAgentsRequest
+      additionalProperties: false
+      description: Request for ListAgents using AIP-158 cursor pagination and AIP-160 filters.
+    grdr.api.inventory.v1alpha1.ListAgentsResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.AgentInventoryItem'
+          title: items
+          description: Current page of discovered agents.
+        pageInfo:
+          title: page_info
+          description: AIP-158 cursor pagination metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PageInfo'
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListAgentsResponse
+      additionalProperties: false
+      description: Response for ListAgents.
+    grdr.api.inventory.v1alpha1.ListArtifactsRequest:
+      type: object
+      properties:
+        pageSize:
+          type: integer
+          title: page_size
+          description: Requested page size (default 50, maximum 1000).
+        pageToken:
+          type: string
+          title: page_token
+          description: AEAD-sealed opaque page cursor token.
+        filter:
+          type: string
+          title: filter
+          description: Bounded AIP-160 filter expression.
+        orderBy:
+          type: string
+          title: order_by
+          description: Sort specification over sortable artifact fields.
+      title: ListArtifactsRequest
+      additionalProperties: false
+      description: Request for ListArtifacts using AIP-158 cursor pagination and AIP-160 filters.
+    grdr.api.inventory.v1alpha1.ListArtifactsResponse:
+      type: object
+      properties:
+        artifacts:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ArtifactEntry'
+          title: artifacts
+          description: Current page of discovered agent artifacts.
+        pageInfo:
+          title: page_info
+          description: AIP-158 cursor pagination metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PageInfo'
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListArtifactsResponse
+      additionalProperties: false
+      description: Response for ListArtifacts.
+    grdr.api.inventory.v1alpha1.ListDeviceAdmissionsRequest:
+      type: object
+      title: ListDeviceAdmissionsRequest
+      additionalProperties: false
+      description: Request for ListDeviceAdmissions.
+    grdr.api.inventory.v1alpha1.ListDeviceAdmissionsResponse:
+      type: object
+      properties:
+        admissions:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeviceAdmission'
+          title: admissions
+          description: Devices waiting for an administrator's approval.
+      title: ListDeviceAdmissionsResponse
+      additionalProperties: false
+      description: Response for ListDeviceAdmissions.
+    grdr.api.inventory.v1alpha1.ListDevicesRequest:
+      type: object
+      properties:
+        pageSize:
+          type: integer
+          title: page_size
+          description: Requested page size (default 50, maximum 1000).
+        pageToken:
+          type: string
+          title: page_token
+          description: AEAD-sealed opaque page cursor token.
+        filter:
+          type: string
+          title: filter
+          description: Bounded AIP-160 filter expression over filterable Device fields.
+        orderBy:
+          type: string
+          title: order_by
+          description: Sort specification over sortable Device fields.
+      title: ListDevicesRequest
+      additionalProperties: false
+      description: Request for ListDevices using AIP-158 cursor pagination and AIP-160 filters.
+    grdr.api.inventory.v1alpha1.ListDevicesResponse:
+      type: object
+      properties:
+        devices:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.Device'
+          title: devices
+          description: Current page of enrolled devices.
+        pageInfo:
+          title: page_info
+          description: AIP-158 cursor pagination metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PageInfo'
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListDevicesResponse
+      additionalProperties: false
+      description: Response for ListDevices.
+    grdr.api.inventory.v1alpha1.ListIntegrationsRequest:
+      type: object
+      title: ListIntegrationsRequest
+      additionalProperties: false
+      description: Request for ListIntegrations.
+    grdr.api.inventory.v1alpha1.ListIntegrationsResponse:
+      type: object
+      properties:
+        integrations:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.IntegrationEntry'
+          title: integrations
+          description: Configured directory, SaaS, and SIEM integrations.
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListIntegrationsResponse
+      additionalProperties: false
+      description: Response for ListIntegrations.
+    grdr.api.inventory.v1alpha1.ListMcpServersRequest:
+      type: object
+      properties:
+        pageSize:
+          type: integer
+          title: page_size
+          description: Requested page size (default 50, maximum 1000).
+        pageToken:
+          type: string
+          title: page_token
+          description: AEAD-sealed opaque page cursor token.
+        filter:
+          type: string
+          title: filter
+          description: Bounded AIP-160 filter expression.
+        orderBy:
+          type: string
+          title: order_by
+          description: Sort specification over sortable MCP server fields.
+      title: ListMcpServersRequest
+      additionalProperties: false
+      description: Request for ListMcpServers using AIP-158 cursor pagination and AIP-160 filters.
+    grdr.api.inventory.v1alpha1.ListMcpServersResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.McpInventoryItem'
+          title: items
+          description: Current page of MCP servers.
+        pageInfo:
+          title: page_info
+          description: AIP-158 cursor pagination metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PageInfo'
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListMcpServersResponse
+      additionalProperties: false
+      description: Response for ListMcpServers.
+    grdr.api.inventory.v1alpha1.ListSuppressedAddressesRequest:
+      type: object
+      title: ListSuppressedAddressesRequest
+      additionalProperties: false
+      description: Request for ListSuppressedAddresses.
+    grdr.api.inventory.v1alpha1.ListSuppressedAddressesResponse:
+      type: object
+      properties:
+        addresses:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.SuppressedAddress'
+          title: addresses
+          description: Addresses the organisation's alerts no longer reach, in address order.
+      title: ListSuppressedAddressesResponse
+      additionalProperties: false
+      description: Response for ListSuppressedAddresses.
+    grdr.api.inventory.v1alpha1.McpInventoryItem:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: Owning device identifier.
+        deviceName:
+          type: string
+          title: device_name
+          description: Owning device hostname.
+        server:
+          title: server
+          description: Discovered MCP server details.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.McpServerEntry'
+      title: McpInventoryItem
+      additionalProperties: false
+      description: Discovered MCP server paired with owning device metadata.
+    grdr.api.inventory.v1alpha1.OtlpFanoutConfig:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+          title: enabled
+          description: Whether local OTLP fanout is active.
+        grpcPort:
+          type: integer
+          title: grpc_port
+          description: gRPC listener port.
+        httpPort:
+          type: integer
+          title: http_port
+          description: HTTP listener port.
+        bindAddress:
+          type: string
+          title: bind_address
+          description: Loopback or configured bind address.
+        downstreamTargets:
+          type: array
+          items:
+            type: string
+          title: downstream_targets
+          description: Configured downstream collector targets.
+        loopbackOnly:
+          type: boolean
+          title: loopback_only
+          description: True when bound strictly to loopback.
+        acceptedSpans24h:
+          type: string
+          title: accepted_spans_24h
+          format: int64
+          description: Accepted span count over the last 24 hours.
+      title: OtlpFanoutConfig
+      additionalProperties: false
+      description: Local OTLP telemetry fanout status and configuration.
+    grdr.api.inventory.v1alpha1.ReadinessCheck:
+      type: object
+      properties:
+        name:
+          type: string
+          title: name
+          description: Check name.
+        passed:
+          type: boolean
+          title: passed
+          description: True when check succeeded.
+        detail:
+          type: string
+          title: detail
+          description: Diagnostic summary.
+      title: ReadinessCheck
+      additionalProperties: false
+      description: Readiness probe check for an integration connector.
+    grdr.api.inventory.v1alpha1.ReleaseDeviceRequest:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: The device to release from the organisation.
+      title: ReleaseDeviceRequest
+      additionalProperties: false
+      description: Request for ReleaseDevice.
+    grdr.api.inventory.v1alpha1.ReleaseDeviceResponse:
+      type: object
+      title: ReleaseDeviceResponse
+      additionalProperties: false
+      description: Response for ReleaseDevice.
+    grdr.api.inventory.v1alpha1.RenderMdmConfigRequest:
+      type: object
+      properties:
+        format:
+          title: format
+          description: Target MDM or browser GPO format.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.MdmFormat'
+        deploymentKeyId:
+          type:
+            - string
+            - "null"
+          title: deployment_key_id
+          description: Optional deployment key identifier to embed.
+        includeBrowserExtension:
+          type: boolean
+          title: include_browser_extension
+          description: Whether to include browser extension policy enforcement.
+        updateAuthority:
+          type: string
+          title: update_authority
+          description: Update authority URL embedded in generated manifests.
+        enrolmentKey:
+          type: string
+          title: enrolment_key
+          description: The enrolment key an enrolling script carries; it must be the key named by deployment_key_id.
+      title: RenderMdmConfigRequest
+      additionalProperties: false
+      description: Request for RenderMdmConfig.
+    grdr.api.inventory.v1alpha1.RenderMdmConfigResponse:
+      type: object
+      properties:
+        format:
+          title: format
+          description: Rendered MDM format.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.MdmFormat'
+        filename:
+          type: string
+          title: filename
+          description: Suggested configuration filename.
+        contentType:
+          type: string
+          title: content_type
+          description: Configuration MIME content type.
+        payload:
+          type: string
+          title: payload
+          description: Rendered profile or script payload.
+        deploymentNotes:
+          type: array
+          items:
+            type: string
+          title: deployment_notes
+          description: Rollout guidance notes for administrators.
+      title: RenderMdmConfigResponse
+      additionalProperties: false
+      description: Response for RenderMdmConfig.
+    grdr.api.inventory.v1alpha1.RevokeDeploymentKeyRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Deployment key identifier to revoke.
+      title: RevokeDeploymentKeyRequest
+      additionalProperties: false
+      description: Request for RevokeDeploymentKey.
+    grdr.api.inventory.v1alpha1.RevokeDeploymentKeyResponse:
+      type: object
+      properties:
+        key:
+          title: key
+          description: Updated revoked deployment key metadata.
+          $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeploymentKey'
+      title: RevokeDeploymentKeyResponse
+      additionalProperties: false
+      description: Response for RevokeDeploymentKey.
+    grdr.api.inventory.v1alpha1.RevokeDeviceRequest:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: Identifier of the enrolled device to revoke.
+      title: RevokeDeviceRequest
+      additionalProperties: false
+      description: Request to revoke a device's check-in and ingest credentials.
+    grdr.api.inventory.v1alpha1.RevokeDeviceResponse:
+      type: object
+      title: RevokeDeviceResponse
+      additionalProperties: false
+      description: Empty acknowledgement returned once the device is revoked.
+    grdr.api.inventory.v1alpha1.RotateDeviceKeyRequest:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: Identifier of the enrolled device rotating its signing key.
+        newKey:
+          title: new_key
+          description: Replacement Ed25519 public key metadata to register.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.TrustedKeyInfo'
+        oldKeySignatureB64:
+          type: string
+          title: old_key_signature_b64
+          description: Base64-encoded signature by the outgoing device key authorizing the rotation.
+        newKeySignatureB64:
+          type: string
+          title: new_key_signature_b64
+          description: Base64-encoded signature by the replacement key proving possession.
+      title: RotateDeviceKeyRequest
+      additionalProperties: false
+      description: The old device key authorizes its successor, which also proves possession.
+    grdr.api.inventory.v1alpha1.RotateDeviceKeyResponse:
+      type: object
+      title: RotateDeviceKeyResponse
+      additionalProperties: false
+      description: Empty acknowledgement returned once the device key rotation is stored.
+    grdr.api.inventory.v1alpha1.ServerTlsReport:
+      type: object
+      properties:
+        pinning:
+          type: boolean
+          title: pinning
+          description: True when the endpoint accepts only pinned server certificate keys.
+        acceptedPins:
+          type: array
+          items:
+            type: string
+          title: accepted_pins
+          description: The keys the server published (SHA-256 hex of each public key) that the endpoint accepts.
+      title: ServerTlsReport
+      additionalProperties: false
+      description: The server certificate keys an endpoint accepts, reported in every check-in.
+    grdr.api.inventory.v1alpha1.SuppressedAddress:
+      type: object
+      properties:
+        address:
+          type: string
+          title: address
+          description: The email address, in lower case.
+        reason:
+          type: string
+          title: reason
+          description: 'Why the address is listed: `bounced` or `complained`.'
+        suppressedAt:
+          type: string
+          title: suppressed_at
+          description: RFC 3339 timestamp of when the address was listed.
+      title: SuppressedAddress
+      additionalProperties: false
+      description: An email address the organisation's alerts no longer reach after a bounce or complaint.
+    grdr.common.v1alpha1.ActionClass:
+      type: string
+      title: ActionClass
+      enum:
+        - ACTION_CLASS_UNSPECIFIED
+        - ACTION_CLASS_EXEC
+        - ACTION_CLASS_FILE_READ
+        - ACTION_CLASS_FILE_WRITE
+        - ACTION_CLASS_FILE_DELETE
+        - ACTION_CLASS_NET_CONNECT
+        - ACTION_CLASS_NET_REQUEST
+        - ACTION_CLASS_LLM_REQUEST
+        - ACTION_CLASS_MCP_CONNECT
+        - ACTION_CLASS_MCP_CALL
+        - ACTION_CLASS_CRED_USE
+        - ACTION_CLASS_AGENT_SPAWN
+        - ACTION_CLASS_CONFIG_CHANGE
+        - ACTION_CLASS_ELEVATE
+        - ACTION_CLASS_UI_ACT
+        - ACTION_CLASS_DATA_FLOW
+      description: High-level agent action classification evaluated by policy (closed enum; Design 04 R-1/13).
+    grdr.common.v1alpha1.ApprovalGrade:
+      type: string
+      title: ApprovalGrade
+      enum:
+        - APPROVAL_GRADE_UNSPECIFIED
+        - APPROVAL_GRADE_G0
+        - APPROVAL_GRADE_G1
+        - APPROVAL_GRADE_G2
+        - APPROVAL_GRADE_G3
+      description: Approval grade required to grant an Ask/StepUp request.
+    grdr.common.v1alpha1.ArtifactEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Stable identity over install scope, route and relative path; content_digest is the version.
+        name:
+          type: string
+          title: name
+          description: Artifact name.
+        kind:
+          title: kind
+          description: Artifact classification.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ArtifactKind'
+        scope:
+          title: scope
+          description: Filesystem installation scope.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ArtifactScope'
+        sourceAgent:
+          type: string
+          title: source_agent
+          description: 'First of source_agents: the originating agent harness.'
+        path:
+          type: string
+          title: path
+          description: Host path of the artifact manifest or file.
+        contentDigest:
+          type: string
+          title: content_digest
+          description: SHA-256 content digest.
+        fileCount:
+          type: string
+          title: file_count
+          format: int64
+          description: File count inside the artifact directory.
+        totalBytes:
+          type: string
+          title: total_bytes
+          format: int64
+          description: Total byte size.
+        usageCount:
+          type: integer
+          title: usage_count
+          description: Observed invocation count.
+        pinned:
+          type: boolean
+          title: pinned
+          description: True when pinned by policy or digest.
+        deviceId:
+          type: string
+          title: device_id
+          description: Owning endpoint device identifier.
+        deviceName:
+          type: string
+          title: device_name
+          description: Owning endpoint hostname.
+        userId:
+          type:
+            - string
+            - "null"
+          title: user_id
+          description: Optional owning user identifier or pseudonym.
+        detectedAt:
+          type: string
+          title: detected_at
+          description: RFC 3339 detection timestamp.
+        kindOther:
+          type:
+            - string
+            - "null"
+          title: kind_other
+          description: Optional custom artifact kind label when ARTIFACT_KIND_OTHER is used.
+        sourceAgents:
+          type: array
+          items:
+            type: string
+          title: source_agents
+          description: Every agent harness whose route leads to this artifact, sorted by name.
+        riskSignals:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ArtifactRiskSignal'
+          title: risk_signals
+          description: Rules of the artifact-inspection pack that matched the artifact.
+      title: ArtifactEntry
+      additionalProperties: false
+      description: Discovered agent artifact such as a skill, rule, plugin, command, or subagent.
+    grdr.common.v1alpha1.ArtifactKind:
+      type: string
+      title: ArtifactKind
+      enum:
+        - ARTIFACT_KIND_UNSPECIFIED
+        - ARTIFACT_KIND_SKILL
+        - ARTIFACT_KIND_RULE
+        - ARTIFACT_KIND_PLUGIN
+        - ARTIFACT_KIND_COMMAND
+        - ARTIFACT_KIND_SUBAGENT
+        - ARTIFACT_KIND_OTHER
+      description: Type of AI coding artifact discovered on an endpoint.
+    grdr.common.v1alpha1.ArtifactRiskSignal:
+      type: object
+      properties:
+        ruleId:
+          type: string
+          title: rule_id
+          description: Pack rule identifier, for example `has-scripts`; policy reads it as a set member.
+        severity:
+          title: severity
+          description: Severity the pack declares for the rule.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingSeverity'
+        message:
+          type: string
+          title: message
+          description: Text the pack declares for the rule, shown to the person reviewing the artifact.
+      title: ArtifactRiskSignal
+      additionalProperties: false
+      description: One rule of the artifact-inspection pack that matched an artifact.
+    grdr.common.v1alpha1.ArtifactScope:
+      type: string
+      title: ArtifactScope
+      enum:
+        - ARTIFACT_SCOPE_UNSPECIFIED
+        - ARTIFACT_SCOPE_USER
+        - ARTIFACT_SCOPE_WORKSPACE
+        - ARTIFACT_SCOPE_MANAGED
+      description: Scope where an artifact is installed on the host.
+    grdr.common.v1alpha1.AssuranceLevel:
+      type: string
+      title: AssuranceLevel
+      enum:
+        - ASSURANCE_LEVEL_UNSPECIFIED
+        - ASSURANCE_LEVEL_AL0
+        - ASSURANCE_LEVEL_AL1
+        - ASSURANCE_LEVEL_AL2
+        - ASSURANCE_LEVEL_AL3
+        - ASSURANCE_LEVEL_AL4
+      description: Composite endpoint/agent assurance level (AL0..AL4).
+    grdr.common.v1alpha1.AssuranceRecord:
+      type: object
+      properties:
+        visibility:
+          title: visibility
+          description: Telemetry visibility strength.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Visibility'
+        control:
+          title: control
+          description: Control boundary strength.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ControlStrength'
+        onFailure:
+          title: on_failure
+          description: Failure open/closed behaviour.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.OnFailure'
+        tamper:
+          title: tamper
+          description: Tamper resistance grade.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.TamperGrade'
+      title: AssuranceRecord
+      additionalProperties: false
+      description: Assurance dimensions describing endpoint visibility and enforcement strength.
+    grdr.common.v1alpha1.CheckinRefusal:
+      type: object
+      properties:
+        code:
+          type: string
+          title: code
+          description: Stable GRDR error code of the refusal.
+        refusedAt:
+          type: string
+          title: refused_at
+          description: RFC 3339 time at which the device refused the reply.
+      title: CheckinRefusal
+      additionalProperties: false
+      description: The last check-in reply that a device refused, reported back by the device.
+    grdr.common.v1alpha1.ConfigOption:
+      type: object
+      properties:
+        value:
+          type: string
+          title: value
+          description: Stable identifier value submitted to API requests.
+        label:
+          type: string
+          title: label
+          description: Human-readable display label for console and operator forms.
+      title: ConfigOption
+      additionalProperties: false
+      description: Value-and-label option entry supplied by server configuration schemas.
+    grdr.common.v1alpha1.ControlStrength:
+      type: string
+      title: ControlStrength
+      enum:
+        - CONTROL_STRENGTH_UNSPECIFIED
+        - CONTROL_STRENGTH_NONE
+        - CONTROL_STRENGTH_REQUEST
+        - CONTROL_STRENGTH_SCOPED_BOUNDARY
+        - CONTROL_STRENGTH_MANDATORY_BOUNDARY
+      description: Enforcement boundary control strength.
+    grdr.common.v1alpha1.DeploymentKeyStatus:
+      type: string
+      title: DeploymentKeyStatus
+      enum:
+        - DEPLOYMENT_KEY_STATUS_UNSPECIFIED
+        - DEPLOYMENT_KEY_STATUS_ACTIVE
+        - DEPLOYMENT_KEY_STATUS_EXHAUSTED
+        - DEPLOYMENT_KEY_STATUS_EXPIRED
+        - DEPLOYMENT_KEY_STATUS_REVOKED
+      description: Status of a device enrolment deployment key.
+    grdr.common.v1alpha1.Device:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique device identifier.
+        hostname:
+          type: string
+          title: hostname
+          description: Endpoint hostname.
+        os:
+          type: string
+          title: os
+          description: Operating system identifier.
+        arch:
+          type: string
+          title: arch
+          description: CPU architecture.
+        installProfile:
+          title: install_profile
+          description: Daemon install profile.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.InstallProfile'
+        daemonVersion:
+          type: string
+          title: daemon_version
+          description: Running grdr-daemon semantic version.
+        online:
+          type: boolean
+          title: online
+          description: True when endpoint checked in recently.
+        hookEffective:
+          type: boolean
+          title: hook_effective
+          description: True when endpoint interception hooks are verified active.
+        agents:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.DiscoveredAgent'
+          title: agents
+          description: Agents discovered on this device.
+        mcpServers:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.McpServerEntry'
+          title: mcp_servers
+          description: MCP servers configured on this device.
+        artifacts:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ArtifactEntry'
+          title: artifacts
+          description: Artifacts discovered on this device.
+        userId:
+          type:
+            - string
+            - "null"
+          title: user_id
+          description: Optional attributed user identifier or pseudonym.
+        userDisplay:
+          type:
+            - string
+            - "null"
+          title: user_display
+          description: Optional attributed user display label.
+        lastSeen:
+          type: string
+          title: last_seen
+          description: RFC 3339 last check-in timestamp.
+        publicKey:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.TrustedKeyInfo'
+            - type: "null"
+          title: public_key
+          description: Device Ed25519 signing public key metadata.
+        lastRefusal:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.CheckinRefusal'
+            - type: "null"
+          title: last_refusal
+          description: Last check-in reply this device refused, until a later reply is accepted.
+      title: Device
+      additionalProperties: false
+      description: Enrolled endpoint device managed by Guardrails ADR.
+    grdr.common.v1alpha1.DiscoveredAgent:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique agent instance identifier.
+        name:
+          type: string
+          title: name
+          description: Display name of the agent harness.
+        kind:
+          type: string
+          title: kind
+          description: Agent harness family kind.
+        configPath:
+          type: string
+          title: config_path
+          description: Host configuration file path.
+        hookInstalled:
+          type: boolean
+          title: hook_installed
+          description: True when Guardrails interception hooks are installed.
+        mcpCount:
+          type: string
+          title: mcp_count
+          format: int64
+          description: Number of MCP servers declared under this agent.
+        assurance:
+          title: assurance
+          description: Multi-axis assurance record.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.AssuranceRecord'
+        assuranceLevel:
+          title: assurance_level
+          description: Composite assurance tier AL0..AL4.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.AssuranceLevel'
+        sponsor:
+          type:
+            - string
+            - "null"
+          title: sponsor
+          description: Optional human or team sponsor pseudonym/name.
+        detectedAt:
+          type: string
+          title: detected_at
+          description: RFC 3339 discovery timestamp.
+      title: DiscoveredAgent
+      additionalProperties: false
+      description: AI coding agent discovered on an endpoint device.
+    grdr.common.v1alpha1.FindingSeverity:
+      type: string
+      title: FindingSeverity
+      enum:
+        - FINDING_SEVERITY_UNSPECIFIED
+        - FINDING_SEVERITY_LOW
+        - FINDING_SEVERITY_MEDIUM
+        - FINDING_SEVERITY_HIGH
+        - FINDING_SEVERITY_CRITICAL
+      description: Severity level of a finding or incident.
+    grdr.common.v1alpha1.Grant:
+      type: object
+      properties:
+        grantId:
+          type: string
+          title: grant_id
+          description: Unique grant identifier.
+        ruleId:
+          type: string
+          title: rule_id
+          description: Rule identifier covered by this grant.
+        sessionId:
+          type: string
+          title: session_id
+          description: Session identifier bound when scope is once or session.
+        deviceId:
+          type: string
+          title: device_id
+          description: Device identifier or wildcard.
+        actionClass:
+          title: action_class
+          description: Permitted action class.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+        targetPattern:
+          type: string
+          title: target_pattern
+          description: Target match pattern.
+        scope:
+          title: scope
+          description: Grant lifetime scope.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.GrantScope'
+        grade:
+          title: grade
+          description: Approval grade used to authorise the grant.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ApprovalGrade'
+        grantedAt:
+          type: string
+          title: granted_at
+          description: RFC 3339 grant creation timestamp.
+        expiresAt:
+          type:
+            - string
+            - "null"
+          title: expires_at
+          description: Optional RFC 3339 expiry timestamp.
+        remainingUses:
+          type:
+            - integer
+            - "null"
+          title: remaining_uses
+          description: Optional remaining single-use count.
+        note:
+          type: string
+          title: note
+          description: Approver rationale note.
+        keyId:
+          type:
+            - string
+            - "null"
+          title: key_id
+          description: Signing key identifier.
+        signature:
+          type:
+            - string
+            - "null"
+          title: signature
+          description: Base64 Ed25519 signature.
+      title: Grant
+      additionalProperties: false
+      description: Signed temporary approval grant distributed to endpoints.
+    grdr.common.v1alpha1.GrantScope:
+      type: string
+      title: GrantScope
+      enum:
+        - GRANT_SCOPE_UNSPECIFIED
+        - GRANT_SCOPE_ONCE
+        - GRANT_SCOPE_SESSION
+        - GRANT_SCOPE_ONE_HOUR
+      description: Lifetime scope for an approved temporary grant.
+    grdr.common.v1alpha1.InstallProfile:
+      type: string
+      title: InstallProfile
+      enum:
+        - INSTALL_PROFILE_UNSPECIFIED
+        - INSTALL_PROFILE_USER
+        - INSTALL_PROFILE_PROTECTED
+      description: Endpoint daemon installation profile.
+    grdr.common.v1alpha1.IntegrationCategory:
+      type: string
+      title: IntegrationCategory
+      enum:
+        - INTEGRATION_CATEGORY_UNSPECIFIED
+        - INTEGRATION_CATEGORY_DIRECTORY_SYNC
+        - INTEGRATION_CATEGORY_SAAS_CONNECTOR
+        - INTEGRATION_CATEGORY_EXPORT_SINK
+      description: External integration category.
+    grdr.common.v1alpha1.IntegrationHealthState:
+      type: string
+      title: IntegrationHealthState
+      enum:
+        - INTEGRATION_HEALTH_STATE_UNSPECIFIED
+        - INTEGRATION_HEALTH_STATE_CONNECTED
+        - INTEGRATION_HEALTH_STATE_AT_RISK
+        - INTEGRATION_HEALTH_STATE_DEGRADED
+        - INTEGRATION_HEALTH_STATE_NOT_CONFIGURED
+      description: Operational health state of an integration.
+    grdr.common.v1alpha1.KillScope:
+      type: string
+      title: KillScope
+      enum:
+        - KILL_SCOPE_UNSPECIFIED
+        - KILL_SCOPE_SESSION
+        - KILL_SCOPE_DEVICE
+        - KILL_SCOPE_ORGANISATION
+      description: Target scope for emergency kill-switch or freeze actions.
+    grdr.common.v1alpha1.KillState:
+      type: string
+      title: KillState
+      enum:
+        - KILL_STATE_UNSPECIFIED
+        - KILL_STATE_INACTIVE
+        - KILL_STATE_FROZEN
+        - KILL_STATE_KILLED
+      description: Current active state of the emergency kill switch.
+    grdr.common.v1alpha1.KillSwitchState:
+      type: object
+      properties:
+        state:
+          title: state
+          description: Current emergency switch state.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.KillState'
+        scope:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.KillScope'
+            - type: "null"
+          title: scope
+          description: Target scope when frozen or killed.
+        targetId:
+          type:
+            - string
+            - "null"
+          title: target_id
+          description: Target entity id when frozen or killed.
+        reason:
+          type:
+            - string
+            - "null"
+          title: reason
+          description: Operator rationale when frozen or killed.
+        issuedAt:
+          type:
+            - string
+            - "null"
+          title: issued_at
+          description: RFC 3339 activation timestamp.
+        expiresAt:
+          type:
+            - string
+            - "null"
+          title: expires_at
+          description: RFC 3339 automatic expiration timestamp when frozen.
+      title: KillSwitchState
+      additionalProperties: false
+      description: Active emergency kill-switch or freeze state.
+    grdr.common.v1alpha1.McpServerEntry:
+      type: object
+      properties:
+        name:
+          type: string
+          title: name
+          description: Server identifier or alias.
+        transport:
+          type: string
+          title: transport
+          description: Transport mechanism such as stdio or streamable_http.
+        command:
+          type: string
+          title: command
+          description: Executable command or endpoint URL.
+        sourceAgent:
+          type: string
+          title: source_agent
+          description: 'First of source_agents: the agent harness that declared this MCP server.'
+        configPath:
+          type: string
+          title: config_path
+          description: Host configuration file path.
+        pinned:
+          type: boolean
+          title: pinned
+          description: True when pinned to an approved digest or manifest.
+        sourceAgents:
+          type: array
+          items:
+            type: string
+          title: source_agents
+          description: Every agent harness that declares this server in the same configuration file, sorted by name.
+      title: McpServerEntry
+      additionalProperties: false
+      description: Discovered MCP server transport configuration on an endpoint.
+    grdr.common.v1alpha1.MdmFormat:
+      type: string
+      title: MdmFormat
+      enum:
+        - MDM_FORMAT_UNSPECIFIED
+        - MDM_FORMAT_INTUNE_WIN32
+        - MDM_FORMAT_JAMF_MOBILECONFIG
+        - MDM_FORMAT_HEXNODE
+        - MDM_FORMAT_TANIUM
+        - MDM_FORMAT_CHROME_ENTERPRISE
+        - MDM_FORMAT_FIREFOX_GPO
+        - MDM_FORMAT_LINUX_REPO
+      description: Supported enterprise MDM configuration export format.
+    grdr.common.v1alpha1.Mode:
+      type: string
+      title: Mode
+      enum:
+        - MODE_UNSPECIFIED
+        - MODE_OFF
+        - MODE_WATCH
+        - MODE_ASK
+        - MODE_BLOCK
+      description: Enforcement mode applied to a rule or pack (Off, Watch, Ask, Block).
+    grdr.common.v1alpha1.OnFailure:
+      type: string
+      title: OnFailure
+      enum:
+        - ON_FAILURE_UNSPECIFIED
+        - ON_FAILURE_OPEN
+        - ON_FAILURE_CLOSED
+      description: Failure disposition when an enforcer is unreachable.
+    grdr.common.v1alpha1.OrgIntelSignerRole:
+      type: string
+      title: OrgIntelSignerRole
+      enum:
+        - ORG_INTEL_SIGNER_ROLE_UNSPECIFIED
+        - ORG_INTEL_SIGNER_ROLE_DEPLOYMENT
+        - ORG_INTEL_SIGNER_ROLE_ORGANISATION
+      description: Authorised signer role for an organisation intel pack.
+    grdr.common.v1alpha1.PageInfo:
+      type: object
+      properties:
+        nextPageToken:
+          type: string
+          title: next_page_token
+          description: AEAD-sealed opaque cursor token for fetching the next page.
+        prevPageToken:
+          type: string
+          title: prev_page_token
+          description: AEAD-sealed opaque cursor token for returning to the previous page.
+        totalSizeEstimate:
+          type: string
+          title: total_size_estimate
+          format: int64
+          description: Estimated total matching rows from server metadata without full table count.
+        hasMore:
+          type: boolean
+          title: has_more
+          description: True when more matching items remain after the current page.
+      title: PageInfo
+      additionalProperties: false
+      description: AIP-158 cursor pagination metadata returned by all list endpoints.
+    grdr.common.v1alpha1.PolicyPack:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Pack identifier.
+        name:
+          type: string
+          title: name
+          description: Display name of the pack.
+        description:
+          type: string
+          title: description
+          description: Pack summary description.
+        version:
+          type: string
+          title: version
+          description: Semantic version string.
+        channel:
+          type: string
+          title: channel
+          description: Release channel such as stable or preview.
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.PolicyRule'
+          title: rules
+          description: Rules contained in the pack.
+        keyId:
+          type:
+            - string
+            - "null"
+          title: key_id
+          description: Signing key identifier.
+        signature:
+          type:
+            - string
+            - "null"
+          title: signature
+          description: Base64 Ed25519 pack signature.
+        declaredReads:
+          type: array
+          items:
+            type: string
+          title: declared_reads
+          description: Declared Cedar read paths required by rules in this pack.
+      title: PolicyPack
+      additionalProperties: false
+      description: Signed bundle of related policy rules.
+    grdr.common.v1alpha1.PolicyRule:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique rule identifier.
+        title:
+          type: string
+          title: title
+          description: Concise operator-facing rule title.
+        description:
+          type: string
+          title: description
+          description: Rule intent description.
+        mode:
+          title: mode
+          description: Active enforcement mode.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+        minGrade:
+          title: min_grade
+          description: Minimum approval grade for Ask overrides.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ApprovalGrade'
+        enabled:
+          type: boolean
+          title: enabled
+          description: True when rule evaluation is active.
+        locked:
+          type: boolean
+          title: locked
+          description: True for Essentials baseline floor rules that cannot be deleted.
+        matcher:
+          title: matcher
+          description: Structured rule matcher conditions.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RuleMatch'
+        hits:
+          type: string
+          title: hits
+          format: int64
+          description: Total matched attempts.
+        wouldAskHits:
+          type: string
+          title: would_ask_hits
+          format: int64
+          description: Counterfactual Ask hits while in Watch mode.
+        wouldBlockHits:
+          type: string
+          title: would_block_hits
+          format: int64
+          description: Counterfactual Block hits while in Watch mode.
+        reasonTemplate:
+          type: string
+          title: reason_template
+          description: Operator-facing explanation template.
+        cedar:
+          type:
+            - string
+            - "null"
+          title: cedar
+          description: Optional explicit Cedar policy source.
+      title: PolicyRule
+      additionalProperties: false
+      description: Single declarative policy rule compiled into Cedar and floor tables.
+    grdr.common.v1alpha1.RevisionMeta:
+      type: object
+      properties:
+        etag:
+          type: string
+          title: etag
+          description: Strong or weak ETag value computed from collection revision, filter, and order.
+        highWaterMark:
+          type: string
+          title: high_water_mark
+          format: int64
+          description: Monotonic collection high-water mark sequence number.
+      title: RevisionMeta
+      additionalProperties: false
+      description: Revision and caching metadata for conditional GET and optimistic updates.
+    grdr.common.v1alpha1.RuleMatch:
+      type: object
+      properties:
+        actionClasses:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+          title: action_classes
+          description: Action classes matched by this rule.
+        targetPrefixes:
+          type: array
+          items:
+            type: string
+          title: target_prefixes
+          description: Target path or URL prefixes.
+        targetContains:
+          type: array
+          items:
+            type: string
+          title: target_contains
+          description: Target substrings.
+        agents:
+          type: array
+          items:
+            type: string
+          title: agents
+          description: Agent harness names matched, or empty for all agents.
+      title: RuleMatch
+      additionalProperties: false
+      description: Structured matcher criteria for a declarative policy rule.
+    grdr.common.v1alpha1.SignedOrgIntelPack:
+      type: object
+      properties:
+        kind:
+          type: string
+          title: kind
+          description: Envelope kind tag ("org-intel").
+        id:
+          type: string
+          title: id
+          description: Stable organisation intel pack identifier.
+        version:
+          type: string
+          title: version
+          format: int64
+          description: Monotonic positive pack version for rollback protection.
+        expiresAt:
+          type: string
+          title: expires_at
+          description: RFC 3339 expiration timestamp after which the pack stops loading.
+        mode:
+          title: mode
+          description: Declared enforcement mode (watch, ask, or block) within signer authority.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+        signerRole:
+          title: signer_role
+          description: Signer role whose key signed the envelope.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.OrgIntelSignerRole'
+        keyId:
+          type: string
+          title: key_id
+          description: Trusted key identifier of the signer.
+        signature:
+          type: string
+          title: signature
+          description: Base64 Ed25519 signature over the canonical envelope and pack payload.
+        pack:
+          type: string
+          title: pack
+          description: Exact UTF-8 JSON text of the inner intel pack.
+      title: SignedOrgIntelPack
+      additionalProperties: false
+      description: Signed organisation threat-intelligence pack envelope.
+    grdr.common.v1alpha1.TamperGrade:
+      type: string
+      title: TamperGrade
+      enum:
+        - TAMPER_GRADE_UNSPECIFIED
+        - TAMPER_GRADE_USER
+        - TAMPER_GRADE_ADMIN
+        - TAMPER_GRADE_PLATFORM
+      description: Tamper-resistance grade of the deployed boundary.
+    grdr.common.v1alpha1.TrustedKeyInfo:
+      type: object
+      properties:
+        keyId:
+          type: string
+          title: key_id
+          description: Stable key identifier prefix.
+        publicKeyB64:
+          type: string
+          title: public_key_b64
+          description: Base64-encoded 32-byte Ed25519 verifying key.
+        purposes:
+          type: array
+          items:
+            type: string
+          title: purposes
+          description: |-
+            What the key may verify: policy-bundle, grant, receipt, org-intel,
+             org-intel-organisation, checkin-reply, kernel-object, envelope, evidence or
+             model-pack. A name a reader does not know grants nothing, and a key with no
+             purposes is trusted for nothing.
+      title: TrustedKeyInfo
+      additionalProperties: false
+      description: Ed25519 trusted verification public key record.
+    grdr.common.v1alpha1.Visibility:
+      type: string
+      title: Visibility
+      enum:
+        - VISIBILITY_UNSPECIFIED
+        - VISIBILITY_NONE
+        - VISIBILITY_CLAIMED
+        - VISIBILITY_OBSERVED
+        - VISIBILITY_CROSS_CHECKED
+      description: Agent telemetry visibility strength.
+security: []
+tags:
+  - name: grdr.api.inventory.v1alpha1.InventoryService
+    description: Fleet inventory, endpoint enrolment, deployment keys, MDM rendering, and integrations.

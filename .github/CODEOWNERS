@@ -7,8 +7,6 @@
 /crates/grdr-crypto/            @416rehman
 /crates/grdr-core/              @416rehman
 /crates/grdr-fastpath/          @416rehman
-/crates/grdr-fastpath-ffi/      @416rehman
-/crates/grdr-ffi/               @416rehman
 /crates/grdr-wire/              @416rehman
 /crates/grdr-identity/          @416rehman
 /crates/grdr-update/            @416rehman

@@ -13,7 +13,8 @@ use unicode_normalization::UnicodeNormalization as _;
 use crate::analyze::decode::decode_url_percent_once_bytes;
 use crate::analyze::path_rules::{
     contains_windows_short_name, has_unresolved_parent_escape, is_tilde_user_path,
-    is_windows_drive_head, is_windows_drive_relative, path_within_workspace,
+    is_windows_drive_head, is_windows_drive_relative, normalize_admin_share_or_wsl,
+    path_within_workspace,
 };
 use crate::analyze::types::{
     MalformedKind, MalformedReason, Resolution, Span, UnresolvedKind, UnresolvedReason,
@@ -341,29 +342,34 @@ fn canonicalize_clean_lex(input: &str, windows_mode: bool) -> String {
 
 fn canonicalize_clean_lex_pass(raw_slashed: &str, force_win_dots: bool) -> String {
     let mut slashed = raw_slashed.to_owned();
-    loop {
-        if slashed
-            .get(..8)
-            .is_some_and(|p| p.eq_ignore_ascii_case("//?/unc/"))
-        {
+    for _ in 0..8 {
+        if slashed.get(..8).is_some_and(|p| {
+            p.eq_ignore_ascii_case("//?/unc/") || p.eq_ignore_ascii_case("//./unc/")
+        }) {
             let tail = slashed.get(8..).unwrap_or("").trim_start_matches('/');
             slashed = format!("//{tail}");
             continue;
         }
-        if let Some(dev) = slashed.strip_prefix("//?/")
-            && (is_windows_drive_head(dev)
-                || dev.starts_with("//?/")
-                || dev
-                    .get(..8)
-                    .is_some_and(|p| p.eq_ignore_ascii_case("//?/unc/")))
+        if let Some(dev) = slashed
+            .strip_prefix("//?/")
+            .or_else(|| slashed.strip_prefix("//./"))
+            && (is_windows_drive_head(dev) || dev.starts_with("//?/") || dev.starts_with("//./"))
         {
             slashed = dev.to_owned();
             continue;
         }
+        if !slashed.starts_with("//./")
+            && !slashed.starts_with("//?/")
+            && slashed.starts_with("///")
+        {
+            slashed = format!("/{}", slashed.trim_start_matches('/'));
+            continue;
+        }
+        if let Some(normalized) = normalize_admin_share_or_wsl(&slashed) {
+            slashed = normalized;
+            continue;
+        }
         break;
-    }
-    if !slashed.starts_with("//./") && !slashed.starts_with("//?/") && slashed.starts_with("///") {
-        slashed = format!("/{}", slashed.trim_start_matches('/'));
     }
 
     let strip_win_dots = force_win_dots
@@ -426,6 +432,9 @@ fn strip_trailing_win_dots_and_spaces(segment: &str) -> &str {
 }
 
 fn extract_path_root(slashed: &str) -> (String, &str) {
+    if let Some((root, rest)) = grdr_fastpath::split_uri_scheme_root(slashed) {
+        return (root.to_owned(), rest);
+    }
     if let Some(rest) = slashed.strip_prefix("~/") {
         return ("~/".into(), rest);
     }
@@ -751,7 +760,7 @@ mod tests {
         assert_eq!(canonicalize_path_lex(&rel_win), rel_win);
 
         let dev_dots = canonicalize_path_lex("//./C:/ws/.claude. ");
-        assert_eq!(dev_dots, "//./C:/ws/.claude");
+        assert_eq!(dev_dots, "C:/ws/.claude");
         assert_eq!(canonicalize_path_lex(&dev_dots), dev_dots);
 
         let double_nt = canonicalize_path_lex("//?///?/a");
@@ -808,5 +817,35 @@ mod tests {
         assert_eq!(dot_cp.base_without_ads, "c:/ws/agents.md");
         assert!(!dot_cp.escaped_workspace);
         assert!(dot_cp.classes.contains(&ProtectedPathClass::AgentControl));
+    }
+
+    #[test]
+    fn preserves_non_file_uri_scheme_roots_without_collapsing_slashes() {
+        for (raw, expected) in [
+            ("https://etc/grdr", "https://etc/grdr"),
+            ("https://etc/grdr/cfg.toml", "https://etc/grdr/cfg.toml"),
+            (
+                "https://etc/claude-code/managed-settings.json",
+                "https://etc/claude-code/managed-settings.json",
+            ),
+            (r"https:\\etc\grdr\cfg.toml", "https://etc/grdr/cfg.toml"),
+            ("https://etc/grdr/../cfg.toml", "https://etc/cfg.toml"),
+            ("https://", "https://"),
+            ("file:///etc/grdr", "/etc/grdr"),
+            ("C:/etc/grdr", "C:/etc/grdr"),
+            (r"C:\etc\grdr", "C:/etc/grdr"),
+            (
+                "docker run -v myvol:/etc/grdr",
+                "docker run -v myvol:/etc/grdr",
+            ),
+        ] {
+            let once = canonicalize_path_lex(raw);
+            assert_eq!(once, expected, "unexpected canonical path for {raw}");
+            assert_eq!(
+                canonicalize_path_lex(&once),
+                once,
+                "canonicalize_path_lex not idempotent for {raw}"
+            );
+        }
     }
 }

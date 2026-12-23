@@ -11,7 +11,7 @@ use grdr_crypto::sha256_hex;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use super::soft_passkey::SoftPasskey;
+use super::soft_passkey_tests::SoftPasskey;
 use super::{Account, Bff, CSRF_HEADER, FETCH_SITE};
 
 pub(crate) struct BrowserPerson {
@@ -171,9 +171,28 @@ impl BrowserPerson {
         proved: bool,
     ) -> (StatusCode, Value) {
         let body = body.to_string();
-        let mut request = browser(&self.host, Method::POST, path, &self.cookie)
-            .header(CSRF_HEADER, &self.csrf)
-            .header("x-grdr-confirm", "confirmed");
+        let origin = format!("https://{}", self.host);
+        let src = crate::confirm::test_support::pair_headers(&[
+            ("host", &self.host),
+            ("cookie", &self.cookie),
+            ("sec-fetch-site", "same-origin"),
+            ("origin", &origin),
+            ("content-type", "application/json"),
+            ("x-grdr-csrf", &self.csrf),
+        ]);
+        let confirm = crate::confirm::test_support::preview_confirm_headers(
+            router,
+            Method::POST,
+            path,
+            &src,
+            body.as_bytes(),
+        )
+        .await;
+        let mut request =
+            browser(&self.host, Method::POST, path, &self.cookie).header(CSRF_HEADER, &self.csrf);
+        for (k, v) in confirm {
+            request = request.header(k, v);
+        }
         if proved {
             let proof = self.prove(router, path, &body).await;
             request = request.header("x-grdr-passkey-proof", proof);

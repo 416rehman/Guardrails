@@ -35,11 +35,8 @@ use crate::store::surfaces_respond_playbooks::{
     ExecutionPrincipal, PlaybookMode, PlaybookRunState, PlaybookStepKind, PlaybookStepSpec,
     SoarPlaybookSpec, StepJournalStatus, import_cacao_playbook,
 };
-use crate::store::surfaces_respond_soar_sup::{
-    ApproveSuppressionRequest, PromotePlaybookRequest, RunPlaybookRequest,
-};
+use crate::store::surfaces_respond_soar_sup::{PromotePlaybookRequest, RunPlaybookRequest};
 use crate::store::surfaces_respond_store::{load_persisted_respond, save_persisted_respond};
-use crate::store::surfaces_respond_triage::SuppressionStatus;
 use crate::store::surfaces_respond_webauthn::{
     ApproverAttestationStatus, ApproverRole, ApproverRosterEntry, ApproverRosterState,
     WebAuthnStepUpAssertion,
@@ -571,12 +568,18 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
     let shared_dir = TestDir::new();
     let ha_a = StorageBackend::Ha {
         postgres_dsn: "postgres://grdr:pw@127.0.0.1:5432/grdr".to_owned().into(),
-        object_store_dir: shared_dir.path().to_path_buf(),
+        operator_postgres_dsn: "postgres://grdr_operator:pw@127.0.0.1:5432/grdr"
+            .to_owned()
+            .into(),
+        lake: grdr_server_config::ClusterLake::Dir(shared_dir.path().to_path_buf()),
         state_dir: shared_dir.path().join("node-a"),
     };
     let ha_b = StorageBackend::Ha {
         postgres_dsn: "postgres://grdr:pw@127.0.0.1:5432/grdr".to_owned().into(),
-        object_store_dir: shared_dir.path().to_path_buf(),
+        operator_postgres_dsn: "postgres://grdr_operator:pw@127.0.0.1:5432/grdr"
+            .to_owned()
+            .into(),
+        lake: grdr_server_config::ClusterLake::Dir(shared_dir.path().to_path_buf()),
         state_dir: shared_dir.path().join("node-b"),
     };
     let cluster_kp = SigningKeypair::generate().unwrap();
@@ -724,6 +727,8 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         });
         guard.respond.ticket_manifests.push(TicketSyncManifest {
             vendor_id: "jira".into(),
@@ -734,63 +739,6 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
         });
         assert_eq!(guard.respond.incidents.len(), 1);
     }
-
-    // 4. Suppressions: case-insensitive self-approval rejected, overlap/dup rejected, lifecycle preserved.
-    assert!(
-        app.respond_approve_suppression(ApproveSuppressionRequest {
-            org_id: "org-1",
-            suppression_id: "sup-self",
-            finding_id: "f-0",
-            author_id: " Alice ",
-            approver_id: "alice",
-            expires_at_sec: now_sec + 1_000,
-            now_sec,
-        })
-        .await
-        .is_err()
-    );
-    let sup = app
-        .respond_approve_suppression(ApproveSuppressionRequest {
-            org_id: "org-1",
-            suppression_id: "sup-1",
-            finding_id: "f-0",
-            author_id: "alice",
-            approver_id: "bob",
-            expires_at_sec: now_sec + 500,
-            now_sec,
-        })
-        .await
-        .expect("second-person approved");
-    assert_eq!(sup.status, SuppressionStatus::Active);
-    {
-        let guard = app.inner.read().await;
-        let f0 = guard.findings.iter().find(|f| f.id == "f-0").unwrap();
-        assert_eq!(
-            f0.lifecycle,
-            FindingLifecycle::Open,
-            "suppression must NOT corrupt lifecycle to Resolved"
-        );
-    }
-    // Duplicate suppression_id & overlapping active suppression must fail.
-    assert!(
-        app.respond_approve_suppression(ApproveSuppressionRequest {
-            org_id: "org-1",
-            suppression_id: "sup-2",
-            finding_id: "f-0",
-            author_id: "alice",
-            approver_id: "bob",
-            expires_at_sec: now_sec + 600,
-            now_sec,
-        })
-        .await
-        .is_err()
-    );
-    assert_eq!(
-        app.respond_expire_suppressions("org-1", now_sec + 600)
-            .await
-            .unwrap(),
-        1
-    );
 
     // 5. Hunts: content table denied when include_content=false, cross-tenant isolated, retro 24h cap.
     assert!(
@@ -1593,12 +1541,10 @@ async fn tenant_live_events_isolate_kill_privacy_and_first_run() {
         principal_id: "usr_acme".into(),
         tenant_id: "org-acme".into(),
         plane: AuthPlane::Console,
-        scopes: vec![
-            "identity:read".into(),
-            "identity:write".into(),
-            "privacy:write".into(),
-            "comply:write".into(),
-        ],
+        kind: crate::auth::PrincipalKind::Person,
+        roles: vec!["auditor".into(), "owner".into(), "privacy-officer".into()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     };
     app.update_privacy_config_with_auth(
@@ -1634,4 +1580,36 @@ async fn tenant_live_events_isolate_kill_privacy_and_first_run() {
     );
     assert!(seen.iter().all(|ev| ev.tenant == "org-acme"));
     assert!(!seen.iter().any(|ev| ev.tenant == "org-default"));
+
+    let guard = app.inner.read().await;
+    let acme_audit = app
+        .audit_snapshot_for(&guard, "org-acme")
+        .expect("acme audit");
+    let default_audit = app
+        .audit_snapshot_for(&guard, crate::auth::DEFAULT_TENANT)
+        .expect("default audit");
+    assert!(
+        acme_audit
+            .iter()
+            .all(|a| a.org_id.as_deref() == Some("org-acme"))
+    );
+    for kind in [
+        "roster.updated",
+        "response.action",
+        "privacy.config.updated",
+    ] {
+        assert!(
+            acme_audit.iter().any(|a| a.kind == kind),
+            "expected `{kind}` in org-acme audit snapshot"
+        );
+        assert!(
+            !default_audit.iter().any(|a| a.kind == kind),
+            "unexpected `{kind}` leaked into DEFAULT_TENANT audit snapshot"
+        );
+    }
+    assert!(
+        !default_audit
+            .iter()
+            .any(|a| a.org_id.as_deref() == Some("org-acme"))
+    );
 }

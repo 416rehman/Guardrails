@@ -11,7 +11,6 @@ use axum::body::to_bytes;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{Html, Response};
-use axum::routing::get;
 use base64::Engine as _;
 use grdr_crypto::{
     SHA256_DIGEST_LEN, constant_time_eq, encode_lower_hex, fill_random, sha256_digest,
@@ -22,34 +21,27 @@ use zeroize::Zeroizing;
 
 use crate::auth::{DEFAULT_TENANT, single_header};
 use crate::bff::{Account, Bff, SignIn, private_response};
+use crate::http_routes::{
+    ListenerKind, OwnerModule, RouteBinding, RouteCondition, RouteHandlerTable, RoutePlane,
+    RouteTableError, binding_from_table, ids_from_table, mount_owner_routes, try_path_for,
+};
 
 #[cfg(test)]
 #[path = "console_launch_tests.rs"]
 mod tests;
 
-const LAUNCH_PATH: &str = "/_grdr/console/launch";
+const HANDLERS: RouteHandlerTable<Arc<ConsoleLaunch>> = &[("launch", || {
+    RouteBinding::get(launch_page).and_post(exchange_launch)
+})];
+
 pub(crate) const LAUNCH_PRINCIPAL_ID: &str = "acc_local_console";
 const FETCH_SITE: &str = "sec-fetch-site";
 const CODE_LAUNCH_DENIED: &str = "GRDR-AUTH-0001";
 const TOKEN_BYTES: usize = 32;
 const TOKEN_LENGTH: usize = TOKEN_BYTES * 2;
 const LAUNCH_STYLE: &str = "pre { white-space: pre-wrap; overflow-wrap: anywhere; }";
-const LOCAL_SCOPES: &[&str] = &[
-    "activity:read",
-    "audit:read",
-    "compliance:read",
-    "integrations:read",
-    "inventory:read",
-    "keys:read",
-    "operations:read",
-    "overview:read",
-    "policy:read",
-    crate::routes::gitops::PROPOSAL_SCOPE,
-    "privacy:read",
-    "response:read",
-    "review:read",
-    "users:read",
-];
+/// The local Console reads everything and proposes policy changes; it never approves or acts.
+const LOCAL_ROLES: &[&str] = &["auditor", "policy-contributor"];
 const LAUNCH_SCRIPT: &str = r##"
 const token = location.hash.slice(1);
 history.replaceState(null, "", location.pathname);
@@ -99,6 +91,7 @@ pub struct LaunchCode {
 pub struct ConsoleLaunch {
     host: String,
     origin: String,
+    launch_path: &'static str,
     bff: Arc<Bff>,
     overview: Option<String>,
     access: Mutex<Option<LaunchToken>>,
@@ -114,12 +107,16 @@ impl ConsoleLaunch {
         if !launch_reaches(bff.origin(), address) {
             return None;
         }
+        let launch_path = try_path_for("console_launch.launch").ok()?;
         let origin = bff.origin().origin().ascii_serialization();
         let host = origin.strip_prefix("http://")?.to_owned();
+        bff.bind_sign_in(&launch_account(), &SignIn::LocalConsole)
+            .ok()?;
         Some((
             Self {
                 host,
                 origin,
+                launch_path,
                 bff,
                 overview,
                 access: Mutex::new(Some(code.access)),
@@ -129,7 +126,7 @@ impl ConsoleLaunch {
     }
 
     pub fn link(&self, token: &str) -> Zeroizing<String> {
-        Zeroizing::new(format!("{}{LAUNCH_PATH}#{token}", self.origin))
+        Zeroizing::new(format!("{}{}#{token}", self.origin, self.launch_path))
     }
 
     /// Restarts the link's lifetime as it is shown, so the work between drawing the token and
@@ -166,10 +163,15 @@ impl ConsoleLaunch {
         Some((Arc::new(launch), link))
     }
 
-    pub fn router(self: Arc<Self>) -> Router {
-        Router::new()
-            .route(LAUNCH_PATH, get(launch_page).post(exchange_launch))
-            .with_state(self)
+    pub fn try_router(self: Arc<Self>) -> Result<Router, RouteTableError> {
+        Ok(mount_owner_routes(
+            OwnerModule::ConsoleLaunch,
+            ListenerKind::Api,
+            RoutePlane::Console,
+            |spec| matches!(spec.condition, None | Some(RouteCondition::ConsoleLaunch)),
+            binding_for,
+        )?
+        .with_state(self))
     }
 
     fn on_listener(&self, request: &Request) -> bool {
@@ -211,14 +213,7 @@ impl ConsoleLaunch {
         }
         let cookie = self
             .bff
-            .issue_session(
-                Account {
-                    id: LAUNCH_PRINCIPAL_ID.into(),
-                    tenant: DEFAULT_TENANT.into(),
-                    scopes: LOCAL_SCOPES.iter().map(ToString::to_string).collect(),
-                },
-                SignIn::LocalConsole,
-            )
+            .issue_session(launch_account(), SignIn::LocalConsole)
             .ok()?;
         *access = None;
         Some(cookie)
@@ -239,6 +234,22 @@ impl LaunchCode {
             expires_at: Instant::now().checked_add(lifetime)?,
         };
         Some(Self { token, access })
+    }
+}
+
+pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
+    ids_from_table(HANDLERS)
+}
+
+pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<Arc<ConsoleLaunch>>> {
+    binding_from_table(HANDLERS, id)
+}
+
+fn launch_account() -> Account {
+    Account {
+        id: LAUNCH_PRINCIPAL_ID.into(),
+        tenant: DEFAULT_TENANT.into(),
+        roles: LOCAL_ROLES.iter().map(ToString::to_string).collect(),
     }
 }
 

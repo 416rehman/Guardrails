@@ -5,6 +5,11 @@ name: Antigravity
 vendor: Google
 kind: coding-agent
 catalogue_tier: A
+support_tier: tier2
+icon:
+  simple_icon: google
+  lucide: cpu
+  tone: accent
 surfaces: [ide, desktop]
 declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request, child.spawn]
 containment_default: guided
@@ -30,22 +35,43 @@ routes:
   artifacts:
     skills: [.gemini/antigravity/skills, $WORKSPACE/.agents/skills]
     plugins: []
-    rules: [GEMINI.md, .agents/rules, $WORKSPACE/AGENTS.md]
+    rules:
+      - {path: GEMINI.md, mode: file}
+      - {path: .agents/rules, mode: files, extension: md}
+      - {path: $WORKSPACE/AGENTS.md, mode: file}
     commands: []
     subagents: []
     transcripts: [.gemini/antigravity/brain]
   autonomy_flags: [--yolo]
 hook:
   supported: true
-  dialect: antigravity
   config_rel: .agents/hooks.json
   config_format: json
   root_key: hooks
   entry_style: matcher-hooks
   events: [PreToolUse]
   all_events: [PreToolUse, PostToolUse]
+  payload_session_keys: [session_id]
+  response_format: decision-reason
+  observe_response:
+    stdout: ""
+    exit_code: 0
+  modify_field: overwrite
+  default_event: PreToolUse
+  tool_hints: [write_to_file, run_command, view_file, replace_file_content]
   timeout_ms: 250
   fail_mode: closed
   mdm_ids:
     plist_domain: com.google.antigravity
     registry_subkey: 'Software\Policies\Google\Antigravity'
+attribution:
+  default_scope: instance-level
+  min_attribution_grade: 2
+  exec_tags: []
+  hosts:
+    - surface: ide
+      shared_host: antigravity
+      exclusivity: shared-host
+      min_attribution_grade: 2
+      attribution_scope: instance-level
+      binding_mode: strict-k5-and-direct-child

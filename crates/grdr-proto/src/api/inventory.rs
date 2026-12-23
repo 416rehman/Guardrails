@@ -3,11 +3,11 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::api::inventory_connect::*;
 use crate::common::{
     ArtifactEntry, CheckinRefusal, Device, DiscoveredAgent, Grant, KillSwitchState, McpServerEntry,
     PageInfo, PolicyPack, RevisionMeta, TrustedKeyInfo, deployment_key_status_serde,
     install_profile_serde, integration_category_serde, integration_health_state_serde,
-    mdm_format_serde,
 };
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -41,9 +41,6 @@ pub struct DeploymentKey {
     #[prost(string, tag = "3")]
     #[serde(alias = "token_preview")]
     pub token_preview: String,
-    #[prost(string, tag = "4")]
-    #[serde(alias = "install_profile")]
-    pub install_profile: String,
     #[prost(string, tag = "5")]
     pub wave: String,
     #[prost(uint32, tag = "6")]
@@ -64,6 +61,14 @@ pub struct DeploymentKey {
     #[prost(string, tag = "11")]
     #[serde(alias = "created_by")]
     pub created_by: String,
+    #[prost(bool, tag = "12")]
+    #[serde(alias = "requires_approval")]
+    pub requires_approval: bool,
+    #[prost(string, repeated, tag = "13")]
+    pub readers: Vec<String>,
+    #[prost(enumeration = "crate::common::InstallProfile", tag = "14")]
+    #[serde(with = "install_profile_serde", alias = "install_profile")]
+    pub install_profile: i32,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -164,7 +169,7 @@ pub struct ListDevicesResponse {
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct DeviceCheckinRequest {
+pub struct EnrolDeviceRequest {
     #[prost(string, optional, tag = "1")]
     #[serde(alias = "device_id")]
     pub device_id: Option<String>,
@@ -209,12 +214,113 @@ pub struct DeviceCheckinRequest {
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct EnrolDeviceResponse {
+    #[prost(message, optional, tag = "1")]
+    pub device: Option<Device>,
+    #[prost(message, repeated, tag = "2")]
+    pub packs: Vec<PolicyPack>,
+    #[prost(message, repeated, tag = "3")]
+    pub grants: Vec<Grant>,
+    #[prost(message, optional, tag = "4")]
+    #[serde(alias = "kill_switch")]
+    pub kill_switch: Option<KillSwitchState>,
+    #[prost(string, tag = "5")]
+    #[serde(alias = "server_time")]
+    pub server_time: String,
+    #[prost(message, repeated, tag = "6")]
+    #[serde(alias = "trusted_keys")]
+    pub trusted_keys: Vec<TrustedKeyInfo>,
+    #[prost(string, repeated, tag = "7")]
+    #[serde(alias = "tls_pins")]
+    pub tls_pins: Vec<String>,
+    #[prost(message, optional, tag = "8")]
+    pub enrolment: Option<DeviceEnrolment>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeviceCheckinRequest {
+    #[prost(string, optional, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: Option<String>,
+    #[prost(string, tag = "2")]
+    pub hostname: String,
+    #[prost(string, tag = "3")]
+    pub os: String,
+    #[prost(string, tag = "4")]
+    pub arch: String,
+    #[prost(enumeration = "crate::common::InstallProfile", tag = "5")]
+    #[serde(with = "install_profile_serde", alias = "install_profile")]
+    pub install_profile: i32,
+    #[prost(string, tag = "6")]
+    #[serde(alias = "daemon_version")]
+    pub daemon_version: String,
+    #[prost(bool, tag = "7")]
+    #[serde(alias = "hook_effective")]
+    pub hook_effective: bool,
+    #[prost(message, repeated, tag = "8")]
+    pub agents: Vec<DiscoveredAgent>,
+    #[prost(message, repeated, tag = "9")]
+    #[serde(alias = "mcp_servers")]
+    pub mcp_servers: Vec<McpServerEntry>,
+    #[prost(message, repeated, tag = "10")]
+    pub artifacts: Vec<ArtifactEntry>,
+    #[prost(string, optional, tag = "11")]
+    #[serde(alias = "user_id")]
+    pub user_id: Option<String>,
+    #[prost(string, optional, tag = "12")]
+    #[serde(alias = "user_display")]
+    pub user_display: Option<String>,
+    #[prost(message, optional, tag = "13")]
+    #[serde(alias = "device_public_key")]
+    pub device_public_key: Option<TrustedKeyInfo>,
+    #[prost(message, optional, tag = "14")]
+    #[serde(alias = "last_refusal")]
+    pub last_refusal: Option<CheckinRefusal>,
+    #[prost(message, optional, tag = "15")]
+    #[serde(alias = "server_tls")]
+    pub server_tls: Option<ServerTlsReport>,
+    #[prost(bool, tag = "16")]
+    pub leaving: bool,
+    #[prost(message, optional, tag = "17")]
+    #[serde(alias = "inventory_delta")]
+    pub inventory_delta: Option<InventoryDelta>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InventoryDelta {
+    #[prost(string, repeated, tag = "1")]
+    #[serde(alias = "removed_item_keys")]
+    pub removed_item_keys: Vec<String>,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "inventory_digest")]
+    pub inventory_digest: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ServerTlsReport {
     #[prost(bool, tag = "1")]
     pub pinning: bool,
     #[prost(string, repeated, tag = "2")]
     #[serde(alias = "accepted_pins")]
     pub accepted_pins: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeviceEnrolment {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "org_id")]
+    pub org_id: String,
+    #[prost(string, tag = "2")]
+    pub admission: String,
+    #[prost(string, repeated, tag = "3")]
+    pub readers: Vec<String>,
+    #[prost(string, repeated, tag = "4")]
+    #[serde(alias = "locked_rules")]
+    pub locked_rules: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -286,6 +392,11 @@ pub struct DeviceCheckinResponse {
     #[prost(string, repeated, tag = "7")]
     #[serde(alias = "tls_pins")]
     pub tls_pins: Vec<String>,
+    #[prost(message, optional, tag = "8")]
+    pub enrolment: Option<DeviceEnrolment>,
+    #[prost(message, repeated, tag = "9")]
+    #[serde(alias = "org_intel_packs")]
+    pub org_intel_packs: Vec<crate::common::SignedOrgIntelPack>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -397,130 +508,41 @@ pub struct ListArtifactsResponse {
     #[prost(message, optional, tag = "3")]
     pub revision: Option<RevisionMeta>,
 }
-
-#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct GetConnectConfigRequest {}
-
-#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct GetConnectConfigResponse {
-    #[prost(string, tag = "1")]
-    #[serde(alias = "server_origin")]
-    pub server_origin: String,
-    #[prost(message, repeated, tag = "2")]
-    pub installers: Vec<InstallerSpec>,
-    #[prost(message, repeated, tag = "3")]
-    #[serde(alias = "deployment_keys")]
-    pub deployment_keys: Vec<DeploymentKey>,
-    #[prost(message, optional, tag = "4")]
-    pub otlp: Option<OtlpFanoutConfig>,
-    #[prost(message, repeated, tag = "5")]
-    pub integrations: Vec<IntegrationEntry>,
-    #[prost(message, optional, tag = "6")]
-    pub revision: Option<RevisionMeta>,
+impl From<EnrolDeviceRequest> for DeviceCheckinRequest {
+    fn from(req: EnrolDeviceRequest) -> Self {
+        Self {
+            device_id: req.device_id,
+            hostname: req.hostname,
+            os: req.os,
+            arch: req.arch,
+            install_profile: req.install_profile,
+            daemon_version: req.daemon_version,
+            hook_effective: req.hook_effective,
+            agents: req.agents,
+            mcp_servers: req.mcp_servers,
+            artifacts: req.artifacts,
+            user_id: req.user_id,
+            user_display: req.user_display,
+            device_public_key: req.device_public_key,
+            last_refusal: req.last_refusal,
+            server_tls: req.server_tls,
+            leaving: false,
+            inventory_delta: None,
+        }
+    }
 }
 
-#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct CreateDeploymentKeyRequest {
-    #[prost(string, tag = "1")]
-    pub label: String,
-    #[prost(string, tag = "2")]
-    pub wave: String,
-    #[prost(string, tag = "3")]
-    #[serde(alias = "install_profile")]
-    pub install_profile: String,
-    #[prost(uint32, tag = "4")]
-    #[serde(alias = "max_uses")]
-    pub max_uses: u32,
-    #[prost(uint32, tag = "5")]
-    #[serde(alias = "ttl_days")]
-    pub ttl_days: u32,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct CreateDeploymentKeyResponse {
-    #[prost(message, optional, tag = "1")]
-    pub key: Option<DeploymentKey>,
-    #[prost(string, tag = "2")]
-    #[serde(alias = "plaintext_token")]
-    pub plaintext_token: String,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct RevokeDeploymentKeyRequest {
-    #[prost(string, tag = "1")]
-    pub id: String,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct RevokeDeploymentKeyResponse {
-    #[prost(message, optional, tag = "1")]
-    pub key: Option<DeploymentKey>,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct RenderMdmConfigRequest {
-    #[prost(enumeration = "crate::common::MdmFormat", tag = "1")]
-    #[serde(with = "mdm_format_serde")]
-    pub format: i32,
-    #[prost(string, optional, tag = "2")]
-    #[serde(alias = "deployment_key_id")]
-    pub deployment_key_id: Option<String>,
-    #[prost(bool, tag = "3")]
-    #[serde(alias = "include_browser_extension")]
-    pub include_browser_extension: bool,
-    #[prost(string, tag = "4")]
-    #[serde(alias = "update_authority")]
-    pub update_authority: String,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct RenderMdmConfigResponse {
-    #[prost(enumeration = "crate::common::MdmFormat", tag = "1")]
-    #[serde(with = "mdm_format_serde")]
-    pub format: i32,
-    #[prost(string, tag = "2")]
-    pub filename: String,
-    #[prost(string, tag = "3")]
-    #[serde(alias = "content_type")]
-    pub content_type: String,
-    #[prost(string, tag = "4")]
-    pub payload: String,
-    #[prost(string, repeated, tag = "5")]
-    #[serde(alias = "deployment_notes")]
-    pub deployment_notes: Vec<String>,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ListIntegrationsRequest {}
-
-#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ListIntegrationsResponse {
-    #[prost(message, repeated, tag = "1")]
-    pub integrations: Vec<IntegrationEntry>,
-    #[prost(message, optional, tag = "2")]
-    pub revision: Option<RevisionMeta>,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct CheckIntegrationReadinessRequest {
-    #[prost(string, tag = "1")]
-    pub id: String,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct CheckIntegrationReadinessResponse {
-    #[prost(message, optional, tag = "1")]
-    pub integration: Option<IntegrationEntry>,
+impl From<DeviceCheckinResponse> for EnrolDeviceResponse {
+    fn from(resp: DeviceCheckinResponse) -> Self {
+        Self {
+            device: resp.device,
+            packs: resp.packs,
+            grants: resp.grants,
+            kill_switch: resp.kill_switch,
+            server_time: resp.server_time,
+            trusted_keys: resp.trusted_keys,
+            tls_pins: resp.tls_pins,
+            enrolment: resp.enrolment,
+        }
+    }
 }

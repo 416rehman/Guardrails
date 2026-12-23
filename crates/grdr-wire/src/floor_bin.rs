@@ -5,15 +5,19 @@
 //! Compact signed binary floor table (`GRDRFLT1`) shared between daemon compiler
 //! and fail-safe hook fallback without `serde_json` (`docs/design/11`, `docs/design/07`).
 
+use std::borrow::Cow;
 use std::fmt;
 
 use grdr_crypto::{SigningKeypair, verify_bytes};
-use grdr_fastpath::{FLOOR_FORMAT_MAGIC, FLOOR_FORMAT_VERSION, FastActionClass, FastVerdict};
+use grdr_fastpath::{
+    FLOOR_FORMAT_MAGIC, FLOOR_FORMAT_VERSION, FastActionClass, FastVerdict, starts_with_norm_icase,
+    target_matches_contain_needle,
+};
 
 use crate::codes;
+use crate::floor_canon::canonical_form;
 use crate::floor_cursor::{
-    Cursor, MAX_AGENTS_PER_RULE, MAX_PATTERN_LEN, MAX_RULE_ID_LEN, ascii_contains_icase,
-    ascii_starts_with_icase, decode_floor_rule,
+    Cursor, MAX_AGENTS_PER_RULE, MAX_PATTERN_LEN, MAX_RULE_ID_LEN, decode_floor_rule,
 };
 
 const FLOOR_SIG_DOMAIN: &str = "grdr.floor.v1\0";
@@ -66,6 +70,8 @@ pub enum FloorMatchKind {
     Contains = 0,
     Prefix = 1,
     Any = 2,
+    /// Class-level verdict that applies only while the policy engine cannot answer.
+    OnEngineLoss = 3,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,26 +158,112 @@ impl fmt::Display for FloorBinError {
 
 impl std::error::Error for FloorBinError {}
 
+/// A target read once, in its raw and canonical spelling, so every row compares both.
+struct FloorTarget<'a> {
+    raw: &'a str,
+    canonical: Cow<'a, str>,
+}
+
+impl<'a> FloorTarget<'a> {
+    fn new(raw: &'a str) -> Self {
+        Self {
+            raw,
+            canonical: canonical_form(raw),
+        }
+    }
+}
+
 impl FloorRuleRecord {
+    /// Whether this pattern row decides `target`, read raw and in canonical spelling (backslashes,
+    /// quotes, dot segments, whitespace and split short flags folded). An engine-unavailable row
+    /// never matches here; see [`Self::applies_on_engine_loss`].
     #[must_use]
     pub fn matches(&self, action: FastActionClass, agent: &str, target: &str) -> bool {
-        if self.action_class != action {
-            return false;
-        }
-        if !self.agents.is_empty()
-            && !self
-                .agents
-                .iter()
-                .any(|pat| pat.eq_ignore_ascii_case(agent))
-        {
+        self.matches_target(action, agent, &FloorTarget::new(target))
+    }
+
+    fn matches_target(
+        &self,
+        action: FastActionClass,
+        agent: &str,
+        target: &FloorTarget<'_>,
+    ) -> bool {
+        if !self.covers(action, agent) {
             return false;
         }
         match self.match_kind {
             FloorMatchKind::Any => true,
-            FloorMatchKind::Contains => ascii_contains_icase(target, &self.pattern),
-            FloorMatchKind::Prefix => ascii_starts_with_icase(target, &self.pattern),
+            FloorMatchKind::Contains => self.pattern_hits(target, |t, p| {
+                target_matches_contain_needle(&self.rule_id, t, p)
+            }),
+            FloorMatchKind::Prefix => self.pattern_hits(target, starts_with_norm_icase),
+            FloorMatchKind::OnEngineLoss => false,
         }
     }
+
+    fn pattern_hits(&self, target: &FloorTarget<'_>, hit: impl Fn(&str, &str) -> bool) -> bool {
+        if hit(target.raw, &self.pattern) {
+            return true;
+        }
+        let pattern = canonical_form(&self.pattern);
+        let rewritten =
+            matches!(target.canonical, Cow::Owned(_)) || matches!(pattern, Cow::Owned(_));
+        rewritten && hit(&target.canonical, &pattern)
+    }
+
+    /// Whether this class-level row decides `action` from `agent` while the engine cannot answer.
+    #[must_use]
+    pub fn applies_on_engine_loss(&self, action: FastActionClass, agent: &str) -> bool {
+        self.match_kind == FloorMatchKind::OnEngineLoss && self.covers(action, agent)
+    }
+
+    fn covers(&self, action: FastActionClass, agent: &str) -> bool {
+        self.action_class == action
+            && (self.agents.is_empty()
+                || self
+                    .agents
+                    .iter()
+                    .any(|pat| grdr_fastpath::agent_matches(pat, agent)))
+    }
+}
+
+/// Whether the policy engine's verdict is available where the floor is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineReach {
+    /// The engine answered; the floor only keeps its pattern rows from being weakened.
+    Answered,
+    /// No engine verdict: the daemon lost its engine, or a shim cannot reach the daemon.
+    /// Engine-unavailable rows apply.
+    Unavailable,
+}
+
+/// The strictest row (Deny over `StepUp` over Allow, the first on a tie) that decides `action`
+/// from `agent` on any of `targets`. The daemon and every shim read the floor through this, so
+/// one table gives one answer wherever the engine's verdict is missing.
+#[must_use]
+pub fn strictest_floor_match<'a>(
+    rules: impl IntoIterator<Item = &'a FloorRuleRecord>,
+    action: FastActionClass,
+    agent: &str,
+    targets: &[&str],
+    engine: EngineReach,
+) -> Option<&'a FloorRuleRecord> {
+    let targets: Vec<FloorTarget<'_>> = targets.iter().map(|raw| FloorTarget::new(raw)).collect();
+    let mut best: Option<&FloorRuleRecord> = None;
+    for rule in rules {
+        let decides = targets
+            .iter()
+            .any(|target| rule.matches_target(action, agent, target))
+            || (engine == EngineReach::Unavailable && rule.applies_on_engine_loss(action, agent));
+        if decides
+            && best.is_none_or(|prev| {
+                floor_verdict_rank(rule.verdict) > floor_verdict_rank(prev.verdict)
+            })
+        {
+            best = Some(rule);
+        }
+    }
+    best
 }
 
 #[must_use]
@@ -245,7 +337,7 @@ pub fn encode_signed_floor_table(
 
 fn encode_floor_rule(body: &mut Vec<u8>, rule: &FloorRuleRecord) -> Result<(), FloorBinError> {
     let pattern_ok = match rule.match_kind {
-        FloorMatchKind::Any => rule.pattern.is_empty(),
+        FloorMatchKind::Any | FloorMatchKind::OnEngineLoss => rule.pattern.is_empty(),
         FloorMatchKind::Contains | FloorMatchKind::Prefix => {
             !rule.pattern.is_empty() && rule.pattern.len() <= MAX_PATTERN_LEN
         }

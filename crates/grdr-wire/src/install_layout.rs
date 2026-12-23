@@ -5,16 +5,25 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use grdr_schema::{brand_data_dirs, load_embedded_brand_display};
-
 use crate::endpoint::PlatformKind;
+use crate::install_descriptor::{DescriptorState, read_descriptor_beside};
+
+#[cfg(windows)]
+pub(crate) const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+#[cfg(windows)]
+pub(crate) const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+pub(crate) enum BoundedReadError {
+    NotFound,
+    Invalid,
+}
 
 const WINDOWS_PROGRAM_FILES: &str = r"C:\Program Files";
 const WINDOWS_PROGRAM_DATA: &str = r"C:\ProgramData";
-const MAX_INSTALL_META_BYTES: u64 = 64 * 1024;
+pub(crate) const MAX_INSTALL_META_BYTES: u64 = 64 * 1024;
 const MAX_SLOT_POINTER_BYTES: u64 = 256;
 
 /// Brand directory segments read from `brand.toml` for install and binary layout resolution.
@@ -46,6 +55,16 @@ pub struct InstallLayout {
 }
 
 impl UpdateAuthorityKind {
+    /// Stable lowercase token used in `install.toml` and `grdr-updater --authority`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Managed => "managed",
+            Self::SelfManaged => "self",
+            Self::Image => "image",
+        }
+    }
+
     /// Parse a normalized `update_authority` string from config or install metadata.
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
@@ -71,16 +90,31 @@ impl InstallLayout {
         self.system_bin_dirs.iter().any(|dir| dir == exe_dir)
             || exe_dir.starts_with(&self.slots_dir)
     }
+
+    /// Whether `exe_dir` follows a `<prefix>/bin` install layout or canonical system/slot dir.
+    pub fn is_installed_exe_dir(&self, exe_dir: &Path) -> bool {
+        self.is_system_or_slot_exe_dir(exe_dir) || is_prefix_bin_dir(self.platform, exe_dir)
+    }
+}
+
+fn is_prefix_bin_dir(platform: PlatformKind, exe_dir: &Path) -> bool {
+    exe_dir.parent().is_some()
+        && exe_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name == "bin"
+                    || (platform == PlatformKind::Windows && name.eq_ignore_ascii_case("bin"))
+            })
 }
 
 /// Load brand directory segments from the embedded `brand.toml`.
 pub fn load_brand_install_names() -> Option<BrandInstallNames> {
-    let display = load_embedded_brand_display().ok()?;
-    let data = brand_data_dirs()?;
+    let brand = grdr_schema::brand::embedded().ok()?;
     Some(BrandInstallNames {
-        namespace: data.namespace,
-        windows_program_dir: display.windows_program_dir,
-        windows_data_dir: data.windows_data_dir,
+        namespace: brand.identity.namespace.clone(),
+        windows_program_dir: brand.os_identity.windows_program_dir.clone(),
+        windows_data_dir: brand.os_identity.windows_data_dir.clone(),
     })
 }
 
@@ -166,7 +200,7 @@ pub fn worker_search_dirs(
         }
     }
 
-    if exe_dir.file_name() == Some(OsStr::new("bin"))
+    if is_prefix_bin_dir(layout.platform, exe_dir)
         && let Some(prefix) = exe_dir.parent()
     {
         match layout.platform {
@@ -192,11 +226,60 @@ pub fn resolve_update_authority(
     layout: &InstallLayout,
     state_dir: Option<&Path>,
 ) -> UpdateAuthorityKind {
+    resolve_update_authority_for(layout, None, None, state_dir)
+}
+
+/// Read `update_authority` across state directory, optional user data directory, canonical install
+/// config paths, and package prefix `etc`/`share` metadata adjacent to `exe_path`. A trusted
+/// package descriptor outranks every setting; an unreadable descriptor fails closed to `managed`.
+pub fn resolve_update_authority_for(
+    layout: &InstallLayout,
+    user_data_dir: Option<&Path>,
+    exe_path: Option<&Path>,
+    state_dir: Option<&Path>,
+) -> UpdateAuthorityKind {
+    let descriptor = exe_path.map_or(DescriptorState::Absent, read_descriptor_beside);
+    resolve_update_authority_with_descriptor(
+        layout,
+        user_data_dir,
+        exe_path,
+        state_dir,
+        descriptor,
+        false,
+    )
+}
+
+/// Like [`resolve_update_authority_for`], reusing a descriptor read once by the caller and only
+/// letting a present descriptor override config paths when `trust_descriptor` is true.
+pub fn resolve_update_authority_with_descriptor(
+    layout: &InstallLayout,
+    user_data_dir: Option<&Path>,
+    exe_path: Option<&Path>,
+    state_dir: Option<&Path>,
+    descriptor: DescriptorState,
+    trust_descriptor: bool,
+) -> UpdateAuthorityKind {
+    if descriptor == DescriptorState::Invalid {
+        return UpdateAuthorityKind::Managed;
+    }
+    if trust_descriptor && let Some(declared) = descriptor.descriptor() {
+        return declared.update_authority;
+    }
     let mut candidates = Vec::new();
     if let Some(dir) = state_dir {
-        candidates.push(dir.join("install.toml"));
+        push_unique_dir(&mut candidates, dir.join("install.toml"));
     }
-    candidates.extend(layout.install_config_paths.iter().cloned());
+    if let Some(dir) = user_data_dir {
+        push_unique_dir(&mut candidates, dir.join("install.toml"));
+    }
+    for path in &layout.install_config_paths {
+        push_unique_dir(&mut candidates, path.clone());
+    }
+    if let Some(exe) = exe_path {
+        for path in prefix_install_config_paths(exe, &layout.namespace) {
+            push_unique_dir(&mut candidates, path);
+        }
+    }
 
     for path in candidates {
         if let Some(raw) = read_bounded_regular_file(&path, MAX_INSTALL_META_BYTES)
@@ -206,6 +289,42 @@ pub fn resolve_update_authority(
         }
     }
     UpdateAuthorityKind::default_for(layout.platform)
+}
+
+/// Return prefix-relative `install.toml` candidates (`etc/<ns>/install.toml`, `share/<ns>/install.toml`)
+/// for an executable living under `<prefix>/bin/`.
+pub fn prefix_install_config_paths(exe_path: &Path, namespace: &str) -> Vec<PathBuf> {
+    #[cfg(unix)]
+    let roots = {
+        let mut list = vec![exe_path.to_path_buf()];
+        if let Ok(resolved) = fs::canonicalize(exe_path)
+            && resolved != exe_path
+        {
+            list.push(resolved);
+        }
+        list
+    };
+    #[cfg(not(unix))]
+    let roots = [exe_path.to_path_buf()];
+    let mut out = Vec::new();
+    for root_exe in roots {
+        let Some(exe_dir) = root_exe.parent() else {
+            continue;
+        };
+        if exe_dir.file_name() == Some(OsStr::new("bin"))
+            && let Some(prefix) = exe_dir.parent()
+        {
+            push_unique_dir(
+                &mut out,
+                prefix.join("etc").join(namespace).join("install.toml"),
+            );
+            push_unique_dir(
+                &mut out,
+                prefix.join("share").join(namespace).join("install.toml"),
+            );
+        }
+    }
+    out
 }
 
 /// Resolve the active slot token (`a`/`slot_a` or `b`/`slot_b`) under `slots_dir`.
@@ -306,20 +425,63 @@ fn is_confined_slot_target(target: &Path, slots_dir: &Path) -> bool {
     target.components().count() == 1
 }
 
-fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> Option<String> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > max_bytes {
-        return None;
+pub(crate) fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
     }
-    let file = fs::File::open(path).ok()?;
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+pub(crate) fn open_nofollow_read(path: &Path) -> io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    opts.open(path)
+}
+
+pub(crate) fn read_bounded_regular_file_checked(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<String, BoundedReadError> {
+    let file = match open_nofollow_read(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(BoundedReadError::NotFound);
+        }
+        Err(_) => return Err(BoundedReadError::Invalid),
+    };
+    let meta = file.metadata().map_err(|_| BoundedReadError::Invalid)?;
+    if is_reparse_or_symlink(&meta) || !meta.is_file() || meta.len() > max_bytes {
+        return Err(BoundedReadError::Invalid);
+    }
     let limit = max_bytes.saturating_add(1);
     let mut buf = Vec::new();
-    file.take(limit).read_to_end(&mut buf).ok()?;
-    let cap = usize::try_from(max_bytes).unwrap_or(usize::MAX);
-    if buf.len() > cap {
-        return None;
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|_| BoundedReadError::Invalid)?;
+    if u64::try_from(buf.len()).map_or(true, |len| len > max_bytes) {
+        return Err(BoundedReadError::Invalid);
     }
-    String::from_utf8(buf).ok()
+    String::from_utf8(buf).map_err(|_| BoundedReadError::Invalid)
+}
+
+pub(crate) fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> Option<String> {
+    read_bounded_regular_file_checked(path, max_bytes).ok()
 }
 
 fn parse_active_slot_from_journal_json(raw: &str) -> Option<String> {
@@ -331,7 +493,7 @@ fn parse_active_slot_from_journal_json(raw: &str) -> Option<String> {
     normalize_slot_pair(slot_raw).map(|(short_name, _)| short_name.to_owned())
 }
 
-fn strip_toml_comment(line: &str) -> &str {
+pub(crate) fn strip_toml_comment(line: &str) -> &str {
     let mut in_quotes = false;
     let mut quote_char = '\0';
     let mut escaped = false;
@@ -358,7 +520,7 @@ fn strip_toml_comment(line: &str) -> &str {
     line
 }
 
-fn unquote_toml_scalar(raw: &str) -> String {
+pub(crate) fn unquote_toml_scalar(raw: &str) -> String {
     let trimmed = raw.trim();
     if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
         return inner.to_owned();
@@ -529,5 +691,104 @@ mod tests {
             parse_active_slot_from_journal_json(json).as_deref(),
             Some("b")
         );
+    }
+
+    #[test]
+    fn resolve_update_authority_for_honors_prefix_and_user_data_override() {
+        let base = std::env::temp_dir().join(format!("grdr-layout-auth-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let prefix = base.join("opt").join("grdr");
+        let bin_dir = prefix.join("bin");
+        let share_dir = prefix.join("share").join("grdr");
+        let user_data = base
+            .join("Library")
+            .join("Application Support")
+            .join("grdr");
+        fs::create_dir_all(&bin_dir).expect("bin dir");
+        fs::create_dir_all(&share_dir).expect("share dir");
+        fs::create_dir_all(&user_data).expect("user data dir");
+
+        let exe = bin_dir.join("grdr-daemon");
+        fs::write(&exe, b"bin").expect("exe");
+        fs::write(
+            share_dir.join("install.toml"),
+            "profile = \"user\"\nupdate_authority = \"managed\"\n",
+        )
+        .expect("share install.toml");
+
+        let layout = InstallLayout {
+            platform: PlatformKind::MacOs,
+            namespace: "grdr".to_owned(),
+            system_bin_dirs: Vec::new(),
+            libexec_dir: base.join("missing-libexec"),
+            slots_dir: base.join("missing-slots"),
+            install_config_paths: Vec::new(),
+        };
+        assert_eq!(
+            resolve_update_authority_for(&layout, Some(&user_data), Some(&exe), None),
+            UpdateAuthorityKind::Managed
+        );
+
+        fs::write(
+            user_data.join("install.toml"),
+            "update_authority = \"image\"\n",
+        )
+        .expect("user install.toml");
+        assert_eq!(
+            resolve_update_authority_for(&layout, Some(&user_data), Some(&exe), None),
+            UpdateAuthorityKind::Image
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_exe_dirs_distinguish_install_and_build_layouts() {
+        let linux = install_layout_for(PlatformKind::Linux, &test_names());
+        assert!(linux.is_installed_exe_dir(Path::new("/usr/bin")));
+        assert!(linux.is_installed_exe_dir(Path::new("/opt/grdr/slots/slot_a")));
+        assert!(linux.is_installed_exe_dir(Path::new("/home/ada/.local/share/grdr/bin")));
+        assert!(linux.is_installed_exe_dir(Path::new("/tmp/prefix/bin")));
+        assert!(!linux.is_installed_exe_dir(Path::new("/repo/target/debug")));
+        assert!(!linux.is_installed_exe_dir(Path::new("/repo/target/release")));
+        assert!(!linux.is_installed_exe_dir(Path::new("/repo/target/debug/deps")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_descriptor_and_host_refusal_fail_closed_without_blocking() {
+        use crate::host_refusal::{HOST_REFUSAL_FILENAME, read_host_refusal};
+        use crate::install_descriptor::DESCRIPTOR_FILENAME;
+
+        let dir = std::env::temp_dir().join(format!("grdr-layout-fifo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("fifo scratch dir");
+
+        let descriptor_fifo = dir.join(DESCRIPTOR_FILENAME);
+        let refusal_fifo = dir.join(HOST_REFUSAL_FILENAME);
+        let created = std::process::Command::new("mkfifo")
+            .arg(&descriptor_fifo)
+            .arg(&refusal_fifo)
+            .status()
+            .is_ok_and(|s| s.success());
+        if created {
+            assert_eq!(
+                read_descriptor_beside(&dir.join("grdr-daemon")),
+                DescriptorState::Invalid
+            );
+            assert_eq!(read_host_refusal(&dir), None);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_exe_dirs_distinguish_install_and_build_layouts() {
+        let win = install_layout_for(PlatformKind::Windows, &test_names());
+        assert!(win.is_installed_exe_dir(Path::new(r"C:\Program Files\Guardrails ADR")));
+        assert!(win.is_installed_exe_dir(Path::new(r"C:\Users\ada\AppData\Local\grdr\bin")));
+        assert!(!win.is_installed_exe_dir(Path::new(r"E:\guardrails-build\debug")));
     }
 }

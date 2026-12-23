@@ -1,0 +1,668 @@
+openapi: 3.1.0
+info:
+  title: grdr.fleet.v1alpha1
+  description: API documentation for grdr.fleet.v1alpha1
+  version: 1.0.0
+paths:
+  /grdr.fleet.v1alpha1.EnrolService/Enrol:
+    post:
+      tags:
+        - grdr.fleet.v1alpha1.EnrolService
+      summary: Enrol
+      description: Enrols a device and issues initial organisation binding and trust certificates.
+      operationId: grdr.fleet.v1alpha1.EnrolService.Enrol
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.fleet.v1alpha1.EnrolRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.fleet.v1alpha1.EnrolResponse'
+  /grdr.fleet.v1alpha1.FleetService/CheckIn:
+    post:
+      tags:
+        - grdr.fleet.v1alpha1.FleetService
+      summary: CheckIn
+      description: Reports device health and digests, returning desired bundles and pending commands.
+      operationId: grdr.fleet.v1alpha1.FleetService.CheckIn
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.fleet.v1alpha1.CheckInRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.fleet.v1alpha1.CheckInResponse'
+  /grdr.fleet.v1alpha1.FleetService/PendingCommands:
+    post:
+      tags:
+        - grdr.fleet.v1alpha1.FleetService
+      summary: PendingCommands
+      description: Fetches queued signed response commands.
+      operationId: grdr.fleet.v1alpha1.FleetService.PendingCommands
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.fleet.v1alpha1.PendingCommandsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.fleet.v1alpha1.PendingCommandsResponse'
+  /grdr.fleet.v1alpha1.FleetService/ReportUpdate:
+    post:
+      tags:
+        - grdr.fleet.v1alpha1.FleetService
+      summary: ReportUpdate
+      description: Reports an endpoint update outcome (applied, failed, rolled back, or refused).
+      operationId: grdr.fleet.v1alpha1.FleetService.ReportUpdate
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.fleet.v1alpha1.ReportUpdateRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.fleet.v1alpha1.ReportUpdateResponse'
+  /grdr.fleet.v1alpha1.FleetService/Wait:
+    post:
+      tags:
+        - grdr.fleet.v1alpha1.FleetService
+      summary: Wait
+      description: Waits via long-poll for schedule or command updates behind inspecting proxies.
+      operationId: grdr.fleet.v1alpha1.FleetService.Wait
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.fleet.v1alpha1.WaitRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.fleet.v1alpha1.WaitResponse'
+components:
+  schemas:
+    connect-protocol-version:
+      type: number
+      examples:
+        - 1
+      title: Connect-Protocol-Version
+      description: Define the version of the Connect protocol
+      const: 1
+    connect-timeout-header:
+      type: number
+      examples:
+        - 1000
+      title: Connect-Timeout-Ms
+      description: Define the timeout, in ms
+    connect.error:
+      type: object
+      properties:
+        code:
+          type: string
+          examples:
+            - not_found
+          enum:
+            - canceled
+            - unknown
+            - invalid_argument
+            - deadline_exceeded
+            - not_found
+            - already_exists
+            - permission_denied
+            - resource_exhausted
+            - failed_precondition
+            - aborted
+            - out_of_range
+            - unimplemented
+            - internal
+            - unavailable
+            - data_loss
+            - unauthenticated
+          description: The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code].
+        message:
+          type: string
+          description: A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/connect.error_details.Any'
+          description: A list of messages that carry the error details. There is no limit on the number of messages.
+      title: Connect Error
+      additionalProperties: true
+      description: 'Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation'
+    connect.error_details.Any:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`.'
+        value:
+          type: string
+          format: byte
+          description: The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field.
+        debug:
+          type: object
+          title: Debug
+          additionalProperties: true
+          description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+      additionalProperties: true
+      description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    google.protobuf.Timestamp:
+      type: string
+      examples:
+        - "2023-01-15T01:30:15.01Z"
+        - "2024-12-25T12:00:00Z"
+      format: date-time
+      description: A point in time in RFC 3339 format, with up to nanosecond precision. Output uses UTC (`Z`); input may use an offset from UTC.
+    grdr.common.v1alpha1.InstallProfile:
+      type: string
+      title: InstallProfile
+      enum:
+        - INSTALL_PROFILE_UNSPECIFIED
+        - INSTALL_PROFILE_USER
+        - INSTALL_PROFILE_PROTECTED
+      description: Endpoint daemon installation profile.
+    grdr.common.v1alpha1.KillAction:
+      type: string
+      title: KillAction
+      enum:
+        - KILL_ACTION_UNSPECIFIED
+        - KILL_ACTION_FREEZE
+        - KILL_ACTION_KILL
+        - KILL_ACTION_RELEASE
+      description: Emergency control action requested against the kill switch.
+    grdr.common.v1alpha1.KillScope:
+      type: string
+      title: KillScope
+      enum:
+        - KILL_SCOPE_UNSPECIFIED
+        - KILL_SCOPE_SESSION
+        - KILL_SCOPE_DEVICE
+        - KILL_SCOPE_ORGANISATION
+      description: Target scope for emergency kill-switch or freeze actions.
+    grdr.fleet.v1alpha1.CheckInRequest:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: Enrolled device identifier.
+        handshake:
+          title: handshake
+          description: Compatibility handshake.
+          $ref: '#/components/schemas/grdr.fleet.v1alpha1.Handshake'
+        activeBundleDigests:
+          type: array
+          items:
+            type: string
+          title: active_bundle_digests
+          description: Currently active signed bundle digests.
+        healthSummary:
+          type: string
+          title: health_summary
+          description: Overall device health status string.
+        healthAt:
+          title: health_at
+          description: Check-in timestamp converted from monotonic clock reading per ADR-0047.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: CheckInRequest
+      additionalProperties: false
+      description: Periodic OpAMP-style check-in reporting desired-vs-active bundle digests and health.
+    grdr.fleet.v1alpha1.CheckInResponse:
+      type: object
+      properties:
+        schedule:
+          title: schedule
+          description: Authoritative schedule when updated.
+          $ref: '#/components/schemas/grdr.fleet.v1alpha1.Schedule'
+        desiredBundleDigests:
+          type: array
+          items:
+            type: string
+          title: desired_bundle_digests
+          description: Desired pack and bundle digests for the device's rollout ring.
+        pendingCommands:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.fleet.v1alpha1.CommandEnvelope'
+          title: pending_commands
+          description: Pending signed response commands awaiting execution.
+        responseCert:
+          title: response_cert
+          description: Certified short-lived response key.
+          $ref: '#/components/schemas/grdr.fleet.v1alpha1.ResponseKeyCertificate'
+        serverTime:
+          title: server_time
+          description: Authoritative server UTC timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: CheckInResponse
+      additionalProperties: false
+      description: Server check-in response carrying desired bundle digests, commands, and schedule.
+    grdr.fleet.v1alpha1.CommandEnvelope:
+      type: object
+      properties:
+        commandId:
+          type: string
+          title: command_id
+          description: Unique idempotent command identifier.
+        action:
+          title: action
+          description: Target response action (freeze, kill, isolate, capture, revoke, release).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.KillAction'
+        scope:
+          title: scope
+          description: Target containment scope.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.KillScope'
+        notAfter:
+          title: not_after
+          description: Expiration deadline evaluated against trusted time.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        payload:
+          type: string
+          title: payload
+          format: byte
+          description: Canonical signed command payload bytes.
+        signatures:
+          type: array
+          items:
+            type: string
+            format: byte
+          title: signatures
+          description: Quorum signatures from authorised approver roster.
+      title: CommandEnvelope
+      additionalProperties: false
+      description: Signed endpoint response command envelope verified against approver roster (D-30).
+    grdr.fleet.v1alpha1.CompatRange:
+      type: object
+      properties:
+        contract:
+          type: string
+          title: contract
+          description: Contract identifier (for example "grdr.ingest.v1alpha1", "grdr.pack.v1alpha1").
+        minVersion:
+          type: string
+          title: min_version
+          description: Minimum supported semantic version or revision.
+        maxVersion:
+          type: string
+          title: max_version
+          description: Maximum supported semantic version or revision.
+      title: CompatRange
+      additionalProperties: false
+      description: Contract version range advertised during compatibility negotiation (D-71).
+    grdr.fleet.v1alpha1.EnrolRequest:
+      type: object
+      properties:
+        enrolmentToken:
+          type: string
+          title: enrolment_token
+          format: byte
+          description: Single-use enrolment token or MDM deployment key material.
+        devicePublicKey:
+          type: string
+          title: device_public_key
+          format: byte
+          description: Device public key bytes to bind to the assigned identity.
+        keyProtection:
+          type: string
+          title: key_protection
+          description: Key custody protection class (hardware, os_keystore, file).
+        handshake:
+          title: handshake
+          description: Device compatibility handshake.
+          $ref: '#/components/schemas/grdr.fleet.v1alpha1.Handshake'
+      title: EnrolRequest
+      additionalProperties: false
+      description: Device enrolment request carrying deployment token or workload attestation.
+    grdr.fleet.v1alpha1.EnrolResponse:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: Assigned endpoint device identifier (dev_...).
+        orgId:
+          type: string
+          title: org_id
+          description: Assigned owning organisation identifier (org_...).
+        deploymentRootDigest:
+          type: string
+          title: deployment_root_digest
+          description: Pinned deployment root digest.
+        schedule:
+          title: schedule
+          description: Initial fleet schedule.
+          $ref: '#/components/schemas/grdr.fleet.v1alpha1.Schedule'
+        responseCert:
+          title: response_cert
+          description: Certified server response verification key.
+          $ref: '#/components/schemas/grdr.fleet.v1alpha1.ResponseKeyCertificate'
+      title: EnrolResponse
+      additionalProperties: false
+      description: Enrolment response issuing device identity, pinned trust roots, and initial schedule.
+    grdr.fleet.v1alpha1.Handshake:
+      type: object
+      properties:
+        sensorVersion:
+          type: string
+          title: sensor_version
+          description: Endpoint sensor release version.
+        contracts:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.fleet.v1alpha1.CompatRange'
+          title: contracts
+          description: Supported wire and bundle contract ranges.
+        installProfile:
+          title: install_profile
+          description: Install privilege profile.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.InstallProfile'
+      title: Handshake
+      additionalProperties: false
+      description: Client compatibility handshake sent on check-in and enrolment (D-71).
+    grdr.fleet.v1alpha1.PendingCommandsRequest:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: Enrolled device identifier.
+      title: PendingCommandsRequest
+      additionalProperties: false
+      description: Request fetching queued signed response commands for an enrolled device.
+    grdr.fleet.v1alpha1.PendingCommandsResponse:
+      type: object
+      properties:
+        commands:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.fleet.v1alpha1.CommandEnvelope'
+          title: commands
+          description: Signed commands verified by endpoint approver roster.
+      title: PendingCommandsResponse
+      additionalProperties: false
+      description: Response containing queued signed response commands.
+    grdr.fleet.v1alpha1.ReportUpdateRequest:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: Reporting device identifier.
+        reportId:
+          type: string
+          title: report_id
+          description: Unique report identifier.
+        channel:
+          type: string
+          title: channel
+          description: Target channel updated or checked (`binary`, `content`, `intel`, etc.).
+        outcome:
+          type: string
+          title: outcome
+          description: Attempt outcome (`applied`, `failed`, `rolled_back`, `refused`).
+        fromVersion:
+          type: string
+          title: from_version
+          description: Active version prior to the attempt.
+        targetVersion:
+          type: string
+          title: target_version
+          description: Candidate or target version evaluated or activated.
+        activeSlot:
+          type: string
+          title: active_slot
+          description: Active A/B slot after handling the attempt (`slot_a`, `slot_b`, or `none`).
+        authority:
+          type: string
+          title: authority
+          description: Configured update authority (`self`, `managed`, `image`).
+        reasonCode:
+          type: string
+          title: reason_code
+          description: Coded error or refusal identifier.
+        reason:
+          type: string
+          title: reason
+          description: Diagnostic summary for the update attempt.
+        reportedAt:
+          title: reported_at
+          description: Timestamp when the endpoint recorded the outcome.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: ReportUpdateRequest
+      additionalProperties: false
+      description: Endpoint outcome report emitted after every update attempt (`D-22`).
+    grdr.fleet.v1alpha1.ReportUpdateResponse:
+      type: object
+      properties:
+        accepted:
+          type: boolean
+          title: accepted
+          description: True when the report was recorded by the server.
+        serverTime:
+          title: server_time
+          description: Server wall-clock timestamp when recorded.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: ReportUpdateResponse
+      additionalProperties: false
+      description: Acknowledgement returned after recording an endpoint UpdateReport.
+    grdr.fleet.v1alpha1.ResponseKeyCertificate:
+      type: object
+      properties:
+        keyId:
+          type: string
+          title: key_id
+          description: Key identifier bound to responses.
+        publicKey:
+          type: string
+          title: public_key
+          format: byte
+          description: Raw Ed25519 or P-256 public key bytes.
+        notBefore:
+          title: not_before
+          description: Key validity start timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        notAfter:
+          title: not_after
+          description: Key expiration timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        fleetSignature:
+          type: string
+          title: fleet_signature
+          format: byte
+          description: Signature issued by the pinned fleet trust key.
+      title: ResponseKeyCertificate
+      additionalProperties: false
+      description: Short-lived response verification key certificate signed by the fleet key (22 section 4.4).
+    grdr.fleet.v1alpha1.Schedule:
+      type: object
+      properties:
+        revision:
+          type: string
+          title: revision
+          format: int64
+          description: Monotonic schedule revision identifier.
+        batchIntervalMs:
+          type: integer
+          title: batch_interval_ms
+          description: Steady-state event batch upload cadence in milliseconds.
+        checkinPhaseMs:
+          type: integer
+          title: checkin_phase_ms
+          description: Deterministic device-hashed check-in phase offset in milliseconds.
+        heartbeatIntervalMs:
+          type: integer
+          title: heartbeat_interval_ms
+          description: Fleet heartbeat cadence in milliseconds.
+        pollIntervalMs:
+          type: integer
+          title: poll_interval_ms
+          description: Long-poll wait timeout in milliseconds.
+        retryAfterMs:
+          type: integer
+          title: retry_after_ms
+          description: Minimum retry backoff floor in milliseconds.
+      title: Schedule
+      additionalProperties: false
+      description: Server-directed fleet schedule pacing batching, heartbeats, polling, and backoff caps.
+    grdr.fleet.v1alpha1.WaitRequest:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: Enrolled device identifier.
+        knownScheduleRevision:
+          type: string
+          title: known_schedule_revision
+          format: int64
+          description: Last acknowledged schedule revision.
+      title: WaitRequest
+      additionalProperties: false
+      description: Long-poll wait request listening for command or schedule notifications without push.
+    grdr.fleet.v1alpha1.WaitResponse:
+      type: object
+      properties:
+        commandsAvailable:
+          type: boolean
+          title: commands_available
+          description: True when new commands are queued for retrieval.
+        scheduleChanged:
+          type: boolean
+          title: schedule_changed
+          description: True when schedule revision advanced.
+        serverTime:
+          title: server_time
+          description: Server UTC timestamp at wakeup.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: WaitResponse
+      additionalProperties: false
+      description: Long-poll wakeup notification prompting check-in or command fetch.
+security: []
+tags:
+  - name: grdr.fleet.v1alpha1.EnrolService
+    description: |-
+      Device enrolment endpoint. Not served: a device enrols through
+       EnrolDevice, the check-in that carries the enrolment key (ADR-0059).
+  - name: grdr.fleet.v1alpha1.FleetService
+    description: Fleet control-plane synchronization, command retrieval, and long-poll notifications.

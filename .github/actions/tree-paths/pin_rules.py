@@ -71,8 +71,11 @@ ACTIONS = {
     "Swatinem/rust-cache": None,
     "actions/attest-build-provenance": None,
     "actions/checkout": CHECKS_OUT,
+    "actions/configure-pages": None,
     "actions/create-github-app-token": None,
+    "actions/deploy-pages": None,
     "actions/upload-artifact": None,
+    "actions/upload-pages-artifact": None,
     "github/codeql-action/analyze": None,
     "github/codeql-action/init": None,
     "github/codeql-action/upload-sarif": None,
@@ -104,7 +107,7 @@ REFUSED_VARIABLES = {
     "ACTIONS_ALLOW_UNSECURE_COMMANDS": "GitHub Actions docs, Workflow commands: turns set-env and add-path back on",
 }
 ENV_WRITES = {}
-BPF_NIGHTLY_WORKFLOWS = ("kernel-object.yml", "release.yml")
+BPF_NIGHTLY_WORKFLOWS = ("images.yml", "kernel-object.yml", "release.yml")
 BPF_NIGHTLY_COMMANDS = {
     'rustup toolchain install "$RUST_NIGHTLY_TOOLCHAIN" --profile minimal --component rust-src': "installs the dated nightly toolchain for the bpfel-unknown-none kernel object build",
     'PATH="$BPF_LINKER_DIR:$PATH" cargo +"$RUST_NIGHTLY_TOOLCHAIN" build --release --locked --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml --features kernel-programs --bin "$OBJECT_NAME" --target bpfel-unknown-none -Z build-std=core': "builds bpf/grdr-sensor-linux-bpf with the dated nightly toolchain for bpfel-unknown-none",

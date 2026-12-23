@@ -1,13 +1,65 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_attribution::validate_attribution;
+use crate::limits_discovery::validate_discovery;
+use crate::limits_mcp::validate_mcp;
 use crate::limits_proxy_mitm::validate_proxy_mitm;
 use crate::limits_types::{EndpointLimits, LimitsError};
 use crate::limits_validate::{bound_err, ensure_le, ensure_positive_u64};
 use crate::limits_validate_enrolment::validate_enrolment;
 use crate::limits_validate_windows::validate_windows_sensor;
 
+const PROBE_ENTRY_JSON_OVERHEAD_BYTES: u64 = 80;
+const PROCESS_ROW_JSON_OVERHEAD_BYTES: u64 = 160;
+const OBSERVATION_FIXED_OVERHEAD_BYTES: u64 = 280;
+const TIMESTAMP_JSON_MAX_BYTES: u64 = 15;
+const HOST_JSON_OVERHEAD_BYTES: u64 = 4;
+const DISCOVERY_REQUEST_FIXED_BYTES: u64 = 8_192;
+
+/// The most one discovery request can weigh once files are base64 text and every section fills
+/// its configured cap.
+fn discovery_request_bytes(limits: &crate::limits_discovery::EndpointDiscoveryLimits) -> u64 {
+    let content = (limits.max_probe_total_bytes as u64)
+        .div_ceil(3)
+        .saturating_mul(4);
+    let probe_entries = (limits.max_probe_files as u64).saturating_mul(
+        (limits.max_rel_path_len as u64).saturating_add(PROBE_ENTRY_JSON_OVERHEAD_BYTES),
+    );
+    let processes = (limits.max_process_rows as u64).saturating_mul(
+        (limits.max_cmdline_bytes as u64)
+            .saturating_add((limits.max_rel_path_len as u64).saturating_mul(2))
+            .saturating_add(PROCESS_ROW_JSON_OVERHEAD_BYTES),
+    );
+    let declarations = (limits.max_declaration_total_bytes as u64).saturating_mul(2);
+    let per_obs_timestamps = (limits.behavior_max_events_per_process as u64)
+        .saturating_mul(3)
+        .saturating_mul(TIMESTAMP_JSON_MAX_BYTES);
+    let per_obs_hosts = (limits.behavior_max_events_per_process as u64)
+        .saturating_mul((limits.max_host_len as u64).saturating_add(HOST_JSON_OVERHEAD_BYTES));
+    let observations = (limits.behavior_max_processes as u64).saturating_mul(
+        per_obs_timestamps
+            .saturating_add(per_obs_hosts)
+            .saturating_add(OBSERVATION_FIXED_OVERHEAD_BYTES),
+    );
+    content
+        .saturating_add(probe_entries)
+        .saturating_add(processes)
+        .saturating_add(declarations)
+        .saturating_add(observations)
+        .saturating_add(DISCOVERY_REQUEST_FIXED_BYTES)
+}
+
 pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> {
+    validate_attribution(&ep.attribution)?;
+    validate_mcp(&ep.mcp)?;
+    validate_discovery(&ep.discovery)?;
+    ensure_le(
+        "endpoint.discovery.max_probe_total_bytes",
+        discovery_request_bytes(&ep.discovery),
+        ep.ipc.max_frame_bytes as u64,
+    )?;
+    crate::limits_session::validate_session(&ep.session)?;
     validate_proxy_mitm(&ep.proxy_mitm)?;
     validate_enrolment(&ep.enrolment)?;
     let mem = &ep.memory_mb;
@@ -24,33 +76,10 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
             "endpoint.memory_mb.total_resident_target",
             mem.total_resident_target,
         ),
-        (
-            "endpoint.latency_ms.shim_hang_max",
-            ep.latency_ms.shim_hang_max,
-        ),
-        (
-            "endpoint.latency_ms.policy_1000_p99",
-            ep.latency_ms.policy_1000_p99,
-        ),
-        (
-            "endpoint.latency_ms.proxy_added_p99",
-            ep.latency_ms.proxy_added_p99,
-        ),
-        (
-            "endpoint.latency_ms.proxy_first_byte_p99",
-            ep.latency_ms.proxy_first_byte_p99,
-        ),
     ] {
         ensure_positive_u64(k, u64::from(v))?;
     }
-    let latency = &ep.latency_ms;
-    let margin = latency.watchdog_margin;
-    if margin == 0 || margin >= latency.shim_hang_max.saturating_sub(margin) {
-        return Err(bound_err(
-            "endpoint.latency_ms.watchdog_margin",
-            "must be positive and leave time for providers after reserving both margins",
-        ));
-    }
+    crate::limits_latency::validate_latency_ms(&ep.latency_ms)?;
     if !(ep.cpu_pct.idle_max.is_finite()
         && ep.cpu_pct.idle_max > 0.0
         && ep.cpu_pct.idle_max <= 100.0)
@@ -74,35 +103,11 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
     ] {
         ensure_le(k, u64::from(v), u64::from(ep.disk_mb.total_cap))?;
     }
-    for (k, low, high) in [
-        (
-            "endpoint.latency_ms.hook_linux_p50",
-            ep.latency_ms.hook_linux_p50,
-            ep.latency_ms.hook_linux_p99,
-        ),
-        (
-            "endpoint.latency_ms.hook_macos_p50",
-            ep.latency_ms.hook_macos_p50,
-            ep.latency_ms.hook_macos_p99,
-        ),
-        (
-            "endpoint.latency_ms.hook_windows_p50",
-            ep.latency_ms.hook_windows_p50,
-            ep.latency_ms.hook_windows_p99,
-        ),
-        (
-            "endpoint.latency_ms.fastpath_cached_us",
-            ep.latency_ms.fastpath_cached_us,
-            ep.latency_ms.fastpath_uncached_us,
-        ),
-        (
-            "endpoint.prompts.median_per_dev_day",
-            ep.prompts.median_per_dev_day,
-            ep.prompts.p95_per_dev_day,
-        ),
-    ] {
-        ensure_le(k, u64::from(low), u64::from(high))?;
-    }
+    ensure_le(
+        "endpoint.prompts.median_per_dev_day",
+        u64::from(ep.prompts.median_per_dev_day),
+        u64::from(ep.prompts.p95_per_dev_day),
+    )?;
     crate::limits_ipc::validate_ipc(&ep.ipc)?;
     for (k, v) in [
         ("endpoint.prompts.arm_default_ms", ep.prompts.arm_default_ms),
@@ -376,6 +381,30 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
             u64::from(ep.linux_sensor.seccomp_send_max_bytes),
         ),
         (
+            "endpoint.linux_sensor.seccheck_frame_max_bytes",
+            u64::from(ep.linux_sensor.seccheck_frame_max_bytes),
+        ),
+        (
+            "endpoint.linux_sensor.seccheck_connections_max",
+            u64::from(ep.linux_sensor.seccheck_connections_max),
+        ),
+        (
+            "endpoint.linux_sensor.seccheck_accept_poll_ms",
+            u64::from(ep.linux_sensor.seccheck_accept_poll_ms),
+        ),
+        (
+            "endpoint.linux_sensor.seccheck_queue_max",
+            u64::from(ep.linux_sensor.seccheck_queue_max),
+        ),
+        (
+            "endpoint.linux_sensor.seccheck_pending_max",
+            u64::from(ep.linux_sensor.seccheck_pending_max),
+        ),
+        (
+            "endpoint.linux_sensor.seccheck_memory_max_bytes",
+            ep.linux_sensor.seccheck_memory_max_bytes,
+        ),
+        (
             "endpoint.macos_sensor.max_queued_events",
             ep.macos_sensor.max_queued_events as u64,
         ),
@@ -433,9 +462,16 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
             "must be a power of two of at least 4096",
         ));
     }
+    crate::limits_validate_seccheck::validate_seccheck_memory(&ep.linux_sensor)?;
     validate_windows_sensor(&ep.windows_sensor)?;
     crate::limits_local_identity::validate_local_identity(&ep.local_identity)?;
+    crate::limits_session_join::validate_session_join(&ep.session_join)?;
     crate::limits_hook::validate_hook(&ep.hook)?;
+    ensure_le(
+        "endpoint.hook.offline_lock_timeout_ms",
+        ep.hook.offline_lock_timeout_ms,
+        u64::from(ep.latency_ms.shim_hang_max),
+    )?;
     ensure_le(
         "endpoint.linux_sensor.trampoline_slots_enforce",
         u64::from(ep.linux_sensor.trampoline_slots_enforce),

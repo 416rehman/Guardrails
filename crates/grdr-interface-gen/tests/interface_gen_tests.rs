@@ -35,18 +35,6 @@ fn workspace_root() -> Result<PathBuf, Box<dyn Error>> {
     Ok(root.to_path_buf())
 }
 
-fn copy_contracts(root: &Path, temp_root: &Path) -> TestResult {
-    copy_dir_recursive(
-        &root.join("contracts/interface"),
-        &temp_root.join("contracts/interface"),
-    )?;
-    fs::copy(
-        root.join("contracts/limits.toml"),
-        temp_root.join("contracts/limits.toml"),
-    )?;
-    Ok(())
-}
-
 fn copy_dir_recursive(src: &Path, dst: &Path) -> TestResult {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
@@ -62,11 +50,33 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> TestResult {
     Ok(())
 }
 
+/// The generator reads `contracts/interface`, `contracts/limits.toml` and the catalogue agent
+/// entries.
+fn copy_interface_inputs(root: &Path, temp_root: &Path) -> TestResult {
+    for rel in [
+        "contracts/interface",
+        "packs/catalogue/agents",
+        "packs/detections/rules",
+    ] {
+        copy_dir_recursive(&root.join(rel), &temp_root.join(rel))?;
+    }
+    fs::copy(
+        root.join("contracts/limits.toml"),
+        temp_root.join("contracts/limits.toml"),
+    )?;
+    fs::create_dir_all(temp_root.join("deploy/release"))?;
+    fs::copy(
+        root.join("deploy/release/dist.toml"),
+        temp_root.join("deploy/release/dist.toml"),
+    )?;
+    Ok(())
+}
+
 #[test]
 fn loads_workspace_interface_and_matches_checked_in_artifacts_with_zero_drift() -> TestResult {
     let root = workspace_root()?;
     let checked = run(&root, RunMode::Check)?;
-    ensure_eq(&checked.len(), &14, "checked artifact count")
+    ensure_eq(&checked.len(), &30, "checked artifact count")
 }
 
 #[test]
@@ -119,9 +129,7 @@ fn canonical_assurance_labels_and_route_tree_and_brand_align_with_design_docs() 
                 .unwrap_or_default();
             ensure(
                 covered_ids.contains(stem),
-                format!(
-                    "catalogue agent '{stem}' must be registered in contracts/interface/icons.toml"
-                ),
+                format!("catalogue agent '{stem}' has no harness icon"),
             )?;
         }
     }
@@ -176,10 +184,10 @@ fn write_and_check_round_trip_detects_drift_in_temp_workspace() -> TestResult {
     if temp_root.exists() {
         fs::remove_dir_all(&temp_root)?;
     }
-    copy_contracts(&root, &temp_root)?;
+    copy_interface_inputs(&root, &temp_root)?;
 
     let written = run(&temp_root, RunMode::Write)?;
-    ensure_eq(&written.len(), &14, "written artifact count")?;
+    ensure_eq(&written.len(), &30, "written artifact count")?;
     run(&temp_root, RunMode::Check)?;
 
     let tokens_path = temp_root.join("web/packages/tokens/src/tokens.css");
@@ -206,7 +214,7 @@ fn validation_rejects_forbidden_vocabulary_missing_refs_and_duplicate_shortcuts(
     if temp_root.exists() {
         fs::remove_dir_all(&temp_root)?;
     }
-    copy_contracts(&root, &temp_root)?;
+    copy_interface_inputs(&root, &temp_root)?;
 
     let common_path = temp_root.join("contracts/interface/strings/src/common.mf2.toml");
     let original = fs::read_to_string(&common_path)?;
@@ -248,7 +256,7 @@ fn rejects_orphan_translation_keys_and_placeholder_mismatches() -> TestResult {
     if temp_root.exists() {
         fs::remove_dir_all(&temp_root)?;
     }
-    copy_contracts(&root, &temp_root)?;
+    copy_interface_inputs(&root, &temp_root)?;
 
     let ar_path = temp_root.join("contracts/interface/strings/tr/ar/messages.mf2.toml");
     let ar_orig = fs::read_to_string(&ar_path)?;
@@ -296,7 +304,7 @@ fn rejects_duplicate_toml_keys_and_css_injection() -> TestResult {
     if temp_root.exists() {
         fs::remove_dir_all(&temp_root)?;
     }
-    copy_contracts(&root, &temp_root)?;
+    copy_interface_inputs(&root, &temp_root)?;
 
     let brand_path = temp_root.join("contracts/interface/brand/brand.toml");
     let orig = fs::read_to_string(&brand_path)?;
@@ -353,7 +361,7 @@ fn rejects_duplicate_icon_notification_and_locale_entries() -> TestResult {
     if temp_root.exists() {
         fs::remove_dir_all(&temp_root)?;
     }
-    copy_contracts(&root, &temp_root)?;
+    copy_interface_inputs(&root, &temp_root)?;
 
     let icons_path = temp_root.join("contracts/interface/icons.toml");
     let icons_orig = fs::read_to_string(&icons_path)?;
@@ -417,6 +425,78 @@ fn rejects_duplicate_icon_notification_and_locale_entries() -> TestResult {
     ensure(
         loc_err.to_string().contains("duplicate locale tag"),
         "missing duplicate locale tag error",
+    )?;
+
+    fs::remove_dir_all(&temp_root)?;
+    Ok(())
+}
+
+fn without_entry(text: &str, id: &str) -> String {
+    let heading = format!("[\"{id}\"]");
+    text.split("\n\n")
+        .filter(|block| !block.trim_start().starts_with(&heading))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+#[test]
+fn health_codes_need_language_tokens_in_every_shipped_language() -> TestResult {
+    let root = workspace_root()?;
+    let temp_root =
+        std::env::temp_dir().join(format!("grdr-interface-gen-health-{}", std::process::id()));
+    if temp_root.exists() {
+        fs::remove_dir_all(&temp_root)?;
+    }
+    copy_interface_inputs(&root, &temp_root)?;
+    let strings = temp_root.join("contracts/interface/strings");
+    let source_path = strings.join("src/health.mf2.toml");
+    let source = fs::read_to_string(&source_path)?;
+
+    let untranslated = strings.join("tr/ja-JP/health.mf2.toml");
+    let translated = fs::read_to_string(&untranslated)?;
+    fs::write(
+        &untranslated,
+        without_entry(&translated, "health.poll_failed.fix"),
+    )?;
+    let Err(err) = load_interface_bundle(&temp_root) else {
+        return Err("must reject a health token with no translation".into());
+    };
+    ensure(
+        err.to_string()
+            .contains("'health.poll_failed.fix' has no translation"),
+        format!("unexpected error: {err}"),
+    )?;
+    fs::write(&untranslated, translated)?;
+
+    fs::write(
+        &source_path,
+        format!(
+            "{source}\n[\"health.unregistered_code.meaning\"]\ndesc = \"Unregistered\"\nmax = 40\nrisk = \"normal\"\nmsg = \"Unregistered\"\n"
+        ),
+    )?;
+    let Err(err) = load_interface_bundle(&temp_root) else {
+        return Err("must reject a token for an unregistered health code".into());
+    };
+    ensure(
+        err.to_string()
+            .contains("schema/health.toml does not register"),
+        format!("unexpected error: {err}"),
+    )?;
+    fs::write(&source_path, &source)?;
+
+    let id = "health.poll_failed.cause";
+    fs::write(&source_path, without_entry(&source, id))?;
+    for locale in ["ar", "de-DE", "es-ES", "fr-FR", "ja-JP"] {
+        let path = strings.join(format!("tr/{locale}/health.mf2.toml"));
+        fs::write(&path, without_entry(&fs::read_to_string(&path)?, id))?;
+    }
+    let Err(err) = load_interface_bundle(&temp_root) else {
+        return Err("must reject a health code with no token".into());
+    };
+    ensure(
+        err.to_string()
+            .contains("health code 'poll_failed' has no language token"),
+        format!("unexpected error: {err}"),
     )?;
 
     fs::remove_dir_all(&temp_root)?;

@@ -1,0 +1,2106 @@
+openapi: 3.1.0
+info:
+  title: grdr.api.response.v1alpha1
+  description: API documentation for grdr.api.response.v1alpha1
+  version: 1.0.0
+paths:
+  /grdr.api.response.v1alpha1.ResponseService/CreateSuppression:
+    post:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: CreateSuppression
+      description: Creates a scoped, expiring rule suppression applied at detection time.
+      operationId: grdr.api.response.v1alpha1.ResponseService.CreateSuppression
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.response.v1alpha1.CreateSuppressionRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.CreateSuppressionResponse'
+  /grdr.api.response.v1alpha1.ResponseService/DecideApproval:
+    post:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: DecideApproval
+      description: Approves or denies a pending step-up approval request.
+      operationId: grdr.api.response.v1alpha1.ResponseService.DecideApproval
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.response.v1alpha1.DecideApprovalRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.DecideApprovalResponse'
+  /grdr.api.response.v1alpha1.ResponseService/DeleteSuppression:
+    post:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: DeleteSuppression
+      description: Removes a scoped suppression so future matches raise findings again.
+      operationId: grdr.api.response.v1alpha1.ResponseService.DeleteSuppression
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.response.v1alpha1.DeleteSuppressionRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.DeleteSuppressionResponse'
+  /grdr.api.response.v1alpha1.ResponseService/GetKillSwitch:
+    get:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: GetKillSwitch
+      description: Returns the current emergency kill-switch or freeze state.
+      operationId: grdr.api.response.v1alpha1.ResponseService.GetKillSwitch.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.GetKillSwitchRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.GetKillSwitchResponse'
+    post:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: GetKillSwitch
+      description: Returns the current emergency kill-switch or freeze state.
+      operationId: grdr.api.response.v1alpha1.ResponseService.GetKillSwitch
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.response.v1alpha1.GetKillSwitchRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.GetKillSwitchResponse'
+  /grdr.api.response.v1alpha1.ResponseService/ListApprovals:
+    get:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: ListApprovals
+      description: Lists step-up approval requests with keyset pagination. Never MCP-exposed.
+      operationId: grdr.api.response.v1alpha1.ResponseService.ListApprovals.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListApprovalsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListApprovalsResponse'
+    post:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: ListApprovals
+      description: Lists step-up approval requests with keyset pagination. Never MCP-exposed.
+      operationId: grdr.api.response.v1alpha1.ResponseService.ListApprovals
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListApprovalsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListApprovalsResponse'
+  /grdr.api.response.v1alpha1.ResponseService/ListAuditEvents:
+    get:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: ListAuditEvents
+      description: Lists tamper-evident control-plane audit log entries with keyset pagination.
+      operationId: grdr.api.response.v1alpha1.ResponseService.ListAuditEvents.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListAuditEventsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListAuditEventsResponse'
+    post:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: ListAuditEvents
+      description: Lists tamper-evident control-plane audit log entries with keyset pagination.
+      operationId: grdr.api.response.v1alpha1.ResponseService.ListAuditEvents
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListAuditEventsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListAuditEventsResponse'
+  /grdr.api.response.v1alpha1.ResponseService/ListFindings:
+    get:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: ListFindings
+      description: Lists security findings with keyset pagination and AIP-160 filters.
+      operationId: grdr.api.response.v1alpha1.ResponseService.ListFindings.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListFindingsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListFindingsResponse'
+    post:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: ListFindings
+      description: Lists security findings with keyset pagination and AIP-160 filters.
+      operationId: grdr.api.response.v1alpha1.ResponseService.ListFindings
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListFindingsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListFindingsResponse'
+  /grdr.api.response.v1alpha1.ResponseService/ListIncidents:
+    get:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: ListIncidents
+      description: Lists correlated security incidents with keyset pagination and AIP-160 filters.
+      operationId: grdr.api.response.v1alpha1.ResponseService.ListIncidents.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListIncidentsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListIncidentsResponse'
+    post:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: ListIncidents
+      description: Lists correlated security incidents with keyset pagination and AIP-160 filters.
+      operationId: grdr.api.response.v1alpha1.ResponseService.ListIncidents
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListIncidentsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListIncidentsResponse'
+  /grdr.api.response.v1alpha1.ResponseService/ListSuppressions:
+    get:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: ListSuppressions
+      description: Lists scoped, expiring detection suppressions.
+      operationId: grdr.api.response.v1alpha1.ResponseService.ListSuppressions.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListSuppressionsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListSuppressionsResponse'
+    post:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: ListSuppressions
+      description: Lists scoped, expiring detection suppressions.
+      operationId: grdr.api.response.v1alpha1.ResponseService.ListSuppressions
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListSuppressionsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListSuppressionsResponse'
+  /grdr.api.response.v1alpha1.ResponseService/RenewSuppression:
+    post:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: RenewSuppression
+      description: Renews an existing scoped suppression with a fresh expiry and audited reason.
+      operationId: grdr.api.response.v1alpha1.ResponseService.RenewSuppression
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.response.v1alpha1.RenewSuppressionRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.RenewSuppressionResponse'
+  /grdr.api.response.v1alpha1.ResponseService/SetKillSwitch:
+    post:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: SetKillSwitch
+      description: Activates, updates, or releases an emergency freeze or kill switch.
+      operationId: grdr.api.response.v1alpha1.ResponseService.SetKillSwitch
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.response.v1alpha1.SetKillSwitchRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.SetKillSwitchResponse'
+  /grdr.api.response.v1alpha1.ResponseService/UpdateFinding:
+    post:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: UpdateFinding
+      description: Updates triage lifecycle status on a security finding.
+      operationId: grdr.api.response.v1alpha1.ResponseService.UpdateFinding
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.response.v1alpha1.UpdateFindingRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.UpdateFindingResponse'
+components:
+  schemas:
+    base64:
+      type: boolean
+      examples:
+        - false
+      title: base64
+      description: Specifies if the message query param is base64 encoded, which may be required for binary data
+    compression:
+      examples:
+        - gzip
+      title: compression
+      enum:
+        - identity
+        - gzip
+        - br
+      description: Which compression algorithm to use for this request
+    connect:
+      examples:
+        - v1
+      title: connect
+      enum:
+        - v1
+      description: Define the version of the Connect protocol
+    connect-protocol-version:
+      type: number
+      examples:
+        - 1
+      title: Connect-Protocol-Version
+      description: Define the version of the Connect protocol
+      const: 1
+    connect-timeout-header:
+      type: number
+      examples:
+        - 1000
+      title: Connect-Timeout-Ms
+      description: Define the timeout, in ms
+    connect.error:
+      type: object
+      properties:
+        code:
+          type: string
+          examples:
+            - not_found
+          enum:
+            - canceled
+            - unknown
+            - invalid_argument
+            - deadline_exceeded
+            - not_found
+            - already_exists
+            - permission_denied
+            - resource_exhausted
+            - failed_precondition
+            - aborted
+            - out_of_range
+            - unimplemented
+            - internal
+            - unavailable
+            - data_loss
+            - unauthenticated
+          description: The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code].
+        message:
+          type: string
+          description: A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/connect.error_details.Any'
+          description: A list of messages that carry the error details. There is no limit on the number of messages.
+      title: Connect Error
+      additionalProperties: true
+      description: 'Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation'
+    connect.error_details.Any:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`.'
+        value:
+          type: string
+          format: byte
+          description: The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field.
+        debug:
+          type: object
+          title: Debug
+          additionalProperties: true
+          description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+      additionalProperties: true
+      description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    encoding:
+      examples:
+        - json
+      title: encoding
+      enum:
+        - proto
+        - json
+      description: Define which encoding or 'Message-Codec' to use
+    google.protobuf.Timestamp:
+      type: string
+      examples:
+        - "2023-01-15T01:30:15.01Z"
+        - "2024-12-25T12:00:00Z"
+      format: date-time
+      description: A point in time in RFC 3339 format, with up to nanosecond precision. Output uses UTC (`Z`); input may use an offset from UTC.
+    grdr.api.response.v1alpha1.CreateSuppressionRequest:
+      type: object
+      properties:
+        ruleId:
+          type: string
+          title: rule_id
+          description: Rule identifier to suppress.
+        scope:
+          title: scope
+          description: Required narrowing match scope (observable, agent type, group, or device).
+          $ref: '#/components/schemas/grdr.finding.v1alpha1.SuppressionScope'
+        justification:
+          type: string
+          title: justification
+          description: Required written justification.
+        expiresAt:
+          title: expires_at
+          description: Mandatory expiry timestamp within configured maximum days.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        owner:
+          type:
+            - string
+            - "null"
+          title: owner
+          description: Optional owning team or operator pseudonym; defaults to caller identity.
+        approverId:
+          type:
+            - string
+            - "null"
+          title: approver_id
+          description: Optional independent approver pseudonym.
+        receiptRef:
+          type:
+            - string
+            - "null"
+          title: receipt_ref
+          description: Optional receipt reference; server resolves raw target observable inside caller tenant.
+      title: CreateSuppressionRequest
+      additionalProperties: false
+      description: Request for CreateSuppression.
+    grdr.api.response.v1alpha1.CreateSuppressionResponse:
+      type: object
+      properties:
+        suppression:
+          title: suppression
+          description: Created scoped suppression record.
+          $ref: '#/components/schemas/grdr.finding.v1alpha1.Suppression'
+      title: CreateSuppressionResponse
+      additionalProperties: false
+      description: Response for CreateSuppression.
+    grdr.api.response.v1alpha1.DecideApprovalRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Approval request identifier.
+        approve:
+          type: boolean
+          title: approve
+          description: True to approve and issue a signed grant; false to deny.
+        scope:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.GrantScope'
+            - type: "null"
+          title: scope
+          description: Grant scope when approved.
+        note:
+          type:
+            - string
+            - "null"
+          title: note
+          description: Optional rationale note stored on the decision and grant.
+        actor:
+          type:
+            - string
+            - "null"
+          title: actor
+          description: Optional actor attribution.
+      title: DecideApprovalRequest
+      additionalProperties: false
+      description: Request for DecideApproval.
+    grdr.api.response.v1alpha1.DecideApprovalResponse:
+      type: object
+      properties:
+        approval:
+          title: approval
+          description: Updated approval request after operator decision.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ApprovalRequest'
+      title: DecideApprovalResponse
+      additionalProperties: false
+      description: Response for DecideApproval.
+    grdr.api.response.v1alpha1.DeleteSuppressionRequest:
+      type: object
+      properties:
+        suppressionId:
+          type: string
+          title: suppression_id
+          description: Identifier of the suppression to remove.
+        reason:
+          type:
+            - string
+            - "null"
+          title: reason
+          description: Optional operator rationale recorded in audit logs.
+      title: DeleteSuppressionRequest
+      additionalProperties: false
+      description: Request for DeleteSuppression.
+    grdr.api.response.v1alpha1.DeleteSuppressionResponse:
+      type: object
+      title: DeleteSuppressionResponse
+      additionalProperties: false
+      description: Response for DeleteSuppression.
+    grdr.api.response.v1alpha1.GetKillSwitchRequest:
+      type: object
+      title: GetKillSwitchRequest
+      additionalProperties: false
+      description: Request for GetKillSwitch.
+    grdr.api.response.v1alpha1.GetKillSwitchResponse:
+      type: object
+      properties:
+        killSwitch:
+          title: kill_switch
+          description: Active emergency kill-switch or freeze state.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.KillSwitchState'
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: GetKillSwitchResponse
+      additionalProperties: false
+      description: Response for GetKillSwitch.
+    grdr.api.response.v1alpha1.ListApprovalsRequest:
+      type: object
+      properties:
+        pageSize:
+          type: integer
+          title: page_size
+          description: Requested page size (default 50, maximum 1000).
+        pageToken:
+          type: string
+          title: page_token
+          description: AEAD-sealed opaque page cursor token.
+        filter:
+          type: string
+          title: filter
+          description: Bounded AIP-160 filter expression over filterable ApprovalRequest fields.
+        orderBy:
+          type: string
+          title: order_by
+          description: Sort specification over sortable ApprovalRequest fields.
+      title: ListApprovalsRequest
+      additionalProperties: false
+      description: Request for ListApprovals using AIP-158 cursor pagination and AIP-160 filters.
+    grdr.api.response.v1alpha1.ListApprovalsResponse:
+      type: object
+      properties:
+        approvals:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ApprovalRequest'
+          title: approvals
+          description: Current page of approval requests.
+        pageInfo:
+          title: page_info
+          description: AIP-158 cursor pagination metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PageInfo'
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListApprovalsResponse
+      additionalProperties: false
+      description: Response for ListApprovals.
+    grdr.api.response.v1alpha1.ListAuditEventsRequest:
+      type: object
+      properties:
+        pageSize:
+          type: integer
+          title: page_size
+          description: Requested page size (default 50, maximum 1000).
+        pageToken:
+          type: string
+          title: page_token
+          description: AEAD-sealed opaque page cursor token.
+        filter:
+          type: string
+          title: filter
+          description: Bounded AIP-160 filter expression over filterable AuditEntry fields.
+        orderBy:
+          type: string
+          title: order_by
+          description: Sort specification over sortable AuditEntry fields.
+      title: ListAuditEventsRequest
+      additionalProperties: false
+      description: Request for ListAuditEvents using AIP-158 cursor pagination and AIP-160 filters.
+    grdr.api.response.v1alpha1.ListAuditEventsResponse:
+      type: object
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.AuditEntry'
+          title: entries
+          description: Current page of audit log entries.
+        pageInfo:
+          title: page_info
+          description: AIP-158 cursor pagination metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PageInfo'
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListAuditEventsResponse
+      additionalProperties: false
+      description: Response for ListAuditEvents.
+    grdr.api.response.v1alpha1.ListFindingsRequest:
+      type: object
+      properties:
+        pageSize:
+          type: integer
+          title: page_size
+          description: Requested page size (default 50, maximum 1000).
+        pageToken:
+          type: string
+          title: page_token
+          description: AEAD-sealed opaque page cursor token.
+        filter:
+          type: string
+          title: filter
+          description: Bounded AIP-160 filter expression over filterable Finding fields.
+        orderBy:
+          type: string
+          title: order_by
+          description: Sort specification over sortable Finding fields.
+      title: ListFindingsRequest
+      additionalProperties: false
+      description: Request for ListFindings using AIP-158 cursor pagination and AIP-160 filters.
+    grdr.api.response.v1alpha1.ListFindingsResponse:
+      type: object
+      properties:
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.Finding'
+          title: findings
+          description: Current page of security findings.
+        pageInfo:
+          title: page_info
+          description: AIP-158 cursor pagination metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PageInfo'
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListFindingsResponse
+      additionalProperties: false
+      description: Response for ListFindings.
+    grdr.api.response.v1alpha1.ListIncidentsRequest:
+      type: object
+      properties:
+        pageSize:
+          type: integer
+          title: page_size
+          description: Requested page size (default 50, maximum 1000).
+        pageToken:
+          type: string
+          title: page_token
+          description: AEAD-sealed opaque page cursor token.
+        filter:
+          type: string
+          title: filter
+          description: Bounded AIP-160 filter expression over filterable Incident fields.
+        orderBy:
+          type: string
+          title: order_by
+          description: Sort specification over sortable Incident fields.
+      title: ListIncidentsRequest
+      additionalProperties: false
+      description: Request for ListIncidents using AIP-158 cursor pagination and AIP-160 filters.
+    grdr.api.response.v1alpha1.ListIncidentsResponse:
+      type: object
+      properties:
+        incidents:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.Incident'
+          title: incidents
+          description: Current page of correlated security incidents.
+        pageInfo:
+          title: page_info
+          description: AIP-158 cursor pagination metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PageInfo'
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListIncidentsResponse
+      additionalProperties: false
+      description: Response for ListIncidents.
+    grdr.api.response.v1alpha1.ListSuppressionsRequest:
+      type: object
+      properties:
+        ruleId:
+          type:
+            - string
+            - "null"
+          title: rule_id
+          description: Optional rule identifier filter.
+        includeExpired:
+          type: boolean
+          title: include_expired
+          description: Include expired suppressions when true; defaults to active only.
+      title: ListSuppressionsRequest
+      additionalProperties: false
+      description: Request for ListSuppressions.
+    grdr.api.response.v1alpha1.ListSuppressionsResponse:
+      type: object
+      properties:
+        suppressions:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.finding.v1alpha1.Suppression'
+          title: suppressions
+          description: Matching scoped detection suppressions.
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListSuppressionsResponse
+      additionalProperties: false
+      description: Response for ListSuppressions.
+    grdr.api.response.v1alpha1.RenewSuppressionRequest:
+      type: object
+      properties:
+        suppressionId:
+          type: string
+          title: suppression_id
+          description: Identifier of the suppression to renew.
+        expiresAt:
+          title: expires_at
+          description: New mandatory expiry timestamp within configured maximum days from now.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        justification:
+          type: string
+          title: justification
+          description: Required written justification for the renewal.
+        approverId:
+          type:
+            - string
+            - "null"
+          title: approver_id
+          description: Optional independent approver pseudonym for the renewal.
+      title: RenewSuppressionRequest
+      additionalProperties: false
+      description: Request for RenewSuppression.
+    grdr.api.response.v1alpha1.RenewSuppressionResponse:
+      type: object
+      properties:
+        suppression:
+          title: suppression
+          description: Renewed suppression record.
+          $ref: '#/components/schemas/grdr.finding.v1alpha1.Suppression'
+      title: RenewSuppressionResponse
+      additionalProperties: false
+      description: Response for RenewSuppression.
+    grdr.api.response.v1alpha1.SetKillSwitchRequest:
+      type: object
+      properties:
+        action:
+          title: action
+          description: Emergency action (freeze, kill, or release).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.KillAction'
+        scope:
+          title: scope
+          description: Target containment scope.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.KillScope'
+        targetId:
+          type: string
+          title: target_id
+          description: Target session, device, or organisation identifier.
+        reason:
+          type: string
+          title: reason
+          description: Operator rationale required for audit trail.
+        durationMinutes:
+          type:
+            - string
+            - "null"
+          title: duration_minutes
+          format: int64
+          description: Optional freeze duration in minutes (clamped safely on server).
+      title: SetKillSwitchRequest
+      additionalProperties: false
+      description: Request for SetKillSwitch.
+    grdr.api.response.v1alpha1.SetKillSwitchResponse:
+      type: object
+      properties:
+        killSwitch:
+          title: kill_switch
+          description: Updated kill-switch state.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.KillSwitchState'
+      title: SetKillSwitchResponse
+      additionalProperties: false
+      description: Response for SetKillSwitch.
+    grdr.api.response.v1alpha1.UpdateFindingRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Finding identifier.
+        lifecycle:
+          title: lifecycle
+          description: Target lifecycle transition state.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingLifecycle'
+        note:
+          type:
+            - string
+            - "null"
+          title: note
+          description: Optional triage note recorded in audit logs.
+      title: UpdateFindingRequest
+      additionalProperties: false
+      description: Request for UpdateFinding.
+    grdr.api.response.v1alpha1.UpdateFindingResponse:
+      type: object
+      properties:
+        finding:
+          title: finding
+          description: Updated finding record.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Finding'
+      title: UpdateFindingResponse
+      additionalProperties: false
+      description: Response for UpdateFinding.
+    grdr.common.v1alpha1.ActionClass:
+      type: string
+      title: ActionClass
+      enum:
+        - ACTION_CLASS_UNSPECIFIED
+        - ACTION_CLASS_EXEC
+        - ACTION_CLASS_FILE_READ
+        - ACTION_CLASS_FILE_WRITE
+        - ACTION_CLASS_FILE_DELETE
+        - ACTION_CLASS_NET_CONNECT
+        - ACTION_CLASS_NET_REQUEST
+        - ACTION_CLASS_LLM_REQUEST
+        - ACTION_CLASS_MCP_CONNECT
+        - ACTION_CLASS_MCP_CALL
+        - ACTION_CLASS_CRED_USE
+        - ACTION_CLASS_AGENT_SPAWN
+        - ACTION_CLASS_CONFIG_CHANGE
+        - ACTION_CLASS_ELEVATE
+        - ACTION_CLASS_UI_ACT
+        - ACTION_CLASS_DATA_FLOW
+      description: High-level agent action classification evaluated by policy (closed enum; Design 04 R-1/13).
+    grdr.common.v1alpha1.ApprovalGrade:
+      type: string
+      title: ApprovalGrade
+      enum:
+        - APPROVAL_GRADE_UNSPECIFIED
+        - APPROVAL_GRADE_G0
+        - APPROVAL_GRADE_G1
+        - APPROVAL_GRADE_G2
+        - APPROVAL_GRADE_G3
+      description: Approval grade required to grant an Ask/StepUp request.
+    grdr.common.v1alpha1.ApprovalRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique approval request identifier.
+        receiptId:
+          type: string
+          title: receipt_id
+          description: Linked decision receipt identifier.
+        sessionId:
+          type: string
+          title: session_id
+          description: Linked session identifier.
+        deviceId:
+          type: string
+          title: device_id
+          description: Owning device identifier.
+        deviceName:
+          type: string
+          title: device_name
+          description: Owning device hostname.
+        agentName:
+          type: string
+          title: agent_name
+          description: Agent harness name.
+        actionClass:
+          title: action_class
+          description: Action class awaiting approval.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+        target:
+          type: string
+          title: target
+          description: Requested target resource.
+        ruleId:
+          type: string
+          title: rule_id
+          description: Triggering rule identifier.
+        ruleTitle:
+          type: string
+          title: rule_title
+          description: Triggering rule title.
+        requiredGrade:
+          title: required_grade
+          description: Required approval grade.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ApprovalGrade'
+        reason:
+          type: string
+          title: reason
+          description: Reason presented to the approver.
+        requestedAt:
+          type: string
+          title: requested_at
+          description: RFC 3339 request timestamp.
+        status:
+          title: status
+          description: Current approval lifecycle status.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ApprovalStatus'
+        expiresAt:
+          type:
+            - string
+            - "null"
+          title: expires_at
+          description: Expiry timestamp while pending or expired.
+        grantId:
+          type:
+            - string
+            - "null"
+          title: grant_id
+          description: Issued grant identifier when approved.
+        scope:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.GrantScope'
+            - type: "null"
+          title: scope
+          description: Granted scope when approved.
+        decidedAt:
+          type:
+            - string
+            - "null"
+          title: decided_at
+          description: Decision timestamp when approved or denied.
+        note:
+          type:
+            - string
+            - "null"
+          title: note
+          description: Operator decision rationale note.
+      title: ApprovalRequest
+      additionalProperties: false
+      description: Step-up approval request generated by an Ask policy match.
+    grdr.common.v1alpha1.ApprovalStatus:
+      type: string
+      title: ApprovalStatus
+      enum:
+        - APPROVAL_STATUS_UNSPECIFIED
+        - APPROVAL_STATUS_PENDING
+        - APPROVAL_STATUS_APPROVED
+        - APPROVAL_STATUS_DENIED
+        - APPROVAL_STATUS_EXPIRED
+      description: Lifecycle status of an approval request.
+    grdr.common.v1alpha1.AuditEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique audit entry identifier.
+        timestamp:
+          type: string
+          title: timestamp
+          description: RFC 3339 event timestamp.
+        kind:
+          type: string
+          title: kind
+          description: Event kind tag.
+        actor:
+          type: string
+          title: actor
+          description: Actor identifier or pseudonym.
+        summary:
+          type: string
+          title: summary
+          description: Human-readable action summary.
+        target:
+          type: string
+          title: target
+          description: Affected target resource identifier.
+        policyChange:
+          title: policy_change
+          description: Policy revision and rule snapshots, when the entry records a policy change.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PolicyAuditChange'
+      title: AuditEntry
+      additionalProperties: false
+      description: Tamper-evident control-plane audit log record.
+    grdr.common.v1alpha1.Finding:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique finding identifier.
+        sessionId:
+          type: string
+          title: session_id
+          description: Linked session identifier.
+        deviceId:
+          type: string
+          title: device_id
+          description: Owning device identifier.
+        deviceName:
+          type: string
+          title: device_name
+          description: Owning device hostname.
+        agentName:
+          type: string
+          title: agent_name
+          description: Agent harness name.
+        findingClass:
+          title: finding_class
+          description: Finding category.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingClass'
+        severity:
+          title: severity
+          description: Finding severity level.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingSeverity'
+        lifecycle:
+          title: lifecycle
+          description: Current triage lifecycle state.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingLifecycle'
+        ruleId:
+          type:
+            - string
+            - "null"
+          title: rule_id
+          description: Optional triggering rule identifier.
+        title:
+          type: string
+          title: title
+          description: Concise finding title.
+        summary:
+          type: string
+          title: summary
+          description: Human summary of the finding.
+        target:
+          type: string
+          title: target
+          description: Target path, URL, or resource.
+        detectedAt:
+          type: string
+          title: detected_at
+          description: RFC 3339 detection timestamp.
+        findingClassOther:
+          type:
+            - string
+            - "null"
+          title: finding_class_other
+          description: Optional custom finding class label when FINDING_CLASS_OTHER is used.
+      title: Finding
+      additionalProperties: false
+      description: Security finding detected from policy violations or endpoint telemetry.
+    grdr.common.v1alpha1.FindingClass:
+      type: string
+      title: FindingClass
+      enum:
+        - FINDING_CLASS_UNSPECIFIED
+        - FINDING_CLASS_THREAT
+        - FINDING_CLASS_POLICY_VIOLATION
+        - FINDING_CLASS_OVEREAGER
+        - FINDING_CLASS_TAMPER
+        - FINDING_CLASS_COVERAGE_GAP
+        - FINDING_CLASS_OTHER
+      description: Category of security finding generated by detections or policy denials.
+    grdr.common.v1alpha1.FindingLifecycle:
+      type: string
+      title: FindingLifecycle
+      enum:
+        - FINDING_LIFECYCLE_UNSPECIFIED
+        - FINDING_LIFECYCLE_OPEN
+        - FINDING_LIFECYCLE_ACKNOWLEDGED
+        - FINDING_LIFECYCLE_CONTAINED
+        - FINDING_LIFECYCLE_RESOLVED
+      description: Triage lifecycle state of a finding or incident.
+    grdr.common.v1alpha1.FindingSeverity:
+      type: string
+      title: FindingSeverity
+      enum:
+        - FINDING_SEVERITY_UNSPECIFIED
+        - FINDING_SEVERITY_LOW
+        - FINDING_SEVERITY_MEDIUM
+        - FINDING_SEVERITY_HIGH
+        - FINDING_SEVERITY_CRITICAL
+      description: Severity level of a finding or incident.
+    grdr.common.v1alpha1.GrantScope:
+      type: string
+      title: GrantScope
+      enum:
+        - GRANT_SCOPE_UNSPECIFIED
+        - GRANT_SCOPE_ONCE
+        - GRANT_SCOPE_SESSION
+        - GRANT_SCOPE_ONE_HOUR
+      description: Lifetime scope for an approved temporary grant.
+    grdr.common.v1alpha1.Incident:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique incident identifier.
+        sessionId:
+          type: string
+          title: session_id
+          description: Primary session identifier.
+        deviceId:
+          type: string
+          title: device_id
+          description: Primary device identifier.
+        deviceName:
+          type: string
+          title: device_name
+          description: Primary device hostname.
+        agentName:
+          type: string
+          title: agent_name
+          description: Agent harness name.
+        title:
+          type: string
+          title: title
+          description: Incident headline.
+        summary:
+          type: string
+          title: summary
+          description: Correlated narrative summary.
+        severity:
+          title: severity
+          description: Highest severity across correlated findings.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingSeverity'
+        lifecycle:
+          title: lifecycle
+          description: Incident lifecycle status.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingLifecycle'
+        findingIds:
+          type: array
+          items:
+            type: string
+          title: finding_ids
+          description: Correlated finding identifiers.
+        findingCount:
+          type: string
+          title: finding_count
+          format: int64
+          description: Number of correlated findings.
+        labels:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.SessionLabel'
+          title: labels
+          description: Behavioural labels associated with the incident.
+        firstSeen:
+          type: string
+          title: first_seen
+          description: RFC 3339 timestamp of the earliest finding.
+        lastSeen:
+          type: string
+          title: last_seen
+          description: RFC 3339 timestamp of the latest finding.
+      title: Incident
+      additionalProperties: false
+      description: Correlated security incident grouping one or more findings.
+    grdr.common.v1alpha1.KillAction:
+      type: string
+      title: KillAction
+      enum:
+        - KILL_ACTION_UNSPECIFIED
+        - KILL_ACTION_FREEZE
+        - KILL_ACTION_KILL
+        - KILL_ACTION_RELEASE
+      description: Emergency control action requested against the kill switch.
+    grdr.common.v1alpha1.KillScope:
+      type: string
+      title: KillScope
+      enum:
+        - KILL_SCOPE_UNSPECIFIED
+        - KILL_SCOPE_SESSION
+        - KILL_SCOPE_DEVICE
+        - KILL_SCOPE_ORGANISATION
+      description: Target scope for emergency kill-switch or freeze actions.
+    grdr.common.v1alpha1.KillState:
+      type: string
+      title: KillState
+      enum:
+        - KILL_STATE_UNSPECIFIED
+        - KILL_STATE_INACTIVE
+        - KILL_STATE_FROZEN
+        - KILL_STATE_KILLED
+      description: Current active state of the emergency kill switch.
+    grdr.common.v1alpha1.KillSwitchState:
+      type: object
+      properties:
+        state:
+          title: state
+          description: Current emergency switch state.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.KillState'
+        scope:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.KillScope'
+            - type: "null"
+          title: scope
+          description: Target scope when frozen or killed.
+        targetId:
+          type:
+            - string
+            - "null"
+          title: target_id
+          description: Target entity id when frozen or killed.
+        reason:
+          type:
+            - string
+            - "null"
+          title: reason
+          description: Operator rationale when frozen or killed.
+        issuedAt:
+          type:
+            - string
+            - "null"
+          title: issued_at
+          description: RFC 3339 activation timestamp.
+        expiresAt:
+          type:
+            - string
+            - "null"
+          title: expires_at
+          description: RFC 3339 automatic expiration timestamp when frozen.
+      title: KillSwitchState
+      additionalProperties: false
+      description: Active emergency kill-switch or freeze state.
+    grdr.common.v1alpha1.Mode:
+      type: string
+      title: Mode
+      enum:
+        - MODE_UNSPECIFIED
+        - MODE_OFF
+        - MODE_WATCH
+        - MODE_ASK
+        - MODE_BLOCK
+      description: Enforcement mode applied to a rule or pack (Off, Watch, Ask, Block).
+    grdr.common.v1alpha1.PageInfo:
+      type: object
+      properties:
+        nextPageToken:
+          type: string
+          title: next_page_token
+          description: AEAD-sealed opaque cursor token for fetching the next page.
+        prevPageToken:
+          type: string
+          title: prev_page_token
+          description: AEAD-sealed opaque cursor token for returning to the previous page.
+        totalSizeEstimate:
+          type: string
+          title: total_size_estimate
+          format: int64
+          description: Estimated total matching rows from server metadata without full table count.
+        hasMore:
+          type: boolean
+          title: has_more
+          description: True when more matching items remain after the current page.
+      title: PageInfo
+      additionalProperties: false
+      description: AIP-158 cursor pagination metadata returned by all list endpoints.
+    grdr.common.v1alpha1.PolicyAuditChange:
+      type: object
+      properties:
+        changeId:
+          type: string
+          title: change_id
+          description: Identifier shared by all entries for the change.
+        source:
+          type: string
+          title: source
+          description: Server-recorded surface or policy source.
+        sourceRef:
+          type:
+            - string
+            - "null"
+          title: source_ref
+          description: Source reference, such as a Git commit.
+        approver:
+          type:
+            - string
+            - "null"
+          title: approver
+          description: Principal who approved the change, if approval was required.
+        packId:
+          type: string
+          title: pack_id
+          description: Identifier of the affected policy pack.
+        revisionDigest:
+          type:
+            - string
+            - "null"
+          title: revision_digest
+          description: Digest of the signed pack content after the change.
+        before:
+          title: before
+          description: Rule content before the change, absent for a new rule.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PolicyRule'
+        after:
+          title: after
+          description: Rule content after the change, absent for a deleted rule.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PolicyRule'
+      title: PolicyAuditChange
+      additionalProperties: false
+      description: The rule and pack revision associated with a policy change.
+    grdr.common.v1alpha1.PolicyRule:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique rule identifier.
+        title:
+          type: string
+          title: title
+          description: Concise operator-facing rule title.
+        description:
+          type: string
+          title: description
+          description: Rule intent description.
+        mode:
+          title: mode
+          description: Active enforcement mode.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+        minGrade:
+          title: min_grade
+          description: Minimum approval grade for Ask overrides.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ApprovalGrade'
+        enabled:
+          type: boolean
+          title: enabled
+          description: True when rule evaluation is active.
+        locked:
+          type: boolean
+          title: locked
+          description: True for Essentials baseline floor rules that cannot be deleted.
+        matcher:
+          title: matcher
+          description: Structured rule matcher conditions.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RuleMatch'
+        hits:
+          type: string
+          title: hits
+          format: int64
+          description: Total matched attempts.
+        wouldAskHits:
+          type: string
+          title: would_ask_hits
+          format: int64
+          description: Counterfactual Ask hits while in Watch mode.
+        wouldBlockHits:
+          type: string
+          title: would_block_hits
+          format: int64
+          description: Counterfactual Block hits while in Watch mode.
+        reasonTemplate:
+          type: string
+          title: reason_template
+          description: Operator-facing explanation template.
+        cedar:
+          type:
+            - string
+            - "null"
+          title: cedar
+          description: Optional explicit Cedar policy source.
+      title: PolicyRule
+      additionalProperties: false
+      description: Single declarative policy rule compiled into Cedar and floor tables.
+    grdr.common.v1alpha1.RevisionMeta:
+      type: object
+      properties:
+        etag:
+          type: string
+          title: etag
+          description: Strong or weak ETag value computed from collection revision, filter, and order.
+        highWaterMark:
+          type: string
+          title: high_water_mark
+          format: int64
+          description: Monotonic collection high-water mark sequence number.
+      title: RevisionMeta
+      additionalProperties: false
+      description: Revision and caching metadata for conditional GET and optimistic updates.
+    grdr.common.v1alpha1.RuleMatch:
+      type: object
+      properties:
+        actionClasses:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+          title: action_classes
+          description: Action classes matched by this rule.
+        targetPrefixes:
+          type: array
+          items:
+            type: string
+          title: target_prefixes
+          description: Target path or URL prefixes.
+        targetContains:
+          type: array
+          items:
+            type: string
+          title: target_contains
+          description: Target substrings.
+        agents:
+          type: array
+          items:
+            type: string
+          title: agents
+          description: Agent harness names matched, or empty for all agents.
+      title: RuleMatch
+      additionalProperties: false
+      description: Structured matcher criteria for a declarative policy rule.
+    grdr.common.v1alpha1.SessionLabel:
+      type: string
+      title: SessionLabel
+      enum:
+        - SESSION_LABEL_UNSPECIFIED
+        - SESSION_LABEL_CREDENTIAL_ACCESSED
+        - SESSION_LABEL_UNTRUSTED_WEB_FETCHED
+        - SESSION_LABEL_REPEATED_DENIALS
+        - SESSION_LABEL_TAINTED_EXFIL_RISK
+      description: Behavioural classification labels attached to a session or incident.
+    grdr.finding.v1alpha1.Suppression:
+      type: object
+      properties:
+        suppressionId:
+          type: string
+          title: suppression_id
+          description: Unique suppression identifier.
+        ruleId:
+          type: string
+          title: rule_id
+          description: Suppressed rule identifier.
+        scopeDigest:
+          type: string
+          title: scope_digest
+          description: Digest of matching target/program scope.
+        owner:
+          type: string
+          title: owner
+          description: Owning team or approver pseudonym.
+        justification:
+          type: string
+          title: justification
+          description: Required written justification.
+        expiresAt:
+          title: expires_at
+          description: Mandatory expiry timestamp (suppressions never last forever).
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        orgId:
+          type: string
+          title: org_id
+          description: Owning organisation identifier.
+        scope:
+          title: scope
+          description: Explicit narrowing match scope (observable, agent type, group, or device).
+          $ref: '#/components/schemas/grdr.finding.v1alpha1.SuppressionScope'
+        createdAt:
+          title: created_at
+          description: Creation timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        renewedAt:
+          title: renewed_at
+          description: Most recent renewal timestamp, when renewed.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        renewalCount:
+          type: integer
+          title: renewal_count
+          description: Number of audited renewals recorded for this suppression.
+        suppressedCount:
+          type: string
+          title: suppressed_count
+          format: int64
+          description: Count of detection matches suppressed while active.
+        lastMatchedAt:
+          title: last_matched_at
+          description: Latest timestamp when this suppression matched a detection event.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        approverId:
+          type:
+            - string
+            - "null"
+          title: approver_id
+          description: Independent approver pseudonym when distinct approval is recorded.
+      title: Suppression
+      additionalProperties: false
+      description: Scoped, owned rule suppression record with mandatory expiration (D-54).
+    grdr.finding.v1alpha1.SuppressionScope:
+      type: object
+      properties:
+        observable:
+          type:
+            - string
+            - "null"
+          title: observable
+          description: Specific file path, host, command token, or other indicator to suppress.
+        agentType:
+          type:
+            - string
+            - "null"
+          title: agent_type
+          description: Specific agent type or harness identifier.
+        groupId:
+          type:
+            - string
+            - "null"
+          title: group_id
+          description: Specific device or workspace group identifier.
+        deviceId:
+          type:
+            - string
+            - "null"
+          title: device_id
+          description: Specific endpoint device identifier.
+      title: SuppressionScope
+      additionalProperties: false
+      description: Narrowing match scope for a rule suppression; at least one field must be set.
+security: []
+tags:
+  - name: grdr.api.response.v1alpha1.ResponseService
+    description: Approvals, findings triage, incident response, emergency kill switch, and audit log queries.

@@ -2,13 +2,17 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 pub mod activity;
+pub mod activity_lens;
+pub mod activity_reads;
 pub mod inventory;
+pub mod inventory_connect;
 pub mod operations;
 pub mod operator;
 pub mod operator_support;
 pub mod overview;
 pub mod policy;
 pub mod response;
+pub mod saved_views;
 pub mod support_access;
 pub mod surfaces;
 pub mod surfaces_comply;
@@ -107,10 +111,10 @@ mod tests {
     }
 
     #[test]
-    fn method_descriptors_enforce_scope_audit_rate_and_mcp_policy_boundary() {
+    fn method_descriptors_enforce_permission_audit_rate_and_mcp_policy_boundary() {
         assert!(!ALL_METHODS.is_empty());
-        for method in crate::common::all_methods() {
-            assert!(!method.scope.is_empty());
+        for method in crate::common::served_methods() {
+            assert!(!method.permission.is_empty());
             assert!(method.path.starts_with('/'));
             assert_ne!(method.rate_class, RateClass::Unspecified);
             assert_ne!(method.audit, AuditClass::Unspecified);

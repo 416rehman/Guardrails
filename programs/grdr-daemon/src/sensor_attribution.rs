@@ -230,6 +230,7 @@ pub(crate) fn build_sensor_decide_frame(
         emitted_mono_ms,
         tool_name: "Sensor".to_owned(),
         raw_payload: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -242,7 +243,7 @@ const fn map_control_point_to_wire(cp: ControlPoint) -> WireControlPoint {
         ControlPoint::Sensor => WireControlPoint::Sensor,
         ControlPoint::Browser => WireControlPoint::Browser,
         ControlPoint::Gateway => WireControlPoint::Gateway,
-        ControlPoint::Connector => WireControlPoint::Hook,
+        ControlPoint::Connector => WireControlPoint::Connector,
     }
 }
 

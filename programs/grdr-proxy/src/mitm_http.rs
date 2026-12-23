@@ -399,7 +399,7 @@ async fn stream_intercepted_response<C: ProxyDecisionClient + 'static>(
         Err(err) => return mitm_denial_response(&err),
     };
     if !encodings.is_empty() && (is_sse || is_aws) {
-        return mitm_denial_response(&ProxyError::Sr39Rejected(
+        return mitm_denial_response(&ProxyError::UpstreamPayloadRejected(
             "compressed SSE or AWS EventStream responses are forbidden".into(),
         ));
     }
@@ -435,12 +435,12 @@ async fn stream_intercepted_response<C: ProxyDecisionClient + 'static>(
         MitmStreamFlavor::Sse {
             inspector: Box::new(insp),
             raw_event_buf: Vec::new(),
-            markdown: crate::response_scan::ResponseMarkdownTracker::default(),
+            markdown: crate::response_scan::ResponseMarkdownTracker::new(state.response_scan),
         }
     } else if is_aws {
         MitmStreamFlavor::AwsEventStream {
             buf: Vec::new(),
-            markdown: crate::response_scan::ResponseMarkdownTracker::default(),
+            markdown: crate::response_scan::ResponseMarkdownTracker::new(state.response_scan),
         }
     } else {
         MitmStreamFlavor::SniffPlain { ws_buf: Vec::new() }

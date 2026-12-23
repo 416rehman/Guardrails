@@ -5,6 +5,10 @@ name: Continue
 vendor: Continue
 kind: coding-agent
 catalogue_tier: B
+support_tier: tier2
+icon:
+  lucide: play
+  tone: accent
 surfaces: [ide-extension, cli]
 declared_action_classes: [exec, file.read, file.write, net.request, mcp.call, llm.request]
 containment_default: monitored
@@ -27,14 +31,16 @@ routes:
   artifacts:
     skills: []
     plugins: []
-    rules: [.continue/rules, $WORKSPACE/.continue/rules, $WORKSPACE/.continuerules]
+    rules:
+      - {path: .continue/rules, mode: files, extension: md}
+      - {path: $WORKSPACE/.continue/rules, mode: files, extension: md}
+      - {path: $WORKSPACE/.continuerules, mode: file}
     commands: []
     subagents: []
     transcripts: [.continue/sessions]
   autonomy_flags: [--auto]
 hook:
   supported: false
-  dialect: continue
   config_rel: ""
   config_format: none
   root_key: ""
@@ -44,3 +50,20 @@ hook:
   timeout_ms: 250
   fail_mode: open
   mdm_ids: {}
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child
+    - surface: ide-extension
+      shared_host: vscode
+      exclusivity: shared-host
+      min_attribution_grade: 2
+      attribution_scope: instance-level
+      binding_mode: strict-k5-and-direct-child

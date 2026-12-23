@@ -32,7 +32,7 @@ pub async fn post_guard(
     Extension(auth): Extension<AuthContext>,
     body: axum::body::Bytes,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("verdict:evaluate")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let Ok(Value::Object(obj)) =

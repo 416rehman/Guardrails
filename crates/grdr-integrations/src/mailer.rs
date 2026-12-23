@@ -6,7 +6,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use grdr_egress::EgressPolicy;
-use grdr_schema::brand::DataClass;
+use grdr_schema::DataClass;
 use jiff::Timestamp;
 use rustls::ClientConfig;
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,7 @@ use crate::IntegrationError;
 use crate::mailer_wire::deliver_smtp_wire;
 use crate::manifest::SecretRef;
 use crate::saas::sanitize_inert_text;
+use crate::suppression::{SuppressionList, normalise_address};
 
 type MailBridgeTx = mpsc::Sender<Box<dyn FnOnce() + Send>>;
 static SHARED_MAIL_RT: OnceLock<Result<Runtime, String>> = OnceLock::new();
@@ -130,7 +131,7 @@ pub struct AddressSuppressionLedger {
 pub struct SmtpSmartHostMailer {
     pub config: SmtpSmartHostConfig,
     pub secrets: BTreeMap<String, String>,
-    pub ledger: Arc<AddressSuppressionLedger>,
+    pub suppressions: Arc<dyn SuppressionList>,
     pub custom_tls_config: Option<Arc<ClientConfig>>,
     /// The organisation's outbound rules; the smart host must satisfy them.
     pub egress: EgressPolicy,
@@ -144,9 +145,20 @@ pub trait MailerPort {
     ) -> Result<MailDeliveryReceipt, IntegrationError>;
 }
 
+impl SuppressionList for AddressSuppressionLedger {
+    fn is_suppressed(&self, email: &str) -> Result<bool, IntegrationError> {
+        Ok(Self::is_suppressed(self, email))
+    }
+
+    fn record_receipt(&self, receipt: &MailDeliveryReceipt) -> Result<(), IntegrationError> {
+        Self::record_receipt(self, receipt.clone());
+        Ok(())
+    }
+}
+
 impl AddressSuppressionLedger {
     pub fn record_receipt(&self, receipt: MailDeliveryReceipt) {
-        let recipient_l = receipt.recipient.trim().to_ascii_lowercase();
+        let recipient_l = normalise_address(&receipt.recipient);
         if matches!(
             receipt.delivery_status,
             EmailDeliveryStatus::Bounced | EmailDeliveryStatus::Complained
@@ -160,7 +172,7 @@ impl AddressSuppressionLedger {
     }
 
     pub fn reverify_address(&self, email: &str) {
-        let norm = email.trim().to_ascii_lowercase();
+        let norm = normalise_address(email);
         if let Ok(mut set) = self.suppressed.lock() {
             set.remove(&norm);
         }
@@ -168,7 +180,7 @@ impl AddressSuppressionLedger {
 
     #[must_use]
     pub fn is_suppressed(&self, email: &str) -> bool {
-        let norm = email.trim().to_ascii_lowercase();
+        let norm = normalise_address(email);
         self.suppressed.lock().is_ok_and(|set| set.contains(&norm))
     }
 
@@ -312,7 +324,7 @@ impl SmtpSmartHostMailer {
             ));
         }
         for rcpt in &msg.to_addrs {
-            if self.ledger.is_suppressed(rcpt) {
+            if self.suppressions.is_suppressed(rcpt)? {
                 return Err(IntegrationError::OutboxState(format!(
                     "recipient `{rcpt}` is suppressed due to prior bounce or complaint until reverified"
                 )));
@@ -330,7 +342,7 @@ impl SmtpSmartHostMailer {
             mx_lookups_performed: 0,
             detail: format!("relayed via {}:{}", self.config.host, self.config.port),
         };
-        self.ledger.record_receipt(receipt.clone());
+        self.suppressions.record_receipt(&receipt)?;
         Ok(receipt)
     }
 }

@@ -9,8 +9,12 @@ web/apps/*/dist*
 web/packages/*/dist*
 deploy/terraform
 deploy/helm
-deploy/packaging
+deploy/packaging/*
+!deploy/packaging/uninstall.toml
+!deploy/packaging/windows
+deploy/packaging/windows/*
+!deploy/packaging/windows/grdr-services.json
 deploy/compose
-docs
+docs/*
 *.log
 *.png

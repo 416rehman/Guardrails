@@ -6,16 +6,19 @@
 pub mod capture_toml;
 pub mod cedar_lint;
 pub mod codegen;
+mod codegen_capture;
 pub mod descriptor_env;
 pub(crate) mod descriptor_env_checks;
 pub mod descriptor_lint;
 pub mod descriptor_rules;
 mod descriptor_rules_enum;
+mod descriptor_rules_registry;
 pub(crate) mod io_safe;
 mod io_safe_fs;
 mod manifest_lint;
 mod manifest_toml;
 pub mod pack_lint;
+mod permission_lint;
 pub mod proto_lint;
 mod proto_option_lex;
 mod proto_source_parity;
@@ -133,14 +136,12 @@ impl LintReport {
 }
 
 fn validate_brand_manifest(brand_raw: &str) -> Result<grdr_schema::BrandIdentity, LintError> {
-    let brand = grdr_schema::parse_brand_identity_toml(brand_raw);
-    if !grdr_schema::is_valid_brand_identity(&brand) {
-        return Err(LintError::ForeignDescriptorViolation {
-            file: "contracts/interface/brand/brand.toml".into(),
-            detail: "invalid or missing [identity].namespace or [identity].domain".into(),
-        });
-    }
-    Ok(brand)
+    grdr_schema::BrandManifest::parse_source(brand_raw)
+        .map(|brand| brand.identity)
+        .map_err(|err| LintError::ForeignDescriptorViolation {
+            file: grdr_schema::brand::MANIFEST_PATH.into(),
+            detail: err.to_string(),
+        })
 }
 
 pub fn lint_repo_root(root: &Path) -> Result<LintReport, LintError> {
@@ -148,7 +149,7 @@ pub fn lint_repo_root(root: &Path) -> Result<LintReport, LintError> {
     let canon_root = canonicalize_real_dir(root, "repository root")?;
     let brand_raw = read_bounded_regular_file(
         &canon_root,
-        &canon_root.join("contracts/interface/brand/brand.toml"),
+        &canon_root.join(grdr_schema::brand::MANIFEST_PATH),
         MAX_LINT_FILE_BYTES,
     )?;
     let brand = validate_brand_manifest(&brand_raw)?;
@@ -166,6 +167,7 @@ pub fn lint_repo_root(root: &Path) -> Result<LintReport, LintError> {
 
     let (ctx, capture_cfg, reclass) =
         run_descriptor_and_capture_checks(&canon_root, &proto_dir, &brand_raw, &mut findings)?;
+    permission_lint::check_rest_permissions(&canon_root, &mut findings)?;
     if let Err(drift) =
         sync_or_check_generated_artifacts(&canon_root, &ctx, &capture_cfg, &reclass, true)
     {
@@ -191,7 +193,7 @@ pub fn regenerate_schema_artifacts(root: &Path) -> Result<ResolvedSchemaContext,
     let canon_root = canonicalize_real_dir(root, "repository root")?;
     let brand_raw = read_bounded_regular_file(
         &canon_root,
-        &canon_root.join("contracts/interface/brand/brand.toml"),
+        &canon_root.join(grdr_schema::brand::MANIFEST_PATH),
         MAX_LINT_FILE_BYTES,
     )?;
     let _ = validate_brand_manifest(&brand_raw)?;
@@ -212,7 +214,7 @@ pub fn check_capture_only(root: &Path) -> Result<LintReport, LintError> {
     let canon_root = canonicalize_real_dir(root, "repository root")?;
     let brand_raw = read_bounded_regular_file(
         &canon_root,
-        &canon_root.join("contracts/interface/brand/brand.toml"),
+        &canon_root.join(grdr_schema::brand::MANIFEST_PATH),
         MAX_LINT_FILE_BYTES,
     )?;
     let _ = validate_brand_manifest(&brand_raw)?;
@@ -244,7 +246,7 @@ pub fn check_registry_only(root: &Path) -> Result<LintReport, LintError> {
     let canon_root = canonicalize_real_dir(root, "repository root")?;
     let brand_raw = read_bounded_regular_file(
         &canon_root,
-        &canon_root.join("contracts/interface/brand/brand.toml"),
+        &canon_root.join(grdr_schema::brand::MANIFEST_PATH),
         MAX_LINT_FILE_BYTES,
     )?;
     let _ = validate_brand_manifest(&brand_raw)?;
@@ -282,12 +284,12 @@ pub fn compare_roots(
     let canon_head = canonicalize_real_dir(head_root, "head repository root")?;
     let base_brand = read_bounded_regular_file(
         &canon_base,
-        &canon_base.join("contracts/interface/brand/brand.toml"),
+        &canon_base.join(grdr_schema::brand::MANIFEST_PATH),
         MAX_LINT_FILE_BYTES,
     )?;
     let head_brand = read_bounded_regular_file(
         &canon_head,
-        &canon_head.join("contracts/interface/brand/brand.toml"),
+        &canon_head.join(grdr_schema::brand::MANIFEST_PATH),
         MAX_LINT_FILE_BYTES,
     )?;
     let _ = validate_brand_manifest(&base_brand)?;
@@ -323,7 +325,7 @@ pub fn check_manifests(root: &Path) -> Result<BTreeMap<String, String>, LintErro
     let canon_root = canonicalize_real_dir(root, "repository root")?;
     let brand_raw = read_bounded_regular_file(
         &canon_root,
-        &canon_root.join("contracts/interface/brand/brand.toml"),
+        &canon_root.join(grdr_schema::brand::MANIFEST_PATH),
         MAX_LINT_FILE_BYTES,
     )?;
     let _ = validate_brand_manifest(&brand_raw)?;

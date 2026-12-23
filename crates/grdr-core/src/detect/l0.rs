@@ -13,9 +13,7 @@ use crate::detect::l0_format::{
     expand_l0_values, format_single_term, format_spl_where_term, valid_field_ident,
 };
 use crate::detect::l0_vars::embedded_l0_expand_vars;
-pub use crate::detect::l0_vars::{
-    load_l0_vars_from_packs_dir, parse_catalogue_agent_binaries_yaml, parse_l0_vars_yaml,
-};
+pub use crate::detect::l0_vars::{load_l0_vars_from_packs_dir, parse_l0_vars_yaml};
 use crate::detect::types::{
     ConditionExpr, DetectError, FieldPredicate, HostProfile, MAX_CONDITION_DEPTH, SigmaModifier,
     SigmaRule,
@@ -57,7 +55,7 @@ pub enum L0Target {
 pub enum L0Portability {
     Portable,
     PartialWithNote,
-    GuardrailsOnly,
+    NativeOnly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,7 +94,7 @@ pub fn classify_l0_portability(rule: &SigmaRule) -> L0Portability {
         }
     }
     if uses_non_portable && rule.derived_from.is_none() {
-        L0Portability::GuardrailsOnly
+        L0Portability::NativeOnly
     } else if uses_non_portable {
         L0Portability::PartialWithNote
     } else {
@@ -121,7 +119,9 @@ pub fn compile_l0_target_with_packs_dir(
     compile_l0_target_with_vars(rule, target, load_l0_vars_from_packs_dir(packs_dir)?)
 }
 
-fn compile_l0_target_with_vars(
+/// Compiles `rule` to an L0 target with explicit expansion variables, so a generator can compile
+/// with lists it has just derived.
+pub fn compile_l0_target_with_vars(
     rule: &SigmaRule,
     target: L0Target,
     expand_vars: BTreeMap<String, Vec<String>>,
@@ -146,9 +146,9 @@ pub fn compile_l0_target_with_host(
     host: &HostProfile,
 ) -> Result<CompiledL0Rule, DetectError> {
     let portability = classify_l0_portability(rule);
-    if portability == L0Portability::GuardrailsOnly || rule.correlation.is_some() {
+    if portability == L0Portability::NativeOnly || rule.correlation.is_some() {
         return Err(DetectError::L0Unsupported(format!(
-            "rule `{}` uses Guardrails correlation or session/verdict fields with no L0 rewrite",
+            "rule `{}` uses native correlation or session/verdict fields with no L0 rewrite",
             rule.rule_id
         )));
     }
@@ -195,7 +195,7 @@ pub fn compile_l0_target_with_host(
         portability,
         containment,
         query,
-        lineage_gap_note: "L0 ParentImage filter observes direct children of catalogued agent binaries only; deep grandchild trees require the Guardrails sensor.".into(),
+        lineage_gap_note: "L0 ParentImage filter observes direct children of catalogued agent binaries only; deep grandchild trees require the endpoint sensor.".into(),
     })
 }
 

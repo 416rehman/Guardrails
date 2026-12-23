@@ -99,31 +99,105 @@ fn resolve_source(
     })
 }
 
+pub(crate) fn receipt_matches_attempt(attempt: &ActionAttempt, receipt: &DecisionReceipt) -> bool {
+    receipt.attempt_id == attempt.id
+        && receipt.device_id == attempt.device_id
+        && receipt.session_id == attempt.session_id
+        && receipt.control_point == attempt.control_point
+        && receipt.action_class == attempt.action_class
+        && receipt.agent_name == attempt.agent_name
+        && (receipt.target == attempt.target
+            || receipt.target == receipt_target_fingerprint(&attempt.target))
+}
+
 fn verified_source(
     attempt: &ActionAttempt,
     receipts: &ReceiptsByAttempt<'_>,
     device_signed: impl Fn(&DecisionReceipt) -> bool,
 ) -> Option<ProvenanceSource> {
     let source = ProvenanceSource::from_verified_source(attempt.control_point);
-    if source == ProvenanceSource::Unverified {
+    if source == ProvenanceSource::Unverified
+        || (attempt.provenance == ProvenanceSource::Claimed && source == ProvenanceSource::Mediated)
+    {
         return None;
     }
     receipts
         .get(attempt.id.as_str())?
         .iter()
-        .any(|receipt| {
-            receipt.device_id == attempt.device_id
-                && receipt.session_id == attempt.session_id
-                && receipt.control_point == attempt.control_point
-                && receipt.action_class == attempt.action_class
-                && receipt.agent_name == attempt.agent_name
-                && (receipt.target == attempt.target
-                    || receipt.target == receipt_target_fingerprint(&attempt.target))
-                && device_signed(receipt)
-        })
+        .any(|receipt| receipt_matches_attempt(attempt, receipt) && device_signed(receipt))
         .then_some(source)
 }
 
 fn is_signed_by(receipt: &DecisionReceipt, keys: &[TrustedKeyInfo]) -> bool {
     verify_receipt(receipt, keys) == SignatureStatus::Verified
+}
+
+#[cfg(test)]
+mod tests {
+    use grdr_model::{ActionClass, ControlPoint, Verdict};
+    use jiff::Timestamp;
+
+    use super::*;
+
+    fn receipt_for(attempt: &ActionAttempt) -> DecisionReceipt {
+        DecisionReceipt {
+            receipt_id: "rcpt-1".to_owned(),
+            attempt_id: attempt.id.clone(),
+            session_id: attempt.session_id.clone(),
+            device_id: attempt.device_id.clone(),
+            agent_name: attempt.agent_name.clone(),
+            action_class: attempt.action_class,
+            control_point: attempt.control_point,
+            target: attempt.target.clone(),
+            verdict: Verdict::Allow,
+            would_be: None,
+            rule_id: None,
+            pack_id: None,
+            mode_applied: None,
+            grant_id: None,
+            reason: "ok".to_owned(),
+            next_step: String::new(),
+            receipt_digest: "digest".to_owned(),
+            decided_at: Timestamp::UNIX_EPOCH,
+            key_id: None,
+            signature: None,
+            signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
+        }
+    }
+
+    #[test]
+    fn claimed_proxy_attempt_is_never_promoted_to_mediated() {
+        let claimed = ActionAttempt {
+            id: "att-claimed".to_owned(),
+            session_id: "sess-1".to_owned(),
+            device_id: "dev-1".to_owned(),
+            agent_name: "claude-code".to_owned(),
+            action_class: ActionClass::DataFlow,
+            control_point: ControlPoint::Proxy,
+            target: "otlp://traces/json".to_owned(),
+            provenance: ProvenanceSource::Claimed,
+            ..ActionAttempt::default()
+        };
+        let matching_receipt = receipt_for(&claimed);
+        let receipts = ReceiptsByAttempt::from([("att-claimed", vec![&matching_receipt])]);
+        assert_eq!(
+            resolve_source(&claimed, &receipts, |_| true),
+            ProvenanceSource::Claimed
+        );
+
+        let unverified = ActionAttempt {
+            id: "att-unverified".to_owned(),
+            provenance: ProvenanceSource::Unverified,
+            ..claimed
+        };
+        let matching_unverified = receipt_for(&unverified);
+        let receipts_unverified =
+            ReceiptsByAttempt::from([("att-unverified", vec![&matching_unverified])]);
+        assert_eq!(
+            resolve_source(&unverified, &receipts_unverified, |_| true),
+            ProvenanceSource::Mediated
+        );
+    }
 }

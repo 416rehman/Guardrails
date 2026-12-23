@@ -15,7 +15,7 @@ use grdr_comply::{
 use grdr_crypto::sha256_hex;
 use grdr_integrations::{GrcEvidenceInput, GrcTarget, build_grc_evidence_push};
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_POLICY_DENIED};
-use grdr_model::{AssuranceLevel, CodedError, Verdict};
+use grdr_model::{AssuranceLevel, CodedError, Finding, Verdict};
 use grdr_ports::SingleCtx;
 use grdr_proto::api::surfaces::{ExportComplianceArtifactResponse, PushGrcEvidenceResponse};
 
@@ -24,7 +24,7 @@ use self::outbox::dispatch::OutboxDispatchPayload;
 use crate::auth::{AuthContext, AuthPlane, DEFAULT_TENANT};
 
 use super::surfaces_comply_helpers::{comply_to_coded, evaluate_live_evidence_with_lake};
-use super::surfaces_comply_seed::ensure_compliance_seeded;
+use super::surfaces_comply_seed::ensure_compliance_seeded_for;
 use super::surfaces_holds::push_compliance_audit;
 use super::surfaces_respond_hunts::record_belongs_to_org;
 use super::surfaces_types::DisclosureRecord;
@@ -53,41 +53,71 @@ impl OutboxMode {
     }
 }
 
+/// Only the default organisation of a server with a local outbox owns unassigned records.
+pub(crate) fn owns_unassigned(org: &str, local: bool) -> bool {
+    local && org == DEFAULT_TENANT
+}
+
+pub(crate) fn org_owns_device(data: &StoreData, org: &str, device_id: &str, local: bool) -> bool {
+    data.respond
+        .device_orgs
+        .get(device_id)
+        .map_or_else(|| owns_unassigned(org, local), |owner| owner == org)
+}
+
+pub(crate) fn org_owns_record(
+    data: &StoreData,
+    org: &str,
+    session_id: &str,
+    device_id: &str,
+    local: bool,
+) -> bool {
+    if data
+        .respond
+        .device_orgs
+        .get(device_id)
+        .is_some_and(|owner| owner != org)
+    {
+        return false;
+    }
+    record_belongs_to_org(
+        org,
+        session_id,
+        device_id,
+        &data.respond.session_orgs,
+        &data.respond.device_orgs,
+    ) || (owns_unassigned(org, local)
+        && !data.respond.session_orgs.contains_key(session_id)
+        && !data.respond.device_orgs.contains_key(device_id))
+}
+
+pub(crate) fn org_owns_finding(
+    data: &StoreData,
+    org: &str,
+    finding: &Finding,
+    local: bool,
+) -> bool {
+    match data.respond.finding_orgs.get(&finding.id) {
+        Some(owner) => owner == org,
+        None => org_owns_record(data, org, &finding.session_id, &finding.device_id, local),
+    }
+}
+
 pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) -> StoreData {
     let org = ctx.organisation_id().as_str();
-    let owns_unassigned = local && org == DEFAULT_TENANT;
-    let owns = |session: &str, device: &str| {
-        if data
-            .respond
-            .device_orgs
-            .get(device)
-            .is_some_and(|owner| owner != org)
-        {
-            return false;
-        }
-        record_belongs_to_org(
-            org,
-            session,
-            device,
-            &data.respond.session_orgs,
-            &data.respond.device_orgs,
-        ) || (owns_unassigned
-            && !data.respond.session_orgs.contains_key(session)
-            && !data.respond.device_orgs.contains_key(device))
+    let owns = |session: &str, device: &str| org_owns_record(data, org, session, device, local);
+    let mut scoped = StoreData {
+        packs: data.packs_for(org).to_vec(),
+        privacy: data.org_privacy(org).clone(),
+        kill_switch: data.kill_switch_for(org).clone(),
+        integrations: data.integrations_for(org).to_vec(),
+        held_ceiling: data.held_ceiling,
+        ..StoreData::default()
     };
-    let mut scoped = StoreData::default();
-    if owns_unassigned {
-        scoped.packs.clone_from(&data.packs);
-    }
     scoped.devices.extend(
         data.devices
             .iter()
-            .filter(|d| {
-                data.respond
-                    .device_orgs
-                    .get(&d.id)
-                    .map_or(owns_unassigned, |owner| owner == org)
-            })
+            .filter(|d| org_owns_device(data, org, &d.id, local))
             .cloned(),
     );
     scoped.attempts.extend(
@@ -117,10 +147,17 @@ pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) ->
     scoped.findings.extend(
         data.findings
             .iter()
-            .filter(|r| owns(&r.session_id, &r.device_id))
+            .filter(|r| org_owns_finding(data, org, r, local))
             .cloned(),
     );
+    scoped.user_directory = super::export_download::scope_user_directory(data, org, local);
     scoped
+}
+
+pub(super) fn tenant_evidence_for_org(data: &StoreData, org_id: &str, local: bool) -> StoreData {
+    grdr_ports::OrgId::new(org_id)
+        .map(|id| tenant_evidence(data, &SingleCtx::new(id), local))
+        .unwrap_or_default()
 }
 
 impl AppState {
@@ -164,8 +201,9 @@ impl AppState {
 
     /// Records the store as it is now, so only records written after startup reach destinations.
     pub async fn start_event_feed(&self) -> Result<(), CodedError> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let data = self.inner.read().await;
-        self.feed.baseline(&data)
+        self.feed.baseline(&data, local)
     }
 
     pub async fn export_compliance_artifact(
@@ -193,7 +231,7 @@ impl AppState {
 
         let (items, mut guard) = {
             let mut g = self.inner.write().await;
-            ensure_compliance_seeded(&mut g, now);
+            ensure_compliance_seeded_for(&mut g, &auth.tenant_id, now);
             let scoped = tenant_evidence(&g, &SingleCtx::new(org_id), local);
             let evaluated = evaluate_live_evidence_with_lake(
                 &scoped,
@@ -271,7 +309,7 @@ impl AppState {
         let short_dig: String = digest.chars().take(12).collect();
         let actor_label = auth.principal_id.clone();
 
-        if let Some(ref mut comp) = guard.surfaces.compliance {
+        if let Some(comp) = guard.compliance_mut(&auth.tenant_id) {
             comp.disclosures.insert(
                 0,
                 DisclosureRecord {
@@ -289,6 +327,7 @@ impl AppState {
         }
         push_compliance_audit(
             &mut guard,
+            &auth.tenant_id,
             now,
             "compliance.artifact.exported",
             actor_label,
@@ -348,7 +387,7 @@ impl AppState {
             None => Ok(None),
         };
         let mut guard = self.inner.write().await;
-        ensure_compliance_seeded(&mut guard, now);
+        ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
         let evidence = tenant_evidence(&guard, &ctx, local);
         let evaluated = evaluate_live_evidence_with_lake(
             &evidence,
@@ -422,13 +461,17 @@ impl AppState {
         let worker = OutboxWorker::for_app_state(self)?;
         push_compliance_audit(
             &mut guard,
+            &auth.tenant_id,
             now,
             "compliance.grc.requested",
             auth.principal_id.clone(),
-            format!("GRC evidence delivery requested for envelope {envelope_id}"),
+            auth.with_confirm_note(format!(
+                "GRC evidence delivery requested for envelope {envelope_id}"
+            )),
             target_norm.clone(),
         );
         self.persist_store(&guard)?;
+        auth.mark_confirm_audit_recorded();
         drop(guard);
 
         let _job_id = worker.enqueue_dispatch(

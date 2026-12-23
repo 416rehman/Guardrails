@@ -58,7 +58,7 @@ export function discoverTouchedCrates(changedFiles, cwd = process.cwd()) {
     const match = norm.match(/^(crates|programs)\/([^/]+)\//i);
     if (!match) continue;
     const pkg = readPackageName(resolve(cwd, match[1], match[2], "Cargo.toml"));
-    crates.add(pkg || match[2]);
+    if (pkg) crates.add(pkg);
   }
   if (changedFiles.some((f) => /^(?:Cargo\.toml|Cargo\.lock)$/i.test(normalizeRepoRelPath(f)))) {
     for (const parent of ["crates", "programs"]) {
@@ -146,15 +146,28 @@ export function discoverRepoChanges(cwd = process.cwd(), base = "origin/latest-m
       stdio: ["ignore", "pipe", "ignore"],
     });
   let baseRef = base;
-  try {
-    git(["rev-parse", "--verify", baseRef]);
-  } catch {
-    baseRef = "origin/main";
+  const hasRef = (ref) => {
     try {
-      git(["rev-parse", "--verify", baseRef]);
+      git(["rev-parse", "--verify", ref]);
+      return true;
     } catch {
-      baseRef = "main";
+      return false;
     }
+  };
+  const isAncestor = (older, newer) => {
+    try {
+      git(["merge-base", "--is-ancestor", older, newer]);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (baseRef === "origin/latest-main" && hasRef("origin/main")) {
+    if (!hasRef(baseRef) || isAncestor(baseRef, "origin/main")) {
+      baseRef = "origin/main";
+    }
+  } else if (!hasRef(baseRef)) {
+    baseRef = hasRef("origin/main") ? "origin/main" : "main";
   }
   const files = new Set();
   for (const args of [

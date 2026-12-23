@@ -6,18 +6,12 @@ use std::path::PathBuf;
 use grdr_ports::ProfileKind;
 use serde::Deserialize;
 
+use crate::allowed_origin::AllowedOrigin;
+
 pub(crate) struct BootKey {
     pub(crate) key: &'static str,
     pub(crate) env: &'static str,
     pub(crate) apply: fn(&mut BootFile, &str) -> Result<(), String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum KeysBackendKind {
-    Local,
-    Kms,
-    Pkcs11,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -40,6 +34,7 @@ pub(crate) struct ServerKeys {
     pub(crate) data_dir: Option<PathBuf>,
     pub(crate) public_url: Option<String>,
     pub(crate) principals_file: Option<PathBuf>,
+    pub(crate) release_manifest: Option<PathBuf>,
     pub(crate) enroll_token_file: Option<PathBuf>,
     #[serde(default)]
     pub(crate) api: ApiKeys,
@@ -55,6 +50,8 @@ pub(crate) struct ApiKeys {
     pub(crate) listen: Option<String>,
     pub(crate) web_dir: Option<PathBuf>,
     pub(crate) token_file: Option<PathBuf>,
+    #[serde(default)]
+    pub(crate) allowed_origins: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -89,6 +86,7 @@ pub(crate) struct StorageKeys {
 #[serde(deny_unknown_fields)]
 pub(crate) struct DatabaseKeys {
     pub(crate) dsn_file: Option<PathBuf>,
+    pub(crate) operator_dsn_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -113,15 +111,14 @@ pub(crate) struct ObjectStoreKeys {
     pub(crate) backup_bucket: Option<String>,
     pub(crate) region: Option<String>,
     pub(crate) path_style: Option<bool>,
+    pub(crate) prefix: Option<String>,
+    pub(crate) credentials_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct KeysKeys {
-    pub(crate) backend: Option<KeysBackendKind>,
-    pub(crate) endpoint: Option<String>,
-    pub(crate) key_id: Option<String>,
-    pub(crate) pkcs11_socket: Option<PathBuf>,
+    pub(crate) config_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -144,16 +141,19 @@ pub struct BootConfig {
     pub data_dir: Option<PathBuf>,
     pub(crate) public_url: Option<String>,
     pub principals_file: Option<PathBuf>,
+    pub release_manifest: Option<PathBuf>,
     pub enroll_token_file: Option<PathBuf>,
     pub api: ListenerConfig,
     pub operator: OperatorConfig,
     pub management_listen: Option<String>,
     pub database_dsn_file: Option<PathBuf>,
+    pub operator_database_dsn_file: Option<PathBuf>,
     pub bus_url: Option<String>,
     pub bus_credentials_file: Option<PathBuf>,
     pub outbox_key_file: Option<PathBuf>,
     pub object_store: ObjectStoreConfig,
-    pub keys: KeysConfig,
+    /// The Keys back end settings file; unset means the `local` root key in the state directory.
+    pub keys_config_file: Option<PathBuf>,
     pub tls: TlsConfig,
 }
 
@@ -162,6 +162,8 @@ pub struct ListenerConfig {
     pub listen: String,
     pub web_dir: Option<PathBuf>,
     pub token_file: Option<PathBuf>,
+    /// Browser pages that may call the API with a bearer token; empty means none.
+    pub allowed_origins: Vec<AllowedOrigin>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,19 +182,9 @@ pub struct ObjectStoreConfig {
     pub backup_bucket: Option<String>,
     pub region: Option<String>,
     pub path_style: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KeysConfig {
-    Local,
-    Kms {
-        endpoint: String,
-        key_id: Option<String>,
-    },
-    Pkcs11 {
-        socket: PathBuf,
-        key_id: Option<String>,
-    },
+    /// Key prefix inside `bucket` under which the lake lives.
+    pub prefix: Option<String>,
+    pub credentials_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,6 +232,11 @@ pub(crate) const BOOT_KEYS: &[BootKey] = &[
         apply: |f, v| set_path(&mut f.server.principals_file, v),
     },
     BootKey {
+        key: "server.release_manifest",
+        env: "GRDR_RELEASE_MANIFEST",
+        apply: |f, v| set_path(&mut f.server.release_manifest, v),
+    },
+    BootKey {
         key: "server.enroll_token_file",
         env: "GRDR_ENROLL_TOKEN_FILE",
         apply: |f, v| set_path(&mut f.server.enroll_token_file, v),
@@ -258,6 +255,15 @@ pub(crate) const BOOT_KEYS: &[BootKey] = &[
         key: "server.api.token_file",
         env: "GRDR_API_TOKEN_FILE",
         apply: |f, v| set_path(&mut f.server.api.token_file, v),
+    },
+    BootKey {
+        key: "server.api.allowed_origins",
+        env: "GRDR_API_ALLOWED_ORIGINS",
+        apply: |f, v| {
+            f.server.api.allowed_origins =
+                v.split(',').map(|entry| entry.trim().to_owned()).collect();
+            Ok(())
+        },
     },
     BootKey {
         key: "server.operator.host",
@@ -288,6 +294,11 @@ pub(crate) const BOOT_KEYS: &[BootKey] = &[
         key: "storage.database.dsn_file",
         env: "GRDR_POSTGRES_DSN_FILE",
         apply: |f, v| set_path(&mut f.storage.database.dsn_file, v),
+    },
+    BootKey {
+        key: "storage.database.operator_dsn_file",
+        env: "GRDR_OPERATOR_POSTGRES_DSN_FILE",
+        apply: |f, v| set_path(&mut f.storage.database.operator_dsn_file, v),
     },
     BootKey {
         key: "storage.bus.url",
@@ -343,27 +354,19 @@ pub(crate) const BOOT_KEYS: &[BootKey] = &[
         },
     },
     BootKey {
-        key: "keys.backend",
-        env: "GRDR_KEYS_BACKEND",
-        apply: |f, v| {
-            f.keys.backend = Some(KeysBackendKind::parse(v)?);
-            Ok(())
-        },
+        key: "storage.object_store.prefix",
+        env: "GRDR_OBJECT_STORE_PREFIX",
+        apply: |f, v| set_text(&mut f.storage.object_store.prefix, v),
     },
     BootKey {
-        key: "keys.endpoint",
-        env: "GRDR_KEYS_ENDPOINT",
-        apply: |f, v| set_text(&mut f.keys.endpoint, v),
+        key: "storage.object_store.credentials_file",
+        env: "GRDR_OBJECT_STORE_CREDENTIALS_FILE",
+        apply: |f, v| set_path(&mut f.storage.object_store.credentials_file, v),
     },
     BootKey {
-        key: "keys.key_id",
-        env: "GRDR_KEYS_KEY_ID",
-        apply: |f, v| set_text(&mut f.keys.key_id, v),
-    },
-    BootKey {
-        key: "keys.pkcs11_socket",
-        env: "GRDR_KEYS_PKCS11_SOCKET",
-        apply: |f, v| set_path(&mut f.keys.pkcs11_socket, v),
+        key: "keys.config_file",
+        env: "GRDR_KEYS_CONFIG_FILE",
+        apply: |f, v| set_path(&mut f.keys.config_file, v),
     },
     BootKey {
         key: "tls.cert_file",
@@ -406,17 +409,6 @@ pub(crate) const BOOT_KEYS: &[BootKey] = &[
         apply: |f, v| set_path(&mut f.tls.operator_client_ca_file, v),
     },
 ];
-
-impl KeysBackendKind {
-    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "local" => Ok(Self::Local),
-            "kms" => Ok(Self::Kms),
-            "pkcs11" => Ok(Self::Pkcs11),
-            _ => Err("expected local, kms, or pkcs11".into()),
-        }
-    }
-}
 
 impl ServerTlsConfig {
     pub fn is_enabled(&self) -> bool {

@@ -12,7 +12,7 @@ use axum::http::Request;
 use axum::response::Response;
 use axum::routing::{get, post};
 
-use grdr_model::proto_conv::{audit_to_proto, overview_to_proto};
+use grdr_model::proto_conv::{audit_to_proto, organisation_overview_to_proto};
 use grdr_proto::api::operator_support::{
     ApproveBreakGlassRequest, ApproveBreakGlassResponse, EndSupportAccessRequest,
     EndSupportAccessResponse, GetOrganisationOverviewRequest, ListOrganisationAuditEventsRequest,
@@ -305,10 +305,10 @@ pub async fn get_organisation_overview(
             };
             let rev =
                 crate::rpc::revision_for_ctx(&state, &scoped, CollectionKind::Overview, "overview");
-            let overview = state.overview().await;
+            let overview = state.overview(&org).await;
             let audit_state = state.clone();
             Ok(AuditedResponse {
-                response: overview_to_proto(&overview, Some(rev.clone())),
+                response: organisation_overview_to_proto(&overview, Some(rev.clone())),
                 revision: Some(rev),
                 accessed_organisation: Some(org),
                 on_audited: Some(Box::pin(async move {
@@ -338,10 +338,14 @@ pub async fn list_organisation_audit_events(
             };
             let (org, prepared) = state.prepare_support_read(call, &req.grant_id)?;
             state.prune_support_retention().await;
-            let entries = {
+            let mut entries = {
                 let data = state.inner.read().await;
-                state.audit_snapshot(&data)?
+                state.audit_snapshot_for(&data, &org)?
             };
+            // Policy change snapshots carry Cedar rule text, which never crosses to the Operator Plane.
+            for entry in &mut entries {
+                entry.policy_change = None;
+            }
             let scoped = AuthContext {
                 tenant_id: org.clone(),
                 ..auth.clone()

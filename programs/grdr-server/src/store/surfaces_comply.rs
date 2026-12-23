@@ -1,19 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
-
 use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_comply::{
     DrillDownAuditRecord, NoticeLocale, OversightQualityReport, PrivacyCeilingProfile,
-    RecordOfProcessing, RetentionPreset, RetentionProposal, format_utc_quarter,
-    resolve_retention_policy, validate_purpose_bound_drill_down,
+    RecordOfProcessing, format_utc_quarter, parse_privacy_profile,
+    validate_purpose_bound_drill_down,
 };
 use grdr_export::redaction::{RedactionPolicy, redact_untrusted_text};
 use grdr_model::error::CODE_INVALID_INPUT;
-use grdr_model::{AuditEntry, CodedError, IdentityMode, InstallProfile};
+use grdr_model::{AuditEntry, CodedError, IdentityMode};
 use grdr_ports::{OrgId, SingleCtx};
 use grdr_proto::api::surfaces::{
     CompleteFirstRunRequest, FirstRunState, GetComplianceWorkspaceResponse, RetentionStateSummary,
@@ -23,17 +21,22 @@ use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
 use crate::auth::{AuthContext, DEFAULT_TENANT};
 
-use super::surfaces_comply_helpers::{
-    build_first_run_state, clean_customer_basis, comply_to_coded, parse_privacy_profile,
-    parse_retention_preset, retention_summary_from_policy,
+use super::defaults_source::{
+    collect_recorded_bases_and_resolve, parse_preset_list, record_compliance_policy_sources,
+    validate_option_value,
 };
-use super::surfaces_comply_seed::ensure_compliance_seeded;
-use super::surfaces_exports::{OutboxMode, outbox::OutboxWorker, tenant_evidence};
+use super::surfaces_comply_helpers::{
+    build_first_run_state, clean_customer_basis, comply_to_coded, retention_summary_from_policy,
+};
+use super::surfaces_comply_seed::ensure_compliance_seeded_for;
+use super::surfaces_exports::{
+    OutboxMode, org_owns_record, outbox::OutboxWorker, tenant_evidence, tenant_evidence_for_org,
+};
 use super::surfaces_types::DisclosureRecord;
 use super::{AppState, StoreData};
 
 #[path = "surfaces_comply_dsar.rs"]
-mod dsar;
+pub(crate) mod dsar;
 
 #[path = "surfaces_comply_ops.rs"]
 #[allow(dead_code)]
@@ -58,18 +61,16 @@ impl AppState {
         let mut persist_error: Option<String> = None;
         {
             let mut guard = self.inner.write().await;
-            ensure_compliance_seeded(&mut guard, now);
+            ensure_compliance_seeded_for(&mut guard, tenant_id, now);
             let prev_snapshot = guard
-                .surfaces
-                .compliance
-                .as_ref()
+                .compliance_for(tenant_id)
                 .map(|c| (c.capture_level.clone(), c.pending_capture_change.clone()));
             let audit_len_before = guard.audit.len();
-            if ops::activate_due_capture_and_audit(&mut guard, now)
+            if ops::activate_due_capture_and_audit(&mut guard, tenant_id, now)
                 && let Err(err) = self.persist_store(&guard)
             {
                 if let (Some((prev_cap, prev_pending)), Some(comp)) =
-                    (prev_snapshot, guard.surfaces.compliance.as_mut())
+                    (prev_snapshot, guard.compliance_mut(tenant_id))
                 {
                     comp.capture_level = prev_cap;
                     comp.pending_capture_change = prev_pending;
@@ -103,6 +104,12 @@ impl AppState {
             persist_error.as_deref(),
             now,
         );
+        workspace.first_run = Some(build_first_run_state(
+            &guard,
+            &evidence,
+            tenant_id,
+            self.approval_method_reading(tenant_id),
+        ));
         drop(guard);
         if self.outbox_mode() != OutboxMode::Disabled
             && let Some(org) = org_id
@@ -133,15 +140,8 @@ impl AppState {
         auth: &AuthContext,
     ) -> Result<RetentionStateSummary, CodedError> {
         let now = Timestamp::now();
-        let profile = parse_privacy_profile(&req.privacy_profile)?;
-        let presets = if req.presets.is_empty() {
-            vec![RetentionPreset::Default]
-        } else {
-            req.presets
-                .iter()
-                .map(|p| parse_retention_preset(p))
-                .collect::<Result<Vec<_>, _>>()?
-        };
+        let profile = parse_privacy_profile(&req.privacy_profile).map_err(comply_to_coded)?;
+        let presets = parse_preset_list(&req.presets, &self.defaults)?;
 
         let caller_basis = req
             .override_legal_basis
@@ -150,44 +150,13 @@ impl AppState {
             .filter(|s| !s.is_empty())
             .map(sanitize_inert_text);
 
-        let mut basis_map = BTreeMap::new();
-        let mut recorded_updates = BTreeMap::new();
-        for p in &presets {
-            let spec = grdr_comply::preset_spec(*p).map_err(comply_to_coded)?;
-            if spec.requires_recorded_basis {
-                let basis = caller_basis.clone().ok_or_else(|| {
-                    CodedError::new(
-                        CODE_INVALID_INPUT,
-                        format!(
-                            "Preset `{:?}` ({}) requires an explicit recorded legal basis.",
-                            spec.preset, spec.clause_id
-                        ),
-                        "Provide override_legal_basis before enabling this regulated preset.",
-                    )
-                })?;
-                recorded_updates.insert(*p, basis.clone());
-                basis_map.insert(*p, basis);
-            } else {
-                let basis = caller_basis
-                    .clone()
-                    .unwrap_or_else(|| clean_customer_basis(&spec.legal_basis));
-                basis_map.insert(*p, basis);
-            }
-        }
-
-        let resolved = resolve_retention_policy(&RetentionProposal {
-            organisation: auth.tenant_id.clone(),
-            presets: presets.clone(),
-            ceiling_profile: profile,
-            legal_basis: basis_map,
-            override_legal_basis: caller_basis.clone(),
-            content_days: None,
-            activity_days: None,
-            decision_days: None,
-            audit_days: None,
-            hot_days: None,
-        })
-        .map_err(comply_to_coded)?;
+        let (recorded_updates, resolved) = collect_recorded_bases_and_resolve(
+            &presets,
+            profile,
+            &auth.tenant_id,
+            caller_basis.as_deref(),
+            &self.defaults,
+        )?;
 
         let requested_capture = req
             .capture_level
@@ -198,9 +167,9 @@ impl AppState {
             .transpose()?;
 
         let mut guard = self.inner.write().await;
-        ensure_compliance_seeded(&mut guard, now);
+        ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
 
-        if let Some(ref mut comp) = guard.surfaces.compliance
+        if let Some(comp) = guard.compliance_mut(&auth.tenant_id)
             && let Some(pending) = ops::activate_due_capture_change(comp, now)
         {
             guard.audit.insert(
@@ -216,21 +185,23 @@ impl AppState {
                         pending.target_capture_level
                     ),
                     target: "compliance-capture".to_owned(),
+                    org_id: pending
+                        .organisation
+                        .or_else(|| Some(auth.tenant_id.clone())),
                 },
             );
         }
 
         let current_profile = guard
-            .surfaces
-            .compliance
-            .as_ref()
+            .compliance_for(&auth.tenant_id)
             .map(|c| c.privacy_profile)
             .unwrap_or(PrivacyCeilingProfile::Standard);
         let next_mode = match profile {
             PrivacyCeilingProfile::Standard => IdentityMode::Named,
             PrivacyCeilingProfile::WorksCouncil => IdentityMode::Pseudonymous,
         };
-        let is_downgrade = (guard.privacy.identity_mode == IdentityMode::Pseudonymous
+        let is_downgrade = (guard.org_privacy(&auth.tenant_id).identity_mode
+            == IdentityMode::Pseudonymous
             || current_profile == PrivacyCeilingProfile::WorksCouncil)
             && next_mode == IdentityMode::Named;
         if is_downgrade && (!auth.confirmation.is_step_up() || caller_basis.is_none()) {
@@ -249,6 +220,7 @@ impl AppState {
                 policy::DowngradeProposal {
                     tenant_id: &auth.tenant_id,
                     actor: &actor,
+                    auth,
                     presets: &presets,
                     caller_basis: &caller_basis,
                     requested_capture_str: &requested_capture_str,
@@ -257,29 +229,38 @@ impl AppState {
             )?;
             if let Some(summary) = staged_summary {
                 self.persist_store(&guard)?;
+                auth.mark_confirm_audit_recorded();
                 drop(guard);
                 self.emit_live(
                     &auth.tenant_id,
-                    "privacy:read",
+                    crate::access::perm::PRIVACY_SETTINGS_READ,
                     "privacy.updated",
                     "Proposed works-council downgrade awaiting co-approver quorum".to_owned(),
                     None,
                 );
                 return Ok(summary);
             }
-        } else if let Some(ref mut comp) = guard.surfaces.compliance {
+        } else if let Some(comp) = guard.compliance_mut(&auth.tenant_id) {
             comp.pending_profile_downgrade = None;
         }
 
-        guard.privacy.identity_mode = next_mode;
-        if profile == PrivacyCeilingProfile::WorksCouncil {
-            guard.privacy.user_risk_scoring = false;
+        {
+            let org_privacy = guard.org_privacy_mut(&auth.tenant_id);
+            org_privacy.identity_mode = next_mode;
+            if profile == PrivacyCeilingProfile::WorksCouncil {
+                org_privacy.user_risk_scoring = false;
+            }
         }
 
         let mut notice_note = String::new();
-        if let Some(ref mut comp) = guard.surfaces.compliance {
+        let mut effective_capture = self.defaults.config.capture.level.clone();
+        if let Some(comp) = guard.compliance_mut(&auth.tenant_id) {
+            let prev_profile = comp.privacy_profile;
+            let prev_presets = comp.presets.clone();
+            let prev_capture = comp.capture_level.clone();
             notice_note = policy::apply_capture_schedule_update(
                 comp,
+                &auth.tenant_id,
                 profile,
                 requested_capture,
                 &actor,
@@ -289,6 +270,8 @@ impl AppState {
             comp.presets = presets;
             comp.override_legal_basis = caller_basis;
             comp.recorded_legal_bases.extend(recorded_updates);
+            record_compliance_policy_sources(comp, prev_profile, &prev_presets, &prev_capture);
+            effective_capture = comp.capture_level.clone();
             comp.disclosures.insert(
                 0,
                 DisclosureRecord {
@@ -308,7 +291,7 @@ impl AppState {
             );
         }
 
-        let summary = retention_summary_from_policy(&resolved);
+        let summary = retention_summary_from_policy(&resolved, &effective_capture);
         guard.audit.insert(
             0,
             AuditEntry {
@@ -317,18 +300,20 @@ impl AppState {
                 timestamp: now,
                 kind: "compliance.retention.updated".to_owned(),
                 actor,
-                summary: format!(
+                summary: auth.with_confirm_note(format!(
                     "Privacy profile `{}` applied ({}d activity ceiling){notice_note}",
                     summary.privacy_profile, summary.activity_days
-                ),
+                )),
                 target: "compliance-retention".to_owned(),
+                org_id: Some(auth.tenant_id.clone()),
             },
         );
         self.persist_store(&guard)?;
+        auth.mark_confirm_audit_recorded();
         drop(guard);
         self.emit_live(
             &auth.tenant_id,
-            "privacy:read",
+            crate::access::perm::PRIVACY_SETTINGS_READ,
             "privacy.updated",
             "Updated compliance privacy profile and retention windows".to_owned(),
             None,
@@ -342,28 +327,19 @@ impl AppState {
         auth: &AuthContext,
     ) -> Result<FirstRunState, CodedError> {
         let now = Timestamp::now();
-        let prof_norm = req.profile.trim().to_ascii_lowercase();
-        let profile = match prof_norm.as_str() {
-            "protected" | "user" => prof_norm,
-            _ => {
-                return Err(CodedError::new(
-                    CODE_INVALID_INPUT,
-                    format!("Unsupported onboarding profile `{}`.", req.profile),
-                    "Select `protected` or `user`.",
-                ));
-            }
-        };
+        let profile = validate_option_value(
+            &self.defaults.config.options.install_profiles,
+            &req.profile,
+            "onboarding profile",
+        )?;
 
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let mut guard = self.inner.write().await;
-        guard.surfaces.first_run.selected_profile = profile.clone();
-        guard.surfaces.first_run.confirmed = req.confirm_protection;
-        guard.surfaces.first_run.step_up_enabled = req.step_up_enabled;
-        for dev in &mut guard.devices {
-            dev.install_profile = if profile == "protected" {
-                InstallProfile::Protected
-            } else {
-                InstallProfile::User
-            };
+        {
+            let fr = guard.org_first_run_mut(&auth.tenant_id);
+            fr.selected_profile = profile.clone();
+            fr.confirmed = req.confirm_protection;
+            fr.step_up_enabled = req.step_up_enabled;
         }
         guard.audit.insert(
             0,
@@ -373,21 +349,29 @@ impl AppState {
                 timestamp: now,
                 kind: "onboarding.profile.updated".to_owned(),
                 actor: auth.principal_id.clone(),
-                summary: format!(
+                summary: auth.with_confirm_note(format!(
                     "First-run profile set to {profile} (confirmed={}, step_up={})",
                     req.confirm_protection, req.step_up_enabled
-                ),
+                )),
                 target: "first-run".to_owned(),
+                org_id: Some(auth.tenant_id.clone()),
             },
         );
         self.persist_store(&guard)?;
-        let out = build_first_run_state(&guard);
+        auth.mark_confirm_audit_recorded();
+        let evidence = tenant_evidence_for_org(&guard, &auth.tenant_id, local);
+        let out = build_first_run_state(
+            &guard,
+            &evidence,
+            &auth.tenant_id,
+            self.approval_method_reading(&auth.tenant_id),
+        );
         drop(guard);
         self.emit_live(
             &auth.tenant_id,
-            "inventory:read",
+            crate::access::perm::INVENTORY_READ,
             "inventory.device",
-            "Updated local endpoint protection profile".to_owned(),
+            "Set the organisation's target install mode".to_owned(),
             None,
         );
         Ok(out)
@@ -403,13 +387,13 @@ impl AppState {
         let now = Timestamp::now();
         {
             let mut g = self.inner.write().await;
-            ensure_compliance_seeded(&mut g, now);
-            if ops::activate_due_capture_and_audit(&mut g, now) {
+            ensure_compliance_seeded_for(&mut g, tenant_id, now);
+            if ops::activate_due_capture_and_audit(&mut g, tenant_id, now) {
                 self.persist_store(&g)?;
             }
         }
         let guard = self.inner.read().await;
-        let comp = guard.effective_compliance().ok_or_else(|| {
+        let comp = guard.effective_compliance_for(tenant_id).ok_or_else(|| {
             CodedError::new(
                 CODE_INVALID_INPUT,
                 "Missing compliance state.",
@@ -428,13 +412,13 @@ impl AppState {
         let now = Timestamp::now();
         {
             let mut g = self.inner.write().await;
-            ensure_compliance_seeded(&mut g, now);
-            if ops::activate_due_capture_and_audit(&mut g, now) {
+            ensure_compliance_seeded_for(&mut g, tenant_id, now);
+            if ops::activate_due_capture_and_audit(&mut g, tenant_id, now) {
                 self.persist_store(&g)?;
             }
         }
         let guard = self.inner.read().await;
-        let comp = guard.effective_compliance().ok_or_else(|| {
+        let comp = guard.effective_compliance_for(tenant_id).ok_or_else(|| {
             CodedError::new(
                 CODE_INVALID_INPUT,
                 "Missing compliance state.",
@@ -450,9 +434,18 @@ impl AppState {
         tenant_id: &str,
     ) -> Result<OversightQualityReport, CodedError> {
         let now = Timestamp::now();
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
-        let audit = self.audit_snapshot(&guard)?;
-        ops::build_server_oversight_doc(&guard, &audit, tenant_id, now)
+        let audit = self.audit_snapshot_for(&guard, tenant_id)?;
+        let scoped_approvals: Vec<_> = guard
+            .approvals
+            .iter()
+            .filter(|apr| {
+                org_owns_record(&guard, tenant_id, &apr.session_id, &apr.device_id, local)
+            })
+            .cloned()
+            .collect();
+        ops::build_server_oversight_doc(&guard, &scoped_approvals, &audit, tenant_id, now)
     }
 
     #[allow(dead_code)]
@@ -465,14 +458,17 @@ impl AppState {
         auth: &AuthContext,
     ) -> Result<DrillDownAuditRecord, CodedError> {
         let now = Timestamp::now();
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let mut guard = self.inner.write().await;
-        ensure_compliance_seeded(&mut guard, now);
+        ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
         let profile = guard
-            .surfaces
-            .compliance
-            .as_ref()
+            .effective_compliance_for(&auth.tenant_id)
             .map(|c| c.privacy_profile)
-            .unwrap_or(PrivacyCeilingProfile::Standard);
+            .unwrap_or_else(|| {
+                guard
+                    .operator_ceiling()
+                    .privacy_profile(PrivacyCeilingProfile::Standard)
+            });
         let rec = validate_purpose_bound_drill_down(
             profile,
             &auth.principal_id,
@@ -483,7 +479,8 @@ impl AppState {
             now,
         )
         .map_err(comply_to_coded)?;
-        ops::validate_live_incident_and_finding_refs(&guard, &rec)?;
+        let evidence = tenant_evidence_for_org(&guard, &auth.tenant_id, local);
+        ops::validate_live_incident_and_finding_refs(&evidence, &rec)?;
         guard.audit.insert(
             0,
             AuditEntry {
@@ -497,6 +494,7 @@ impl AppState {
                     sanitize_inert_text(&rec.purpose)
                 ),
                 target: sanitize_inert_text(&rec.target_ref),
+                org_id: Some(auth.tenant_id.clone()),
             },
         );
         self.persist_store(&guard)?;

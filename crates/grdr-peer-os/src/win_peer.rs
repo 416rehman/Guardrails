@@ -38,7 +38,6 @@ mod win_impl {
     };
 
     const SYSTEM_INTEGRITY_RID: u32 = 0x4000;
-    const HIGH_INTEGRITY_RID: u32 = 0x3000;
     const BROAD_SIDS: &[&str] = &["S-1-1-0", "S-1-5-7", "S-1-5-11", "S-1-5-32-545"];
 
     struct ImpersonateGuard {
@@ -254,15 +253,27 @@ mod win_impl {
         (pre_pids, post_pids, any_running)
     }
 
-    fn service_account_integrity_rid(sid: &str) -> u32 {
+    fn service_account_integrity_rid_for(
+        sid: &str,
+        identities: &grdr_wire::windows_identity::DeclaredWindowsIdentities,
+    ) -> u32 {
         if BROAD_SIDS.contains(&sid) || !sid.starts_with("S-1-") {
             return 0;
         }
-        if matches!(sid, "S-1-5-18" | "S-1-5-19" | "S-1-5-20") || sid.starts_with("S-1-5-80-") {
+        if identities.is_trusted_service_sid(sid) {
             SYSTEM_INTEGRITY_RID
         } else {
-            HIGH_INTEGRITY_RID
+            0
         }
+    }
+
+    fn expected_scm_daemon_sid(
+        pid_matched: bool,
+        identities: &grdr_wire::windows_identity::DeclaredWindowsIdentities,
+    ) -> Option<String> {
+        pid_matched
+            .then(|| identities.daemon().map(|daemon| daemon.account_sid.clone()))
+            .flatten()
     }
 
     #[allow(
@@ -325,11 +336,14 @@ mod win_impl {
                 && !scm_pre_pids.is_empty()
                 && scm_pre_pids == scm_post_pids
                 && scm_post_pids.contains(&server_pid);
-            let integrity_rid = if pid_matched {
-                service_account_integrity_rid(&pipe_owner_sid)
-            } else {
-                0
+            let identities =
+                grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded().ok();
+            let integrity_rid = match (pid_matched, identities) {
+                (true, Some(ids)) => service_account_integrity_rid_for(&pipe_owner_sid, ids),
+                _ => 0,
             };
+            let scm_expected_sid =
+                identities.and_then(|ids| expected_scm_daemon_sid(pid_matched, ids));
             return Ok(WindowsPeerClaims {
                 pid: server_pid,
                 peer_sid: pipe_owner_sid.clone(),
@@ -343,7 +357,7 @@ mod win_impl {
                 scm_pre_pids,
                 scm_post_pids,
                 scm_state,
-                scm_expected_sid: None,
+                scm_expected_sid,
             });
         }
 
@@ -430,9 +444,11 @@ mod win_impl {
         reason = "Queries current process token SID via GetCurrentProcess"
     )]
     pub fn current_process_sid() -> Result<String, PeerError> {
-        // SAFETY: GetCurrentProcess returns a pseudo-handle valid for the caller.
-        let (sid, _) =
-            crate::win_token::read_process_token_sid_and_integrity(unsafe { GetCurrentProcess() })?;
+        let process = {
+            // SAFETY: GetCurrentProcess returns a pseudo-handle valid for the caller.
+            unsafe { GetCurrentProcess() }
+        };
+        let (sid, _) = crate::win_token::read_process_token_sid_and_integrity(process)?;
         Ok(sid)
     }
 
@@ -488,6 +504,113 @@ mod win_impl {
         FILETIME {
             dwLowDateTime: 0,
             dwHighDateTime: 0,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{
+            SYSTEM_INTEGRITY_RID, expected_scm_daemon_sid, service_account_integrity_rid_for,
+        };
+
+        fn service_account_integrity_rid(sid: &str) -> u32 {
+            let Ok(identities) = grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded()
+            else {
+                return 0;
+            };
+            service_account_integrity_rid_for(sid, identities)
+        }
+
+        #[test]
+        fn service_account_integrity_rid_accepts_only_declared_guardrails_identities() {
+            assert_eq!(
+                service_account_integrity_rid("S-1-5-18"),
+                SYSTEM_INTEGRITY_RID
+            );
+            let daemon_sid = grdr_wire::windows_identity::derive_windows_service_sid("grdr-daemon")
+                .expect("service sid");
+            assert_eq!(
+                service_account_integrity_rid(&daemon_sid),
+                SYSTEM_INTEGRITY_RID
+            );
+            for retired in ["grdr-engine", "grdr-uplink", "grdr-proxy"] {
+                let sid = grdr_wire::windows_identity::derive_windows_service_sid(retired)
+                    .expect("service sid");
+                assert_eq!(service_account_integrity_rid(&sid), 0, "{retired}");
+            }
+            let spooler = grdr_wire::windows_identity::derive_windows_service_sid("Spooler")
+                .expect("spooler sid");
+            for denied in [
+                spooler.as_str(),
+                "S-1-5-19",
+                "S-1-5-20",
+                "S-1-1-0",
+                "S-1-5-32-544",
+                "S-1-5-21-1-2-3-1001",
+                grdr_wire::windows_identity::SID_TRUSTED_INSTALLER,
+            ] {
+                assert_eq!(service_account_integrity_rid(denied), 0, "{denied}");
+            }
+        }
+
+        #[test]
+        fn declared_local_service_and_network_service_daemons_bind_integrity_and_expected_sid() {
+            let brand = include_str!("../../../contracts/interface/brand/brand.toml");
+            for (kind, expected_sid, other_sid) in [
+                (
+                    "local_service",
+                    grdr_wire::windows_identity::SID_LOCAL_SERVICE,
+                    grdr_wire::windows_identity::SID_NETWORK_SERVICE,
+                ),
+                (
+                    "network_service",
+                    grdr_wire::windows_identity::SID_NETWORK_SERVICE,
+                    grdr_wire::windows_identity::SID_LOCAL_SERVICE,
+                ),
+            ] {
+                let custom = format!(
+                    r#"{{
+                      "schema": "grdr.windows.services.v1alpha1",
+                      "services": [
+                        {{
+                          "role": "daemon",
+                          "brand_key": "windows_daemon_service",
+                          "account_kind": "{kind}",
+                          "start_type": "auto",
+                          "sid_type": "unrestricted",
+                          "network": "none",
+                          "outbound_network": false
+                        }}
+                      ]
+                    }}"#
+                );
+                let ids = grdr_wire::windows_identity::DeclaredWindowsIdentities::from_manifests(
+                    brand, &custom,
+                )
+                .expect("custom manifest");
+                let daemon_svc_sid = &ids.daemon().expect("daemon").service_sid;
+                assert_eq!(
+                    service_account_integrity_rid_for(expected_sid, &ids),
+                    SYSTEM_INTEGRITY_RID
+                );
+                assert_eq!(
+                    service_account_integrity_rid_for(daemon_svc_sid, &ids),
+                    SYSTEM_INTEGRITY_RID
+                );
+                assert_eq!(
+                    service_account_integrity_rid_for(
+                        grdr_wire::windows_identity::SID_LOCAL_SYSTEM,
+                        &ids
+                    ),
+                    0
+                );
+                assert_eq!(service_account_integrity_rid_for(other_sid, &ids), 0);
+                assert_eq!(
+                    expected_scm_daemon_sid(true, &ids),
+                    Some(expected_sid.to_owned())
+                );
+                assert_eq!(expected_scm_daemon_sid(false, &ids), None);
+            }
         }
     }
 }

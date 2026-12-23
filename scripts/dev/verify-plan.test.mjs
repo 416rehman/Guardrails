@@ -33,9 +33,9 @@ test("a web package change checks that package, its dependents and the root suit
       kind: "pnpm",
       commands: [
         ["pnpm", "--dir", "web", "--filter", "...@grdr/ui", "run", "--if-present", "typecheck"],
-        ["pnpm", "--dir", "web", "exec", "tsc", "--noEmit"],
+        ["pnpm", "--dir", "web", "run", "typecheck"],
         ["pnpm", "--dir", "web", "--filter", "@grdr/ui", "run", "--if-present", "test"],
-        ["pnpm", "--dir", "web", "exec", "vitest", "run"],
+        ["pnpm", "--dir", "web", "run", "test"],
       ],
     },
   ]);
@@ -49,8 +49,8 @@ test("the root web suite runs once when several packages and apps change", (t) =
   });
   const steps = plan(root, ["web/packages/ui/src/a.tsx", "web/packages/kit/src/b.ts", "web/apps/console/src/c.tsx"]);
   const all = steps.flatMap((s) => s.commands.map((args) => args.join(" ")));
-  assert.equal(all.filter((c) => c === "pnpm --dir web exec vitest run").length, 1);
-  assert.equal(all.filter((c) => c === "pnpm --dir web exec tsc --noEmit").length, 1);
+  assert.equal(all.filter((c) => c === "pnpm --dir web run test").length, 1);
+  assert.equal(all.filter((c) => c === "pnpm --dir web run typecheck").length, 1);
   assert.ok(all.includes("pnpm --dir web --filter ...@grdr/kit run --if-present typecheck"));
   assert.ok(all.includes("pnpm --dir web --filter @grdr/console run typecheck"));
 });
@@ -91,6 +91,16 @@ test("a script change runs its own test file, and a script without one runs noth
 test("folder AGENTS.md and CLAUDE.md changes run the agent-context check", (t) => {
   const root = fixture(t, {});
   assert.deepEqual(plan(root, ["web/AGENTS.md", "crates/x/CLAUDE.md"]).map((s) => s.area), ["agent-context"]);
+});
+
+test("docs site, docs-rules, and check-docs-gen changes run the docs area and ignore build output", (t) => {
+  const root = fixture(t, { "resources/docs/package.json": "{}" });
+  const expected = [{ area: "docs", kind: "pnpm", commands: [["node", "--test", "scripts/docs-rules.test.mjs"], ["pnpm", "--dir", "resources/docs", "run", "check"]] }];
+  assert.deepEqual(plan(root, ["resources/docs/content/getting-started/index.mdx"]), expected);
+  assert.deepEqual(plan(root, ["contracts/interface/docs-rules.json"]), expected);
+  assert.deepEqual(plan(root, ["scripts/docs-rules.mjs"]), expected);
+  assert.deepEqual(plan(root, ["scripts/check-docs-gen.mjs"]), expected);
+  assert.deepEqual(plan(root, ["resources/docs/dist/next/index.html", "resources/docs/.output/server.js"]), []);
 });
 
 test("the area data loads and formatPlan prints one line per command", () => {

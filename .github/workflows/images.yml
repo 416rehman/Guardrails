@@ -8,6 +8,7 @@ name: images
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "crates/**"
       - "programs/**"
@@ -18,10 +19,11 @@ on:
       - "web/**"
       - "platform/browser-ext/package.json"
       - "platform/browser-ext/data/**"
-      - "docs/ops/bounds.toml"
       - "lifecycle.toml"
       - "deploy/release/dist.toml"
       - "deploy/packaging/uninstall.toml"
+      - "deploy/packaging/windows/grdr-services.json"
+      - "kernel-object-out/**"
       - "deploy/release/fips/**"
       - "deploy/docker/**"
       - "deploy/compose/**"
@@ -44,10 +46,11 @@ on:
       - "web/**"
       - "platform/browser-ext/package.json"
       - "platform/browser-ext/data/**"
-      - "docs/ops/bounds.toml"
       - "lifecycle.toml"
       - "deploy/release/dist.toml"
       - "deploy/packaging/uninstall.toml"
+      - "deploy/packaging/windows/grdr-services.json"
+      - "kernel-object-out/**"
       - "deploy/release/fips/**"
       - "deploy/docker/**"
       - "deploy/compose/**"
@@ -70,10 +73,14 @@ env:
   COMPOSE_FILE: deploy/compose/embedded.yml:deploy/compose/embedded.ci.yml
   SERVER_HOST: guardrails.example.com
   SERVER_ORIGIN: https://guardrails.example.com:8443
+  # Pinned dated nightly for reproducible builds and bpf-linker 0.13 LLVM ABI compatibility, matching kernel-object.yml.
+  RUST_NIGHTLY_TOOLCHAIN: "nightly-2026-11-22"
+  OBJECT_NAME: grdr-sensor-linux-kernel
 
 jobs:
   server:
     name: Server image and embedded Compose stack
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
@@ -82,7 +89,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -115,12 +122,16 @@ jobs:
 
   node-sensor:
     name: Node sensor image
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
       contents: read
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -128,24 +139,44 @@ jobs:
           persist-credentials: false
       - id: toolchain
         uses: $/.github/actions/tree-paths
-        with:
-          install: "false"
       - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
         shell: bash
         env:
           CHANNEL: ${{ steps.toolchain.outputs.channel }}
         run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - id: bpf_linker
+        uses: $/.github/actions/install-tool
+        with:
+          tool: bpf-linker
+      - name: Install the nightly toolchain
+        run: |
+          rustup toolchain install "$RUST_NIGHTLY_TOOLCHAIN" --profile minimal --component rust-src
+      - name: Build the kernel object
+        env:
+          BPF_LINKER_DIR: ${{ steps.bpf_linker.outputs.path }}
+          RUSTFLAGS: "-C target-cpu=v3 -C link-arg=--btf"
+        run: |
+          PATH="$BPF_LINKER_DIR:$PATH" cargo +"$RUST_NIGHTLY_TOOLCHAIN" build --release --locked --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml --features kernel-programs --bin "$OBJECT_NAME" --target bpfel-unknown-none -Z build-std=core
+      - name: Build the manifest signer
+        run: cargo build --release --locked -p grdr-sensor-linux --bin grdr-kernel-object-sign
+      - name: Stage and sign the kernel object
+        run: |
+          mkdir -p kernel-object-out
+          object="kernel-object-out/grdr-kernel-object-ci-x86_64.o"
+          cp "bpf/grdr-sensor-linux-bpf/target/bpfel-unknown-none/release/$OBJECT_NAME" "$object"
+          openssl rand -base64 32 | tr -d '\r\n' | target/release/grdr-kernel-object-sign --object "$object" --sequence 1
       - name: Build the node sensor image
         run: docker build --platform linux/amd64 --file deploy/docker/Containerfile.node-sensor --tag grdr-node-sensor:ci .
 
   server-fips:
     name: FIPS server image
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
       contents: read
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

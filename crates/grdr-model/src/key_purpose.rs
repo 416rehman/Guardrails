@@ -59,10 +59,16 @@ key_purposes! {
     PolicyBundle => "policy-bundle", FleetDelegable;
     Grant => "grant", FleetDelegable;
     Receipt => "receipt", FleetDelegable;
-    /// Organisation intel packs.
+    /// Deployment-role organisation intel packs (capped at Ask).
     OrgIntel => "org-intel", FleetDelegable;
+    /// Runtime agent catalogue packs.
+    CataloguePack => "catalogue-pack", FleetDelegable;
+    /// Organisation-role organisation intel packs (up to Block, operator-pinned).
+    OrgIntelOrganisation => "org-intel-organisation", DeviceLocal;
     /// The certificate chain and signature of a fleet check-in reply.
     CheckinReply => "checkin-reply", FleetDelegable;
+    /// Signed update command directives addressed to enrolled endpoints.
+    UpdateCommand => "update-command", FleetDelegable;
     /// The manifest of the kernel object the sensor loads.
     KernelObject => "kernel-object", KernelLoader;
     /// Envelopes exchanged between Guardrails programs.
@@ -70,8 +76,23 @@ key_purposes! {
     /// Compliance evidence and privacy floors.
     Evidence => "evidence", DeviceLocal;
     ModelPack => "model-pack", DeviceLocal;
+    /// Connector components approved by the operator of an integration host.
+    ConnectorPlugin => "connector-plugin", DeviceLocal;
     /// An operator's Windows event-source settings.
     EtwSources => "etw-sources", DeviceLocal;
+}
+
+/// Why a `--pinned-key` value was refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PinnedKeyError {
+    #[error("no purpose before the key id")]
+    NoPurpose,
+    #[error("unknown purpose `{0}`")]
+    UnknownPurpose(String),
+    #[error("no `=` between the key id and the key")]
+    NoKey,
+    #[error("empty key id or a key too short to be one")]
+    BadKey,
 }
 
 impl KeyPurpose {
@@ -97,6 +118,14 @@ impl KeyPurpose {
             .collect()
     }
 
+    /// What a fleet key delegates to a server key that does not sign check-in replies.
+    pub fn fleet_delegated_content() -> Vec<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|purpose| purpose.is_fleet_delegable() && *purpose != Self::CheckinReply)
+            .collect()
+    }
+
     /// Every purpose but the kernel object's; for test fixtures.
     #[cfg(any(test, feature = "testkit"))]
     pub fn general() -> Vec<Self> {
@@ -118,19 +147,6 @@ impl<'de> Deserialize<'de> for KeyPurpose {
         let name = String::deserialize(deserializer)?;
         Self::parse(&name).ok_or_else(|| serde::de::Error::custom("unknown key purpose"))
     }
-}
-
-/// Why a `--pinned-key` value was refused.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum PinnedKeyError {
-    #[error("no purpose before the key id")]
-    NoPurpose,
-    #[error("unknown purpose `{0}`")]
-    UnknownPurpose(String),
-    #[error("no `=` between the key id and the key")]
-    NoKey,
-    #[error("empty key id or a key too short to be one")]
-    BadKey,
 }
 
 /// Reads purpose names and drops those this build does not know: a newer server's purpose grants
@@ -284,10 +300,14 @@ mod tests {
     #[test]
     fn a_reply_can_delegate_neither_local_purposes_nor_the_kernel_object() {
         let delegable = KeyPurpose::fleet_delegable();
+        let content = KeyPurpose::fleet_delegated_content();
+        assert!(!content.contains(&KeyPurpose::CheckinReply));
+        assert_eq!(content.len(), delegable.len() - 1);
         for refused in [
             KeyPurpose::Envelope,
             KeyPurpose::Evidence,
             KeyPurpose::ModelPack,
+            KeyPurpose::ConnectorPlugin,
             KeyPurpose::KernelObject,
         ] {
             assert!(!delegable.contains(&refused), "{}", refused.name());
@@ -297,7 +317,9 @@ mod tests {
             KeyPurpose::Grant,
             KeyPurpose::Receipt,
             KeyPurpose::OrgIntel,
+            KeyPurpose::CataloguePack,
             KeyPurpose::CheckinReply,
+            KeyPurpose::UpdateCommand,
         ] {
             assert!(delegable.contains(&allowed), "{}", allowed.name());
         }
@@ -312,9 +334,11 @@ mod tests {
                 purpose.name()
             );
         }
+        assert!(!KeyPurpose::DEVICE_SIGNED.contains(&KeyPurpose::UpdateCommand));
         let claimed = TrustedKeyInfo::new("dev", "AAAA", &KeyPurpose::ALL);
         let stored = TrustedKeyInfo::device_key(claimed.key_id, claimed.public_key_b64);
         assert_eq!(stored.purposes, KeyPurpose::DEVICE_REPORTED);
+        assert!(!stored.allows(KeyPurpose::UpdateCommand));
     }
 
     #[test]

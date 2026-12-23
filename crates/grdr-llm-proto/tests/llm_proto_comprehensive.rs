@@ -432,6 +432,52 @@ fn sse_decoder_aligns_cr_only_crlf_and_lf_across_split_chunks() {
 }
 
 #[test]
+fn sse_decoder_handles_coalesced_chunks_large_cap_and_raw_cr_lines() {
+    use grdr_llm_proto::stream::{SseLineDecoder, next_raw_sse_line};
+
+    let mut decoder = SseLineDecoder::with_done_payload(128, "[DONE]");
+    assert_eq!(decoder.max_event_bytes(), 128);
+    let small_event = format!("data: {}\n\n", "a".repeat(80));
+    let coalesced = format!("{small_event}{small_event}{small_event}");
+    assert!(coalesced.len() > 128);
+    let frames = decoder.push_chunk(coalesced.as_bytes()).unwrap();
+    assert_eq!(frames.len(), 3);
+    assert!(decoder.finish().unwrap().is_none());
+
+    let big_cap = 2 * 1024 * 1024;
+    let mut big_decoder = SseLineDecoder::with_done_payload(big_cap, "[DONE]");
+    assert_eq!(big_decoder.max_event_bytes(), big_cap);
+    let big_payload = "x".repeat(1_200_000);
+    let big_event = format!("data: {big_payload}\n\n");
+    let big_frames = big_decoder.push_chunk(big_event.as_bytes()).unwrap();
+    assert_eq!(big_frames.len(), 1);
+    assert_eq!(big_frames[0].data.len(), 1_200_000);
+
+    let mut pending = Vec::new();
+    let mut rest: &[u8] = b"data: first\rdata: second\r\r";
+    let mut raw_dec = SseLineDecoder::with_done_payload(1024, "[DONE]");
+    let mut raw_frames = Vec::new();
+    while let Some(raw_line) = next_raw_sse_line(&mut pending, &mut rest, 1024).unwrap() {
+        if let Some(frame) = raw_dec.push_raw_line(&raw_line).unwrap() {
+            raw_frames.push(frame);
+        }
+    }
+    assert!(rest.is_empty());
+    // Trailing bare CR stays pending until the next byte clarifies whether it is `\r\n` or `\r`.
+    assert_eq!(pending, b"\r");
+    let mut next_chunk: &[u8] = b"data: third\r\n\n";
+    while let Some(raw_line) = next_raw_sse_line(&mut pending, &mut next_chunk, 1024).unwrap() {
+        if let Some(frame) = raw_dec.push_raw_line(&raw_line).unwrap() {
+            raw_frames.push(frame);
+        }
+    }
+    assert!(pending.is_empty());
+    assert_eq!(raw_frames.len(), 2);
+    assert_eq!(raw_frames[0].data, "first\nsecond");
+    assert_eq!(raw_frames[1].data, "third");
+}
+
+#[test]
 fn p14_custom_manifest_provider_parses_metadata_and_sse_without_code_changes() {
     let custom_manifest = r#"{
       "schema_version": 1,
@@ -809,4 +855,27 @@ fn gated_decompression_charges_the_output_before_it_is_allocated() {
     let refused = decompress_gated(&gz, &encs, 1024 * 1024, 100, &mut tight).unwrap_err();
     assert!(matches!(refused, ProtoError::DecompressionRejected(_)));
     assert!(tight.granted <= 10_000);
+}
+
+#[test]
+fn embedded_manifest_declares_aws_eventstream_text_keys() {
+    let reg = ProviderSchemaRegistry::default_embedded().unwrap();
+    let keys = reg.eventstream_text_keys();
+    for expected in [
+        "text",
+        "content",
+        "output_text",
+        "outputText",
+        "completion",
+        "value",
+        "generation",
+        "reasoning_content",
+        "thinking",
+        "reasoning",
+    ] {
+        assert!(
+            keys.contains(&expected),
+            "missing EventStream text_keys entry `{expected}` in providers.json: {keys:?}"
+        );
+    }
 }

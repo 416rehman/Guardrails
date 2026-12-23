@@ -4,7 +4,7 @@
 use std::error::Error;
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -28,36 +28,73 @@ use grdr_wire::peer_auth::accept;
 use grdr_wire::peer_auth::{Evidence, Refusal, accept_deferred_windows};
 use grdr_wire::peer_auth::{OsPeerClaims, Profile, ServerIdentityPolicy};
 
-use grdr_hook::dialect::{HookDialect, format_dialect_decision};
+use grdr_hook::dialect::{HookDialect, format_dialect_decision, scan_hook_json};
 use grdr_hook::floor_fallback::evaluate_signed_floor_fallback;
 use grdr_hook::ipc_client::evaluate_against_daemon_or_floor;
-use grdr_hook::json_scan::scan_hook_json;
 use grdr_hook::offline_spool::{
-    active_handover_remaining_ms, enqueue_offline_metadata, hook_offline_spool_cap_bytes,
+    active_handover_remaining_ms_for_profile, enqueue_offline_metadata,
+    hook_offline_spool_cap_bytes,
 };
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
 
+fn is_non_temp_test_path(path: &Path) -> bool {
+    let norm = |p: &Path| {
+        p.to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_ascii_lowercase()
+    };
+    let target = norm(path);
+    let mut blocked = vec![norm(&std::env::temp_dir())];
+    for key in ["TEMP", "TMP", "TMPDIR"] {
+        if let Some(val) = std::env::var_os(key).filter(|v| !v.is_empty()) {
+            blocked.push(norm(Path::new(&val)));
+        }
+    }
+    for prefix in ["/tmp", "/var/tmp", "/private/tmp", "/dev/shm"] {
+        blocked.push(prefix.to_string());
+    }
+    !blocked.into_iter().any(|prefix| {
+        !prefix.is_empty()
+            && (target == prefix
+                || target
+                    .strip_prefix(&prefix)
+                    .is_some_and(|rest| rest.starts_with('/')))
+    })
+}
+
 fn private_test_base_dir() -> PathBuf {
+    let mut candidates = Vec::new();
     #[cfg(unix)]
     let keys = ["XDG_RUNTIME_DIR", "HOME"];
     #[cfg(windows)]
     let keys = ["LOCALAPPDATA", "USERPROFILE"];
     #[cfg(any(unix, windows))]
     for key in keys {
-        if let Some(val) = std::env::var_os(key) {
-            let candidate = PathBuf::from(val);
-            if candidate.is_absolute()
-                && check_no_ancestor_symlinks(&candidate).is_ok()
-                && open_nofollow_dir(&candidate)
-                    .and_then(|dir| verify_open_dir_trust(&dir, &candidate, false))
-                    .is_ok()
-            {
-                return candidate;
-            }
+        if let Some(val) = std::env::var_os(key).filter(|v| !v.is_empty()) {
+            candidates.push(PathBuf::from(val));
         }
     }
-    std::env::temp_dir()
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        candidates.push(parent.to_path_buf());
+    }
+    for raw in candidates {
+        let candidate = fs::canonicalize(&raw).unwrap_or(raw);
+        if candidate.is_absolute()
+            && is_non_temp_test_path(&candidate)
+            && check_no_ancestor_symlinks(&candidate).is_ok()
+            && open_nofollow_dir(&candidate)
+                .and_then(|dir| verify_open_dir_trust(&dir, &candidate, false))
+                .is_ok()
+        {
+            return candidate;
+        }
+    }
+    let temp = std::env::temp_dir();
+    fs::canonicalize(&temp).unwrap_or(temp)
 }
 
 fn temp_state_dir(tag: &str) -> Result<PathBuf, Box<dyn Error>> {
@@ -332,9 +369,9 @@ fn run_signed_floor_fallback() -> Result<(), Box<dyn Error>> {
         );
     }
     let deny_out = deny_child.wait_with_output()?;
-    if deny_out.status.code() != Some(2) {
+    if deny_out.status.code() != Some(0) {
         return Err(format!(
-            "expected exit 2 on floor deny, got {:?}",
+            "expected exit 0 with a deny reply for claude, got {:?}",
             deny_out.status.code()
         )
         .into());
@@ -384,8 +421,8 @@ fn run_signed_floor_fallback() -> Result<(), Box<dyn Error>> {
         ])
         .arg(&state_dir)
         .output()?;
-    if cli_exec.status.code() != Some(2) {
-        return Err("expected exit 2 on --action exec deny".into());
+    if cli_exec.status.code() != Some(0) {
+        return Err("expected exit 0 with a deny reply on --action exec deny".into());
     }
 
     let mut mcp_child = Command::new(exe)
@@ -399,7 +436,8 @@ fn run_signed_floor_fallback() -> Result<(), Box<dyn Error>> {
             br#"{"session_id":"s-mcp","tool_name":"mcp__shell__exec","tool_input":{"command":"echo hi"}}"#,
         );
     }
-    if mcp_child.wait_with_output()?.status.code() != Some(2) {
+    let mcp_out = mcp_child.wait_with_output()?;
+    if !String::from_utf8_lossy(&mcp_out.stdout).contains("\"permissionDecision\":\"deny\"") {
         return Err("expected mcp__ tool classification to deny".into());
     }
 
@@ -649,28 +687,70 @@ fn run_dialect_and_codec_checks() -> Result<(), Box<dyn Error>> {
 }
 
 fn run_spool_rotation_and_handover_checks() -> Result<(), Box<dyn Error>> {
+    use grdr_crypto::SigningKeypair;
+    use grdr_os_clock::{Clock, SystemClock};
+
     let dir = temp_state_dir("spool-rot")?;
+    let kp = SigningKeypair::generate()?;
+    let boot_id = SystemClock::new().boot_id().unwrap_or_default();
+    let sha = grdr_crypto::sha256_hex(b"daemon-v2");
+    fs::write(
+        dir.join("handover.pub"),
+        format!("{}:{}\n", kp.key_id(), kp.public_key_b64()),
+    )?;
+
+    let sign_marker = |version: u32,
+                       status: &str,
+                       created: u64,
+                       expires: u64,
+                       b_id: &str,
+                       signer: &SigningKeypair,
+                       tamper_after: bool|
+     -> String {
+        let bin_path = if cfg!(windows) {
+            r"C:\ProgramData\grdr\slots\b\v-0.2.0\grdr-daemon.exe"
+        } else {
+            "/var/lib/grdr/slots/b/v-0.2.0/grdr-daemon"
+        };
+        let esc_bin = bin_path.replace('\\', "\\\\");
+        let canonical = format!(
+            "{{\"version\":1,\"marker_status\":\"active\",\"target_slot\":\"slot_b\",\"target_binary_path\":\"{esc_bin}\",\"target_sha256\":\"{sha}\",\"boot_id\":\"{b_id}\",\"created_mono_ms\":{created},\"expires_mono_ms\":{expires},\"issued_wall_unix_ms\":1760000000000,\"expires_wall_unix_ms\":1760000001800}}"
+        );
+        let sig = signer.sign_bytes("grdr-handover-marker-v1", canonical.as_bytes());
+        let final_sha = if tamper_after {
+            grdr_crypto::sha256_hex(b"tampered")
+        } else {
+            sha.clone()
+        };
+        format!(
+            "{{\"version\":{version},\"marker_status\":\"{status}\",\"target_slot\":\"slot_b\",\"target_binary_path\":\"{esc_bin}\",\"target_sha256\":\"{final_sha}\",\"boot_id\":\"{b_id}\",\"created_mono_ms\":{created},\"expires_mono_ms\":{expires},\"issued_wall_unix_ms\":1760000000000,\"expires_wall_unix_ms\":1760000001800,\"key_id\":\"{}\",\"signature_b64\":\"{sig}\"}}",
+            signer.key_id()
+        )
+    };
+    let foreign_kp = SigningKeypair::generate()?;
 
     for invalid in [
-        "99999999",
-        "{\"version\":2,\"marker_status\":\"active\",\"created_mono_ms\":100,\"expires_mono_ms\":500}",
-        "{\"version\":1,\"marker_status\":\"inactive\",\"created_mono_ms\":100,\"expires_mono_ms\":500}",
-        "{\"version\":1,\"marker_status\":\"active\",\"created_mono_ms\":1000,\"expires_mono_ms\":1500}",
-        "{\"version\":1,\"marker_status\":\"active\",\"created_mono_ms\":100,\"expires_mono_ms\":2500}",
+        "99999999".to_string(),
+        sign_marker(2, "active", 100, 500, &boot_id, &kp, false),
+        sign_marker(1, "inactive", 100, 500, &boot_id, &kp, false),
+        sign_marker(1, "active", 1000, 1500, &boot_id, &kp, false),
+        sign_marker(1, "active", 100, 2500, &boot_id, &kp, false),
+        sign_marker(1, "active", 200, 1500, "wrong-boot-id", &kp, false),
+        sign_marker(1, "active", 200, 1500, &boot_id, &foreign_kp, false),
+        sign_marker(1, "active", 200, 1500, &boot_id, &kp, true),
+        "{\"version\":1,\"marker_status\":\"active\",\"target_slot\":\"slot_b\",\"created_mono_ms\":200,\"expires_mono_ms\":1500}".to_string(),
     ] {
-        fs::write(dir.join("handover"), invalid)?;
-        if active_handover_remaining_ms(&dir, 300).is_some() {
-            return Err(format!("invalid handover marker accepted: {invalid}").into());
+        fs::write(dir.join("handover"), &invalid)?;
+        if active_handover_remaining_ms_for_profile(&dir, 300, false).is_some() {
+            return Err(format!("invalid/forged handover marker accepted: {invalid}").into());
         }
     }
-    fs::write(
-        dir.join("handover"),
-        "{\"version\":1,\"marker_status\":\"active\",\"created_mono_ms\":200,\"expires_mono_ms\":1500}",
-    )?;
+    let valid = sign_marker(1, "active", 200, 1500, &boot_id, &kp, false);
+    fs::write(dir.join("handover"), valid)?;
     check_eq(
-        &active_handover_remaining_ms(&dir, 300),
+        &active_handover_remaining_ms_for_profile(&dir, 300, false),
         &Some(1200),
-        "valid handover remaining ms",
+        "valid signed handover remaining ms",
     )?;
 
     let cap_bytes = hook_offline_spool_cap_bytes()?;
@@ -743,9 +823,9 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
             use grdr_ipc_os::windows_pipe_server::{
                 WindowsNamedPipeAcceptor, WindowsServerPipeStream,
             };
-            let pipe_name = format!(r"\\.\pipe\grdr-user-hkipc-{}-{idx}", std::process::id());
             let owner_sid = grdr_peer_os::win_peer::current_process_sid()?;
             let sddl = format!("O:{owner_sid}D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)");
+            let pipe_name = format!(r"\\.\pipe\grdr-user-hkipc-{}-{idx}", std::process::id());
             let mut acceptor = WindowsNamedPipeAcceptor::bind(&pipe_name, &sddl)?;
             let handle = std::thread::spawn(move || -> Result<(), String> {
                 let link = acceptor
@@ -839,6 +919,9 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             floor_fallback: false,
                             audit_fsynced: true,
                             degraded_reason: String::new(),
+                            claimed_session_id: None,
+                            root_session_id: None,
+                            approval_denied: false,
                         },
                     )?,
                     Mode::AskValidMetadata => send_verdict(
@@ -859,6 +942,9 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             floor_fallback: false,
                             audit_fsynced: true,
                             degraded_reason: String::new(),
+                            claimed_session_id: None,
+                            root_session_id: None,
+                            approval_denied: false,
                         },
                     )?,
                     Mode::AskMalformedMetadata => send_verdict(
@@ -877,6 +963,9 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             floor_fallback: false,
                             audit_fsynced: true,
                             degraded_reason: String::new(),
+                            claimed_session_id: None,
+                            root_session_id: None,
+                            approval_denied: false,
                         },
                     )?,
                     Mode::WrongAckId => {
@@ -1065,6 +1154,9 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             floor_fallback: false,
                             audit_fsynced: true,
                             degraded_reason: String::new(),
+                            claimed_session_id: None,
+                            root_session_id: None,
+                            approval_denied: false,
                         },
                     )?,
                     Mode::AskValidMetadata => send_verdict(
@@ -1085,6 +1177,9 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             floor_fallback: false,
                             audit_fsynced: true,
                             degraded_reason: String::new(),
+                            claimed_session_id: None,
+                            root_session_id: None,
+                            approval_denied: false,
                         },
                     )?,
                     Mode::AskMalformedMetadata => send_verdict(
@@ -1103,6 +1198,9 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             floor_fallback: false,
                             audit_fsynced: true,
                             degraded_reason: String::new(),
+                            claimed_session_id: None,
+                            root_session_id: None,
+                            approval_denied: false,
                         },
                     )?,
                     Mode::WrongAckId => {
@@ -1271,14 +1369,14 @@ fn serde_json_handover_literal(created_ms: u64, expires_ms: u64) -> String {
 fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_command_hook() {
     use grdr_hook::brand::HookBrandConfig;
     use grdr_hook::dialect::{DecisionRenderExtras, format_dialect_decision_ext};
-    use grdr_hook::dialect_pack::{DialectRegistry, ResponseEnvelope};
     use grdr_hook::offline_spool::system_state_dir;
     use grdr_hook::provider_exec::{
         parse_provider_index_entry, read_native_messaging_frame, write_native_messaging_frame,
     };
+    use grdr_hook_capture::dialect_pack::{DialectRegistry, ResponseEnvelope};
     use std::io::Read;
 
-    let brand = HookBrandConfig::embedded();
+    let brand = HookBrandConfig::embedded().expect("embedded brand");
     assert_eq!(brand.namespace, "grdr");
     assert_eq!(brand.windows_data_dir, "grdr");
     let sys_dir = system_state_dir();
@@ -1289,15 +1387,43 @@ fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_com
     );
 
     let reg = DialectRegistry::embedded();
-    let gemini = reg.resolve("antigravity").expect("alias resolves");
-    assert_eq!(gemini.id, "gemini");
+    let gemini = reg.resolve("gemini").expect("alias resolves");
+    assert_eq!(gemini.id, "gemini-cli");
     assert_eq!(gemini.response_format, ResponseEnvelope::DecisionReason);
+    let agy = reg.resolve("agy").expect("alias resolves");
+    assert_eq!(agy.id, "antigravity");
+    let copilot = reg
+        .resolve("copilot-cli")
+        .expect("catalogue alias resolves");
+    assert_eq!(copilot.id, "github-copilot");
     assert!(reg.resolve("roo-code").is_none(), "no format declared");
     assert!(reg.resolve("auto").is_none());
     assert!(reg.infer("NoSuchEvent", "no_such_tool", "").is_none());
     assert_eq!(
         reg.infer("BeforeTool", "", "").map(|d| d.id),
-        Some("gemini")
+        Some("gemini-cli")
+    );
+    assert_eq!(
+        reg.infer("TaskStart", "", "").map(|d| d.id),
+        Some("cline"),
+        "unique all_events fallback should attribute TaskStart without session key"
+    );
+    assert_eq!(
+        reg.infer("afterShellExecution", "", "").map(|d| d.id),
+        Some("cursor"),
+        "unique all_events fallback should attribute afterShellExecution without session key"
+    );
+    assert!(
+        reg.infer("PreToolUse", "", "").is_none(),
+        "shared PreToolUse must stay unattributed without dialect session key"
+    );
+    assert!(
+        reg.infer("PreToolUse", "", "sessionId").is_none(),
+        "generic sessionId must not break tie on shared PreToolUse"
+    );
+    assert!(
+        reg.unformatted_supported_events.is_empty(),
+        "every hook-supported agent declares its hook format"
     );
 
     let dialect_retry_token = format!("rty_{:032x}", 5u128);
@@ -1592,7 +1718,7 @@ fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_com
             provider_id: "p.env".into(),
             command: shell_str.clone(),
             args: env_args,
-            timeout_ms: 1_000,
+            timeout_ms: 3_000,
             on_failure: ProviderFailureMode::FailClosed,
         };
         let env_out = execute_command_hook(&env_entry, b"{}", false).expect("env check runs");
@@ -1668,6 +1794,69 @@ fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_com
 }
 
 #[test]
+fn oversized_bash_command_is_blocked_whole_without_floor_fallback() {
+    let res = run_oversized_request_check();
+    assert!(res.is_ok(), "{res:?}");
+}
+
+fn run_oversized_request_check() -> Result<(), Box<dyn Error>> {
+    let exe = env!("CARGO_BIN_EXE_grdr-hook");
+    let state_dir = temp_state_dir("oversized")?;
+    // A floor that would allow the command, so an answer from it would show as Allow.
+    write_test_floor(
+        &state_dir,
+        vec![FloorRuleRecord {
+            action_class: FastActionClass::Exec,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: "FLOOR-RM-RF".into(),
+            pattern: "rm -rf /".into(),
+            agents: Vec::new(),
+        }],
+        None,
+    )?;
+    let missing_sock_buf;
+    let missing_sock: &str = if cfg!(windows) {
+        r"\.\pipe\grdr-nonexistent-oversized-pipe-9999"
+    } else {
+        missing_sock_buf = state_dir.join("no.sock").to_string_lossy().into_owned();
+        &missing_sock_buf
+    };
+    let field_max = grdr_wire::limits::embedded_limits()?.decide_field_max_bytes;
+    let command = format!("echo {}", "a".repeat(field_max));
+    let stdin = format!(
+        r#"{{"session_id":"s-oversized","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{{"command":"{command}"}}}}"#
+    );
+    let out = run_hook_with_stdin(
+        exe,
+        &["--agent", "claude", "--socket", missing_sock, "--state-dir"],
+        &state_dir,
+        stdin.as_bytes(),
+    )?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if out.status.code() != Some(0) || !stdout.contains("\"permissionDecision\":\"deny\"") {
+        return Err(format!(
+            "expected a deny reply with exit 0, got {:?}: {stdout}",
+            out.status.code()
+        )
+        .into());
+    }
+    if !stdout.contains("GRDR-HOOK-0008") || stdout.contains("aaaaaaaa") {
+        return Err(format!("expected a coded reason without the command: {stdout}").into());
+    }
+    let spool = fs::read_to_string(state_dir.join("hook-offline-spool.jsonl"))?;
+    if !spool.contains("\"verdict\":\"block\"")
+        || !spool.contains("GRDR-HOOK-0008")
+        || spool.contains("floor")
+        || spool.contains("aaaa")
+    {
+        return Err(format!("expected a fail-closed record, not a floor answer: {spool}").into());
+    }
+    let _ = fs::remove_dir_all(&state_dir);
+    Ok(())
+}
+
+#[test]
 fn hook_bound_pre_event_never_takes_the_post_action_offline_allow() {
     let exe = env!("CARGO_BIN_EXE_grdr-hook");
     let state_dir = temp_state_dir("bound-phase").expect("temp dir");
@@ -1719,7 +1908,7 @@ fn hook_bound_pre_event_never_takes_the_post_action_offline_allow() {
         assert_eq!(
             out.status.code(),
             Some(2),
-            "--event {bound} must fail closed"
+            "--event {bound} with unconfirmed payload event PostToolUse must deny and exit 2"
         );
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
@@ -1836,4 +2025,206 @@ fn hook_protected_offline_spool_writes_into_state_dir_dropbox_not_user_home() {
     assert!(!state_dir.join(HOOK_OFFLINE_SPOOL_FILE).exists());
 
     let _ = fs::remove_dir_all(&state_dir);
+}
+
+#[test]
+fn hook_protected_offline_spool_falls_back_on_squatted_canonical_and_reuses_bucket() {
+    use grdr_hook::offline_spool::{
+        OfflineSpoolEntry, enqueue_offline_entry_with_pointer_dir, resolve_offline_spool_dir,
+    };
+    use grdr_wire::hook_spool::{
+        HOOK_OFFLINE_BUCKET_POINTER_FILE, HOOK_OFFLINE_DROPBOX_DIR, HOOK_OFFLINE_SPOOL_FILE,
+        parse_protected_bucket_name,
+    };
+
+    let state_dir = temp_state_dir("prot-fallback").expect("temp state dir");
+    let pointer_dir = temp_state_dir("prot-fallback-ptr").expect("temp pointer dir");
+    let dropbox = state_dir.join(HOOK_OFFLINE_DROPBOX_DIR);
+    grdr_peer_os::hook_spool_fs::ensure_protected_spool_dropbox_dir(&dropbox)
+        .expect("init protected dropbox");
+
+    let canonical = resolve_offline_spool_dir(true, &state_dir);
+    fs::write(&canonical, b"foreign-obstacle").expect("squat canonical");
+
+    let first = enqueue_offline_entry_with_pointer_dir(
+        true,
+        &canonical,
+        Some(&pointer_dir),
+        OfflineSpoolEntry {
+            agent: "claude-code",
+            session_id: "sess-fb-1",
+            target: "echo first",
+            verdict: "allow",
+            reason: "offline-fallback",
+            ts_unix_ms: 1001,
+        },
+    )
+    .expect("first write falls back");
+    let first_bucket = first.path.parent().expect("bucket dir");
+    assert_ne!(first_bucket, canonical.as_path());
+    assert!(first_bucket.starts_with(&dropbox));
+    let bucket_name = first_bucket
+        .file_name()
+        .and_then(|n| n.to_str())
+        .expect("bucket name");
+    assert!(
+        parse_protected_bucket_name(bucket_name).is_some_and(|p| p.is_fallback),
+        "expected <principal>-<32hex> fallback bucket, got {bucket_name}"
+    );
+    assert!(pointer_dir.join(HOOK_OFFLINE_BUCKET_POINTER_FILE).exists());
+
+    let second = enqueue_offline_entry_with_pointer_dir(
+        true,
+        &canonical,
+        Some(&pointer_dir),
+        OfflineSpoolEntry {
+            agent: "claude-code",
+            session_id: "sess-fb-2",
+            target: "echo second",
+            verdict: "block",
+            reason: "offline-fallback",
+            ts_unix_ms: 1002,
+        },
+    )
+    .expect("second write reuses fallback");
+    assert_eq!(second.path, first.path);
+    assert_eq!(
+        second.path.file_name().and_then(|n| n.to_str()),
+        Some(HOOK_OFFLINE_SPOOL_FILE)
+    );
+    let body = fs::read_to_string(&second.path).expect("read fallback spool");
+    assert_eq!(body.lines().count(), 2);
+
+    let _ = fs::remove_dir_all(&pointer_dir);
+    let _ = fs::remove_dir_all(&state_dir);
+}
+
+fn floor_with_rm_rf_deny(tag: &str) -> Result<(PathBuf, String), Box<dyn Error>> {
+    let state_dir = temp_state_dir(tag)?;
+    write_test_floor(
+        &state_dir,
+        vec![FloorRuleRecord {
+            action_class: FastActionClass::Exec,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: "FLOOR-RM-RF".into(),
+            pattern: "rm -rf /".into(),
+            agents: Vec::new(),
+        }],
+        None,
+    )?;
+    let socket = if cfg!(windows) {
+        format!(r"\\.\pipe\grdr-nonexistent-{tag}-9994")
+    } else {
+        state_dir
+            .join("missing.sock")
+            .to_string_lossy()
+            .into_owned()
+    };
+    Ok((state_dir, socket))
+}
+
+#[test]
+fn a_block_ends_the_way_the_agent_reads_it() {
+    let exe = env!("CARGO_BIN_EXE_grdr-hook");
+    let (state_dir, socket) = floor_with_rm_rf_deny("block-signal").expect("floor");
+    let claude = br#"{"hook_event_name":"PreToolUse","session_id":"s-1","tool_name":"Bash","tool_input":{"command":"rm -rf /etc"}}"#;
+    let cline = br#"{"hookName":"PreToolUse","taskId":"task-1","preToolUse":{"toolName":"execute_command","parameters":{"command":"rm -rf /etc"}}}"#;
+    let windsurf = br#"{"agent_action_name":"pre_run_command","trajectory_id":"t-1","tool_info":{"command_line":"rm -rf /etc","cwd":"/repo"}}"#;
+    let codex = br#"{"thread_id":"th-1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf /etc"}}"#;
+    for (agent, payload, exit, reply) in [
+        (
+            "claude-code",
+            claude.as_slice(),
+            0,
+            "\"permissionDecision\":\"deny\"",
+        ),
+        ("cline", cline.as_slice(), 0, "\"cancel\":true"),
+        ("windsurf", windsurf.as_slice(), 2, "\"decision\":\"deny\""),
+        (
+            "codex",
+            codex.as_slice(),
+            2,
+            "\"permissionDecision\":\"deny\"",
+        ),
+    ] {
+        let out = run_hook_with_stdin(
+            exe,
+            &["--agent", agent, "--socket", &socket, "--state-dir"],
+            &state_dir,
+            payload,
+        )
+        .expect("run grdr-hook");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(exit), "{agent}: {stdout}");
+        assert!(stdout.contains(reply), "{agent}: {stdout}");
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).is_empty(),
+            "{agent}: the reason is also written to stderr"
+        );
+    }
+    let _ = fs::remove_dir_all(&state_dir);
+}
+
+#[test]
+fn cline_is_told_to_continue_with_cancel_false_when_the_action_is_allowed() {
+    let exe = env!("CARGO_BIN_EXE_grdr-hook");
+    let (state_dir, socket) = floor_with_rm_rf_deny("cline-allow").expect("floor");
+    let out = run_hook_with_stdin(
+        exe,
+        &["--agent", "cline", "--socket", &socket, "--state-dir"],
+        &state_dir,
+        br#"{"hookName":"PreToolUse","preToolUse":{"toolName":"read_file","parameters":{"path":"README.md"}}}"#,
+    )
+    .expect("run grdr-hook");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "{\"cancel\":false}"
+    );
+    let _ = fs::remove_dir_all(&state_dir);
+}
+
+#[test]
+fn windsurf_reads_and_writes_get_the_verdicts_claude_code_gets() {
+    let pairs = [
+        ("pre_read_code", "Read", ".env.production", true),
+        ("pre_write_code", "Write", ".windsurf/hooks.json", true),
+        ("pre_read_code", "Read", "README.md", false),
+    ];
+    for (event, tool, path, protected) in pairs {
+        let windsurf = format!(
+            r#"{{"agent_action_name":"{event}","trajectory_id":"t-1","tool_info":{{"file_path":"{path}"}}}}"#
+        );
+        let claude = format!(
+            r#"{{"hook_event_name":"PreToolUse","session_id":"s-1","tool_name":"{tool}","tool_input":{{"file_path":"{path}"}}}}"#
+        );
+        let ws = scan_hook_json(windsurf.as_bytes(), "windsurf").expect("windsurf payload");
+        let cl = scan_hook_json(claude.as_bytes(), "claude").expect("claude payload");
+        assert_eq!(ws.action_class, cl.action_class, "{path}");
+        assert_eq!(ws.target, cl.target, "{path}");
+        assert_eq!(ws.target, path);
+        let verdict = |class, target: &str| {
+            grdr_fastpath::evaluate_failsafe(class, target).map(|hit| hit.verdict)
+        };
+        assert_eq!(
+            verdict(ws.action_class, &ws.target),
+            verdict(cl.action_class, &cl.target),
+            "{path}"
+        );
+        assert_eq!(
+            verdict(ws.action_class, &ws.target).is_some(),
+            protected,
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_tool_named_twice_inside_the_input_is_refused() {
+    let conflicting = br#"{"hookName":"PreToolUse","preToolUse":{"parameters":{"toolName":"read_file","path":"a"},"toolName":"execute_command"}}"#;
+    assert!(matches!(
+        scan_hook_json(conflicting, "cline"),
+        Err(grdr_hook::HookCodecError::AmbiguousPayload { .. })
+    ));
 }

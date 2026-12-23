@@ -1,9 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { CONNECT_PATHS, connectConfirmedPost, connectGet, connectPost } from "./connect";
+import { admissionApi } from "./client-admissions";
+import { inventoryApi } from "./client-inventory";
+import {
+  CONNECT_PATHS,
+  connectConfirmedPost,
+  connectGet,
+  connectPasskeyPost,
+  connectPost,
+  type StepUpMutationOptions,
+  type StepUpProofHeaders,
+} from "./connect";
+import { roleApi } from "./client-roles";
+import { suppressionApi } from "./client-suppressions";
 import { surfaceApi } from "./client-surfaces";
 import { supportApi } from "./client-support";
+import { testerApi } from "./client-tester";
 import {
   normAgent,
   normApproval,
@@ -55,6 +68,7 @@ import type {
   HealthResponse,
   IdentityMode,
   Incident,
+  InstallProfile,
   KillAction,
   KillScope,
   KillSwitchState,
@@ -109,6 +123,15 @@ function triggerDownload(filename: string, contentType: string, payload: string)
   URL.revokeObjectURL(objectUrl);
 }
 
+export function buildDecideApprovalRequest(
+  id: string,
+  approve: boolean,
+  scope: GrantScope,
+  note: string,
+): { id: string; approve: boolean; scope: GrantScope; note: string } {
+  return { id, approve, scope, note };
+}
+
 export const api = {
   getHealth: async (): Promise<HealthResponse> =>
     normHealth(await connectGet<Raw>(CONNECT_PATHS.getHealth)),
@@ -124,18 +147,22 @@ export const api = {
   updatePrivacyConfig: async (body: {
     identity_mode?: IdentityMode;
     user_risk_scoring?: boolean;
-    step_up?: boolean;
-    step_up_token?: string;
+    passkey?: boolean;
+    step_up_proof?: StepUpProofHeaders;
+    previewNonce?: string;
   }): Promise<OrgPrivacyConfig> => {
-    const res = await connectConfirmedPost<Raw>(
-      CONNECT_PATHS.updatePrivacyConfig,
-      {
-        identityMode: body.identity_mode,
-        userRiskScoring: body.user_risk_scoring,
-      },
-      body.step_up ? "step-up" : "confirmed",
-      body.step_up_token,
-    );
+    const payload = {
+      identityMode: body.identity_mode,
+      userRiskScoring: body.user_risk_scoring,
+    };
+    const res = body.passkey
+      ? await connectPasskeyPost<Raw>(CONNECT_PATHS.updatePrivacyConfig, payload, {
+          previewNonce: body.previewNonce,
+        })
+      : await connectConfirmedPost<Raw>(CONNECT_PATHS.updatePrivacyConfig, payload, "confirmed", {
+          stepUpProof: body.step_up_proof,
+          previewNonce: body.previewNonce,
+        });
     return normPrivacyConfig(rec(res.config ?? res));
   },
 
@@ -290,8 +317,11 @@ export const api = {
     return normRule(rec(res.rule ?? res));
   },
 
-  deleteRule: async (id: string): Promise<void> => {
-    await connectConfirmedPost<Raw>(CONNECT_PATHS.deleteRule, { id });
+  deleteRule: async (id: string, typedText?: string, previewNonce?: string): Promise<void> => {
+    await connectConfirmedPost<Raw>(CONNECT_PATHS.deleteRule, { id }, "confirmed", {
+      typedText,
+      previewNonce,
+    });
   },
 
   updateRuleMode: async (id: string, mode: Mode, replayConfirmed = false): Promise<PolicyRule> => {
@@ -328,13 +358,15 @@ export const api = {
     approve: boolean,
     scope: GrantScope,
     note: string,
+    opts?: StepUpMutationOptions,
   ): Promise<ApprovalRequest> => {
-    const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.decideApproval, {
-      id,
-      approve,
-      scope,
-      note,
-    });
+    const request = buildDecideApprovalRequest(id, approve, scope, note);
+    const res =
+      approve && opts?.passkey
+        ? await connectPasskeyPost<Raw>(CONNECT_PATHS.decideApproval, request)
+        : await connectConfirmedPost<Raw>(CONNECT_PATHS.decideApproval, request, "confirmed", {
+            stepUpProof: approve ? opts?.step_up_proof : undefined,
+          });
     return normApproval(rec(res.approval ?? res));
   },
 
@@ -363,7 +395,7 @@ export const api = {
     (await api.listIncidentsPage({ page_size: 200 })).items,
 
   updateFinding: async (id: string, lifecycle: FindingLifecycle): Promise<Finding> => {
-    const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.updateFinding, { id, lifecycle });
+    const res = await connectPost<Raw>(CONNECT_PATHS.updateFinding, { id, lifecycle });
     return normFinding(rec(res.finding ?? res));
   },
 
@@ -378,18 +410,15 @@ export const api = {
     target_id: string;
     reason: string;
     duration_minutes?: number;
+    typed_text?: string;
   }): Promise<KillSwitchState> => {
-    const res = await connectConfirmedPost<Raw>(
-      CONNECT_PATHS.setKillSwitch,
-      {
-        action: body.action,
-        scope: body.scope,
-        targetId: body.target_id,
-        reason: body.reason,
-        durationMinutes: body.duration_minutes,
-      },
-      "confirmed",
-    );
+    const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.setKillSwitch, {
+      action: body.action,
+      scope: body.scope,
+      targetId: body.target_id,
+      reason: body.reason,
+      durationMinutes: body.duration_minutes,
+    }, "confirmed", { typedText: body.typed_text });
     return normKillSwitch(rec(res.killSwitch ?? res.kill_switch ?? res));
   },
 
@@ -421,27 +450,6 @@ export const api = {
     return recArr(res.keys).map(normTrustedKey);
   },
 
-  decideAction: async (body: {
-    session_id: string;
-    device_id: string;
-    device_name: string;
-    agent_name: string;
-    action_class: ActionClass;
-    target: string;
-    summary: string;
-  }): Promise<DecisionReceipt> => {
-    const res = await connectPost<Raw>(CONNECT_PATHS.evaluate, {
-      sessionId: body.session_id,
-      deviceId: body.device_id,
-      deviceName: body.device_name,
-      agentName: body.agent_name,
-      actionClass: body.action_class,
-      target: body.target,
-      summary: body.summary,
-    });
-    return normReceipt(rec(res.receipt ?? res));
-  },
-
   exportOcsf: async (): Promise<void> => {
     const res = await connectGet<Raw>(CONNECT_PATHS.exportOcsf);
     triggerDownload(
@@ -466,9 +474,12 @@ export const api = {
   createDeploymentKey: async (body: {
     label: string;
     wave: string;
-    install_profile: string;
+    /** Omitted, the server applies its default profile. */
+    install_profile?: InstallProfile;
     max_uses: number;
     ttl_days: number;
+    requires_approval: boolean;
+    readers: string[];
   }): Promise<CreateDeploymentKeyResponse> =>
     normCreateDeploymentKey(
       await connectConfirmedPost<Raw>(CONNECT_PATHS.createDeploymentKey, {
@@ -477,19 +488,33 @@ export const api = {
         installProfile: body.install_profile,
         maxUses: body.max_uses,
         ttlDays: body.ttl_days,
+        requiresApproval: body.requires_approval,
+        readers: body.readers,
       }),
     ),
 
-  revokeDeploymentKey: async (id: string): Promise<DeploymentKey> => {
-    const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.revokeDeploymentKey, { id });
-    return normDeploymentKey(rec(res.key ?? res));
-  },
+  revokeDeploymentKey: async (
+    id: string,
+    typedText?: string,
+    previewNonce?: string,
+  ): Promise<DeploymentKey> =>
+    normDeploymentKey(
+      rec(
+        (
+          await connectConfirmedPost<Raw>(CONNECT_PATHS.revokeDeploymentKey, { id }, "confirmed", {
+            typedText,
+            previewNonce,
+          })
+        ).key,
+      ),
+    ),
 
   renderMdmConfig: async (body: {
     format: MdmFormat;
     deployment_key_id?: string | null;
     include_browser_extension: boolean;
     update_authority: string;
+    enrolment_key?: string;
   }): Promise<MdmRenderResponse> =>
     normMdmRender(
       await connectPost<Raw>(CONNECT_PATHS.renderMdmConfig, {
@@ -497,6 +522,7 @@ export const api = {
         deploymentKeyId: body.deployment_key_id ?? undefined,
         includeBrowserExtension: body.include_browser_extension,
         updateAuthority: body.update_authority,
+        enrolmentKey: body.enrolment_key || undefined,
       }),
     ),
 
@@ -546,5 +572,10 @@ export const api = {
       }),
     ),
   ...surfaceApi,
+  ...suppressionApi,
+  ...admissionApi,
+  ...inventoryApi,
+  ...testerApi,
+  ...roleApi,
   ...supportApi,
 };

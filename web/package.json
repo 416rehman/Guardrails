@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --config apps/console/vite.config.ts",
     "dev:operator": "vite --config apps/operator/vite.config.ts",
+    "build:wasm": "cargo build --locked --release --target wasm32-unknown-unknown --manifest-path wasm/ui-model/Cargo.toml",
     "build": "vite --config apps/console/vite.config.ts build && vite --config apps/operator/vite.config.ts build",
     "preview": "vite --config apps/console/vite.config.ts preview",
     "typecheck": "tsc --noEmit && tsc -p apps/console/tsconfig.json --noEmit && tsc -p apps/operator/tsconfig.json --noEmit",
@@ -13,22 +14,24 @@
     "test:e2e": "playwright test"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.2",
+    "@playwright/test": "^1.66.1",
     "@testing-library/react": "^16.3.0",
-    "@types/node": "^26.6.11",
-    "@types/react": "^19.3.3",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.4.0",
-    "jsdom": "^31.0.1",
+    "jsdom": "^31.3.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vite": "^6.3.0",
     "vitest": "^5.1.1"
   },
   "pnpm": {
     "overrides": {
-      "minimatch@^10.0.0": "^11.0.11"
+      "css-what": ">=8.1.0",
+      "minimatch@^10.0.0": "^11.0.11",
+      "parse5": ">=8.1.1"
     }
   }
 }

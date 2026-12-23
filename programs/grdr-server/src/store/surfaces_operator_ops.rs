@@ -7,7 +7,9 @@ use std::time::Instant;
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use grdr_compat::{SemVer, UpgradePreflightStatus, evaluate_upgrade_preflight};
+use grdr_compat::{
+    CompatError, ReleaseCatalogue, SemVer, UpgradePreflightStatus, evaluate_release_upgrade,
+};
 use grdr_crypto::{domain_sha256_hex, sha256_hex};
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
@@ -15,7 +17,9 @@ use grdr_ports::operator_namespaces::OPERATOR_HEALTH;
 use grdr_proto::api::operator::{
     BackupDrillRecord, CompatCheckEntry, RunUpgradePreflightResponse, TargetHealthEntry,
 };
-use grdr_proto::common::{BackupDrillStatus, CompatOutcomeKind, ErrorClass, TargetHealthStatus};
+use grdr_proto::common::{
+    BackupDrillStatus, CompatOutcomeKind, ErrorClass, RevisionMeta, TargetHealthStatus,
+};
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
 use crate::auth::AuthContext;
@@ -24,7 +28,7 @@ use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use super::AppState;
 use super::kv::Expect;
 use super::operator_realm::seed::{TargetProbe, target_spec, unchecked_target};
-use super::operator_realm::{OperatorAuditSpec, OperatorPrecondition};
+use super::operator_realm::{OperatorAuditSpec, OperatorPrecondition, operator_state_revision};
 use super::surfaces_operator_helpers::validate_operator_text_len;
 use super::surfaces_types::{
     BackupDrillStateRecord, DrillLifecycle, OperatorGovernanceState, TargetHealthLifecycle,
@@ -51,7 +55,7 @@ impl AppState {
         target_version: &str,
         auth: &AuthContext,
         if_match: Option<&str>,
-    ) -> Result<RunUpgradePreflightResponse, ApiError> {
+    ) -> Result<(RunUpgradePreflightResponse, RevisionMeta), ApiError> {
         let trimmed = validate_operator_text_len(
             target_version.trim(),
             self.limits.server.operator.max_operator_note_chars,
@@ -70,26 +74,35 @@ impl AppState {
             if_match,
         });
 
-        let ((matrix, overall), _) = self
+        let inputs = self.preflight_inputs().await?;
+
+        let mutated = self
             .operator_realm
             .mutate_with_audit(&self.operator_kv, precondition, |op| {
-                let (matrix, overall) = compute_compat_matrix(op, &trimmed)?;
+                let (matrix, overall) = compute_compat_matrix(op, &trimmed, &inputs)?;
                 op.target_upgrade_version = trimmed.clone();
                 let spec = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
                     kind: "operator.upgrade.preflight".to_owned(),
-                    summary: format!("Ran upgrade preflight for v{trimmed} (compatible={overall})"),
+                    summary: auth.with_confirm_note(format!(
+                        "Ran upgrade preflight for v{trimmed} (compatible={overall})"
+                    )),
                     target: trimmed.clone(),
                 };
                 Ok(((matrix, overall), spec))
             })
             .await?;
 
-        Ok(RunUpgradePreflightResponse {
-            target_version: trimmed,
-            overall_compatible: overall,
-            preflight_matrix: matrix,
-        })
+        auth.mark_confirm_audit_recorded();
+        let (matrix, overall) = mutated.outcome;
+        Ok((
+            RunUpgradePreflightResponse {
+                target_version: trimmed,
+                overall_compatible: overall,
+                preflight_matrix: matrix,
+            },
+            operator_state_revision(&auth.tenant_id, mutated.version),
+        ))
     }
 
     pub async fn reset_target_breaker(
@@ -97,7 +110,7 @@ impl AppState {
         target_id: &str,
         auth: &AuthContext,
         if_match: Option<&str>,
-    ) -> Result<TargetHealthEntry, ApiError> {
+    ) -> Result<(TargetHealthEntry, RevisionMeta), ApiError> {
         let now = Timestamp::now();
         let needle = validate_operator_text_len(
             target_id.trim(),
@@ -127,7 +140,7 @@ impl AppState {
             if_match,
         });
 
-        let (updated, _) = self
+        let mutated = self
             .operator_realm
             .mutate_with_audit(&self.operator_kv, precondition, |op| {
                 if !op.targets.iter().any(|t| t.id == spec.id) {
@@ -138,63 +151,64 @@ impl AppState {
                         CodedError::new(CODE_NOT_FOUND, "Target missing.", "Reload.").into(),
                     );
                 };
-                match &probe {
-                    Ok(detail) => {
-                        slot.status = TargetHealthLifecycle::Healthy;
-                        slot.circuit_state = "closed".to_owned();
-                        slot.failure_count = 0;
-                        slot.detail = detail.clone();
-                    }
-                    Err(reason) => {
-                        slot.status = TargetHealthLifecycle::Degraded;
-                        slot.circuit_state = "half_open".to_owned();
-                        slot.failure_count = slot.failure_count.saturating_add(1);
-                        slot.detail = reason.clone();
-                    }
-                }
-                slot.latency_ms = elapsed_ms;
-                slot.last_checked_at = now.to_string();
+                record_probe(slot, &probe, elapsed_ms, now);
                 let audit = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
                     kind: "operator.target.probe".to_owned(),
-                    summary: format!(
+                    summary: auth.with_confirm_note(format!(
                         "Probed target {}: circuit={} status={:?}",
                         spec.id, slot.circuit_state, slot.status
-                    ),
+                    )),
                     target: spec.id.to_owned(),
                 };
                 Ok((slot.clone(), audit))
             })
             .await?;
 
-        Ok(target_to_proto(&updated))
+        auth.mark_confirm_audit_recorded();
+        Ok((
+            target_to_proto(&mutated.outcome),
+            operator_state_revision(&auth.tenant_id, mutated.version),
+        ))
     }
 
     /// Runs one live probe. `Ok` says what was checked; `Err` says why the target is degraded.
-    async fn probe_target(&self, probe: TargetProbe) -> Result<String, String> {
+    pub(super) async fn probe_target(&self, probe: TargetProbe) -> Result<String, String> {
         match probe {
-            TargetProbe::OperatorStore => self.probe_operator_store(),
+            TargetProbe::OperatorStore => {
+                let state = self.clone();
+                tokio::task::spawn_blocking(move || state.probe_operator_store())
+                    .await
+                    .unwrap_or_else(|err| Err(format!("Operator store probe task failed: {err}")))
+            }
             TargetProbe::OperatorAudit => self
-                .operator_realm
-                .verified_ledger(&self.operator_kv)
-                .map(|ledger| format!("{} audit entries verified", ledger.entry_count()))
+                .operator_audit_history()
+                .await
+                .map(|history| format!("{} audit entries verified", history.len()))
                 .map_err(|e| e.message),
+            TargetProbe::ObjectStore => self.probe_object_store(),
             TargetProbe::EventLake => match &self.storage {
                 None => Ok("No event lake: this server keeps data in memory only".to_owned()),
-                Some(_) => match self.lake_manifest() {
-                    Ok(Some(manifest)) => Ok(format!(
-                        "Lake manifest {} lists {} segments",
-                        manifest.manifest_seq,
-                        manifest.entries.len()
-                    )),
-                    Ok(None) => Ok("Lake reachable; no segments committed yet".to_owned()),
-                    Err(e) => Err(format!("Lake manifest could not be read: {}", e.message)),
-                },
+                Some(_) => {
+                    let state = self.clone();
+                    match tokio::task::spawn_blocking(move || state.lake_manifest()).await {
+                        Ok(Ok(Some(manifest))) => Ok(format!(
+                            "Lake manifest {} lists {} segments",
+                            manifest.manifest_seq,
+                            manifest.entries.len()
+                        )),
+                        Ok(Ok(None)) => Ok("Lake reachable; no segments committed yet".to_owned()),
+                        Ok(Err(e)) => {
+                            Err(format!("Lake manifest could not be read: {}", e.message))
+                        }
+                        Err(err) => Err(format!("Lake manifest probe task failed: {err}")),
+                    }
+                }
             },
             TargetProbe::TelemetryExporter => {
                 let guard = self.inner.read().await;
                 let enabled = guard
-                    .operator_ceiling
+                    .operator_ceiling()
                     .telemetry_export(guard.otlp_config.enabled);
                 let collectors = guard.otlp_config.downstream_targets.len();
                 if !enabled {
@@ -225,6 +239,23 @@ impl AppState {
         }
     }
 
+    /// Writes and removes a scratch file in the object store folder, so a missing, read-only or
+    /// full folder shows as degraded.
+    fn probe_object_store(&self) -> Result<String, String> {
+        let Some(storage) = &self.storage else {
+            return Ok("No object store: this server keeps data in memory only".to_owned());
+        };
+        let Some(dir) = storage.blobs_dir() else {
+            return Ok("Object store is an S3 bucket; startup data-plane probe passed".to_owned());
+        };
+        let scratch = dir.join(format!(".probe-{}", Uuid::now_v7().simple()));
+        std::fs::write(&scratch, KEY_HEALTH_PROBE)
+            .map_err(|err| format!("The object store folder is not writable: {err}"))?;
+        std::fs::remove_file(&scratch)
+            .map_err(|err| format!("The object store folder refused a delete: {err}"))?;
+        Ok("Write and delete in the object store folder succeeded".to_owned())
+    }
+
     /// Checks backup metadata: the operator records serialise and parse, the operator audit
     /// ledger verifies, the operator store round-trips and the event lake manifest loads.
     fn check_backup_metadata(&self) -> BackupCheck {
@@ -236,7 +267,12 @@ impl AppState {
         let governance_ok = governance_bytes
             .as_deref()
             .is_some_and(|b| serde_json::from_slice::<OperatorGovernanceState>(b).is_ok());
-        let ledger = self.operator_realm.verified_ledger(&self.operator_kv);
+        let ledger = self.operator_realm.verified_history(&self.operator_kv);
+        let ledger_head = ledger
+            .as_ref()
+            .ok()
+            .and_then(|history| history.first())
+            .map(|newest| (newest.chain_digest.clone(), newest.seq));
         let store_ok = self.probe_operator_store().is_ok();
         let manifest = match &self.storage {
             None => Ok(None),
@@ -253,14 +289,15 @@ impl AppState {
         let lake_segments = manifest_ref.map_or(0, |m| m.entries.len());
         let total = u64::try_from(governance_records.saturating_add(lake_segments))
             .unwrap_or(u64::MAX)
-            .saturating_add(ledger.as_ref().map_or(0, |l| l.entry_count()));
+            .saturating_add(
+                ledger
+                    .as_ref()
+                    .map_or(0, |l| u64::try_from(l.len()).unwrap_or(u64::MAX)),
+            );
         let checks = [governance_ok, ledger.is_ok(), store_ok, manifest.is_ok()];
         let digest_input = serde_json::to_vec(&(
             governance_bytes.as_deref().map(sha256_hex),
-            ledger
-                .as_ref()
-                .ok()
-                .map(|l| (l.head_digest().to_owned(), l.entry_count())),
+            ledger_head,
             manifest_ref.map(|m| (m.manifest_seq, m.manifest_digest.clone())),
         ))
         .unwrap_or_default();
@@ -279,7 +316,7 @@ impl AppState {
         note: Option<&str>,
         auth: &AuthContext,
         if_match: Option<&str>,
-    ) -> Result<BackupDrillRecord, ApiError> {
+    ) -> Result<(BackupDrillRecord, RevisionMeta), ApiError> {
         let now = Timestamp::now();
         match kind.trim().to_ascii_lowercase().as_str() {
             "backup" => {}
@@ -311,7 +348,7 @@ impl AppState {
             if_match,
         });
 
-        let (rec, _) = self
+        let mutated = self
             .operator_realm
             .mutate_with_audit(&self.operator_kv, precondition, |op| {
                 let rec = BackupDrillStateRecord {
@@ -335,17 +372,21 @@ impl AppState {
                 let spec = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
                     kind: "operator.drill.backup".to_owned(),
-                    summary: format!(
+                    summary: auth.with_confirm_note(format!(
                         "Completed backup metadata drill {} ({} records, status={:?})",
                         rec.drill_id, rec.record_count, rec.status
-                    ),
+                    )),
                     target: rec.drill_id.clone(),
                 };
                 Ok((rec, spec))
             })
             .await?;
 
-        Ok(drill_to_proto(&rec))
+        auth.mark_confirm_audit_recorded();
+        Ok((
+            drill_to_proto(&mutated.outcome),
+            operator_state_revision(&auth.tenant_id, mutated.version),
+        ))
     }
 }
 
@@ -361,15 +402,30 @@ fn restore_drill_unavailable() -> ApiError {
     })
 }
 
+/// What the server read about itself and its fleet before judging an upgrade.
+pub(crate) struct PreflightInputs {
+    pub catalogue: ReleaseCatalogue,
+    pub fleet_versions: Vec<String>,
+    pub database_schema: Result<u32, CodedError>,
+}
+
 pub(crate) fn compute_compat_matrix(
     op: &OperatorGovernanceState,
     target_version: &str,
+    inputs: &PreflightInputs,
 ) -> Result<(Vec<CompatCheckEntry>, bool), CodedError> {
-    let parsed_target = SemVer::parse(target_version.trim()).map_err(|err| {
+    let target = SemVer::parse(target_version.trim()).map_err(|err| {
         CodedError::new(
             CODE_INVALID_INPUT,
             err.to_string(),
             "Provide a valid semantic version like 0.3.0.",
+        )
+    })?;
+    let running = SemVer::parse(env!("CARGO_PKG_VERSION")).map_err(|err| {
+        CodedError::new(
+            CODE_INVALID_INPUT,
+            err.to_string(),
+            "Reinstall a server build with a valid version.",
         )
     })?;
     let core_targets_healthy = op
@@ -377,16 +433,27 @@ pub(crate) fn compute_compat_matrix(
         .iter()
         .filter(|t| t.tier <= 1)
         .all(|t| t.status != TargetHealthLifecycle::OpenCircuit);
-    let current_ver = SemVer::parse(env!("CARGO_PKG_VERSION")).ok();
-    let eval = evaluate_upgrade_preflight(current_ver, parsed_target, None, core_targets_healthy)
-        .map_err(|err| {
-        CodedError::new(
+    let daemon_versions: Vec<&str> = inputs.fleet_versions.iter().map(String::as_str).collect();
+    let eval = evaluate_release_upgrade(
+        &inputs.catalogue,
+        running,
+        target,
+        &daemon_versions,
+        core_targets_healthy,
+    )
+    .map_err(|err| match err {
+        CompatError::UnknownRelease(version) => CodedError::new(
+            CODE_NOT_FOUND,
+            format!("Release {version} is not in the release catalogue."),
+            "Sync the release mirror or import an offline bundle, then pick a release it lists.",
+        ),
+        other => CodedError::new(
             CODE_INVALID_INPUT,
-            err.to_string(),
+            other.to_string(),
             "Verify lifecycle.toml, contracts/support.toml, and contracts/upgrade-path.json.",
-        )
+        ),
     })?;
-    let entries = eval
+    let mut entries: Vec<CompatCheckEntry> = eval
         .checks
         .into_iter()
         .map(|row| CompatCheckEntry {
@@ -406,7 +473,81 @@ pub(crate) fn compute_compat_matrix(
             remediation: row.remediation,
         })
         .collect();
-    Ok((entries, eval.overall_compatible))
+    let schema_row = database_schema_row(&inputs.database_schema, running, target);
+    let schema_blocks = schema_row.status == CompatOutcomeKind::Incompatible as i32;
+    entries.push(schema_row);
+    Ok((entries, eval.overall_compatible && !schema_blocks))
+}
+
+fn database_schema_row(
+    schema: &Result<u32, CodedError>,
+    running: SemVer,
+    target: SemVer,
+) -> CompatCheckEntry {
+    let (status, agreed, warnings, remediation) = match schema {
+        Ok(revision) => (
+            CompatOutcomeKind::Compatible,
+            vec![format!("schema revision {revision}")],
+            Vec::new(),
+            "The database schema is at a revision this server can migrate from".to_owned(),
+        ),
+        Err(err) => (
+            CompatOutcomeKind::Incompatible,
+            Vec::new(),
+            vec![err.message.clone()],
+            err.next_step.clone(),
+        ),
+    };
+    CompatCheckEntry {
+        component: "database-schema".to_owned(),
+        current_version: running.to_string(),
+        target_version: target.to_string(),
+        supported_range: "live schema_migrations".to_owned(),
+        status: status as i32,
+        agreed_capabilities: agreed,
+        warnings,
+        remediation,
+    }
+}
+
+/// The one blocker row shown when a stored target can no longer be judged, for example after
+/// its release left the catalogue.
+pub(crate) fn refused_target_row(target_version: &str, err: &CodedError) -> CompatCheckEntry {
+    CompatCheckEntry {
+        component: "release-catalogue".to_owned(),
+        current_version: env!("CARGO_PKG_VERSION").to_owned(),
+        target_version: target_version.to_owned(),
+        supported_range: String::new(),
+        status: CompatOutcomeKind::Incompatible as i32,
+        agreed_capabilities: Vec::new(),
+        warnings: vec![err.message.clone()],
+        remediation: err.next_step.clone(),
+    }
+}
+
+/// Stores what one probe found on the target's health record.
+pub(super) fn record_probe(
+    slot: &mut TargetHealthRecord,
+    probe: &Result<String, String>,
+    elapsed_ms: u32,
+    now: Timestamp,
+) {
+    match probe {
+        Ok(detail) => {
+            slot.status = TargetHealthLifecycle::Healthy;
+            slot.circuit_state = "closed".to_owned();
+            slot.failure_count = 0;
+            slot.detail.clone_from(detail);
+        }
+        Err(reason) => {
+            slot.status = TargetHealthLifecycle::Degraded;
+            slot.circuit_state = "half_open".to_owned();
+            slot.failure_count = slot.failure_count.saturating_add(1);
+            slot.detail.clone_from(reason);
+        }
+    }
+    slot.latency_ms = elapsed_ms;
+    slot.last_checked_at = now.to_string();
 }
 
 pub(crate) fn target_to_proto(t: &TargetHealthRecord) -> TargetHealthEntry {

@@ -4,9 +4,12 @@
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use grdr_comply::{CoApproverQuorumPolicy, format_utc_quarter, validate_works_council_quorum};
+use grdr_comply::{
+    CoApproverQuorumPolicy, format_utc_quarter, required_quorum_count,
+    validate_works_council_quorum,
+};
 use grdr_model::CodedError;
-use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_STEP_UP};
 use grdr_proto::api::surfaces::{
     ApproveReidentificationRequest, ReidentificationRequestEntry, RequestReidentificationRequest,
 };
@@ -16,11 +19,45 @@ use crate::auth::AuthContext;
 
 use super::super::AppState;
 use super::super::surfaces_comply_helpers::{comply_to_coded, reid_to_proto};
-use super::super::surfaces_comply_seed::ensure_compliance_seeded;
+use super::super::surfaces_comply_seed::ensure_compliance_seeded_for;
+use super::super::surfaces_exports::{OutboxMode, tenant_evidence_for_org};
 use super::super::surfaces_types::{DisclosureRecord, ReidLifecycle, ReidentificationRecord};
 use super::push_compliance_audit;
 
 impl AppState {
+    /// Refuses approving a re-identification the caller asked for (D-55 invariant 2). A request
+    /// that does not exist is left to the approval itself to report.
+    pub(crate) async fn require_reidentification_decider(
+        &self,
+        auth: &AuthContext,
+        request_id: &str,
+    ) -> Result<(), crate::connect_error::ApiError> {
+        let requester = self
+            .inner
+            .read()
+            .await
+            .compliance_for(&auth.tenant_id)
+            .and_then(|c| {
+                c.reid_requests
+                    .iter()
+                    .find(|r| r.request_id == request_id && r.organisation == auth.tenant_id)
+                    .map(|r| r.requester.clone())
+            });
+        let Some(requester) = requester else {
+            return Ok(());
+        };
+        crate::access::require_on(
+            self,
+            auth,
+            crate::access::perm::REIDENTIFY_APPROVE,
+            crate::access::Target::Requested {
+                id: request_id,
+                requester: &requester,
+                requester_sponsor: None,
+            },
+        )
+    }
+
     pub async fn request_reidentification(
         &self,
         req: RequestReidentificationRequest,
@@ -40,7 +77,7 @@ impl AppState {
         }
 
         let mut guard = self.inner.write().await;
-        ensure_compliance_seeded(&mut guard, now);
+        ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
 
         let rec = ReidentificationRecord {
             request_id: format!("reid_{}", Uuid::now_v7().simple()),
@@ -51,24 +88,36 @@ impl AppState {
             legal_basis,
             status: ReidLifecycle::PendingQuorum,
             approvers: Vec::new(),
+            quorum_evidence: Vec::new(),
             resolved_identity: None,
             created_at: now.to_string(),
             resolved_at: None,
         };
 
-        if let Some(ref mut comp) = guard.surfaces.compliance {
+        if let Some(comp) = guard.compliance_mut(&auth.tenant_id) {
             comp.reid_requests.insert(0, rec.clone());
         }
         push_compliance_audit(
             &mut guard,
+            &auth.tenant_id,
             now,
             "privacy.reidentification.requested",
             requester,
-            format!("Requested two-approver re-identification for {pseudonym}"),
+            auth.with_confirm_note(format!(
+                "Requested two-approver re-identification for {pseudonym}"
+            )),
             rec.request_id.clone(),
         );
+        let profile = guard.operator_ceiling().privacy_profile(
+            guard
+                .compliance_for(&auth.tenant_id)
+                .map_or(grdr_comply::PrivacyCeilingProfile::Standard, |c| {
+                    c.privacy_profile
+                }),
+        );
         self.persist_store(&guard)?;
-        Ok(reid_to_proto(&rec))
+        auth.mark_confirm_audit_recorded();
+        Ok(reid_to_proto(&rec, profile))
     }
 
     pub async fn approve_reidentification(
@@ -87,12 +136,22 @@ impl AppState {
             ));
         }
 
-        let mut guard = self.inner.write().await;
-        ensure_compliance_seeded(&mut guard, now);
-        let ceiling = guard.operator_ceiling;
+        if !auth.confirmation.is_step_up() {
+            return Err(CodedError::new(
+                CODE_POLICY_STEP_UP,
+                "Registered passkey or per-principal step-up proof is required to approve re-identification.",
+                "Confirm with your passkey or per-principal step-up proof.",
+            ));
+        }
 
-        let directory_clone = guard.user_directory.clone();
-        let comp = guard.surfaces.compliance.as_mut().ok_or_else(|| {
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let mut guard = self.inner.write().await;
+        ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
+        let ceiling = guard.operator_ceiling();
+
+        let directory_clone =
+            tenant_evidence_for_org(&guard, &auth.tenant_id, local).user_directory;
+        let comp = guard.compliance_mut(&auth.tenant_id).ok_or_else(|| {
             CodedError::new(
                 CODE_NOT_FOUND,
                 "Compliance workspace not initialized.",
@@ -135,10 +194,24 @@ impl AppState {
 
         let mut updated_rec = existing.clone();
         updated_rec.approvers.push(approver.clone());
+        updated_rec
+            .quorum_evidence
+            .push(crate::store::surfaces_types::QuorumApprovalEvidence {
+                principal_id: approver.clone(),
+                proof_ref: auth
+                    .confirmation
+                    .proof_ref()
+                    .unwrap_or("step-up-verified")
+                    .to_owned(),
+                approved_at: now.to_string(),
+            });
+        let effective_profile = ceiling.privacy_profile(comp.privacy_profile);
+        let required = required_quorum_count(effective_profile);
         let mut newly_resolved = false;
-        if updated_rec.approvers.len() >= 2 && updated_rec.status != ReidLifecycle::Approved {
+        if updated_rec.approvers.len() >= required && updated_rec.status != ReidLifecycle::Approved
+        {
             let quorum_policy = CoApproverQuorumPolicy {
-                profile: ceiling.privacy_profile(comp.privacy_profile),
+                profile: effective_profile,
                 co_approver_group: comp.co_approver_group.iter().cloned().collect(),
             };
             validate_works_council_quorum(req_id, &updated_rec.approvers, &quorum_policy)
@@ -179,19 +252,32 @@ impl AppState {
             );
         }
 
+        let evidence_list: Vec<String> = updated_rec
+            .quorum_evidence
+            .iter()
+            .map(|e| format!("{}({})", e.principal_id, e.proof_ref))
+            .collect();
+        let audit_actor = if newly_resolved {
+            updated_rec.approvers.join(" + ")
+        } else {
+            approver
+        };
         push_compliance_audit(
             &mut guard,
+            &auth.tenant_id,
             now,
             "privacy.reidentification.approved",
-            approver,
-            format!(
-                "Approval {}/2 recorded for {}",
+            audit_actor,
+            auth.with_confirm_note(format!(
+                "Approval {}/{required} recorded for {} [quorum: {}]",
                 updated_rec.approvers.len(),
-                updated_rec.pseudonym_id
-            ),
+                updated_rec.pseudonym_id,
+                evidence_list.join(", ")
+            )),
             updated_rec.request_id.clone(),
         );
         self.persist_store(&guard)?;
-        Ok(reid_to_proto(&updated_rec))
+        auth.mark_confirm_audit_recorded();
+        Ok(reid_to_proto(&updated_rec, effective_profile))
     }
 }

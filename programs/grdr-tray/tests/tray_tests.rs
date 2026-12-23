@@ -2,15 +2,16 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_strings::Locale;
-use grdr_tray::ipc::{TrayError, poll_daemon_or_offline};
+use grdr_tray::ipc::{TrayError, poll_daemon_or_offline, unreachable_reason};
 use grdr_tray::shell::{
-    NotificationBudgetTracker, RecordingTrayShell, TrayAction, TrayShell, autostart_spec,
-    autostart_spec_for_platform, build_tray_menu,
+    AutostartPlan, NativeOsTrayShell, NotificationBudgetTracker, RecordingTrayShell, TrayAction,
+    TrayShell, autostart_plan, autostart_spec, autostart_spec_for_platform, build_tray_menu,
+    menu_divider_after,
 };
 use grdr_tray::{DeepLinkTarget, parse_deep_link, select_render_tier};
 use grdr_ui_model::{
-    AppVm, NotificationCandidate, NotificationKind, PauseState, RenderTier, RouteId,
-    coalesce_notifications, kill_switch_approval_args,
+    AppVm, DeviceSurfaceState, NotificationCandidate, NotificationKind, PauseState, RenderTier,
+    RouteId, coalesce_notifications, kill_switch_approval_args,
 };
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::peer_auth::Profile;
@@ -83,10 +84,21 @@ fn tray_menu_places_status_pending_privacy_and_snooze_in_order() {
     assert_eq!(menu[0].id, "status");
     assert!(!menu[0].enabled);
     assert_eq!(menu[1].id, "pending-apr-demo-01");
+    assert!(!menu[1].label.contains("sandboxed"));
     assert!(matches!(
         menu[1].action,
         TrayAction::OpenApprovalPrompt { .. }
     ));
+
+    let mut sandboxed_tray = tray.clone();
+    sandboxed_tray.pending_approvals[0].requested_by = grdr_model::RequesterContainment::Contained;
+    let sandboxed_menu = build_tray_menu(
+        &sandboxed_tray,
+        Locale::EnUs,
+        false,
+        &embedded_limits().expect("limits"),
+    );
+    assert!(sandboxed_menu[1].label.contains("sandboxed"));
 
     let privacy_idx = menu
         .iter()
@@ -118,6 +130,7 @@ fn notification_budget_coalesces_and_throttles_duplicate_block_toasts() {
             reference: "r1".to_owned(),
             is_shown_in_prompt: false,
             rule_title: "Guard credential stores".to_owned(),
+            requested_by: grdr_model::RequesterContainment::Standard,
         },
         NotificationCandidate {
             rule_id: "essentials.cred-store.read".to_owned(),
@@ -127,6 +140,7 @@ fn notification_budget_coalesces_and_throttles_duplicate_block_toasts() {
             reference: "r2".to_owned(),
             is_shown_in_prompt: false,
             rule_title: "Guard credential stores".to_owned(),
+            requested_by: grdr_model::RequesterContainment::Standard,
         },
     ];
     let limits = embedded_limits().expect("limits");
@@ -345,4 +359,152 @@ fn the_status_line_names_the_state_once() {
     );
     let status = &menu.first().expect("status").label;
     assert_eq!(status.matches(&state).count(), 1);
+}
+
+#[test]
+fn menu_divider_after_marks_status_privacy_and_kill_switch() {
+    let menu = menu_for(
+        PauseState::Active,
+        false,
+        &embedded_limits().expect("limits"),
+    );
+    let dividers: Vec<_> = menu
+        .iter()
+        .enumerate()
+        .filter(|(idx, entry)| menu_divider_after(*idx, entry))
+        .map(|(_, entry)| entry.id.as_str())
+        .collect();
+    assert_eq!(dividers, ["status", "privacy-data", "kill-switch"]);
+}
+
+#[test]
+fn linux_autostart_spec_targets_grdr_tray_desktop() {
+    let spec = autostart_spec_for_platform("/usr/bin/grdr-tray", "linux").expect("linux spec");
+    assert_eq!(spec.os_target, "xdg-autostart");
+    assert_eq!(spec.path_hint, "~/.config/autostart/grdr-tray.desktop");
+    assert!(spec.payload.contains("--run-mode watch"));
+    assert!(spec.payload.contains("X-GNOME-Autostart-enabled=true"));
+}
+
+#[test]
+fn native_icon_lifecycle_and_rtl_menus_work_for_every_surface_state() {
+    let mut shell = NativeOsTrayShell::new(Profile::User, None);
+    assert_eq!(shell.native_status(), None);
+    let tray = AppVm::demo().tray_vm();
+    let limits = embedded_limits().expect("limits");
+    let menu = build_tray_menu(&tray, Locale::EnUs, false, &limits);
+    shell.sync_tray(&tray, &menu).expect("sync without icon");
+    shell.enable_native_icon();
+    assert!(
+        shell
+            .wait_for_action(std::time::Duration::from_millis(1))
+            .is_none()
+    );
+
+    for surface_state in [
+        DeviceSurfaceState::Protected,
+        DeviceSurfaceState::RequestsOnly,
+        DeviceSurfaceState::ScanOnly,
+        DeviceSurfaceState::Degraded,
+        DeviceSurfaceState::SafeMode,
+        DeviceSurfaceState::Stale,
+        DeviceSurfaceState::Snoozed,
+    ] {
+        let mut state_tray = tray.clone();
+        state_tray.surface_state = surface_state;
+        let rtl_menu = build_tray_menu(&state_tray, Locale::Ar, false, &limits);
+        assert!(rtl_menu.iter().all(|entry| !entry.label.is_empty()));
+        assert!(rtl_menu.iter().any(|entry| entry.id == "quit-tray"));
+    }
+}
+
+#[test]
+fn macos_autostart_spec_uses_brand_agent_label() {
+    let brand = grdr_schema::brand::embedded().expect("embedded brand");
+    let agent_label = &brand.os_identity.macos_agent_label;
+    let spec = grdr_tray::shell::autostart_spec_for_platform("/usr/local/bin/grdr-tray", "macos")
+        .expect("macos autostart spec");
+    assert_eq!(
+        spec.path_hint,
+        format!("~/Library/LaunchAgents/{agent_label}.plist")
+    );
+    assert!(
+        spec.payload
+            .contains(&format!("<key>Label</key><string>{agent_label}</string>")),
+        "expected brand label `{agent_label}` in plist payload: {}",
+        spec.payload
+    );
+    let legacy_agent_prefix = ["io", "guardrails"].join(".");
+    assert!(
+        !spec.path_hint.contains(&legacy_agent_prefix)
+            && !spec.payload.contains(&legacy_agent_prefix),
+        "unexpected non-brand legacy agent prefix `{legacy_agent_prefix}` in macOS autostart spec"
+    );
+}
+
+#[test]
+fn a_packaged_windows_tray_leaves_autostart_to_the_package_startup_task() {
+    let exe = r"C:\Program Files\WindowsApps\pkg\grdr-tray.exe";
+    let pkg_name = &grdr_schema::brand::embedded()
+        .expect("embedded brand")
+        .os_identity
+        .windows_package_name;
+    let full_name = format!("{pkg_name}_1.0.0.0_x64__abc");
+    let packaged = autostart_plan(exe, "windows", Some(&full_name)).expect("packaged plan");
+    assert_eq!(
+        packaged,
+        AutostartPlan::Package {
+            package_full_name: full_name
+        }
+    );
+    let json = serde_json::to_value(&packaged).expect("plan json");
+    assert_eq!(json["owner"], "package");
+    assert!(
+        json.get("payload").is_none(),
+        "no registry entry is described"
+    );
+
+    for bad in [
+        "Other.Vendor_1.0.0.0_x64__abc",
+        pkg_name.as_str(),
+        &format!("{pkg_name}_"),
+        &format!("{pkg_name}Evil_1.0.0.0_x64__abc"),
+    ] {
+        let fallback = autostart_plan(exe, "windows", Some(bad)).expect("spoofed fallback");
+        assert!(
+            matches!(fallback, AutostartPlan::Tray(_)),
+            "spoofed identity {bad:?} must not claim package ownership"
+        );
+    }
+
+    let unpackaged = autostart_plan(exe, "windows", None).expect("unpackaged plan");
+    let AutostartPlan::Tray(spec) = unpackaged else {
+        panic!("an unpackaged tray keeps its own autostart entry");
+    };
+    assert_eq!(spec.os_target, "windows-run-key");
+
+    let linux = autostart_plan("/usr/bin/grdr-tray", "linux", Some("ignored")).expect("linux plan");
+    assert!(matches!(linux, AutostartPlan::Tray(_)));
+}
+
+#[test]
+fn a_daemon_refusal_is_the_reason_the_tray_shows_when_nothing_answers() {
+    let dir = std::env::temp_dir().join(format!("grdr-tray-refusal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("state dir");
+    let err = TrayError::DaemonIpc("no pipe".to_owned());
+    assert_eq!(unreachable_reason(&dir, &err), err.to_string());
+
+    grdr_wire::host_refusal::write_host_refusal(
+        &dir,
+        &grdr_wire::host_refusal::HostRefusal {
+            code: "GRDR-DAEM-0025".to_owned(),
+            detail: "multi-session host\u{1b}[31m".to_owned(),
+        },
+    )
+    .expect("write refusal");
+    let shown = unreachable_reason(&dir, &err);
+    assert!(shown.starts_with("GRDR-DAEM-0025: multi-session host"));
+    assert!(!shown.contains('\u{1b}'), "terminal escapes are stripped");
+    let _ = std::fs::remove_dir_all(&dir);
 }

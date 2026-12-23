@@ -5,11 +5,13 @@
 #[cfg(feature = "dev")]
 use std::path::Path;
 use std::path::PathBuf;
+#[cfg(any(windows, target_os = "macos"))]
 use std::process::Command;
 
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, verify_open_file_trust};
 #[cfg(feature = "dev")]
 use grdr_strings::MessageKey;
+#[cfg(not(target_os = "linux"))]
 use grdr_ui_model::NotificationVm;
 #[cfg(feature = "dev")]
 use grdr_ui_model::{detect_locale, say};
@@ -17,10 +19,13 @@ use grdr_wire::peer_auth::Profile;
 #[cfg(feature = "dev")]
 use serde::Serialize;
 
+#[cfg(target_os = "linux")]
+pub(crate) use crate::linux_notifications::notify_once as dispatch_os_notification;
+
 use crate::ipc::TrayError;
-use crate::shell::AutostartSpec;
 #[cfg(feature = "dev")]
 use crate::shell::TrayMenuEntry;
+use crate::shell::{AutostartPlan, AutostartSpec};
 
 #[cfg(windows)]
 pub(crate) const MENU_WRAP_FUNCTION: &str = r#"
@@ -290,14 +295,19 @@ pub fn autostart_spec_for_platform(
             "autostart binary path must be non-empty without control characters".to_owned(),
         ));
     }
+    let brand = crate::brand::tray_brand()?;
     match os_target {
         "macos" => {
+            let label = escape_plist_xml(&brand.os_identity.macos_agent_label);
             let escaped = escape_plist_xml(binary_path);
             Ok(AutostartSpec {
                 os_target: "macos-launch-agent".to_owned(),
-                path_hint: "~/Library/LaunchAgents/io.guardrails.tray.plist".to_owned(),
+                path_hint: format!(
+                    "~/Library/LaunchAgents/{}.plist",
+                    brand.os_identity.macos_agent_label
+                ),
                 payload: format!(
-                    "<plist version=\"1.0\"><dict><key>Label</key><string>io.guardrails.tray</string><key>ProgramArguments</key><array><string>{escaped}</string><string>--run-mode</string><string>watch</string></array><key>RunAtLoad</key><true/></dict></plist>"
+                    "<plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array><string>{escaped}</string><string>--run-mode</string><string>watch</string></array><key>RunAtLoad</key><true/></dict></plist>"
                 ),
             })
         }
@@ -305,10 +315,13 @@ pub fn autostart_spec_for_platform(
             let escaped = escape_desktop_exec(binary_path);
             Ok(AutostartSpec {
                 os_target: "xdg-autostart".to_owned(),
-                path_hint: "~/.config/autostart/guardrails-tray.desktop".to_owned(),
+                path_hint: format!(
+                    "~/.config/autostart/{}-tray.desktop",
+                    brand.identity.namespace
+                ),
                 payload: format!(
                     "[Desktop Entry]\nType=Application\nName={} Tray\nExec={escaped} --run-mode watch\nX-GNOME-Autostart-enabled=true\n",
-                    grdr_strings::BRAND_NAME
+                    brand.identity.product_name
                 ),
             })
         }
@@ -320,8 +333,10 @@ pub fn autostart_spec_for_platform(
             }
             Ok(AutostartSpec {
                 os_target: "windows-run-key".to_owned(),
-                path_hint: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GuardrailsTray"
-                    .to_owned(),
+                path_hint: format!(
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\{}Tray",
+                    brand.identity.short_name
+                ),
                 payload: format!("\"{binary_path}\" --run-mode watch"),
             })
         }
@@ -331,17 +346,52 @@ pub fn autostart_spec_for_platform(
     }
 }
 
-pub fn autostart_spec(binary_path: &str) -> Result<AutostartSpec, TrayError> {
-    let target = if cfg!(target_os = "macos") {
+const fn current_os_target() -> &'static str {
+    if cfg!(target_os = "macos") {
         "macos"
     } else if cfg!(target_os = "linux") {
         "linux"
     } else {
         "windows"
-    };
-    autostart_spec_for_platform(binary_path, target)
+    }
 }
 
+pub fn autostart_spec(binary_path: &str) -> Result<AutostartSpec, TrayError> {
+    autostart_spec_for_platform(binary_path, current_os_target())
+}
+
+/// The autostart of `os_target`: the package's startup task when the tray runs with verified
+/// brand package identity on Windows, else the tray's own entry.
+pub fn autostart_plan(
+    binary_path: &str,
+    os_target: &str,
+    package_full_name: Option<&str>,
+) -> Result<AutostartPlan, TrayError> {
+    match package_full_name {
+        Some(name)
+            if os_target == "windows"
+                && grdr_wire::install_descriptor::has_verified_brand_package_identity(Some(
+                    name,
+                )) =>
+        {
+            Ok(AutostartPlan::Package {
+                package_full_name: name.to_owned(),
+            })
+        }
+        _ => autostart_spec_for_platform(binary_path, os_target).map(AutostartPlan::Tray),
+    }
+}
+
+/// [`autostart_plan`] for this machine and this process's package identity.
+pub fn current_autostart_plan(binary_path: &str) -> Result<AutostartPlan, TrayError> {
+    autostart_plan(
+        binary_path,
+        current_os_target(),
+        grdr_peer_os::win_package::current_package_full_name().as_deref(),
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn dispatch_os_notification(notice: &NotificationVm) -> Result<(), TrayError> {
     let title = format!("{} ({})", grdr_strings::BRAND_SHORT_NAME, notice.count);
     let body = format!(
@@ -394,24 +444,6 @@ pub(crate) fn dispatch_os_notification(notice: &NotificationVm) -> Result<(), Tr
             )));
         }
     }
-    #[cfg(target_os = "linux")]
-    {
-        let notify_send = grdr_peer_os::fs_open::resolve_pinned_posix_binary(&[
-            "/usr/bin/notify-send",
-            "/usr/local/bin/notify-send",
-        ])
-        .ok_or_else(|| TrayError::DaemonIpc("pinned trusted notify-send unavailable".to_owned()))?;
-        let out = Command::new(notify_send)
-            .args([&title, &body])
-            .output()
-            .map_err(|e| TrayError::DaemonIpc(format!("notify-send failed: {e}")))?;
-        if !out.status.success() {
-            return Err(TrayError::DaemonIpc(format!(
-                "notify-send exited non-zero: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
-        }
-    }
     Ok(())
 }
 
@@ -424,7 +456,9 @@ fn private_tray_tmp_dir() -> Result<PathBuf, TrayError> {
         .ok_or_else(|| {
             TrayError::DaemonIpc("missing LOCALAPPDATA/USERPROFILE for tray temp dir".to_owned())
         })?;
-    let dir = base.join("Guardrails").join("tray-tmp");
+    let dir = base
+        .join(&crate::brand::tray_brand()?.identity.short_name)
+        .join("tray-tmp");
     grdr_peer_os::fs_open::create_private_dir_all(&dir)
         .map_err(|e| TrayError::DaemonIpc(format!("failed creating private tray dir: {e}")))?;
     Ok(dir)

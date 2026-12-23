@@ -5,6 +5,7 @@
 //! 7-day simulated counts, and approver-gated rule promotions (`docs/design/12`, `docs/design/13`, `D-44`, `D-53`, `D-55`).
 
 mod mode_transitions;
+mod output;
 pub mod types;
 
 #[cfg(test)]
@@ -16,7 +17,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_core::detect::engine::SigmaDetectionEngine;
-use grdr_core::detect::modes::{DetectionLayerSetting, FindingNotificationTier};
+use grdr_core::detect::modes::DetectionLayerSetting;
 use grdr_core::detect::sigma::parse_sigma_rule_for_pack;
 use grdr_core::detect::types::{
     DetectOutput, DetectionEngine as _, EventView, HostProfile, LoadReport, SigmaStatus,
@@ -27,16 +28,12 @@ use grdr_model::{AuditEntry, CodedError, LayerKind, LayerLock, LayerModeSetting,
 
 pub use self::types::{DetectionPacksState, DetectionRuleOverview, InstalledDetectionPackSummary};
 use self::types::{
-    ScopedDetectionLayer, SimulatedDetectionRecord, StoredDetectionPack, StoredDetectionRule,
-    build_detection_rule_overviews, get_stored_pack, pack_storage_key, resolve_pack_modes,
-    trim_simulated_hits,
+    ScopedDetectionLayer, StoredDetectionPack, StoredDetectionRule, build_detection_rule_overviews,
+    get_stored_pack, pack_storage_key, resolve_pack_modes,
 };
 use super::{AppState, StoreData};
+use crate::access::perm;
 use crate::auth::{AuthContext, AuthPlane};
-
-const APPROVER_SCOPE: &str = "policy:approve";
-const READER_SCOPE: &str = "policy:read";
-const WRITER_SCOPE: &str = "policy:write";
 
 #[cfg_attr(
     not(test),
@@ -56,7 +53,12 @@ impl AppState {
         now: Timestamp,
     ) -> Result<InstalledDetectionPackSummary, CodedError> {
         require_console_tenant(auth, org_id)?;
-        require_scope(auth, WRITER_SCOPE, "Installing a detection pack")?;
+        require_permission(
+            self,
+            auth,
+            perm::POLICY_DRAFT_WRITE,
+            "Installing a detection pack",
+        )?;
         if content.pack_id.trim().is_empty() || content.raw_rules_yaml.is_empty() {
             return Err(CodedError::new(
                 CODE_INVALID_INPUT,
@@ -121,6 +123,7 @@ impl AppState {
             pack_id: content.pack_id.clone(),
             version: content.version.clone(),
             installed_at: now,
+            installed_by: auth.principal_id.clone(),
             rules,
         };
 
@@ -164,6 +167,7 @@ impl AppState {
                 resolved.pack_mode.label()
             ),
             target: content.pack_id.clone(),
+            org_id: Some(org_id.to_owned()),
             policy_change: None,
         };
         self.commit_detection_change(&mut guard, candidate, audit)?;
@@ -221,43 +225,7 @@ impl AppState {
 
         let mut guard = self.inner.write().await;
         let mut candidate_detections = guard.detections.clone();
-        let exp_map = candidate_detections
-            .experimental_hits
-            .entry(org_id.to_owned())
-            .or_default();
-        for (rule_id, count) in &out.experimental_hits {
-            let entry = exp_map.entry(rule_id.clone()).or_insert(0);
-            *entry = entry.saturating_add(*count);
-        }
-
-        let intents_by_rule: BTreeMap<&str, Vec<String>> = out
-            .response_intents
-            .iter()
-            .filter(|i| i.simulated)
-            .map(|i| (i.rule_id.as_str(), i.verbs.clone()))
-            .collect();
-        for disp in &out.finding_dispositions {
-            if disp.mode_applied == Mode::Watch
-                && disp.notification != FindingNotificationTier::CountedOnly
-            {
-                let would_execute_verbs = intents_by_rule
-                    .get(disp.rule_id.as_str())
-                    .cloned()
-                    .unwrap_or_default();
-                candidate_detections
-                    .simulated_hits
-                    .push(SimulatedDetectionRecord {
-                        org_id: org_id.to_owned(),
-                        pack_id: pack_id.to_owned(),
-                        rule_id: disp.rule_id.clone(),
-                        finding_id: disp.finding_id.clone(),
-                        observed_at: ev.observed_at,
-                        would_execute_verbs,
-                        status: disp.status,
-                    });
-            }
-        }
-        trim_simulated_hits(&mut candidate_detections.simulated_hits);
+        candidate_detections.record_output(org_id, pack_id, ev.observed_at, &out);
 
         let mut inserted_findings: usize = 0;
         for finding in &out.findings {
@@ -288,7 +256,12 @@ impl AppState {
         now: Timestamp,
     ) -> Result<Vec<DetectionRuleOverview>, CodedError> {
         require_console_tenant(auth, org_id)?;
-        require_scope(auth, READER_SCOPE, "Listing detection pack rules")?;
+        require_permission(
+            self,
+            auth,
+            perm::POLICY_READ,
+            "Listing detection pack rules",
+        )?;
         self.list_detection_rules_internal(org_id, pack_id, now)
             .await
     }
@@ -339,15 +312,16 @@ pub(super) fn require_console_tenant(auth: &AuthContext, org_id: &str) -> Result
     Ok(())
 }
 
-pub(super) fn require_scope(
+pub(super) fn require_permission(
+    state: &AppState,
     auth: &AuthContext,
-    scope: &str,
+    permission: &str,
     action: &str,
 ) -> Result<(), CodedError> {
-    if !auth.allows_scope(scope) {
+    if !crate::access::permits(state, auth, permission) {
         return Err(CodedError::new(
             CODE_UNAUTHORIZED,
-            format!("{action} requires `{scope}`."),
+            format!("{action} requires `{permission}`."),
             "Authenticate with a principal authorized for this detection pack action.",
         ));
     }

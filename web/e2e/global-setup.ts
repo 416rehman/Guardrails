@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -14,6 +14,28 @@ const EVALUATE_PATH = "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate";
 const LIST_APPROVALS_PATH = "/grdr.api.response.v1alpha1.ResponseService/ListApprovals";
 const STARTUP_TIMEOUT_MS = 30_000;
 const POLL_INTERVAL_MS = 250;
+const E2E_TARGET_RELEASE = "0.3.0";
+
+function seedE2eReleaseCatalogue(dataDir: string, repoRoot: string): void {
+  const upgradePath = JSON.parse(
+    readFileSync(join(repoRoot, "contracts", "upgrade-path.json"), "utf8"),
+  ) as { wire_major: number; schema_rev: number };
+  const releasesDir = join(dataDir, "releases");
+  mkdirSync(releasesDir, { recursive: true });
+  writeFileSync(
+    join(releasesDir, `${E2E_TARGET_RELEASE}.json`),
+    JSON.stringify({
+      schema_version: "grdr.release-manifest.v1",
+      bundle_version: E2E_TARGET_RELEASE,
+      channel: "stable",
+      released_at: "2026-12-01T00:00:00Z",
+      avoid: false,
+      wire_major: upgradePath.wire_major,
+      schema_rev: upgradePath.schema_rev,
+    }),
+    "utf8",
+  );
+}
 
 function resolveServerBinary(repoRoot: string): string {
   const fromEnv = process.env.GRDR_SERVER_BIN?.trim();
@@ -104,7 +126,6 @@ async function rpcJson(
       "Content-Type": "application/json",
       "Connect-Protocol-Version": "1",
       Authorization: `Bearer ${token}`,
-      "X-Grdr-Confirm": "confirmed",
     },
     body: JSON.stringify(body),
   });
@@ -188,6 +209,66 @@ async function stopServerAndCleanup(
   rmSync(dataDir, { recursive: true, force: true });
 }
 
+function generateE2eStepUpKey(): { publicKeyB64: string; privateKeyDerB64: string } {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const { x } = publicKey.export({ format: "jwk" });
+  if (!x) {
+    throw new Error("Ed25519 step-up test key has no public coordinate");
+  }
+  return {
+    publicKeyB64: Buffer.from(x, "base64url").toString("base64"),
+    privateKeyDerB64: privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"),
+  };
+}
+
+function restrictPrincipalsFile(principalsPath: string): void {
+  if (process.platform === "win32") {
+    const line = execFileSync("whoami", ["/user", "/fo", "csv", "/nh"], {
+      encoding: "utf8",
+    }).trim();
+    const sidMatch = line.match(/,"(S-1-[0-9-]+)"$/);
+    if (!sidMatch) {
+      throw new Error(`Could not determine current Windows user SID from whoami output: ${line}`);
+    }
+    execFileSync(
+      "icacls",
+      [principalsPath, "/inheritance:r", "/grant:r", `*${sidMatch[1]}:(F)`],
+      { stdio: "pipe" },
+    );
+    return;
+  }
+  chmodSync(principalsPath, 0o600);
+}
+
+function writeE2ePrincipalsFile(
+  dataDir: string,
+  principalId: string,
+  token: string,
+  stepUpPublicKeyB64: string,
+): string {
+  const principalsPath = join(dataDir, "principals.json");
+  const tokenSha256 = createHash("sha256").update(token).digest("hex");
+  writeFileSync(
+    principalsPath,
+    JSON.stringify({
+      schema: "grdr.principals.v1alpha1",
+      principals: [
+        {
+          id: principalId,
+          tenant: "org-default",
+          plane: "console",
+          roles: ["owner", "policy-approver", "responder", "privacy-officer"],
+          token_sha256: tokenSha256,
+          step_up_public_key: stepUpPublicKeyB64,
+        },
+      ],
+    }),
+    "utf8",
+  );
+  restrictPrincipalsFile(principalsPath);
+  return principalsPath;
+}
+
 async function startEphemeralServer(
   serverBin: string,
   repoRoot: string,
@@ -197,6 +278,9 @@ async function startEphemeralServer(
   baseUrl: string;
   operatorBaseUrl: string;
   consoleToken: string;
+  approverId: string;
+  approverToken: string;
+  stepUpPrivateKeyDerB64: string;
   deploymentId: string;
   operatorToken: string;
   child: ChildProcess;
@@ -209,8 +293,18 @@ async function startEphemeralServer(
   const baseUrl = `http://${bindAddr}`;
   const operatorBaseUrl = `http://${operatorBindAddr}`;
   const consoleToken = `e2e-console-${randomBytes(16).toString("hex")}`;
+  const approverId = "e2e-console-approver";
+  const approverToken = `e2e-approver-${randomBytes(16).toString("hex")}`;
+  const stepUpKey = generateE2eStepUpKey();
   const operatorToken = `e2e-operator-${randomBytes(16).toString("hex")}`;
   const dataDir = mkdtempSync(join(tmpdir(), "grdr-e2e-"));
+  seedE2eReleaseCatalogue(dataDir, repoRoot);
+  const principalsPath = writeE2ePrincipalsFile(
+    dataDir,
+    approverId,
+    approverToken,
+    stepUpKey.publicKeyB64,
+  );
   const stderrTail: string[] = [];
 
   const cliArgs = [
@@ -228,6 +322,8 @@ async function startEphemeralServer(
     consoleToken,
     "--operator-token",
     operatorToken,
+    "--principals-file",
+    principalsPath,
     "--demo-seed",
   ];
   if (operatorWebDistDir) {
@@ -259,7 +355,18 @@ async function startEphemeralServer(
     }
     await ensureMinimumSeedData(baseUrl, consoleToken);
     const deploymentId = readFileSync(join(dataDir, "deployment.id"), "utf8").trim();
-    return { baseUrl, operatorBaseUrl, consoleToken, deploymentId, operatorToken, child, dataDir };
+    return {
+      baseUrl,
+      operatorBaseUrl,
+      consoleToken,
+      approverId,
+      approverToken,
+      stepUpPrivateKeyDerB64: stepUpKey.privateKeyDerB64,
+      deploymentId,
+      operatorToken,
+      child,
+      dataDir,
+    };
   } catch (err) {
     await stopServerAndCleanup(child, dataDir);
     throw err;
@@ -295,10 +402,14 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   );
   process.env.GRDR_E2E_BASE_URL = srv.baseUrl;
   process.env.GRDR_E2E_CONSOLE_TOKEN = srv.consoleToken;
+  process.env.GRDR_E2E_APPROVER_ID = srv.approverId;
+  process.env.GRDR_E2E_APPROVER_TOKEN = srv.approverToken;
+  process.env.GRDR_E2E_STEP_UP_PRIVATE_KEY = srv.stepUpPrivateKeyDerB64;
   process.env.GRDR_E2E_DEPLOYMENT_ID = srv.deploymentId;
   if (hasOperatorDist) {
     process.env.GRDR_E2E_OPERATOR_BASE_URL = srv.operatorBaseUrl;
     process.env.GRDR_E2E_OPERATOR_TOKEN = srv.operatorToken;
+    process.env.GRDR_E2E_TARGET_VERSION = E2E_TARGET_RELEASE;
   }
 
   return async () => {

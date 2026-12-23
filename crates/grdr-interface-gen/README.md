@@ -8,11 +8,12 @@ Contributors who change wording, routes, icons, shortcuts or colours. Customers 
 
 ## What it writes
 
-- Rust: the string catalogue for [`grdr-strings`](../grdr-strings/), the message and presentation tables for [`grdr-messages`](../grdr-messages/), and the `RouteId` enum in [`grdr-ui-model`](../grdr-ui-model/) (every device-scope console route, used by the desktop app, the tray, `grdr console open` and `grdr://open/<id>` links).
+- Rust: the string catalogue for [`grdr-strings`](../grdr-strings/) and the message and presentation tables for [`grdr-messages`](../grdr-messages/), and the `RouteId` enum in [`grdr-ui-model`](../grdr-ui-model/) (every device-scope console route, used by the desktop app, the tray, `grdr console open` and `grdr://open/<id>` links).
 - Web: the translation module and the route tree for `@grdr/i18n` (`routes.generated.ts`: route ids, paths, typed search keys, the rail, area and settings navigation, breadcrumb trails, palette entries and the live-topic to query-key map), and the colour tokens for `@grdr/tokens` (CSS and TypeScript).
+- Everything derived from the catalogue agent entries (`packs/catalogue/agents/`): the agent control and L0 image lists, the `packs/l0/` exports, the fast-floor needle tables of `grdr-model` and `grdr-fastpath`, the launcher environment markers, the macOS sensor table and `contracts/interface/generated/agent-support.json`.
 - Data files in `contracts/interface/generated/`: routes, shortcuts, notifications, the CLI contract, the terminal colour palette, the email colour tokens and the desktop theme.
 
-It checks the sources before writing (for example a missing icon reference, a duplicate shortcut, or a string file that breaks its rules) and refuses to follow symlinks.
+It checks the sources before writing (for example a missing icon reference, a duplicate shortcut, or a string file that breaks its rules) and refuses to follow symlinks. Every health condition and sensor reason in [`schema/health.toml`](../../schema/health.toml) must have its `health.<code>.meaning`, `.cause` and `.fix` tokens in `contracts/interface/strings/src/`, and a translation of each in every shipped language; a token for a code the registry does not list is refused too.
 
 ## Route checks
 

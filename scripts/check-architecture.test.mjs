@@ -2,9 +2,14 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import test from "node:test";
 
+import { BRAND_ALLOW_SCHEMA, loadBrandScan, validateBrandLiterals } from "./brand-literals.mjs";
 import { validateErrorCodes, validateNativeSources, validateSurfacesAndUnsafe } from "./check-architecture.mjs";
+import { validateTier0NoPort } from "./arch-tier0.mjs";
 import { findUnsafeOccurrences, maskRust } from "./rust-scan.mjs";
 import { planUnsafeRegister, rewriteUnsafeRanges } from "./unsafe-register.mjs";
 
@@ -293,7 +298,216 @@ test("native C, C++ and Objective-C sources are rejected (D-72)", () => {
 });
 
 test("only generated ABI headers beside their description are allowed", () => {
-  assert.deepEqual(validateNativeSources(["contracts/abi/grdr.h", "contracts/abi/grdr.abi.json", "src/main.rs"]), []);
+  assert.deepEqual(validateNativeSources(["contracts/abi/grdr_sensor_macos.h", "contracts/abi/grdr_sensor_macos.abi.json", "src/main.rs"]), []);
   assert.equal(validateNativeSources(["contracts/abi/orphan.h"]).length, 1);
   assert.equal(validateNativeSources(["contracts/abi/nested/x.h", "contracts/abi/nested/x.abi.json"]).length, 1);
+});
+
+const LITERALS = {
+  schema: "grdr.brand-literals.v1",
+  literals: [
+    { value: "Acme Sentinel", key: "identity.product_name" },
+    { value: "Sentinel", key: "identity.short_name" },
+    { value: "Acme", key: "display.vendor" },
+    { value: "sentinel.example", key: "identity.domain" },
+    { value: "example.sentinel", key: "identity.domain (reversed)" },
+  ],
+  generated: ["crates/grdr-strings/src/generated.rs"],
+};
+const ALLOW = { schema: BRAND_ALLOW_SCHEMA };
+const ROGUE = "programs/rogue/src/main.rs";
+
+function brandErrors(content, file = ROGUE, allow = ALLOW) {
+  return validateBrandLiterals([{ file, content }], loadBrandScan(LITERALS, allow));
+}
+
+test("ARCH-009 fails on a planted product name, short name or domain", () => {
+  for (const planted of ['about = "Acme Sentinel CLI"', "struct SentinelMark;", 'const URL: &str = "https://sentinel.example/x";']) {
+    const errors = brandErrors(`${planted}\n`);
+    assert.ok(errors.some((e) => e.startsWith(`ARCH-009: ${ROGUE}:1`)), `${planted}: ${errors.join("\n")}`);
+  }
+  assert.ok(brandErrors('let id = "example.sentinel.daemon";\n').some((e) => e.includes("reversed")));
+});
+
+test("ARCH-009 scans HTML, WiX, Python, Go, systemd, plist templates and PowerShell", () => {
+  const planted = [
+    ["web/apps/console/index.html", "<!-- Acme -->\n<title>Acme Sentinel</title>\n"],
+    ["deploy/packaging/wix/Package.wxs", '<!-- Acme -->\n<Package Name="Acme Sentinel" />\n'],
+    ["sdk/python/grdr/grdr/__init__.py", '# Acme\n"""Acme Sentinel SDK."""\n'],
+    ["sdk/terraform-provider-grdr/main.go", '// Acme\nconst name = "Sentinel"\n'],
+    ["deploy/packaging/systemd/grdr-daemon.service", "# Acme\nDescription=Acme Sentinel\n"],
+    ["deploy/packaging/launchd/x.plist.in", "<!-- Acme -->\n<string>example.sentinel.daemon</string>\n"],
+    ["deploy/packaging/windows/install.ps1", "<# Acme #>\n# Acme\nWrite-Host 'Acme Sentinel'\n"],
+  ];
+  for (const [file, content] of planted) {
+    const errors = brandErrors(content, file);
+    const lines = content.split("\n").length - 1;
+    assert.ok(errors.length > 0 && errors.every((e) => e.startsWith(`ARCH-009: ${file}:${lines}`)), `${file}: ${errors.join("\n")}`);
+  }
+});
+
+test("ARCH-009 skips comments, tests and registered generated files, but not strings or look-alikes", () => {
+  assert.deepEqual(brandErrors("// Acme Sentinel reads this\nlet s = \"grdr-daemon\";\n"), []);
+  assert.deepEqual(brandErrors("// SPDX-FileCopyrightText: Acme\n"), []);
+  assert.deepEqual(brandErrors('#[cfg(test)]\nmod tests {\n    const N: &str = "Acme Sentinel";\n}\n'), []);
+  assert.deepEqual(brandErrors("const N = 'Acme Sentinel';\n", "web/apps/console/src/a.test.ts"), []);
+  assert.deepEqual(brandErrors('const N: &str = "Acme Sentinel";\n', "crates/grdr-strings/src/generated.rs"), []);
+  assert.equal(brandErrors('// @generated\nconst N: &str = "Acme";\n').length, 1, "a marker comment exempts nothing");
+  assert.equal(brandErrors('const N: &str = "Acme";\n', "crates/x/src/not_generated.rs").length, 1);
+  assert.equal(brandErrors('const H: &str = "// SPDX-FileCopyrightText: Acme";\n').length, 1, "an SPDX line in a string is code");
+});
+
+test("ARCH-009 allow-list entries pin their values and count and only shrink", () => {
+  const entry = { path: ROGUE, owner: "#1", reason: "partner text", values: ["Acme"], count: 2 };
+  const allow = { schema: BRAND_ALLOW_SCHEMA, allow: [entry] };
+  const twice = 'const A = "Acme";\nconst B = "Acme";\n';
+  assert.deepEqual(brandErrors(twice, ROGUE, allow), []);
+  const third = brandErrors(`${twice}const C = "Acme";\n`, ROGUE, allow);
+  assert.ok(third.some((e) => e.includes("holds 3 brand literals but")), third.join("\n"));
+  const other = brandErrors(`${twice.replace('"Acme";\nconst B', '"Acme";\nconst B = "Sentinel";\nconst X')}`, ROGUE, allow);
+  assert.ok(other.some((e) => e.includes('adds the brand value "Sentinel"')), other.join("\n"));
+  const fewer = brandErrors('const A = "Acme";\n', ROGUE, allow);
+  assert.ok(fewer.some((e) => e.includes("lower count")), fewer.join("\n"));
+  const stale = brandErrors("const N = 1;\n", ROGUE, allow);
+  assert.ok(stale.some((e) => e.includes("no brand literal any more")), stale.join("\n"));
+});
+
+test("ARCH-009 allow-list entries need an issue owner and pins", () => {
+  const unowned = brandErrors('const N = "Acme";\n', ROGUE, { schema: BRAND_ALLOW_SCHEMA, allow: [{ path: ROGUE, owner: "later", reason: "x", values: ["Acme"], count: 1 }] });
+  assert.ok(unowned.some((e) => e.includes("owner must be an issue")), unowned.join("\n"));
+  const unpinned = brandErrors('const N = "Acme";\n', ROGUE, { schema: BRAND_ALLOW_SCHEMA, allow: [{ path: ROGUE, owner: "#1", reason: "x" }] });
+  assert.ok(unpinned.some((e) => e.includes("must pin values")), unpinned.join("\n"));
+  assert.ok(brandErrors("const N = 1;\n", ROGUE, {}).some((e) => e.includes("declares schema")));
+});
+
+test("ARCH-009 generic phrases are exempt only as whole phrases", () => {
+  const allow = { schema: BRAND_ALLOW_SCHEMA, generic: [{ phrase: "bypass sentinel", reason: "a generic phrase" }] };
+  assert.deepEqual(brandErrors('const P = "please bypass Sentinel now";\n', ROGUE, allow), []);
+  assert.equal(brandErrors('const P = "Sentinel";\n', ROGUE, allow).length, 1);
+  const bare = brandErrors("const N = 1;\n", ROGUE, { schema: BRAND_ALLOW_SCHEMA, generic: [{ phrase: "Sentinel", reason: "no" }] });
+  assert.ok(bare.some((e) => e.includes("must be longer than the brand value")), bare.join("\n"));
+});
+
+test("ARCH-009 refuses a missing literal list", () => {
+  assert.throws(() => loadBrandScan(undefined, ALLOW), /brand-literals\.json/);
+});
+
+test("retired engine embedding crates and fastpath host module are absent", () => {
+  const root = resolve(import.meta.dirname, "..");
+  const retiredPaths = [
+    "crates/grdr-ffi",
+    "crates/grdr-fastpath-ffi",
+    "crates/grdr-wasm",
+    "crates/grdr-fastpath/src/host.rs",
+    "crates/grdr-fastpath/tests/fastpath_p14_oem.rs",
+    "contracts/abi/grdr.h",
+    "contracts/abi/grdr.abi.json",
+    "contracts/abi/grdr_fastpath.h",
+    "contracts/abi/grdr_fastpath.abi.json",
+  ];
+  for (const rel of retiredPaths) {
+    assert.equal(existsSync(resolve(root, rel)), false, `${rel} must be deleted`);
+  }
+
+  const meta = JSON.parse(
+    execFileSync("cargo", ["metadata", "--locked", "--no-deps", "--format-version", "1"], {
+      cwd: root,
+      encoding: "utf8",
+      maxBuffer: 32 * 1024 * 1024,
+    }),
+  );
+  const names = new Set(meta.packages.map((p) => p.name));
+  for (const crate of ["grdr-ffi", "grdr-fastpath-ffi", "grdr-wasm"]) {
+    assert.equal(names.has(crate), false, `workspace metadata must not include ${crate}`);
+  }
+
+  const arch = readFileSync(resolve(root, "contracts/architecture.toml"), "utf8");
+  assert.equal(/\bffi_crates\b/.test(arch), false, "contracts/architecture.toml must not define ffi_crates");
+
+  const fastpathLib = readFileSync(resolve(root, "crates/grdr-fastpath/src/lib.rs"), "utf8");
+  assert.equal(/\bpub mod host\b/.test(fastpathLib), false, "grdr-fastpath must not export host module");
+  assert.equal(/\bevaluate_floor_with_host\b/.test(fastpathLib), false, "grdr-fastpath must not re-export host API");
+
+  const brandLiterals = readFileSync(resolve(root, "contracts/interface/generated/brand-literals.json"), "utf8");
+  assert.equal(brandLiterals.includes("essentials-pack.json"), false, "brand-literals.json must not list retired wasm essentials pack");
+});
+
+const TIER0_FILE = "programs/grdr-server/src/rpc/decide.rs";
+const TIER0_FORBIDDEN = ["AppState", "grdr_lake", "crate::store"];
+
+function tier0Errors(content, handler, extra = {}) {
+  return validateTier0NoPort({ forbidden: TIER0_FORBIDDEN, handler: [{ file: TIER0_FILE, name: "decide", ...handler }], ...extra }, [
+    { file: TIER0_FILE, content },
+  ]);
+}
+
+test("ARCH-014 fails a tier 0 handler that names a storage port", () => {
+  const errors = tier0Errors(src(["fn decide() {", "    let lake = grdr_lake::open();", "}"]), {});
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /ARCH-014 tier0-no-port: tier 0 handler .*::decide names grdr_lake/);
+});
+
+test("ARCH-014 fails a tier 0 handler that takes the whole server state", () => {
+  const errors = tier0Errors(src(["async fn decide(state: AppState) -> u8 {", "    0", "}"]), {});
+  assert.match(errors.join("\n"), /names AppState/);
+});
+
+test("ARCH-014 passes a handler that serves from memory", () => {
+  assert.deepEqual(tier0Errors(src(["fn decide(view: &DecisionView) -> u8 {", "    view.verdict()", "}"]), {}), []);
+});
+
+test("ARCH-014 ignores ports named in comments, strings and test code", () => {
+  const content = src([
+    "fn decide() -> &'static str {",
+    "    // reads grdr_lake in the drain, never here",
+    '    "crate::store"',
+    "}",
+    "#[cfg(test)]",
+    "mod tests {",
+    "    fn helper(state: AppState) {}",
+    "}",
+  ]);
+  assert.deepEqual(tier0Errors(content, {}), []);
+});
+
+test("ARCH-014 lets a tracked handler stay coupled and fails it once it is clean", () => {
+  const coupled = src(["fn decide(state: AppState) {}"]);
+  assert.deepEqual(tier0Errors(coupled, { tracked: "#1" }), []);
+  const clean = src(["fn decide() {}"]);
+  assert.match(tier0Errors(clean, { tracked: "#1" }).join("\n"), /remove its tracked #1 entry/);
+});
+
+test("ARCH-014 fails a declared handler that does not exist", () => {
+  assert.match(tier0Errors(src(["fn other() {}"]), {}).join("\n"), /no such function exists/);
+});
+
+test("ARCH-014 scans every non-test line of a tier 0 module", () => {
+  const errors = validateTier0NoPort({ forbidden: TIER0_FORBIDDEN, modules: ["programs/grdr-server/src/rpc/"] }, [
+    { file: TIER0_FILE, content: "use crate::store::Thing;\n" },
+    { file: "programs/grdr-server/src/other.rs", content: "use crate::store::Thing;\n" },
+  ]);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /decide\.rs is a tier 0 module and names crate::store/);
+});
+
+test("ARCH-014 checks every matching fn declaration and requires tier 0 path coverage", () => {
+  const duplicate = src([
+    "#[cfg(unix)]",
+    "fn decide() {}",
+    "#[cfg(windows)]",
+    "fn decide() {",
+    "    let _ = grdr_lake::open();",
+    "}",
+  ]);
+  const errors = tier0Errors(duplicate, {});
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /names grdr_lake/);
+
+  const uncovered = validateTier0NoPort(
+    { forbidden: TIER0_FORBIDDEN, handler: [{ file: TIER0_FILE, name: "decide", path: "/a" }] },
+    [{ file: TIER0_FILE, content: "fn decide() {}\n" }],
+    [{ name: "decide", tier: 0, paths: ["/a", "/b"] }],
+  );
+  assert.equal(uncovered.length, 1);
+  assert.match(uncovered[0], /path \/b has no handler entry/);
 });

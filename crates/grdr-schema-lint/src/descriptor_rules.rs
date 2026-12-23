@@ -10,7 +10,7 @@ use grdr_proto::descriptor::{
 };
 
 use crate::descriptor_env::lint_err;
-use crate::schema_compare::FieldSnapshot;
+use crate::schema_compare::{FieldSnapshot, MapEntrySnapshot};
 use crate::{LintError, LintFinding};
 
 pub(crate) type ForeignLeaf = (String, i32, i32, String, String);
@@ -142,6 +142,7 @@ pub(crate) fn check_field_rules(
         ));
     }
 
+    let mut map_entry = None;
     if field.label == FieldLabel::Repeated
         && field.kind == FieldType::Message
         && let Some(entry_desc) = map_entries.get(&field.type_name)
@@ -164,7 +165,8 @@ pub(crate) fn check_field_rules(
                 "SL01: native payload map must be tagged DATA_CLASS_CONTENT",
             ));
         }
-        if let Some(key_field) = entry_desc.fields.iter().find(|f| f.number == 1)
+        let key_field = entry_desc.fields.iter().find(|f| f.number == 1);
+        if let Some(key_field) = key_field
             && !matches!(
                 key_field.kind,
                 FieldType::Int32
@@ -187,7 +189,8 @@ pub(crate) fn check_field_rules(
                 "SL05: invalid map key type (must be integral, bool, or string)",
             ));
         }
-        if let Some(val_field) = entry_desc.fields.iter().find(|f| f.number == 2) {
+        let val_field = entry_desc.fields.iter().find(|f| f.number == 2);
+        if let Some(val_field) = val_field {
             if FORBIDDEN_ANY_STRUCT_TYPES.contains(&val_field.type_name.as_str()) {
                 findings.push(lint_err(
                     "GRDR-LINT-0002",
@@ -202,6 +205,16 @@ pub(crate) fn check_field_rules(
                     "SL03: map<K, float/double> cannot carry (policy_readable)",
                 ));
             }
+        }
+        if let (Some(kf), Some(vf)) = (key_field, val_field) {
+            let value_type_name = matches!(vf.kind, FieldType::Message | FieldType::Enum)
+                .then(|| vf.type_name.trim_start_matches('.').to_owned())
+                .filter(|s| !s.is_empty());
+            map_entry = Some(MapEntrySnapshot {
+                key_type: field_type_slug(kf.kind).to_owned(),
+                value_type: field_type_slug(vf.kind).to_owned(),
+                value_type_name,
+            });
         }
     }
 
@@ -277,6 +290,16 @@ pub(crate) fn check_field_rules(
         }
     }
 
+    crate::descriptor_rules_registry::check_registry_options(
+        &file.name,
+        msg,
+        field,
+        &field_path,
+        dc_str,
+        ext,
+        findings,
+    )?;
+
     let commitment_class = match (dc_str, ck_str.as_deref()) {
         ("content", Some(k)) => format!("content.{k}"),
         ("content", None) => "content.body".into(),
@@ -302,6 +325,7 @@ pub(crate) fn check_field_rules(
         } else {
             field.oneof_index
         },
+        map_entry,
     });
     if let Some(leaves) = foreign_leaves.get(&field.type_name) {
         for (leaf_name, leaf_num, leaf_wt, leaf_label, leaf_type) in leaves {
@@ -320,6 +344,7 @@ pub(crate) fn check_field_rules(
                 label: leaf_label.clone(),
                 type_name: leaf_type.clone(),
                 oneof_index: None,
+                map_entry: None,
             });
         }
     }
@@ -410,5 +435,38 @@ pub(crate) fn map_wire_type(kind: FieldType) -> i32 {
         FieldType::Sint32 => 17,
         FieldType::Sint64 => 18,
         FieldType::Unknown(other) => other,
+    }
+}
+
+pub(crate) fn wire_type_scalar_slug(wire_type: i32) -> Option<&'static str> {
+    match wire_type {
+        1 => Some("double"),
+        2 => Some("float"),
+        3 => Some("int64"),
+        4 => Some("uint64"),
+        5 => Some("int32"),
+        6 => Some("fixed64"),
+        7 => Some("fixed32"),
+        8 => Some("bool"),
+        9 => Some("string"),
+        12 => Some("bytes"),
+        13 => Some("uint32"),
+        14 => Some("enum"),
+        15 => Some("sfixed32"),
+        16 => Some("sfixed64"),
+        17 => Some("sint32"),
+        18 => Some("sint64"),
+        _ => None,
+    }
+}
+
+fn field_type_slug(kind: FieldType) -> &'static str {
+    if let Some(slug) = wire_type_scalar_slug(map_wire_type(kind)) {
+        return slug;
+    }
+    match kind {
+        FieldType::Group => "group",
+        FieldType::Message => "message",
+        _ => "unknown",
     }
 }

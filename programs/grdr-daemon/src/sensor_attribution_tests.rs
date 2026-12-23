@@ -583,10 +583,10 @@ fn no_sensor_event_is_ever_dispatched_with_default_principal() {
         sha256: String::new(),
         emitted_mono_ms: 31,
         tool_name: "Sensor".to_owned(),
-        raw_payload: Vec::new(),
+        ..DecideRequestFrame::default()
     };
     state
-        .decide_request_with_origin(&raw_req, None, DecisionOrigin::BuiltInSensor)
+        .decide_request_with_origin(&raw_req, None, DecisionOrigin::BuiltInSensor, None)
         .expect("builtin no caller");
     state
         .decide_request_with_origin(
@@ -596,6 +596,7 @@ fn no_sensor_event_is_ever_dispatched_with_default_principal() {
             },
             None,
             DecisionOrigin::ExternalSensor,
+            None,
         )
         .expect("external no caller");
 

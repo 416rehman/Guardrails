@@ -1,28 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use grdr_model::{ApprovalGrade, ControlPoint, ProvenanceSource, ReceiptResponseAction};
+use grdr_model::{ApprovalGrade, ReceiptResponseAction};
 use grdr_ports::{SensorEvent, SensorProcessMetadata};
 use grdr_wire::messages::{
-    DecideRequestFrame, DecideVerdictFrame, EngineForwardFrame, EngineResultFrame,
-    WireControlPoint, WireVerdict,
+    DecideRequestFrame, DecideVerdictFrame, EngineForwardFrame, EngineResultFrame, WireActionClass,
+    WireProvenanceSource, WireVerdict,
 };
 
-use crate::decision_outcome::resolve_outcome;
+use crate::decision_outcome::validate_control_point_for_origin;
+use crate::decision_outcome::{
+    EngineMiss, TrustedMcpBroker, claimed_session_for_payload, effective_control_point_with_trust,
+    extract_trusted_attributes_with_trust, extract_trusted_sensor_attributes,
+    verified_provenance_with_trust,
+};
+#[cfg(test)]
+pub(crate) use crate::decision_outcome::{
+    effective_control_point, extract_trusted_proxy_attributes, verified_provenance_for_request,
+};
+pub(crate) use crate::decision_outcome::{origin_may_spend_grants, proxy_payload_is_mediated};
 use crate::dir_guard::default_principal;
 use crate::grant_ops::{consume_grant, eligible_grant_ids};
-use crate::receipt_audit::{
-    kill_switch_block_reason, now_wall_checked, persist_snapshot,
-    record_decision_audit_with_response,
-};
+use crate::receipt_audit::{now_wall_checked, persist_snapshot};
 use crate::sensor_attribution::{
     attribute_fanotify_pid, attribute_sensor_event, build_containment_target,
 };
 use crate::sensor_response::{SensorContainmentTarget, apply_block_response};
 use crate::state::{CallerPrincipal, ChildSlot, DaemonData, DaemonState, DecisionOrigin};
+use crate::supervisor::{ChildRole, SupervisorError};
 
 pub(crate) enum DecisionFreeze {
     KillSwitch(String),
@@ -69,13 +76,17 @@ impl ApprovalRequirement {
     }
 }
 
+/// In-process metadata supplied by built-in sensors (never accepted from IPC clients).
+#[derive(Default)]
+pub(crate) struct SensorDecisionMeta<'a> {
+    pub(crate) workload: Option<&'a grdr_model::Workload>,
+    pub(crate) attributes: Option<&'a std::collections::BTreeMap<String, String>>,
+    pub(crate) device_name: Option<&'a str>,
+    pub(crate) containment: Option<SensorContainmentTarget>,
+}
+
 impl DaemonState {
-    pub(crate) fn register_interactive_session(
-        &self,
-        session_id: &str,
-        caller: &CallerPrincipal,
-        peer_pid: Option<u32>,
-    ) {
+    pub(crate) fn register_interactive_session(&self, session_id: &str, caller: &CallerPrincipal) {
         let Ok(now) = now_wall_checked() else {
             return;
         };
@@ -83,7 +94,7 @@ impl DaemonState {
             guard.session_memberships.register_hook_session(
                 session_id,
                 caller,
-                peer_pid,
+                caller.process_key.map(|key| key.pid),
                 now.as_second(),
             );
         }
@@ -94,7 +105,24 @@ impl DaemonState {
         req: &DecideRequestFrame,
         caller: Option<&CallerPrincipal>,
     ) -> Result<DecideVerdictFrame, String> {
-        self.decide_request_with_origin(req, caller, DecisionOrigin::Interactive)
+        self.decide_request_with_origin(req, caller, DecisionOrigin::Interactive, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn decide_sensor_request(
+        &self,
+        req: &DecideRequestFrame,
+        workload: Option<&grdr_model::Workload>,
+    ) -> Result<DecideVerdictFrame, String> {
+        self.decide_request_with_meta(
+            req,
+            None,
+            DecisionOrigin::BuiltInSensor,
+            SensorDecisionMeta {
+                workload,
+                ..SensorDecisionMeta::default()
+            },
+        )
     }
 
     pub(crate) fn dispatch_sensor_observation(
@@ -111,10 +139,17 @@ impl DaemonState {
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
             attribute_sensor_event(&mut guard, event, hook_seq, emitted_mono_ms, now)
         };
+        let attempt = &event.attempt;
         self.decide_sensor_event(
             &attributed.req,
             &attributed.principal,
-            attributed.containment,
+            SensorDecisionMeta {
+                workload: attempt.workload.as_deref(),
+                attributes: Some(&attempt.attributes),
+                device_name: (!attempt.device_name.is_empty())
+                    .then_some(attempt.device_name.as_str()),
+                containment: attributed.containment,
+            },
         )
     }
 
@@ -124,6 +159,7 @@ impl DaemonState {
         pid: u32,
         fallback_session_id: &str,
         req: &mut DecideRequestFrame,
+        workload: Option<&grdr_model::Workload>,
     ) -> Result<DecideVerdictFrame, String> {
         let now = now_wall_checked()?;
         let (principal, containment) = {
@@ -133,21 +169,24 @@ impl DaemonState {
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
             attribute_fanotify_pid(&mut guard, pid, fallback_session_id, req, now)
         };
-        self.decide_sensor_event(req, &principal, containment)
+        self.decide_sensor_event(
+            req,
+            &principal,
+            SensorDecisionMeta {
+                workload,
+                containment,
+                ..SensorDecisionMeta::default()
+            },
+        )
     }
 
     pub(crate) fn decide_sensor_event(
         &self,
         req: &DecideRequestFrame,
         principal: &CallerPrincipal,
-        containment: Option<SensorContainmentTarget>,
+        meta: SensorDecisionMeta<'_>,
     ) -> Result<DecideVerdictFrame, String> {
-        self.decide_request_with_origin_and_target(
-            req,
-            Some(principal),
-            DecisionOrigin::BuiltInSensor,
-            containment,
-        )
+        self.decide_request_with_meta(req, Some(principal), DecisionOrigin::BuiltInSensor, meta)
     }
 
     pub(crate) fn decide_request_with_origin(
@@ -155,62 +194,145 @@ impl DaemonState {
         req: &DecideRequestFrame,
         caller: Option<&CallerPrincipal>,
         origin: DecisionOrigin,
+        workload: Option<&grdr_model::Workload>,
     ) -> Result<DecideVerdictFrame, String> {
-        self.decide_request_with_origin_and_target(req, caller, origin, None)
+        self.decide_request_with_meta(
+            req,
+            caller,
+            origin,
+            SensorDecisionMeta {
+                workload,
+                ..SensorDecisionMeta::default()
+            },
+        )
     }
 
-    pub(crate) fn decide_request_with_origin_and_target(
+    pub(crate) fn decide_request_with_meta(
         &self,
         req: &DecideRequestFrame,
         caller: Option<&CallerPrincipal>,
         origin: DecisionOrigin,
-        containment: Option<SensorContainmentTarget>,
+        meta: SensorDecisionMeta<'_>,
     ) -> Result<DecideVerdictFrame, String> {
-        if origin == DecisionOrigin::Interactive
-            && req.control_point == WireControlPoint::Sensor as i32
-        {
-            return Err(
-                "GRDR-DAEM-0004: sensor decisions require the dedicated sensor path".into(),
-            );
-        }
+        let workload = meta.workload;
+        let containment = meta.containment;
+        validate_control_point_for_origin(origin, req)?;
+        let _interactive_guard =
+            (origin != DecisionOrigin::BuiltInSensor).then(|| self.enter_interactive_decide());
+        // Every step below (engine, Grants, approvals, floor, Receipt) judges this one target.
+        let resolved_target = req.with_resolved_target();
+        let req: &DecideRequestFrame = &resolved_target;
         let now = now_wall_checked()?;
         let attempt_id = if req.request_id.is_empty() {
             uuid::Uuid::now_v7().to_string()
         } else {
             req.request_id.clone()
         };
-        let principal = match (origin, caller) {
-            (DecisionOrigin::Interactive, Some(c)) => c.clone(),
-            (DecisionOrigin::Interactive, None) => default_principal(),
-            (DecisionOrigin::BuiltInSensor | DecisionOrigin::ExternalSensor, Some(c)) => c.clone(),
-            (DecisionOrigin::BuiltInSensor | DecisionOrigin::ExternalSensor, None) => {
-                CallerPrincipal::unidentified()
-            }
+        let principal = match (origin.is_sensor(), caller) {
+            (_, Some(caller)) => caller.clone(),
+            (true, None) => CallerPrincipal::unidentified(),
+            (false, None) => default_principal(),
         };
-        let (epoch, device_id, pre_kill_reason, pre_frozen, eligible_grant_ids) = {
+        let (
+            epoch,
+            device_id,
+            resolved,
+            effective_req,
+            pre_kill_reason,
+            pre_frozen,
+            eligible_grant_ids,
+            receipt_principal,
+            mcp_trust,
+            dry_run,
+        ) = {
             let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
-            if origin == DecisionOrigin::Interactive {
+            let mcp_trust = if origin == DecisionOrigin::Interactive {
+                match crate::session_lineage::validate_decide_control_point(
+                    &guard, req, &principal,
+                )? {
+                    crate::session_lineage::VerifiedCallerKind::McpBroker => {
+                        TrustedMcpBroker::VerifiedSibling
+                    }
+                    crate::session_lineage::VerifiedCallerKind::General => TrustedMcpBroker::None,
+                }
+            } else {
+                TrustedMcpBroker::from_origin(origin)
+            };
+            let dry_run = if req.dry_run {
+                let allowed_action = matches!(
+                    grdr_wire::messages::WireActionClass::from_wire_i32(req.action_class),
+                    Some(
+                        grdr_wire::messages::WireActionClass::McpConnect
+                            | grdr_wire::messages::WireActionClass::McpCall
+                    )
+                );
+                if !mcp_trust.is_trusted() || !allowed_action {
+                    return Err(
+                        "GRDR-DAEM-0004: dry_run is restricted to verified MCP broker listing checks"
+                            .into(),
+                    );
+                }
+                true
+            } else {
+                false
+            };
+            if !dry_run && let Ok(class) = WireActionClass::try_from(req.action_class) {
+                let now_ms = guard.inventory.tracker.mono_now_ms();
+                guard
+                    .inventory
+                    .observe(&req.agent, class, &req.target, now_ms);
+            }
+            let resolved = crate::session_lineage::resolve_caller_session(
+                &mut guard, req, &principal, origin, now,
+            );
+            let mut effective_req = req.clone();
+            effective_req.session_id = resolved.session_id.clone();
+            if origin == DecisionOrigin::Interactive && !dry_run {
                 crate::approval_streaks::refresh_expired(&mut guard, now)?;
                 if let Some(caller) = caller {
-                    crate::session_owners::claim_session(&mut guard, &req.session_id, caller, now);
+                    for sid in resolved.lineage_session_ids() {
+                        crate::session_owners::claim_session(&mut guard, sid, caller, now);
+                    }
                 }
             }
-            let ks = kill_switch_block_reason(
+            let ancestors = resolved.ancestor_lineage_ids();
+            let ks = crate::session_claims::kill_switch_block_reason(
                 &guard.kill_switch,
-                &req.session_id,
+                &resolved.session_id,
+                &ancestors,
                 &guard.device_id,
                 now,
             );
+            let frozen = origin == DecisionOrigin::Interactive
+                && !dry_run
+                && crate::approval_streaks::any_frozen(
+                    &guard,
+                    &principal,
+                    &resolved.lineage_session_ids(),
+                    now,
+                );
+            let grants = if dry_run {
+                Vec::new()
+            } else {
+                eligible_grant_ids(&guard, &effective_req, Some(&resolved), origin, caller, now)
+            };
+            let effective_principal =
+                crate::session_owners::resolve_grant_caller(&guard, req, origin, caller)
+                    .unwrap_or_else(|| principal.clone());
             (
                 guard.epoch,
                 guard.device_id.clone(),
+                resolved,
+                effective_req,
                 ks,
-                origin == DecisionOrigin::Interactive
-                    && crate::approval_streaks::frozen(&guard, &principal, &req.session_id, now),
-                eligible_grant_ids(&guard, req, origin, caller, now),
+                frozen,
+                grants,
+                effective_principal,
+                mcp_trust,
+                dry_run,
             )
         };
 
@@ -218,99 +340,220 @@ impl DaemonState {
             .iter()
             .any(|id| id.starts_with(grdr_model::Grant::LOCAL_APPROVAL_PREFIX));
         let engine_outcome = if pre_kill_reason.is_some() || pre_frozen {
-            Err("kill-switch".to_string())
+            Err(EngineMiss::Unavailable("kill-switch".to_string()))
+        } else if let Some(reason) = oversized_field(req) {
+            Err(EngineMiss::TooLarge(reason))
         } else {
             let internal_req_id = format!("fwd-{}", uuid::Uuid::now_v7().simple());
-            let attributes = extract_trusted_proxy_attributes(req);
-            let fwd = EngineForwardFrame {
-                request_id: internal_req_id.clone(),
-                attempt_id: attempt_id.clone(),
-                agent: req.agent.clone(),
-                control_point: req.control_point,
-                action_class: req.action_class,
-                session_id: req.session_id.clone(),
-                target: req.target.clone(),
-                summary: req.summary.clone(),
-                command_line: req.command_line.clone(),
-                received_mono_ms: req.emitted_mono_ms,
+            let fwd = build_engine_forward_frame_with_trust(
+                internal_req_id,
+                attempt_id.clone(),
+                &effective_req,
+                Some(&resolved),
+                &principal,
+                &receipt_principal,
+                origin,
+                mcp_trust,
                 epoch,
-                tool_name: req.tool_name.clone(),
                 device_id,
                 eligible_grant_ids,
-                attributes,
-                cwd: req.cwd.clone(),
-                sha256: req.sha256.clone(),
-            };
+                dry_run,
+                meta.attributes,
+                meta.device_name,
+            );
             forward_to_engine_slot(&self.engine, fwd)
         };
 
+        let broker = (origin == DecisionOrigin::Interactive)
+            .then(|| self.snapshot_provider_broker())
+            .flatten();
         let (frame, spent_grants) = {
+            let (mut out, attempt_opt, fwd_opt) = {
+                let mut guard = self
+                    .inner
+                    .lock()
+                    .map_err(|_| "daemon state lock poisoned".to_string())?;
+                let now = now_wall_checked()?;
+                let ancestors = resolved.ancestor_lineage_ids();
+                let live_ks = crate::session_claims::kill_switch_block_reason(
+                    &guard.kill_switch,
+                    &resolved.session_id,
+                    &ancestors,
+                    &guard.device_id,
+                    now,
+                )
+                .or(pre_kill_reason);
+                let engine_epoch = engine_outcome
+                    .as_ref()
+                    .ok()
+                    .map(|result| result.epoch)
+                    .filter(|engine_epoch| *engine_epoch != epoch);
+                if let Some(engine_epoch) = engine_epoch {
+                    tracing::warn!(
+                        engine_epoch,
+                        decision_epoch = epoch,
+                        daemon_epoch = guard.epoch,
+                        "engine answered a decision at another policy epoch; refusing it"
+                    );
+                }
+                if guard.epoch != epoch
+                    || engine_epoch.is_some()
+                    || (approval_retry
+                        && matches!(engine_outcome, Err(EngineMiss::Unavailable(_)))
+                        && live_ks.is_none()
+                        && !pre_frozen)
+                {
+                    return Err("GRDR-DAEM-0004: current policy unavailable for the action".into());
+                }
+                if origin == DecisionOrigin::Interactive && !dry_run {
+                    crate::approval_streaks::refresh_expired(&mut guard, now)?;
+                }
+                let frozen = pre_frozen
+                    || (origin == DecisionOrigin::Interactive
+                        && crate::approval_streaks::any_frozen(
+                            &guard,
+                            &principal,
+                            &resolved.lineage_session_ids(),
+                            now,
+                        ));
+                let out = crate::decision_outcome::resolve_outcome_with_trust(
+                    &mut guard,
+                    &effective_req,
+                    Some(&resolved),
+                    live_ks
+                        .map(DecisionFreeze::KillSwitch)
+                        .or_else(|| frozen.then_some(DecisionFreeze::ApprovalStreak)),
+                    engine_outcome,
+                    now,
+                    origin,
+                    mcp_trust,
+                    caller,
+                );
+                if dry_run {
+                    return Ok(DecideVerdictFrame {
+                        request_id: effective_req.request_id,
+                        verdict: out.verdict as i32,
+                        receipt_id: String::new(),
+                        rule_id: out.rule_id,
+                        reason: crate::p8_scrub::scrub_p8_text(&out.reason),
+                        degraded_reason: out.degraded_reason,
+                        floor_fallback: out.floor_fallback,
+                        audit_fsynced: false,
+                        labels: out.labels,
+                        retry_token: None,
+                        approval_request_id: None,
+                        required_grade: None,
+                        binding_code: None,
+                        claimed_session_id: resolved.claimed_session_id,
+                        root_session_id: Some(resolved.root_session_id),
+                        approval_denied: out.approval_denied,
+                    });
+                }
+                if broker.is_none() || out.verdict == WireVerdict::Block {
+                    let committed = commit_outcome_and_queue_with_trust(
+                        &mut guard,
+                        &attempt_id,
+                        &effective_req,
+                        Some(&resolved),
+                        out,
+                        now,
+                        receipt_principal,
+                        origin,
+                        mcp_trust,
+                        workload,
+                        containment,
+                    )?;
+                    drop(guard);
+                    if committed.1
+                        && let Err(err) = self.push_bundle_to_engine_slot()
+                    {
+                        tracing::warn!(error = %err, "grant spend saved; engine update pending");
+                    }
+                    return Ok(committed.0);
+                }
+                let action_class =
+                    crate::provider_ipc::action_class_from_wire(effective_req.action_class);
+                let attempt = crate::session_claims::build_grant_attempt(
+                    &guard,
+                    &effective_req,
+                    Some(&resolved),
+                    origin,
+                    action_class,
+                    now,
+                );
+                let fwd = build_engine_forward_frame_with_trust(
+                    format!("fwd-brk-{}", uuid::Uuid::now_v7().simple()),
+                    attempt_id.clone(),
+                    &effective_req,
+                    Some(&resolved),
+                    &principal,
+                    &receipt_principal,
+                    origin,
+                    mcp_trust,
+                    epoch,
+                    guard.device_id.clone(),
+                    Vec::new(),
+                    false,
+                    meta.attributes,
+                    meta.device_name,
+                );
+                (out, Some(attempt), Some(fwd))
+            };
+            if let (Some(broker), Some(attempt), Some(fwd)) =
+                (broker.as_deref(), attempt_opt, fwd_opt)
+            {
+                crate::provider_ipc::evaluate_with_broker(
+                    broker,
+                    &self.engine,
+                    &attempt,
+                    &fwd,
+                    &mut out,
+                    crate::reconcile::monotonic_ms_now(),
+                );
+            }
             let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
             let now = now_wall_checked()?;
-            let live_ks = kill_switch_block_reason(
-                &guard.kill_switch,
-                &req.session_id,
-                &guard.device_id,
-                now,
-            )
-            .or(pre_kill_reason);
-            let engine_epoch = engine_outcome
-                .as_ref()
-                .ok()
-                .map(|result| result.epoch)
-                .filter(|engine_epoch| *engine_epoch != epoch);
-            if let Some(engine_epoch) = engine_epoch {
-                tracing::warn!(
-                    engine_epoch,
-                    decision_epoch = epoch,
-                    daemon_epoch = guard.epoch,
-                    "engine answered a decision at another policy epoch; refusing it"
-                );
-            }
-            if guard.epoch != epoch
-                || engine_epoch.is_some()
-                || (approval_retry && engine_outcome.is_err() && live_ks.is_none() && !pre_frozen)
-            {
+            if guard.epoch != epoch {
                 return Err("GRDR-DAEM-0004: current policy unavailable for the action".into());
             }
-            if origin == DecisionOrigin::Interactive {
-                crate::approval_streaks::refresh_expired(&mut guard, now)?;
-            }
-            let frozen = pre_frozen
-                || (origin == DecisionOrigin::Interactive
-                    && crate::approval_streaks::frozen(&guard, &principal, &req.session_id, now));
-            let out = resolve_outcome(
-                &mut guard,
-                req,
-                live_ks
-                    .map(DecisionFreeze::KillSwitch)
-                    .or_else(|| frozen.then_some(DecisionFreeze::ApprovalStreak)),
-                engine_outcome,
+            let ancestors = resolved.ancestor_lineage_ids();
+            if let Some(reason) = crate::session_claims::kill_switch_block_reason(
+                &guard.kill_switch,
+                &resolved.session_id,
+                &ancestors,
+                &guard.device_id,
                 now,
-                origin,
-                caller,
-            );
-            let response_action = if origin.is_sensor() && out.verdict == WireVerdict::Block {
-                let effective_target = containment.or_else(|| {
-                    let matched = guard.session_memberships.match_for_session(&req.session_id);
-                    build_containment_target(matched.as_ref(), &SensorProcessMetadata::default())
-                });
-                apply_block_response(&mut guard, req, effective_target.as_ref())
-            } else {
-                None
-            };
-            commit_outcome_and_queue(
+            ) {
+                out.verdict = WireVerdict::Block;
+                out.rule_id = "system.kill-switch".to_owned();
+                out.reason = reason;
+                out.approval = None;
+            } else if crate::approval_streaks::any_frozen(
+                &guard,
+                &principal,
+                &resolved.lineage_session_ids(),
+                now,
+            ) {
+                out.verdict = WireVerdict::Block;
+                out.rule_id = "system.approval-streak".to_owned();
+                out.reason = "session frozen after repeated refusals".to_owned();
+                out.approval = None;
+            }
+            commit_outcome_and_queue_with_trust(
                 &mut guard,
                 &attempt_id,
-                req,
+                &effective_req,
+                Some(&resolved),
                 out,
                 now,
-                principal,
+                receipt_principal,
                 origin,
-                response_action,
+                mcp_trust,
+                workload,
+                containment,
             )?
         };
         // The verdict, receipt and spend are committed; the engine is only offered spent grants
@@ -322,16 +565,64 @@ impl DaemonState {
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn commit_outcome_and_queue(
     guard: &mut DaemonData,
     attempt_id: &str,
     req: &DecideRequestFrame,
+    out: crate::decision_outcome::EngineOutcome,
+    now: jiff::Timestamp,
+    principal: CallerPrincipal,
+    origin: DecisionOrigin,
+    workload: Option<&grdr_model::Workload>,
+) -> Result<(DecideVerdictFrame, bool), String> {
+    commit_outcome_and_queue_with_lineage(
+        guard, attempt_id, req, None, out, now, principal, origin, workload,
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn commit_outcome_and_queue_with_lineage(
+    guard: &mut DaemonData,
+    attempt_id: &str,
+    req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
+    out: crate::decision_outcome::EngineOutcome,
+    now: jiff::Timestamp,
+    principal: CallerPrincipal,
+    origin: DecisionOrigin,
+    workload: Option<&grdr_model::Workload>,
+) -> Result<(DecideVerdictFrame, bool), String> {
+    commit_outcome_and_queue_with_trust(
+        guard,
+        attempt_id,
+        req,
+        resolved,
+        out,
+        now,
+        principal,
+        origin,
+        TrustedMcpBroker::from_origin(origin),
+        workload,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn commit_outcome_and_queue_with_trust(
+    guard: &mut DaemonData,
+    attempt_id: &str,
+    req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
     mut out: crate::decision_outcome::EngineOutcome,
     now: jiff::Timestamp,
     principal: CallerPrincipal,
     origin: DecisionOrigin,
-    response_action: Option<ReceiptResponseAction>,
+    mcp_trust: TrustedMcpBroker,
+    workload: Option<&grdr_model::Workload>,
+    containment: Option<SensorContainmentTarget>,
 ) -> Result<(DecideVerdictFrame, bool), String> {
     let before_grants = (
         guard.grants.clone(),
@@ -343,15 +634,36 @@ pub(crate) fn commit_outcome_and_queue(
         guard.approval_streaks.clone(),
         guard.approval_targets.clone(),
     );
-    let approval_requirement = out.approval.take();
+    let mut approval_requirement = out.approval.take();
     if origin == DecisionOrigin::Interactive
         && (out.verdict == WireVerdict::Ask || approval_requirement.is_some())
         && let Some(reason) = guard.lifecycle.recovery_reason_string()
     {
         return Err(reason);
     }
-    let spent_grants = origin != DecisionOrigin::ExternalSensor
-        && stage_grant_spends(guard, &out.consumed_grant_ids);
+    let spent_grants = if origin_may_spend_grants(origin, req) && !out.consumed_grant_ids.is_empty()
+    {
+        let mut seen_ids = std::collections::BTreeSet::new();
+        let all_valid = out.consumed_grant_ids.iter().all(|id| {
+            seen_ids.insert(id.as_str())
+                && !guard.revoked_grant_ids.iter().any(|rev| rev == id)
+                && guard.grants.iter().any(|g| {
+                    g.grant_id == *id && g.is_active(now) && g.remaining_uses.is_none_or(|n| n > 0)
+                })
+        });
+        if all_valid {
+            stage_grant_spends(guard, &out.consumed_grant_ids)
+        } else {
+            out.verdict = WireVerdict::Block;
+            out.rule_id = "system.invalid-grant-claim".to_owned();
+            out.reason = "claimed grant revoked or unavailable before commit".to_owned();
+            out.consumed_grant_ids.clear();
+            approval_requirement = None;
+            false
+        }
+    } else {
+        false
+    };
     let receipt_id = format!("rcp-{}", uuid::Uuid::now_v7().simple());
     let mut queued_approval = None;
     if origin == DecisionOrigin::Interactive
@@ -385,15 +697,21 @@ pub(crate) fn commit_outcome_and_queue(
             }
         }
     }
-    let mut frame = match record_decision_audit_with_response(
+    let response_action = sensor_block_response(guard, origin, req, out.verdict, containment);
+    let mut frame = match crate::receipt_audit::record_decision_audit_with_trust(
         guard,
         attempt_id,
         receipt_id,
         req,
+        resolved,
         out,
         now,
         principal,
+        origin,
+        mcp_trust,
+        workload,
         response_action,
+        origin != DecisionOrigin::BuiltInSensor,
     ) {
         Ok(frame) => frame,
         Err(err) => {
@@ -433,7 +751,65 @@ pub(crate) fn commit_outcome_and_queue(
         frame.retry_token = Some(approval.retry_token);
         frame.binding_code = Some(approval.binding_code);
     }
+    record_reconciliation_observation(guard, req, resolved, origin);
     Ok((frame, spent_grants))
+}
+
+/// Applies the configured response to a blocked sensor event and returns what was done, for the
+/// Receipt. An event without a resolved target falls back to the session's membership record.
+fn sensor_block_response(
+    guard: &mut DaemonData,
+    origin: DecisionOrigin,
+    req: &DecideRequestFrame,
+    verdict: WireVerdict,
+    containment: Option<SensorContainmentTarget>,
+) -> Option<ReceiptResponseAction> {
+    if !origin.is_sensor() || verdict != WireVerdict::Block {
+        return None;
+    }
+    let target = containment.or_else(|| {
+        let matched = guard.session_memberships.match_for_session(&req.session_id);
+        build_containment_target(matched.as_ref(), &SensorProcessMetadata::default())
+    });
+    apply_block_response(guard, req, target.as_ref())
+}
+
+fn record_reconciliation_observation(
+    guard: &mut DaemonData,
+    req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
+    origin: DecisionOrigin,
+) {
+    let mono_ms = crate::reconcile::monotonic_ms_now();
+    let cp = grdr_wire::messages::WireControlPoint::from_wire_i32(req.control_point);
+    if origin == DecisionOrigin::Interactive
+        && matches!(
+            cp,
+            Some(
+                grdr_wire::messages::WireControlPoint::Hook
+                    | grdr_wire::messages::WireControlPoint::PostHook
+            )
+        )
+    {
+        let sid = resolved.map_or(req.session_id.as_str(), |r| r.session_id.as_str());
+        guard.reconciler.record_hook_decision(
+            sid,
+            resolved.and_then(|r| r.claimed_session_id.as_deref()),
+            resolved.and_then(|r| r.parent_session_id.as_deref()),
+            &req.agent,
+            &req.target,
+            mono_ms,
+        );
+    } else if origin == DecisionOrigin::BuiltInSensor {
+        let attributed = (!req.session_id.trim().is_empty() && req.session_id != "sensor")
+            .then_some(req.session_id.trim());
+        let agent_lower = req.agent.trim().to_ascii_lowercase();
+        let looks_like_agent =
+            attributed.is_none() && !agent_lower.is_empty() && agent_lower != "os-sensor";
+        guard
+            .reconciler
+            .record_sensor_event(attributed, &req.target, looks_like_agent, mono_ms);
+    }
 }
 
 fn stage_grant_spends(data: &mut DaemonData, used_ids: &[String]) -> bool {
@@ -449,14 +825,180 @@ fn stage_grant_spends(data: &mut DaemonData, used_ids: &[String]) -> bool {
     spent
 }
 
-fn forward_to_engine_slot(
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_engine_forward_frame_with_lineage(
+    request_id: String,
+    attempt_id: String,
+    req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
+    principal: &CallerPrincipal,
+    receipt_principal: &CallerPrincipal,
+    origin: DecisionOrigin,
+    epoch: u64,
+    device_id: String,
+    eligible_grant_ids: Vec<String>,
+    dry_run: bool,
+    host_sensor_attributes: Option<&std::collections::BTreeMap<String, String>>,
+    host_device_name: Option<&str>,
+) -> EngineForwardFrame {
+    build_engine_forward_frame_with_trust(
+        request_id,
+        attempt_id,
+        req,
+        resolved,
+        principal,
+        receipt_principal,
+        origin,
+        TrustedMcpBroker::from_origin(origin),
+        epoch,
+        device_id,
+        eligible_grant_ids,
+        dry_run,
+        host_sensor_attributes,
+        host_device_name,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_engine_forward_frame_with_trust(
+    request_id: String,
+    attempt_id: String,
+    req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
+    principal: &CallerPrincipal,
+    receipt_principal: &CallerPrincipal,
+    origin: DecisionOrigin,
+    mcp_trust: TrustedMcpBroker,
+    epoch: u64,
+    device_id: String,
+    eligible_grant_ids: Vec<String>,
+    dry_run: bool,
+    host_sensor_attributes: Option<&std::collections::BTreeMap<String, String>>,
+    host_device_name: Option<&str>,
+) -> EngineForwardFrame {
+    let claimed = claimed_session_for_payload(origin, resolved);
+    let effective_cp = effective_control_point_with_trust(origin, mcp_trust, req, claimed);
+    let verified_provenance = verified_provenance_with_trust(origin, mcp_trust, req, claimed);
+    let attributes = if origin == DecisionOrigin::BuiltInSensor {
+        extract_trusted_sensor_attributes(req, origin, host_sensor_attributes)
+    } else {
+        extract_trusted_attributes_with_trust(req, origin, mcp_trust, claimed)
+    };
+    let device_name = if origin == DecisionOrigin::BuiltInSensor {
+        host_device_name.unwrap_or_default().to_owned()
+    } else {
+        String::new()
+    };
+    let (search_rules, search_hidden) =
+        if req.action_class == grdr_wire::messages::WireActionClass::FileRead as i32 {
+            let overflow = req.search_rules.len() > grdr_wire::messages::MAX_SEARCH_RULES
+                || req
+                    .search_rules
+                    .iter()
+                    .any(|r| r.len() > grdr_wire::messages::MAX_SEARCH_RULE_BYTES);
+            if overflow {
+                (Vec::new(), true)
+            } else {
+                (req.search_rules.clone(), req.search_hidden)
+            }
+        } else {
+            (Vec::new(), false)
+        };
+    EngineForwardFrame {
+        request_id,
+        attempt_id,
+        agent: req.agent.clone(),
+        control_point: effective_cp as i32,
+        action_class: req.action_class,
+        session_id: req.session_id.clone(),
+        target: req.target.clone(),
+        summary: req.summary.clone(),
+        command_line: req.command_line.clone(),
+        received_mono_ms: req.emitted_mono_ms,
+        epoch,
+        tool_name: req.tool_name.clone(),
+        device_id,
+        device_name,
+        eligible_grant_ids,
+        attributes,
+        cwd: req.cwd.clone(),
+        sha256: req.sha256.clone(),
+        provenance: WireProvenanceSource::from_model(verified_provenance) as i32,
+        resolved_root_session: resolved
+            .map(|r| r.root_session_id.clone())
+            .unwrap_or_default(),
+        claimed_session_id: resolved
+            .and_then(|r| r.claimed_session_id.clone())
+            .unwrap_or_default(),
+        parent_session_id: resolved
+            .and_then(|r| r.parent_session_id.clone())
+            .unwrap_or_default(),
+        ancestor_session_ids: resolved
+            .map(|r| r.ancestor_session_ids.clone())
+            .unwrap_or_default(),
+        caller_principal: if origin == DecisionOrigin::SupervisedProxy {
+            receipt_principal.scope_key()
+        } else {
+            resolved
+                .map(|r| r.caller_principal.clone())
+                .unwrap_or_else(|| principal.scope_key())
+        },
+        os_logon_session_id: if origin == DecisionOrigin::SupervisedProxy {
+            receipt_principal.logon_session
+        } else {
+            principal.logon_session
+        },
+        peer_pid: principal.process_key.map(|k| k.pid),
+        peer_started_at_ticks: principal.process_key.map(|k| k.started_at_ticks),
+        peer_boot_id: resolved.map(|r| r.peer_boot_id.clone()).unwrap_or_default(),
+        session_claim_mismatch: resolved.is_some_and(|r| r.claim_mismatch),
+        dry_run,
+        search_rules,
+        search_hidden,
+    }
+}
+
+pub(crate) fn forward_to_engine_slot(
     slot_mutex: &Mutex<ChildSlot>,
     fwd: EngineForwardFrame,
-) -> Result<EngineResultFrame, String> {
+) -> Result<EngineResultFrame, EngineMiss> {
     crate::child_loop::live_link(slot_mutex)
-        .ok_or_else(|| "overload".to_string())?
+        .ok_or_else(|| EngineMiss::Unavailable("overload".to_string()))?
         .forward_to_engine(fwd)
-        .map_err(|e| e.to_string())
+        .map_err(|err| match err {
+            SupervisorError::TooLarge { .. } => EngineMiss::TooLarge(err.to_string()),
+            other => EngineMiss::Unavailable(other.to_string()),
+        })
+}
+
+/// The first decision field over `decide_field_max_bytes`, named with its size only. Checked
+/// for every caller, not only the hook, so no request reaches the engine larger than the
+/// budget the engine is sized for (`contracts/limits.toml`).
+fn oversized_field(req: &DecideRequestFrame) -> Option<String> {
+    let field_max = match grdr_wire::limits::embedded_limits() {
+        Ok(limits) => limits.decide_field_max_bytes,
+        Err(err) => return Some(format!("decision limits unavailable: {err}")),
+    };
+    [
+        ("target", &req.target),
+        ("command line", &req.command_line),
+        ("working directory", &req.cwd),
+        ("summary", &req.summary),
+        ("tool name", &req.tool_name),
+    ]
+    .into_iter()
+    .find(|(_, value)| value.len() > field_max)
+    .map(|(field, value)| {
+        SupervisorError::TooLarge {
+            role: ChildRole::Engine.name(),
+            detail: format!(
+                "the {field} is {} bytes, over the {field_max}-byte field limit",
+                value.len()
+            ),
+        }
+        .to_string()
+    })
 }
 
 #[cfg(test)]
@@ -480,45 +1022,195 @@ pub(crate) fn persist_grant_spends(
     Ok(spent)
 }
 
-fn extract_trusted_proxy_attributes(req: &DecideRequestFrame) -> BTreeMap<String, String> {
-    const ALLOWED_KEYS: &[&str] = &[
-        "content.secret",
-        "content.secret.rule",
-        "cloud.verified",
-        "cloud.provider",
-        "cloud.account",
-        "cloud.project",
-        "tenant.verified",
-        "tenant.provider",
-        "tenant.id",
-        "github.owner",
-    ];
-    let mut out = BTreeMap::new();
-    if req.control_point != WireControlPoint::Proxy as i32 || req.raw_payload.is_empty() {
-        return out;
-    }
-    let Ok(attempt) = serde_json::from_slice::<grdr_model::ActionAttempt>(&req.raw_payload) else {
-        return out;
-    };
-    if attempt.control_point != ControlPoint::Proxy
-        || attempt.provenance != ProvenanceSource::Mediated
-    {
-        return out;
-    }
-    for (k, v) in attempt.attributes {
-        if ALLOWED_KEYS.contains(&k.as_str()) && v.len() <= 256 {
-            out.insert(k, v);
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use grdr_model::{ControlPoint, InstallProfile, ProvenanceSource};
+    use grdr_wire::messages::WireControlPoint;
+
     use super::*;
-    use crate::decision_outcome::EngineOutcome;
-    use grdr_model::InstallProfile;
-    use grdr_wire::messages::WireActionClass;
+    use crate::decision_outcome::{EngineOutcome, effective_model_control_point};
+
+    fn build_engine_forward_frame(
+        request_id: String,
+        attempt_id: String,
+        req: &DecideRequestFrame,
+        origin: DecisionOrigin,
+        epoch: u64,
+        device_id: String,
+        eligible_grant_ids: Vec<String>,
+    ) -> EngineForwardFrame {
+        let fallback = default_principal();
+        build_engine_forward_frame_with_lineage(
+            request_id,
+            attempt_id,
+            req,
+            None,
+            &fallback,
+            &fallback,
+            origin,
+            epoch,
+            device_id,
+            eligible_grant_ids,
+            false,
+            None,
+            None,
+        )
+    }
+
+    fn engine_loss_state(
+        tag: &str,
+        engine_required: bool,
+        packs: Vec<grdr_model::PolicyPack>,
+    ) -> DaemonState {
+        let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-decision-{tag}-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let state =
+            DaemonState::initialize(base.join("data"), base.join("state"), InstallProfile::User)
+                .unwrap();
+        {
+            let mut guard = state.inner.lock().unwrap();
+            guard.packs.extend(packs);
+            let floor = crate::floor_compiler::CompiledFloorCache::compile_and_write(
+                &guard.packs,
+                &[],
+                &guard.forced_deny_rule_ids,
+                engine_required,
+                guard.epoch,
+                1_900_000_000,
+                &guard.state_dir,
+                &guard.signing_key,
+            )
+            .unwrap();
+            guard.floor = floor;
+        }
+        state
+    }
+
+    fn request(id: &str, class: WireActionClass, target: &str) -> DecideRequestFrame {
+        DecideRequestFrame {
+            request_id: id.to_owned(),
+            agent: "claude-code".to_owned(),
+            session_id: "sess-engine-loss".to_owned(),
+            control_point: WireControlPoint::Hook as i32,
+            action_class: class as i32,
+            target: target.to_owned(),
+            command_line: if class == WireActionClass::Exec {
+                target.to_owned()
+            } else {
+                String::new()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn without_an_engine_verdict_block_enforced_classes_are_denied_at_agent_control_points() {
+        let state = engine_loss_state("engine-loss", true, Vec::new());
+        let lost = state
+            .decide_request(&request("loss-1", WireActionClass::Exec, "ls -la"), None)
+            .unwrap();
+        assert_eq!(lost.verdict, WireVerdict::Block as i32);
+        assert_eq!(lost.rule_id, "system.engine-unavailable.exec");
+        assert!(lost.reason.starts_with("GRDR-DAEM-0019"), "{}", lost.reason);
+        assert!(lost.floor_fallback);
+
+        let ask_only = state
+            .decide_request(
+                &request("loss-2", WireActionClass::FileRead, "/work/README.md"),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            (ask_only.verdict, ask_only.rule_id.as_str()),
+            (WireVerdict::Allow as i32, "FLOOR-OVERLOAD-ALLOW"),
+            "an Ask-only class has no approver without the engine and stays allowed"
+        );
+
+        let sensor = DecideRequestFrame {
+            control_point: WireControlPoint::Sensor as i32,
+            ..request("loss-3", WireActionClass::Exec, "ls -la")
+        };
+        let person = state.decide_sensor_request(&sensor, None).unwrap();
+        assert_eq!(
+            (person.verdict, person.rule_id.as_str()),
+            (WireVerdict::Allow as i32, "FLOOR-OVERLOAD-ALLOW"),
+            "the OS sensor also sees a person's own shell"
+        );
+    }
+
+    #[test]
+    fn an_install_without_a_required_engine_has_no_engine_unavailable_rows() {
+        let state = engine_loss_state("no-engine", false, Vec::new());
+        let verdict = state
+            .decide_request(&request("none-1", WireActionClass::Exec, "ls -la"), None)
+            .unwrap();
+        assert_eq!(
+            (verdict.verdict, verdict.rule_id.as_str()),
+            (WireVerdict::Allow as i32, "FLOOR-OVERLOAD-ALLOW")
+        );
+    }
+
+    #[test]
+    fn a_field_over_the_decision_budget_is_blocked_whole_without_degrading() {
+        let state = engine_loss_state("too-large", true, Vec::new());
+        let field_max = grdr_wire::limits::embedded_limits()
+            .unwrap()
+            .decide_field_max_bytes;
+        let huge = format!("echo {}", "a".repeat(field_max));
+        let verdict = state
+            .decide_request(&request("big-1", WireActionClass::Exec, &huge), None)
+            .unwrap();
+        assert_eq!(verdict.verdict, WireVerdict::Block as i32);
+        assert_eq!(
+            verdict.rule_id,
+            crate::decision_outcome::RULE_REQUEST_TOO_LARGE
+        );
+        assert!(
+            verdict.reason.contains("GRDR-DAEM-0018"),
+            "{}",
+            verdict.reason
+        );
+        assert!(!verdict.reason.contains("aaaa"));
+        assert!(!verdict.floor_fallback);
+        assert!(verdict.degraded_reason.is_empty());
+    }
+
+    #[test]
+    fn a_relative_file_target_is_judged_and_recorded_as_the_resolved_path() {
+        let mut vault = grdr_model::eval::essentials_pack();
+        vault.id = "pack.vault".to_owned();
+        vault.rules.truncate(1);
+        if let Some(rule) = vault.rules.first_mut() {
+            rule.id = "vault.read".to_owned();
+            rule.mode = grdr_model::Mode::Block;
+            rule.matcher.action_classes = vec![grdr_model::ActionClass::FileRead];
+            rule.matcher.target_prefixes = vec!["/srv/vault/".to_owned()];
+            rule.matcher.target_contains = Vec::new();
+            rule.matcher.agents = Vec::new();
+        }
+        let state = engine_loss_state("resolve", false, vec![vault]);
+        let req = DecideRequestFrame {
+            cwd: "/srv/app".to_owned(),
+            ..request("rel-1", WireActionClass::FileRead, "../vault/key.pem")
+        };
+        let verdict = state.decide_request(&req, None).unwrap();
+        assert_eq!(
+            (verdict.verdict, verdict.rule_id.as_str()),
+            (WireVerdict::Block as i32, "vault.read"),
+            "the floor must judge /srv/vault/key.pem, not the relative text"
+        );
+        let unresolved = state
+            .decide_request(
+                &request("rel-2", WireActionClass::FileRead, "../vault/key.pem"),
+                None,
+            )
+            .unwrap();
+        assert_eq!(unresolved.verdict, WireVerdict::Allow as i32);
+    }
 
     #[test]
     fn commit_outcome_and_queue_writes_no_ask_receipt_when_queueing_fails() {
@@ -534,6 +1226,9 @@ mod tests {
             uid: Some(501),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let now = now_wall_checked().unwrap();
         let req = DecideRequestFrame {
@@ -557,6 +1252,7 @@ mod tests {
                 retry_token: None,
                 policy_context: Some("a".repeat(64)),
             }),
+            approval_denied: false,
         };
         {
             let mut guard = state.inner.lock().unwrap();
@@ -599,6 +1295,7 @@ mod tests {
                 consumed_grant_ids: Vec::new(),
                 authored_records: Vec::new(),
                 approval: None,
+                approval_denied: false,
             };
             commit_outcome_and_queue(
                 &mut guard,
@@ -678,6 +1375,7 @@ mod tests {
                     retry_token: None,
                     policy_context: Some("d".repeat(64)),
                 }),
+                approval_denied: false,
             };
             let err = commit_outcome_and_queue(
                 &mut guard,
@@ -739,6 +1437,7 @@ mod tests {
                     retry_token: None,
                     policy_context: None,
                 }),
+                approval_denied: false,
             };
             commit_outcome_and_queue(
                 &mut guard,
@@ -771,6 +1470,7 @@ mod tests {
                     retry_token: None,
                     policy_context: None,
                 }),
+                approval_denied: false,
             };
             assert!(
                 commit_outcome_and_queue(
@@ -797,6 +1497,117 @@ mod tests {
         }
         drop(wal_state);
         std::fs::remove_dir_all(wal_base).unwrap();
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn commit_outcome_and_queue_attaches_workload_to_spine_action_attempt() {
+        let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-decision-wl-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let data_dir = base.join("data");
+        let state_dir = base.join("state");
+        let state = DaemonState::initialize(data_dir, state_dir, InstallProfile::User).unwrap();
+        let now = now_wall_checked().unwrap();
+        let workload = grdr_model::Workload {
+            cluster: "prod-us-east".to_owned(),
+            cluster_uid: "cls-uid-9".to_owned(),
+            node: "node-7".to_owned(),
+            namespace: "payments".to_owned(),
+            pod: "worker-abc".to_owned(),
+            pod_uid: "pod-uid-7".to_owned(),
+            container_name: "agent".to_owned(),
+            container_id: "containerd://cid-123".to_owned(),
+            image_digest: "sha256:deadbeef".to_owned(),
+            runtime_class: "gvisor".to_owned(),
+            spiffe_id: Some("spiffe://cluster.local/ns/payments/sa/worker".to_owned()),
+            exec_id: Some("exec-42".to_owned()),
+        };
+        let req = DecideRequestFrame {
+            request_id: "wl-sensor-1".to_owned(),
+            session_id: "sess-node-wl".to_owned(),
+            control_point: WireControlPoint::Sensor as i32,
+            action_class: WireActionClass::FileRead as i32,
+            target: "/usr/bin/curl".to_owned(),
+            ..Default::default()
+        };
+        let raw_attempt = grdr_model::ActionAttempt {
+            id: "att-wl-1".to_owned(),
+            session_id: "sess-node-wl".to_owned(),
+            device_id: "dev-node-7".to_owned(),
+            device_name: "node-7".to_owned(),
+            agent_name: "sensor".to_owned(),
+            action_class: grdr_model::ActionClass::Exec,
+            control_point: grdr_model::ControlPoint::Sensor,
+            target: "/usr/bin/curl".to_owned(),
+            summary: "exec".to_owned(),
+            timestamp: now,
+            span_kind: grdr_model::SpanKind::OsEffect,
+            provenance: grdr_model::ProvenanceSource::Observed,
+            ..grdr_model::ActionAttempt::default()
+        };
+        let attempt_payload = serde_json::to_vec(&raw_attempt).unwrap();
+        let make_outcome = |payload: Vec<u8>| EngineOutcome {
+            verdict: WireVerdict::Allow,
+            rule_id: "local.allow".to_owned(),
+            reason: "allowed".to_owned(),
+            labels: Vec::new(),
+            floor_fallback: false,
+            degraded_reason: String::new(),
+            consumed_grant_ids: Vec::new(),
+            authored_records: vec![grdr_wire::messages::EngineAuthoredRecord {
+                lane: "spine".to_owned(),
+                record_type: "action_attempt".to_owned(),
+                session_id: "sess-node-wl".to_owned(),
+                payload,
+            }],
+            approval: None,
+            approval_denied: false,
+        };
+        let out_with_wl = make_outcome(attempt_payload.clone());
+        let out_without_wl = make_outcome(attempt_payload);
+
+        {
+            let mut guard = state.inner.lock().unwrap();
+            commit_outcome_and_queue(
+                &mut guard,
+                "att-wl-1",
+                &req,
+                out_with_wl,
+                now,
+                crate::dir_guard::default_principal(),
+                DecisionOrigin::BuiltInSensor,
+                Some(&workload),
+            )
+            .unwrap();
+            commit_outcome_and_queue(
+                &mut guard,
+                "att-wl-2",
+                &req,
+                out_without_wl,
+                now,
+                crate::dir_guard::default_principal(),
+                DecisionOrigin::BuiltInSensor,
+                None,
+            )
+            .unwrap();
+
+            let spine = guard
+                .spool
+                .read_lane_records(grdr_store_local::spool_io::SpoolLane::Spine)
+                .unwrap();
+            assert_eq!(spine.len(), 2);
+            let with_wl: grdr_model::ActionAttempt =
+                serde_json::from_slice(&spine[0].payload).unwrap();
+            assert_eq!(with_wl.workload.as_deref(), Some(&workload));
+            let without_wl: grdr_model::ActionAttempt =
+                serde_json::from_slice(&spine[1].payload).unwrap();
+            assert!(without_wl.workload.is_none());
+        }
+        assert!(state.decide_request(&req, None).is_err());
+
+        drop(state);
         std::fs::remove_dir_all(base).unwrap();
     }
 
@@ -831,7 +1642,8 @@ mod tests {
             raw_payload: serde_json::to_vec(&mediated_attempt).unwrap(),
             ..Default::default()
         };
-        let extracted = extract_trusted_proxy_attributes(&proxy_req);
+        let extracted =
+            extract_trusted_proxy_attributes(&proxy_req, DecisionOrigin::SupervisedProxy);
         assert_eq!(
             extracted.get("content.secret").map(String::as_str),
             Some("true")
@@ -846,11 +1658,24 @@ mod tests {
         );
         assert!(!extracted.contains_key("evil.spoof"));
 
+        for untrusted_origin in [
+            DecisionOrigin::Interactive,
+            DecisionOrigin::BuiltInSensor,
+            DecisionOrigin::ExternalSensor,
+        ] {
+            assert!(
+                extract_trusted_proxy_attributes(&proxy_req, untrusted_origin).is_empty(),
+                "origin {untrusted_origin:?} must not extract mediated proxy attributes"
+            );
+        }
+
         let spoof_cp = DecideRequestFrame {
             control_point: WireControlPoint::Hook as i32,
             ..proxy_req.clone()
         };
-        assert!(extract_trusted_proxy_attributes(&spoof_cp).is_empty());
+        assert!(
+            extract_trusted_proxy_attributes(&spoof_cp, DecisionOrigin::SupervisedProxy).is_empty()
+        );
 
         let mut unmediated_attempt = mediated_attempt;
         unmediated_attempt.provenance = ProvenanceSource::Claimed;
@@ -858,6 +1683,1185 @@ mod tests {
             raw_payload: serde_json::to_vec(&unmediated_attempt).unwrap(),
             ..proxy_req
         };
-        assert!(extract_trusted_proxy_attributes(&spoof_prov).is_empty());
+        assert!(
+            extract_trusted_proxy_attributes(&spoof_prov, DecisionOrigin::SupervisedProxy)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn extract_trusted_attributes_forwards_only_the_mcp_facts_for_the_mcp_broker() {
+        let facts = grdr_model::McpAttemptFacts {
+            server_id: "github".into(),
+            transport: grdr_model::McpTransport::Http,
+            server_pinned: true,
+            server_approved: true,
+            tool_approved: false,
+            manifest_hash: Some("a".repeat(64)),
+        };
+        let mut attempt = grdr_model::ActionAttempt {
+            id: "att-mcp".into(),
+            session_id: "sess-mcp".into(),
+            agent_name: "codex".into(),
+            action_class: grdr_model::ActionClass::McpCall,
+            control_point: ControlPoint::McpBroker,
+            target: "github/search".into(),
+            timestamp: jiff::Timestamp::from_second(1_700_000_000).unwrap(),
+            ..Default::default()
+        };
+        facts.stamp(&mut attempt).unwrap();
+        attempt
+            .attributes
+            .insert("cloud.verified".into(), "true".into());
+        attempt
+            .attributes
+            .insert("evil.spoof".into(), "admin".into());
+        let req = DecideRequestFrame {
+            request_id: "r-mcp".into(),
+            session_id: "sess-mcp".into(),
+            control_point: WireControlPoint::McpBroker as i32,
+            action_class: grdr_wire::messages::WireActionClass::McpCall as i32,
+            target: "github/search".into(),
+            raw_payload: serde_json::to_vec(&attempt).unwrap(),
+            ..Default::default()
+        };
+
+        let extracted = extract_trusted_proxy_attributes(&req, DecisionOrigin::SupervisedProxy);
+        assert_eq!(
+            grdr_model::McpAttemptFacts::read(&extracted),
+            Some(facts.clone())
+        );
+        assert_eq!(
+            extracted.len(),
+            grdr_model::McpAttemptFacts::ALL_ATTRIBUTE_KEYS.len()
+        );
+
+        let sibling = extract_trusted_attributes_with_trust(
+            &req,
+            DecisionOrigin::Interactive,
+            TrustedMcpBroker::VerifiedSibling,
+            None,
+        );
+        assert_eq!(grdr_model::McpAttemptFacts::read(&sibling), Some(facts));
+
+        assert!(extract_trusted_proxy_attributes(&req, DecisionOrigin::Interactive).is_empty());
+
+        let mismatched = DecideRequestFrame {
+            target: "evil/search".into(),
+            ..req.clone()
+        };
+        assert!(
+            extract_trusted_proxy_attributes(&mismatched, DecisionOrigin::SupervisedProxy)
+                .is_empty()
+        );
+
+        let mut partial = attempt.clone();
+        partial.attributes.remove("mcp.tool_approved");
+        let partial_req = DecideRequestFrame {
+            raw_payload: serde_json::to_vec(&partial).unwrap(),
+            ..req.clone()
+        };
+        assert!(
+            extract_trusted_proxy_attributes(&partial_req, DecisionOrigin::SupervisedProxy)
+                .is_empty()
+        );
+
+        let unmediated = {
+            attempt.provenance = ProvenanceSource::Claimed;
+            DecideRequestFrame {
+                raw_payload: serde_json::to_vec(&attempt).unwrap(),
+                ..req
+            }
+        };
+        assert!(
+            extract_trusted_proxy_attributes(&unmediated, DecisionOrigin::SupervisedProxy)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn proxy_control_point_requires_supervised_proxy_origin() {
+        let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-decision-proxy-origin-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = DaemonState::initialize_unprivileged_for_test(
+            root.join("data"),
+            root.join("state"),
+            InstallProfile::User,
+        )
+        .expect("daemon state");
+        let caller = CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+            containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
+        };
+        let mediated_attempt = grdr_model::ActionAttempt {
+            id: "att-proxy-1".into(),
+            session_id: "sess-proxy-origin".into(),
+            agent_name: "codex".into(),
+            action_class: grdr_model::ActionClass::LlmRequest,
+            control_point: ControlPoint::Proxy,
+            target: "https://api.example.com/v1/chat".into(),
+            summary: "proxy".into(),
+            timestamp: jiff::Timestamp::from_second(1_700_000_000).unwrap(),
+            provenance: ProvenanceSource::Mediated,
+            attributes: BTreeMap::from([("cloud.verified".into(), "true".into())]),
+            ..Default::default()
+        };
+        let proxy_req = DecideRequestFrame {
+            request_id: "proxy-req-1".into(),
+            session_id: "sess-proxy-origin".into(),
+            agent: "codex".into(),
+            control_point: WireControlPoint::Proxy as i32,
+            action_class: WireActionClass::LlmRequest as i32,
+            target: "https://api.example.com/v1/chat".into(),
+            summary: "proxy".into(),
+            raw_payload: serde_json::to_vec(&mediated_attempt).unwrap(),
+            ..Default::default()
+        };
+
+        let interactive_err = state
+            .decide_request(&proxy_req, Some(&caller))
+            .expect_err("interactive caller must not submit WireControlPoint::Proxy");
+        assert!(
+            interactive_err.contains("GRDR-DAEM-0022"),
+            "{interactive_err}"
+        );
+
+        let builtin_sensor_err = state
+            .decide_sensor_request(&proxy_req, None)
+            .expect_err("built-in sensor must not submit WireControlPoint::Proxy");
+        assert!(
+            builtin_sensor_err.contains("GRDR-DAEM-0022"),
+            "{builtin_sensor_err}"
+        );
+
+        let ext_sensor_err = state
+            .decide_request_with_origin(
+                &proxy_req,
+                Some(&caller),
+                DecisionOrigin::ExternalSensor,
+                None,
+            )
+            .expect_err("external sensor must not submit WireControlPoint::Proxy");
+        assert!(
+            ext_sensor_err.contains("GRDR-DAEM-0022"),
+            "{ext_sensor_err}"
+        );
+
+        let proxy_hook_req = DecideRequestFrame {
+            control_point: WireControlPoint::Hook as i32,
+            ..proxy_req.clone()
+        };
+        let proxy_hook_err = state
+            .decide_request_with_origin(
+                &proxy_hook_req,
+                Some(&caller),
+                DecisionOrigin::SupervisedProxy,
+                None,
+            )
+            .expect_err("supervised proxy must not submit WireControlPoint::Hook");
+        assert!(
+            proxy_hook_err.contains("GRDR-DAEM-0022"),
+            "{proxy_hook_err}"
+        );
+
+        let proxy_sensor_req = DecideRequestFrame {
+            control_point: WireControlPoint::Sensor as i32,
+            ..proxy_req.clone()
+        };
+        let proxy_sensor_err = state
+            .decide_request_with_origin(
+                &proxy_sensor_req,
+                Some(&caller),
+                DecisionOrigin::SupervisedProxy,
+                None,
+            )
+            .expect_err("supervised proxy must not submit WireControlPoint::Sensor");
+        assert!(
+            proxy_sensor_err.contains("GRDR-DAEM-0004"),
+            "{proxy_sensor_err}"
+        );
+
+        let ok_verdict = state
+            .decide_request_with_origin(
+                &proxy_req,
+                Some(&caller),
+                DecisionOrigin::SupervisedProxy,
+                None,
+            )
+            .expect("supervised proxy origin must evaluate WireControlPoint::Proxy");
+        assert_eq!(ok_verdict.request_id, "proxy-req-1");
+        assert!(
+            !state
+                .inner
+                .lock()
+                .expect("lock")
+                .session_owners
+                .owned_by("sess-proxy-origin", &caller),
+            "supervised proxy traffic must not claim interactive session ownership"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn supervised_proxy_claimed_telemetry_cannot_match_or_spend_grants() {
+        let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-decision-proxy-grants-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = DaemonState::initialize_unprivileged_for_test(
+            root.join("data"),
+            root.join("state"),
+            InstallProfile::User,
+        )
+        .expect("daemon state");
+        let caller = CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+            containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
+        };
+        let now = now_wall_checked().expect("wall time");
+        let expiry = now
+            .checked_add(jiff::SignedDuration::from_secs(300))
+            .expect("expiry");
+
+        let once_id = "gr-proxy-once".to_owned();
+        let fleet_id = "gr-proxy-fleet".to_owned();
+        let local_id = "gr-proxy-local".to_owned();
+        let claimed_attempt = grdr_model::ActionAttempt {
+            id: "att-otlp-claimed".into(),
+            session_id: "sess-target".into(),
+            agent_name: "codex".into(),
+            action_class: grdr_model::ActionClass::DataFlow,
+            control_point: ControlPoint::Proxy,
+            target: "https://otlp.internal/v1/traces".into(),
+            summary: "otlp trace".into(),
+            timestamp: now,
+            provenance: ProvenanceSource::Claimed,
+            ..Default::default()
+        };
+        let claimed_req = DecideRequestFrame {
+            request_id: "req-otlp-claimed".into(),
+            session_id: "sess-target".into(),
+            agent: "codex".into(),
+            control_point: WireControlPoint::Proxy as i32,
+            action_class: WireActionClass::DataFlow as i32,
+            target: "https://otlp.internal/v1/traces".into(),
+            summary: "otlp trace".into(),
+            raw_payload: serde_json::to_vec(&claimed_attempt).expect("claimed json"),
+            ..Default::default()
+        };
+        let mediated_attempt = grdr_model::ActionAttempt {
+            id: "att-proxy-mediated".into(),
+            provenance: ProvenanceSource::Mediated,
+            ..claimed_attempt
+        };
+        let mediated_req = DecideRequestFrame {
+            request_id: "req-proxy-mediated".into(),
+            raw_payload: serde_json::to_vec(&mediated_attempt).expect("mediated json"),
+            ..claimed_req.clone()
+        };
+
+        assert!(!origin_may_spend_grants(
+            DecisionOrigin::SupervisedProxy,
+            &claimed_req
+        ));
+        assert!(origin_may_spend_grants(
+            DecisionOrigin::SupervisedProxy,
+            &mediated_req
+        ));
+        assert!(!origin_may_spend_grants(
+            DecisionOrigin::BuiltInSensor,
+            &mediated_req
+        ));
+        assert!(!origin_may_spend_grants(
+            DecisionOrigin::ExternalSensor,
+            &mediated_req
+        ));
+
+        {
+            let mut guard = state.inner.lock().expect("lock state");
+            let device_id = guard.device_id.clone();
+            guard.grants.push(grdr_model::Grant {
+                grant_id: once_id.clone(),
+                rule_id: "proxy.test.rule".into(),
+                session_id: "sess-target".into(),
+                device_id: device_id.clone(),
+                action_class: grdr_model::ActionClass::DataFlow,
+                target_pattern: "https://otlp.internal/*".into(),
+                scope: grdr_model::GrantScope::Once,
+                grade: ApprovalGrade::G0,
+                granted_at: now,
+                expires_at: Some(expiry),
+                remaining_uses: Some(1),
+                note: String::new(),
+                key_id: None,
+                signature: None,
+            });
+            guard.grants.push(grdr_model::Grant {
+                grant_id: fleet_id.clone(),
+                rule_id: "proxy.test.rule".into(),
+                session_id: "sess-target".into(),
+                device_id: device_id.clone(),
+                action_class: grdr_model::ActionClass::DataFlow,
+                target_pattern: "https://otlp.internal/*".into(),
+                scope: grdr_model::GrantScope::Session,
+                grade: ApprovalGrade::G0,
+                granted_at: now,
+                expires_at: Some(expiry),
+                remaining_uses: None,
+                note: String::new(),
+                key_id: None,
+                signature: None,
+            });
+            guard.grants.push(grdr_model::Grant {
+                grant_id: local_id.clone(),
+                rule_id: "proxy.test.rule".into(),
+                session_id: "sess-target".into(),
+                device_id,
+                action_class: grdr_model::ActionClass::DataFlow,
+                target_pattern: "https://otlp.internal/*".into(),
+                scope: grdr_model::GrantScope::OneHour,
+                grade: ApprovalGrade::G0,
+                granted_at: now,
+                expires_at: Some(expiry),
+                remaining_uses: None,
+                note: format!(
+                    "{}:{}",
+                    crate::approval_ops::approval_action_digest(&claimed_req),
+                    "a".repeat(64)
+                ),
+                key_id: None,
+                signature: None,
+            });
+            guard
+                .local_grant_owners
+                .insert(local_id.clone(), caller.clone());
+
+            let claimed_eligible = crate::grant_ops::eligible_grant_ids(
+                &guard,
+                &claimed_req,
+                None,
+                DecisionOrigin::SupervisedProxy,
+                Some(&caller),
+                now,
+            );
+            assert!(
+                claimed_eligible.is_empty(),
+                "Claimed OTLP proxy traffic must not match Once, fleet, or local grants: {claimed_eligible:?}"
+            );
+
+            let forged_out = EngineOutcome {
+                verdict: WireVerdict::Allow,
+                rule_id: "proxy.test.rule".into(),
+                reason: "test".into(),
+                labels: Vec::new(),
+                floor_fallback: false,
+                degraded_reason: String::new(),
+                consumed_grant_ids: vec![once_id.clone(), fleet_id.clone()],
+                authored_records: Vec::new(),
+                approval: None,
+                approval_denied: false,
+            };
+            let (_frame, spent_claimed) = commit_outcome_and_queue(
+                &mut guard,
+                "att-otlp-claimed",
+                &claimed_req,
+                forged_out,
+                now,
+                caller.clone(),
+                DecisionOrigin::SupervisedProxy,
+                None,
+            )
+            .expect("commit claimed verdict");
+            assert!(!spent_claimed, "Claimed OTLP traffic must not spend grants");
+            assert!(
+                guard
+                    .grants
+                    .iter()
+                    .any(|g| g.grant_id == once_id && g.remaining_uses == Some(1)),
+                "Once grant must remain unspent after Claimed telemetry"
+            );
+            assert!(guard.revoked_grant_ids.is_empty());
+
+            let mediated_eligible = crate::grant_ops::eligible_grant_ids(
+                &guard,
+                &mediated_req,
+                None,
+                DecisionOrigin::SupervisedProxy,
+                Some(&caller),
+                now,
+            );
+            assert!(mediated_eligible.contains(&once_id));
+            assert!(mediated_eligible.contains(&fleet_id));
+
+            let mediated_out = EngineOutcome {
+                verdict: WireVerdict::Allow,
+                rule_id: "proxy.test.rule".into(),
+                reason: "test".into(),
+                labels: Vec::new(),
+                floor_fallback: false,
+                degraded_reason: String::new(),
+                consumed_grant_ids: vec![once_id.clone()],
+                authored_records: Vec::new(),
+                approval: None,
+                approval_denied: false,
+            };
+            let (_frame2, spent_mediated) = commit_outcome_and_queue(
+                &mut guard,
+                "att-proxy-mediated",
+                &mediated_req,
+                mediated_out,
+                now,
+                caller,
+                DecisionOrigin::SupervisedProxy,
+                None,
+            )
+            .expect("commit mediated verdict");
+            assert!(spent_mediated);
+            assert!(guard.grants.iter().all(|g| g.grant_id != once_id));
+            assert!(guard.revoked_grant_ids.iter().any(|id| id == &once_id));
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unmediated_proxy_or_connector_requests_stay_claimed_and_never_mint_proxy_receipts() {
+        let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-decision-provenance-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let now = jiff::Timestamp::now();
+        let state =
+            DaemonState::initialize(root.join("data"), root.join("state"), InstallProfile::User)
+                .expect("init state");
+        let caller = CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+            containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
+        };
+        let claimed_attempt = grdr_model::ActionAttempt {
+            id: "att-otlp-claimed".into(),
+            session_id: "sess-otlp".into(),
+            device_id: "dev-1".into(),
+            device_name: "host-1".into(),
+            agent_name: "codex".into(),
+            action_class: grdr_model::ActionClass::DataFlow,
+            control_point: ControlPoint::Proxy,
+            target: "otlp://traces/json".into(),
+            summary: "otlp trace".into(),
+            timestamp: now,
+            provenance: ProvenanceSource::Claimed,
+            ..Default::default()
+        };
+        let proxy_claimed_req = DecideRequestFrame {
+            request_id: "req-proxy-claimed".into(),
+            session_id: "sess-otlp".into(),
+            agent: "codex".into(),
+            control_point: WireControlPoint::Proxy as i32,
+            action_class: WireActionClass::DataFlow as i32,
+            target: "otlp://traces/json".into(),
+            summary: "otlp trace".into(),
+            raw_payload: serde_json::to_vec(&claimed_attempt).expect("claimed json"),
+            ..Default::default()
+        };
+        let connector_req = DecideRequestFrame {
+            request_id: "req-connector".into(),
+            control_point: WireControlPoint::Connector as i32,
+            raw_payload: Vec::new(),
+            ..proxy_claimed_req.clone()
+        };
+        let empty_proxy_req = DecideRequestFrame {
+            request_id: "req-proxy-empty".into(),
+            raw_payload: Vec::new(),
+            ..proxy_claimed_req.clone()
+        };
+
+        assert_eq!(
+            effective_control_point(DecisionOrigin::SupervisedProxy, &connector_req),
+            WireControlPoint::Connector
+        );
+        assert_eq!(
+            effective_control_point(DecisionOrigin::SupervisedProxy, &proxy_claimed_req),
+            WireControlPoint::Connector
+        );
+        assert_eq!(
+            effective_control_point(DecisionOrigin::SupervisedProxy, &empty_proxy_req),
+            WireControlPoint::Hook
+        );
+        assert_eq!(
+            verified_provenance_for_request(DecisionOrigin::SupervisedProxy, &connector_req),
+            ProvenanceSource::Claimed
+        );
+        assert_eq!(
+            verified_provenance_for_request(DecisionOrigin::SupervisedProxy, &proxy_claimed_req),
+            ProvenanceSource::Claimed
+        );
+        assert_eq!(
+            verified_provenance_for_request(DecisionOrigin::SupervisedProxy, &empty_proxy_req),
+            ProvenanceSource::Unverified
+        );
+        assert!(
+            validate_control_point_for_origin(DecisionOrigin::SupervisedProxy, &connector_req)
+                .is_ok()
+        );
+
+        let attributed_interactive_req = DecideRequestFrame {
+            session_owner_uid: Some(1000),
+            ..proxy_claimed_req.clone()
+        };
+        let err = validate_control_point_for_origin(
+            DecisionOrigin::Interactive,
+            &attributed_interactive_req,
+        )
+        .expect_err("interactive caller cannot assert session_owner");
+        assert!(err.starts_with("GRDR-DAEM-0004"), "{err}");
+
+        {
+            let mut guard = state.inner.lock().expect("lock state");
+            for (attempt_id, req, expected_cp) in [
+                (
+                    "att-claimed-rcpt",
+                    &proxy_claimed_req,
+                    ControlPoint::Connector,
+                ),
+                ("att-empty-rcpt", &empty_proxy_req, ControlPoint::Hook),
+            ] {
+                let out = EngineOutcome {
+                    verdict: WireVerdict::Allow,
+                    rule_id: String::new(),
+                    reason: "ok".into(),
+                    labels: Vec::new(),
+                    floor_fallback: false,
+                    degraded_reason: String::new(),
+                    consumed_grant_ids: Vec::new(),
+                    authored_records: Vec::new(),
+                    approval: None,
+                    approval_denied: false,
+                };
+                let (verdict, _spent) = commit_outcome_and_queue(
+                    &mut guard,
+                    attempt_id,
+                    req,
+                    out,
+                    now,
+                    caller.clone(),
+                    DecisionOrigin::SupervisedProxy,
+                    None,
+                )
+                .expect("commit unmediated proxy outcome");
+                let saved = guard
+                    .recent_receipts
+                    .iter()
+                    .find(|r| r.receipt_id == verdict.receipt_id)
+                    .expect("saved receipt");
+                assert_eq!(saved.control_point, expected_cp);
+                assert_ne!(saved.control_point, ControlPoint::Sandbox);
+                assert_ne!(saved.control_point, ControlPoint::Proxy);
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn effective_control_point_normalizes_unmediated_proxy_broker_gateway_through_decide_and_floor()
+    {
+        let state = engine_loss_state("effective-cp", true, Vec::new());
+        let caller = CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+            containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
+        };
+        let now = now_wall_checked().expect("wall time");
+        let make_payload = |cp: ControlPoint, prov: ProvenanceSource, session_id: &str| {
+            serde_json::to_vec(&grdr_model::ActionAttempt {
+                id: format!("att-{session_id}"),
+                session_id: session_id.to_owned(),
+                agent_name: "codex".to_owned(),
+                action_class: grdr_model::ActionClass::Exec,
+                control_point: cp,
+                target: "echo ok".to_owned(),
+                timestamp: now,
+                provenance: prov,
+                ..Default::default()
+            })
+            .expect("serialize attempt")
+        };
+
+        let cases = [
+            (
+                "req-proxy-mediated",
+                "sess-proxy-mediated",
+                WireControlPoint::Proxy,
+                DecisionOrigin::SupervisedProxy,
+                make_payload(
+                    ControlPoint::Proxy,
+                    ProvenanceSource::Mediated,
+                    "sess-proxy-mediated",
+                ),
+                WireControlPoint::Proxy,
+                ControlPoint::Proxy,
+            ),
+            (
+                "req-broker-mediated",
+                "sess-broker-mediated",
+                WireControlPoint::McpBroker,
+                DecisionOrigin::SupervisedProxy,
+                make_payload(
+                    ControlPoint::McpBroker,
+                    ProvenanceSource::Mediated,
+                    "sess-broker-mediated",
+                ),
+                WireControlPoint::McpBroker,
+                ControlPoint::McpBroker,
+            ),
+            (
+                "req-gateway-mediated",
+                "sess-gateway-mediated",
+                WireControlPoint::Gateway,
+                DecisionOrigin::SupervisedProxy,
+                make_payload(
+                    ControlPoint::Gateway,
+                    ProvenanceSource::Mediated,
+                    "sess-gateway-mediated",
+                ),
+                WireControlPoint::Gateway,
+                ControlPoint::Gateway,
+            ),
+            (
+                "req-proxy-claimed",
+                "sess-proxy-claimed",
+                WireControlPoint::Proxy,
+                DecisionOrigin::SupervisedProxy,
+                make_payload(
+                    ControlPoint::Proxy,
+                    ProvenanceSource::Claimed,
+                    "sess-proxy-claimed",
+                ),
+                WireControlPoint::Connector,
+                ControlPoint::Connector,
+            ),
+            (
+                "req-broker-claimed",
+                "sess-broker-claimed",
+                WireControlPoint::McpBroker,
+                DecisionOrigin::Interactive,
+                make_payload(
+                    ControlPoint::McpBroker,
+                    ProvenanceSource::Claimed,
+                    "sess-broker-claimed",
+                ),
+                WireControlPoint::Connector,
+                ControlPoint::Connector,
+            ),
+            (
+                "req-proxy-empty",
+                "sess-proxy-empty",
+                WireControlPoint::Proxy,
+                DecisionOrigin::SupervisedProxy,
+                Vec::new(),
+                WireControlPoint::Hook,
+                ControlPoint::Hook,
+            ),
+            (
+                "req-gateway-unverified",
+                "sess-gateway-unverified",
+                WireControlPoint::Gateway,
+                DecisionOrigin::Interactive,
+                make_payload(
+                    ControlPoint::Gateway,
+                    ProvenanceSource::Unverified,
+                    "sess-gateway-unverified",
+                ),
+                WireControlPoint::Hook,
+                ControlPoint::Hook,
+            ),
+        ];
+
+        for (req_id, session_id, wire_cp, origin, raw_payload, expected_wire, expected_model) in
+            cases
+        {
+            let frame = DecideRequestFrame {
+                request_id: req_id.to_owned(),
+                session_id: session_id.to_owned(),
+                agent: "codex".to_owned(),
+                control_point: wire_cp as i32,
+                action_class: WireActionClass::Exec as i32,
+                target: "echo ok".to_owned(),
+                command_line: "echo ok".to_owned(),
+                raw_payload,
+                ..Default::default()
+            };
+            assert_eq!(
+                effective_control_point(origin, &frame),
+                expected_wire,
+                "{req_id}"
+            );
+            assert_eq!(
+                effective_model_control_point(origin, &frame),
+                expected_model,
+                "{req_id}"
+            );
+            let verdict = state
+                .decide_request_with_origin(&frame, Some(&caller), origin, None)
+                .expect("decide_request_with_origin");
+            assert!(verdict.floor_fallback, "{req_id}");
+            assert_eq!(verdict.verdict, WireVerdict::Block as i32, "{req_id}");
+            assert_eq!(
+                verdict.rule_id, "system.engine-unavailable.exec",
+                "{req_id}"
+            );
+
+            let guard = state.inner.lock().expect("lock daemon state");
+            let saved = guard
+                .recent_receipts
+                .iter()
+                .find(|r| r.receipt_id == verdict.receipt_id)
+                .expect("saved WAL receipt");
+            assert_eq!(saved.control_point, expected_model, "{req_id}");
+            assert_ne!(saved.control_point, ControlPoint::Sandbox, "{req_id}");
+        }
+    }
+
+    #[test]
+    fn interactive_mediated_broker_and_gateway_payloads_cannot_reach_mediated_control_or_provenance()
+     {
+        let state = engine_loss_state("interactive-mediated-boundary", true, Vec::new());
+        let caller = CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+            containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
+        };
+        let now = now_wall_checked().expect("wall time");
+        let make_mediated_frame = |req_id: &str, session_id: &str, wire_cp: WireControlPoint| {
+            let model_cp = wire_cp.to_model().expect("model control point");
+            let attempt = grdr_model::ActionAttempt {
+                id: format!("att-{req_id}"),
+                session_id: session_id.to_owned(),
+                agent_name: "codex".to_owned(),
+                action_class: grdr_model::ActionClass::Exec,
+                control_point: model_cp,
+                target: "echo ok".to_owned(),
+                timestamp: now,
+                provenance: ProvenanceSource::Mediated,
+                attributes: BTreeMap::from([
+                    ("cloud.verified".into(), "true".into()),
+                    ("tenant.verified".into(), "true".into()),
+                ]),
+                ..Default::default()
+            };
+            DecideRequestFrame {
+                request_id: req_id.to_owned(),
+                session_id: session_id.to_owned(),
+                agent: "codex".to_owned(),
+                control_point: wire_cp as i32,
+                action_class: WireActionClass::Exec as i32,
+                target: "echo ok".to_owned(),
+                command_line: "echo ok".to_owned(),
+                raw_payload: serde_json::to_vec(&attempt).expect("serialize mediated attempt"),
+                ..Default::default()
+            }
+        };
+
+        for (label, wire_cp, model_cp) in [
+            (
+                "mcp-broker",
+                WireControlPoint::McpBroker,
+                ControlPoint::McpBroker,
+            ),
+            ("gateway", WireControlPoint::Gateway, ControlPoint::Gateway),
+        ] {
+            let req = make_mediated_frame(
+                &format!("req-int-{label}"),
+                &format!("sess-int-{label}"),
+                wire_cp,
+            );
+
+            assert!(
+                !proxy_payload_is_mediated(DecisionOrigin::Interactive, &req),
+                "{label}: Interactive must never satisfy proxy_payload_is_mediated"
+            );
+            assert_eq!(
+                effective_control_point(DecisionOrigin::Interactive, &req),
+                WireControlPoint::Hook,
+                "{label}: Interactive mediated payload must normalize to Hook"
+            );
+            assert_eq!(
+                effective_model_control_point(DecisionOrigin::Interactive, &req),
+                ControlPoint::Hook,
+                "{label}: Interactive mediated payload model control point must be Hook"
+            );
+            let interactive_prov =
+                verified_provenance_for_request(DecisionOrigin::Interactive, &req);
+            assert_eq!(
+                interactive_prov,
+                ProvenanceSource::Unverified,
+                "{label}: Interactive cannot reach Mediated provenance"
+            );
+            assert!(
+                interactive_prov.evidence_grade() < ProvenanceSource::Mediated.evidence_grade(),
+                "{label}: Interactive evidence_grade must stay below Mediated (2)"
+            );
+            assert!(extract_trusted_proxy_attributes(&req, DecisionOrigin::Interactive).is_empty());
+
+            let int_fwd = build_engine_forward_frame(
+                format!("fwd-int-{label}"),
+                format!("att-int-{label}"),
+                &req,
+                DecisionOrigin::Interactive,
+                1,
+                "dev-test".to_owned(),
+                Vec::new(),
+            );
+            assert_eq!(int_fwd.control_point, WireControlPoint::Hook as i32);
+            assert_eq!(int_fwd.provenance, WireProvenanceSource::Unverified as i32);
+            assert!(int_fwd.attributes.is_empty());
+
+            let int_err = state
+                .decide_request(&req, Some(&caller))
+                .expect_err("unverified interactive mediated McpBroker/Gateway must be rejected");
+            assert!(
+                int_err.starts_with("GRDR-DAEM-0004"),
+                "{label}: expected GRDR-DAEM-0004, got: {int_err}"
+            );
+
+            assert!(proxy_payload_is_mediated(
+                DecisionOrigin::SupervisedProxy,
+                &req
+            ));
+            assert_eq!(
+                effective_control_point(DecisionOrigin::SupervisedProxy, &req),
+                wire_cp
+            );
+            assert_eq!(
+                effective_model_control_point(DecisionOrigin::SupervisedProxy, &req),
+                model_cp
+            );
+            assert_eq!(
+                verified_provenance_for_request(DecisionOrigin::SupervisedProxy, &req),
+                ProvenanceSource::Mediated
+            );
+            assert!(origin_may_spend_grants(
+                DecisionOrigin::SupervisedProxy,
+                &req
+            ));
+
+            let proxy_fwd = build_engine_forward_frame(
+                format!("fwd-proxy-{label}"),
+                format!("att-proxy-{label}"),
+                &req,
+                DecisionOrigin::SupervisedProxy,
+                1,
+                "dev-test".to_owned(),
+                Vec::new(),
+            );
+            assert_eq!(proxy_fwd.control_point, wire_cp as i32);
+            assert_eq!(proxy_fwd.provenance, WireProvenanceSource::Mediated as i32);
+
+            let proxy_verdict = state
+                .decide_request_with_origin(
+                    &req,
+                    Some(&caller),
+                    DecisionOrigin::SupervisedProxy,
+                    None,
+                )
+                .expect("supervised proxy McpBroker/Gateway evaluates");
+            let guard = state.inner.lock().expect("lock daemon state");
+            let proxy_receipt = guard
+                .recent_receipts
+                .iter()
+                .find(|r| r.receipt_id == proxy_verdict.receipt_id)
+                .expect("supervised proxy receipt");
+            assert_eq!(proxy_receipt.control_point, model_cp);
+            drop(guard);
+
+            for sensor_origin in [
+                DecisionOrigin::BuiltInSensor,
+                DecisionOrigin::ExternalSensor,
+            ] {
+                assert!(!proxy_payload_is_mediated(sensor_origin, &req));
+                assert_eq!(
+                    effective_control_point(sensor_origin, &req),
+                    WireControlPoint::Hook
+                );
+                assert!(!origin_may_spend_grants(sensor_origin, &req));
+            }
+        }
+
+        let spoof_proxy =
+            make_mediated_frame("req-int-proxy", "sess-int-proxy", WireControlPoint::Proxy);
+        assert!(!proxy_payload_is_mediated(
+            DecisionOrigin::Interactive,
+            &spoof_proxy
+        ));
+        assert_eq!(
+            effective_control_point(DecisionOrigin::Interactive, &spoof_proxy),
+            WireControlPoint::Hook
+        );
+        assert_eq!(
+            verified_provenance_for_request(DecisionOrigin::Interactive, &spoof_proxy),
+            ProvenanceSource::Unverified
+        );
+        let err = state
+            .decide_request(&spoof_proxy, Some(&caller))
+            .expect_err("interactive Proxy control point must fail closed");
+        assert!(err.contains("GRDR-DAEM-0022"), "{err}");
+
+        let claimed_mcp_attempt = grdr_model::ActionAttempt {
+            id: "att-mcp-claimed".into(),
+            session_id: "sess-mcp-claimed".into(),
+            agent_name: "grdr-mcp".into(),
+            action_class: grdr_model::ActionClass::McpCall,
+            control_point: ControlPoint::McpBroker,
+            target: "srv/read_file".into(),
+            timestamp: now,
+            provenance: ProvenanceSource::Claimed,
+            ..Default::default()
+        };
+        let claimed_mcp_req = DecideRequestFrame {
+            request_id: "req-mcp-claimed".into(),
+            session_id: "sess-mcp-claimed".into(),
+            agent: "grdr-mcp".into(),
+            control_point: WireControlPoint::McpBroker as i32,
+            action_class: WireActionClass::McpCall as i32,
+            target: "srv/read_file".into(),
+            raw_payload: serde_json::to_vec(&claimed_mcp_attempt).expect("claimed mcp json"),
+            ..Default::default()
+        };
+        assert_eq!(
+            effective_control_point(DecisionOrigin::Interactive, &claimed_mcp_req),
+            WireControlPoint::Connector
+        );
+        assert_eq!(
+            verified_provenance_for_request(DecisionOrigin::Interactive, &claimed_mcp_req),
+            ProvenanceSource::Claimed
+        );
+    }
+
+    #[test]
+    fn revoked_grant_claimed_after_ipc_fails_closed_without_burning_other_grants() {
+        let base = crate::dir_guard::private_ephemeral_base_dir()
+            .join(format!("grdr-r2-grant-{}", uuid::Uuid::now_v7().simple()));
+        let state = DaemonState::initialize_unprivileged_for_test(
+            base.join("data"),
+            base.join("state"),
+            InstallProfile::User,
+        )
+        .expect("init state");
+        let now = now_wall_checked().expect("now");
+        let active_id = "grant-active-once".to_owned();
+        let revoked_id = "grant-revoked-once".to_owned();
+        let mut guard = state.inner.lock().expect("lock state");
+        let device_id = guard.device_id.clone();
+        guard.grants.push(grdr_model::Grant {
+            grant_id: active_id.clone(),
+            rule_id: "rule.ask".to_owned(),
+            session_id: "sess-r2".to_owned(),
+            device_id: device_id.clone(),
+            action_class: grdr_model::ActionClass::Exec,
+            target_pattern: "echo ok".to_owned(),
+            scope: grdr_model::GrantScope::Once,
+            grade: ApprovalGrade::G1,
+            granted_at: now,
+            expires_at: None,
+            remaining_uses: Some(1),
+            note: String::new(),
+            key_id: None,
+            signature: None,
+        });
+        guard.revoked_grant_ids.push_back(revoked_id.clone());
+
+        let req = DecideRequestFrame {
+            request_id: "req-r2".to_owned(),
+            session_id: "sess-r2".to_owned(),
+            agent: "claude-code".to_owned(),
+            control_point: WireControlPoint::Hook as i32,
+            action_class: WireActionClass::Exec as i32,
+            target: "echo ok".to_owned(),
+            ..Default::default()
+        };
+        let out = crate::decision_outcome::EngineOutcome {
+            verdict: WireVerdict::Allow,
+            rule_id: "rule.ask".to_owned(),
+            reason: "allowed by grant".to_owned(),
+            labels: Vec::new(),
+            floor_fallback: false,
+            degraded_reason: String::new(),
+            consumed_grant_ids: vec![active_id.clone(), revoked_id],
+            authored_records: Vec::new(),
+            approval: None,
+            approval_denied: false,
+        };
+        let (frame, spent) = commit_outcome_and_queue(
+            &mut guard,
+            "att-r2",
+            &req,
+            out,
+            now,
+            default_principal(),
+            DecisionOrigin::Interactive,
+            None,
+        )
+        .expect("commit fails closed cleanly");
+        assert_eq!(frame.verdict, WireVerdict::Block as i32);
+        assert_eq!(frame.rule_id, "system.invalid-grant-claim");
+        assert!(!spent);
+        assert!(
+            guard
+                .grants
+                .iter()
+                .any(|g| g.grant_id == active_id && g.remaining_uses == Some(1)),
+            "unrevoked sibling grant must not be burned"
+        );
+
+        // Duplicate IDs and expired grants must also fail closed without spending.
+        let expired_id = "grant-expired-once".to_owned();
+        let past = jiff::Timestamp::from_second(now.as_second().saturating_sub(120)).expect("past");
+        let expired_at =
+            jiff::Timestamp::from_second(now.as_second().saturating_sub(60)).expect("expired");
+        guard.grants.push(grdr_model::Grant {
+            grant_id: expired_id.clone(),
+            rule_id: "rule.ask".to_owned(),
+            session_id: "sess-r2".to_owned(),
+            device_id,
+            action_class: grdr_model::ActionClass::Exec,
+            target_pattern: "echo ok".to_owned(),
+            scope: grdr_model::GrantScope::Once,
+            grade: ApprovalGrade::G1,
+            granted_at: past,
+            expires_at: Some(expired_at),
+            remaining_uses: Some(1),
+            note: String::new(),
+            key_id: None,
+            signature: None,
+        });
+        for bad_ids in [vec![active_id.clone(), active_id.clone()], vec![expired_id]] {
+            let bad_out = crate::decision_outcome::EngineOutcome {
+                verdict: WireVerdict::Allow,
+                rule_id: "rule.ask".to_owned(),
+                reason: "allowed by grant".to_owned(),
+                labels: Vec::new(),
+                floor_fallback: false,
+                degraded_reason: String::new(),
+                consumed_grant_ids: bad_ids,
+                authored_records: Vec::new(),
+                approval: None,
+                approval_denied: false,
+            };
+            let (bad_frame, bad_spent) = commit_outcome_and_queue(
+                &mut guard,
+                "att-r3",
+                &req,
+                bad_out,
+                now,
+                default_principal(),
+                DecisionOrigin::Interactive,
+                None,
+            )
+            .expect("commit fails closed cleanly");
+            assert_eq!(bad_frame.verdict, WireVerdict::Block as i32);
+            assert_eq!(bad_frame.rule_id, "system.invalid-grant-claim");
+            assert!(!bad_spent);
+        }
+        assert!(
+            guard
+                .grants
+                .iter()
+                .any(|g| g.grant_id == active_id && g.remaining_uses == Some(1)),
+            "duplicate claim must not burn the active grant"
+        );
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn builtin_sensor_forwards_only_allowlisted_wsl_attributes_and_device_name() {
+        let req = DecideRequestFrame {
+            request_id: "req-wsl".into(),
+            session_id: "sess-wsl".into(),
+            agent: "claude".into(),
+            control_point: WireControlPoint::Sensor as i32,
+            action_class: WireActionClass::Exec as i32,
+            target: "ls".into(),
+            ..Default::default()
+        };
+        let mut attrs = std::collections::BTreeMap::new();
+        attrs.insert("wsl.session_id".into(), "7".into());
+        attrs.insert("wsl.vm_id".into(), "vm-a".into());
+        attrs.insert("wsl.distro".into(), "Ubuntu".into());
+        attrs.insert("evil.key".into(), "drop-me".into());
+        let fallback = default_principal();
+
+        let sensor_fwd = build_engine_forward_frame_with_lineage(
+            "fwd-wsl".into(),
+            "att-wsl".into(),
+            &req,
+            None,
+            &fallback,
+            &fallback,
+            DecisionOrigin::BuiltInSensor,
+            1,
+            "dev-host".into(),
+            Vec::new(),
+            false,
+            Some(&attrs),
+            Some("win-host-1"),
+        );
+        assert_eq!(sensor_fwd.device_name, "win-host-1");
+        assert_eq!(
+            sensor_fwd
+                .attributes
+                .get("wsl.session_id")
+                .map(String::as_str),
+            Some("7")
+        );
+        assert_eq!(
+            sensor_fwd.attributes.get("wsl.vm_id").map(String::as_str),
+            Some("vm-a")
+        );
+        assert_eq!(
+            sensor_fwd.attributes.get("wsl.distro").map(String::as_str),
+            Some("Ubuntu")
+        );
+        assert!(!sensor_fwd.attributes.contains_key("evil.key"));
+
+        let interactive_fwd = build_engine_forward_frame_with_lineage(
+            "fwd-int".into(),
+            "att-int".into(),
+            &req,
+            None,
+            &fallback,
+            &fallback,
+            DecisionOrigin::Interactive,
+            1,
+            "dev-host".into(),
+            Vec::new(),
+            false,
+            Some(&attrs),
+            Some("win-host-1"),
+        );
+        assert!(interactive_fwd.device_name.is_empty());
+        assert!(!interactive_fwd.attributes.contains_key("wsl.distro"));
     }
 }

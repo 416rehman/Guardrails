@@ -15,20 +15,21 @@ use grdr_wire::frame::{
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{
     ChannelProfileKind, DaemonHealthSummary, DecideRequestFrame, DecideVerdictFrame,
-    EndpointServiceKind, HelloFrame, LocalCommandKind, LocalRequestFrame, WireActionClass,
-    WireControlPoint, WireVerdict,
+    EndpointServiceKind, HelloFrame, LocalCommandKind, LocalRequestFrame, McpObservationFrame,
+    WireActionClass, WireControlPoint, WireVerdict,
 };
 use grdr_wire::peer_auth::{AuthenticatedChannel, ClientIdentityPolicy, Profile, open};
 use jiff::Timestamp;
 
 use crate::McpBrokerError;
-use crate::decision::{AsyncDecisionSource, DecideFuture, build_mcp_receipt};
+use crate::decision::{AsyncDecisionSource, DecideFuture, NotifyFuture, build_mcp_receipt};
 use crate::floor_fallback::evaluate_signed_floor;
 use crate::ipc_transport::{
     RoundError, TimeoutConfigurableStream, boot_mono_ms, client_identity_policy, default_state_dir,
-    extract_server_claims, probe_guardrails_scm, remaining_dur, resolve_service_address,
+    extract_server_claims, probe_product_services, remaining_dur, resolve_service_address,
     verify_unix_server_path_post, verify_unix_server_path_pre,
 };
+use crate::response_scan::McpResponseObservation;
 
 const DEFAULT_ACK_TIMEOUT_MS: u64 = 500;
 const MAX_VERDICT_BUDGET_MS: u64 = 2_000;
@@ -107,14 +108,8 @@ impl IpcDaemonDecisionSource {
     pub(crate) fn evaluate_with_signed_floor_fallback(
         &self,
         attempt: &ActionAttempt,
-        daemon_err: &str,
     ) -> Option<DecisionReceipt> {
-        evaluate_signed_floor(
-            attempt,
-            &self.state_dir,
-            self.profile == Profile::Protected,
-            daemon_err,
-        )
+        evaluate_signed_floor(attempt, &self.state_dir, self.profile == Profile::Protected)
     }
 }
 
@@ -132,22 +127,128 @@ impl AsyncDecisionSource for IpcDaemonDecisionSource {
                     src.profile,
                     src.endpoint_override.as_deref(),
                     src.timeout_ms,
+                    false,
                 ) {
                     Ok(frame) => Ok(verdict_to_receipt(&owned, frame, now)),
-                    Err(RoundError::Unreachable(err)) => {
-                        if let Some(floor_receipt) =
-                            src.evaluate_with_signed_floor_fallback(&owned, &err)
+                    Err(RoundError::Unreachable(_)) => {
+                        if let Some(floor_receipt) = src.evaluate_with_signed_floor_fallback(&owned)
                         {
                             return Ok(floor_receipt);
                         }
-                        Err(McpBrokerError::Transport(err))
+                        Err(McpBrokerError::Transport(
+                            grdr_messages::format_offline_floor_unavailable_reason(
+                                grdr_messages::GENERATED_BRAND_NAME,
+                                crate::CODE_MCP_FLOOR_UNTRUSTED,
+                            ),
+                        ))
                     }
+                    Err(RoundError::FailClosed(_)) => Err(McpBrokerError::FailClosed(
+                        grdr_messages::format_protection_stopped_reason(
+                            grdr_messages::GENERATED_BRAND_NAME,
+                            crate::CODE_MCP_FLOOR_UNTRUSTED,
+                        ),
+                    )),
+                }
+            })
+            .await
+            .map_err(|e| McpBrokerError::Transport(format!("blocking IPC task failed: {e}")))?
+        })
+    }
+
+    fn check_mcp_listing_approval<'a>(
+        &'a self,
+        attempt: &'a ActionAttempt,
+    ) -> crate::decision::ApprovalProbeFuture<'a> {
+        let src = self.clone();
+        let owned = attempt.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                match call_daemon_decide(
+                    &owned,
+                    src.profile,
+                    src.endpoint_override.as_deref(),
+                    src.timeout_ms,
+                    true,
+                ) {
+                    Ok(frame) => Ok(frame.approval_denied),
+                    Err(RoundError::Unreachable(err)) => Err(McpBrokerError::Transport(err)),
                     Err(RoundError::FailClosed(err)) => Err(McpBrokerError::FailClosed(err)),
                 }
             })
             .await
             .map_err(|e| McpBrokerError::Transport(format!("blocking IPC task failed: {e}")))?
         })
+    }
+
+    fn record_response_facts<'a>(&'a self, obs: &'a McpResponseObservation) -> NotifyFuture<'a> {
+        if obs.facts.is_empty() && obs.labels.is_empty() {
+            return Box::pin(async {});
+        }
+        let src = self.clone();
+        let frame_obs = McpObservationFrame {
+            request_id: format!("mcp-obs-{}", uuid::Uuid::now_v7().simple()),
+            session_id: obs.session_id.clone(),
+            server_name: obs.server_name.clone(),
+            method: obs.method.clone(),
+            source_label: obs.source_name.clone(),
+            fact_keys: obs.facts.iter().map(|f| f.key.clone()).collect(),
+            labels: obs.labels.iter().cloned().collect(),
+        };
+        Box::pin(async move {
+            let res = tokio::task::spawn_blocking(move || {
+                send_mcp_observation(
+                    &frame_obs,
+                    src.profile,
+                    src.endpoint_override.as_deref(),
+                    src.timeout_ms,
+                )
+            })
+            .await;
+            match res {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    tracing::warn!(error = %err, "failed sending MCP response observation to daemon");
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "MCP observation IPC task failed");
+                }
+            }
+        })
+    }
+}
+
+fn send_mcp_observation(
+    obs: &McpObservationFrame,
+    profile: Profile,
+    endpoint_override: Option<&str>,
+    timeout_ms: u64,
+) -> Result<(), String> {
+    obs.validate().map_err(str::to_owned)?;
+    let max_frame_bytes = embedded_max_frame_bytes().unwrap_or(1_048_576);
+    let addr = resolve_service_address(EndpointServiceKind::Decide, profile, endpoint_override)?;
+    let policy = client_identity_policy(profile)?;
+    let (ack_deadline, verdict_deadline) =
+        compute_deadlines(timeout_ms).map_err(RoundError::into_string)?;
+    let mut chan = connect_and_open(
+        EndpointServiceKind::Decide,
+        &addr,
+        profile,
+        &policy,
+        ack_deadline,
+        max_frame_bytes,
+    )
+    .map_err(RoundError::into_string)?;
+    let req_id = obs.request_id.clone();
+    let frame = WireFrame::with_payload(1, 1, WirePayload::McpObservation(obs.clone()));
+    chan.send_frame(frame)
+        .map_err(|err| format!("send McpObservation failed: {err}"))?;
+    let reply = recv_non_credit_frame(&mut chan, verdict_deadline, "observation deadline elapsed")?;
+    match reply.payload {
+        Some(WirePayload::LocalResponse(resp)) if resp.ok && resp.request_id == req_id => Ok(()),
+        Some(WirePayload::LocalResponse(resp)) => {
+            Err(format!("{}: {}", resp.error_code, resp.message))
+        }
+        _ => Err("unexpected McpObservation response frame".to_owned()),
     }
 }
 
@@ -156,6 +257,7 @@ fn call_daemon_decide(
     profile: Profile,
     endpoint_override: Option<&str>,
     timeout_ms: u64,
+    dry_run: bool,
 ) -> Result<DecideVerdictFrame, RoundError> {
     let max_frame_bytes = embedded_max_frame_bytes().unwrap_or(1_048_576);
     let addr = resolve_service_address(EndpointServiceKind::Decide, profile, endpoint_override)
@@ -171,7 +273,7 @@ fn call_daemon_decide(
         max_frame_bytes,
     )?;
     let req_id = attempt.id.clone();
-    let frame = build_decide_request_frame(attempt, max_frame_bytes)?;
+    let frame = build_decide_request_frame(attempt, max_frame_bytes, dry_run)?;
     chan.send_frame(frame)
         .map_err(|err| RoundError::FailClosed(format!("post-auth send DecideRequest: {err}")))?;
     await_verdict(&mut chan, &req_id, ack_deadline, verdict_deadline)
@@ -277,7 +379,7 @@ fn connect_and_open(
     let wall_now = clock
         .now_wall()
         .map_err(|e| RoundError::FailClosed(format!("wall clock unavailable: {e}")))?;
-    let pre_scm = probe_guardrails_scm();
+    let pre_scm = probe_product_services();
     let link = SystemConnector::default()
         .connect(
             addr,
@@ -405,6 +507,7 @@ fn validate_verdict_id(
 fn build_decide_request_frame(
     attempt: &ActionAttempt,
     frame_cap: usize,
+    dry_run: bool,
 ) -> Result<WireFrame, RoundError> {
     let raw_payload = serde_json::to_vec(attempt)
         .map_err(|e| RoundError::FailClosed(format!("serialize ActionAttempt: {e}")))?;
@@ -427,6 +530,8 @@ fn build_decide_request_frame(
             emitted_mono_ms,
             tool_name: attempt.skill_used.clone().unwrap_or_default(),
             raw_payload,
+            dry_run,
+            ..Default::default()
         }),
     );
     encode_proto_payload(&frame, frame_cap)

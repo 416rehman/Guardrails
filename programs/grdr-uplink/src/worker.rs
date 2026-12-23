@@ -25,17 +25,15 @@ use crate::staging_fs::ensure_private_staging_dir;
 use crate::tls_pin::{TlsPinPolicy, TlsTransportOptions};
 use crate::watermark::WatermarkTracker;
 use crate::worker_connect::{configure_auth, configure_transport};
-use crate::worker_http::{
-    FlushRequest, LiveEnv, execute_live_flush_batch, process_checkin_command,
-    validate_worker_config,
-};
+use crate::worker_http::{FlushRequest, LiveEnv, execute_live_flush_batch, validate_worker_config};
 use crate::worker_pool::WorkerHttpPool;
-use crate::worker_stage::{boot_mono_ms, handle_stage_artifact_command, parse_lane, wall_unix_s};
+pub(crate) use crate::worker_updates::read_clocks;
 use crate::worker_verify::{
     degraded_event, parse_and_validate_flush_directive, verify_flush_ack_and_advance,
 };
 
 pub use crate::worker_ipc::{run_stdio_daemon_worker, run_stdio_daemon_worker_with_config};
+use crate::worker_stage::{handle_stage_artifact_command, parse_lane};
 
 const MAX_TRACKED_WAL_HASHES: usize = 32_768;
 
@@ -51,11 +49,12 @@ pub struct UplinkWorkerConfig {
     pub tls_options: TlsTransportOptions,
     pub transport_signer: Option<EphemeralTransportSigner>,
     pub outbound_auth: OutboundAuth,
+    pub server_time_floor_s: Option<i64>,
     pub protected: bool,
 }
 
 #[derive(Debug)]
-struct WorkerPolicy {
+pub(crate) struct WorkerPolicy {
     device_id: String,
     network_mode: NetworkMode,
     proxy: ProxySelection,
@@ -63,30 +62,30 @@ struct WorkerPolicy {
     tls_options: TlsTransportOptions,
     pinned_anchor: Option<FleetTrustAnchor>,
     transport_signer: Option<EphemeralTransportSigner>,
-    outbound_auth: OutboundAuth,
+    pub(crate) outbound_auth: OutboundAuth,
     protected: bool,
 }
 
 /// Stateful worker coordinating fleet schedules, priority lane packing, staging, and verification.
 #[derive(Debug)]
 pub struct UplinkWorkerState {
-    policy: WorkerPolicy,
-    server_url: Option<String>,
-    schedule: ScheduleManager,
+    pub(crate) policy: WorkerPolicy,
+    pub(crate) server_url: Option<String>,
+    pub(crate) schedule: ScheduleManager,
     batcher: LaneBatcher,
-    channel: ControlChannel,
+    pub(crate) channel: ControlChannel,
     stager: OpaqueArtifactStager,
-    verifier: Option<ResponseVerifier>,
-    http_pool: WorkerHttpPool,
-    watermarks: WatermarkTracker,
-    seen_request_digests: VecDeque<String>,
-    record_hashes: BTreeMap<(Lane, u64), String>,
-    last_acked_hashes: BTreeMap<Lane, String>,
-    last_hash_hex: String,
+    pub(crate) verifier: Option<ResponseVerifier>,
+    pub(crate) http_pool: WorkerHttpPool,
+    pub(crate) watermarks: WatermarkTracker,
+    pub(crate) seen_request_digests: VecDeque<String>,
+    pub(crate) record_hashes: BTreeMap<(Lane, u64), String>,
+    pub(crate) last_acked_hashes: BTreeMap<Lane, String>,
+    pub(crate) last_hash_hex: String,
 }
 
 impl WorkerPolicy {
-    fn live_env(&self, now_wall_s: i64, now_mono_ms: u64) -> LiveEnv<'_> {
+    pub(crate) fn live_env(&self, now_wall_s: i64, now_mono_ms: u64) -> LiveEnv<'_> {
         LiveEnv {
             network_mode: &self.network_mode,
             proxy: &self.proxy,
@@ -115,6 +114,7 @@ impl Default for UplinkWorkerConfig {
             tls_options: TlsTransportOptions::default(),
             transport_signer: None,
             outbound_auth: OutboundAuth::default(),
+            server_time_floor_s: None,
             protected: false,
         }
     }
@@ -181,9 +181,12 @@ impl UplinkWorkerState {
         validate_worker_config(&config, now_wall_s)?;
         let verifier = if let Some(ref anchor) = config.pinned_anchor {
             anchor.validate()?;
+            let initial_server_time_s = config
+                .server_time_floor_s
+                .map_or(now_wall_s, |floor| floor.max(now_wall_s));
             Some(ResponseVerifier::new(
                 anchor.clone(),
-                now_wall_s,
+                initial_server_time_s,
                 now_mono_ms,
             ))
         } else {
@@ -262,6 +265,9 @@ impl UplinkWorkerState {
             ),
             "flush_spool" => self.handle_flush_spool(cmd, clock),
             "check_in" => self.handle_check_in(cmd, clock),
+            "poll_updates" => self.handle_poll_updates(cmd, clock),
+            "report_update" => self.handle_report_update(cmd, clock),
+            "fetch_commands" => self.handle_fetch_commands(cmd, clock),
             "stage_artifact" | "stage_artifact_chunk" => handle_stage_artifact_command(
                 &mut self.stager,
                 self.watermarks.durable_through(),
@@ -276,6 +282,7 @@ impl UplinkWorkerState {
                 checkin_blob: Vec::new(),
                 staged_manifest_path: String::new(),
                 degraded_reason: format!("GRDR-UPLINK-0001: unsupported command `{other}`"),
+                error_code: "GRDR-UPLINK-0001".to_owned(),
                 ..UplinkEventFrame::default()
             },
         }
@@ -298,30 +305,6 @@ impl UplinkWorkerState {
     #[must_use]
     pub fn durable_through_for(&self, lane: Lane) -> u64 {
         self.watermarks.durable_through_for(lane)
-    }
-
-    fn query_event(&self, command_id: &str, lane_raw: &str) -> UplinkEventFrame {
-        let lane = parse_lane(lane_raw).unwrap_or(Lane::Decision);
-        let state_label = format!(
-            "{:?};phase_ms={}",
-            self.channel.state(),
-            self.schedule.phase_heartbeat_ms()
-        );
-        let hash = self
-            .last_acked_hashes
-            .get(&lane)
-            .cloned()
-            .unwrap_or_else(|| self.last_hash_hex.clone());
-        UplinkEventFrame {
-            command_id: command_id.to_string(),
-            ack_lane: state_label,
-            durable_through_seq: self.watermarks.durable_through_for(lane),
-            durable_through_hash: hash,
-            checkin_blob: Vec::new(),
-            staged_manifest_path: String::new(),
-            degraded_reason: String::new(),
-            ..UplinkEventFrame::default()
-        }
     }
 
     fn handle_flush_spool(
@@ -470,72 +453,16 @@ impl UplinkWorkerState {
             }
             Err(err) => {
                 let durable = self.watermarks.durable_through_for(lane);
-                if matches!(err, UplinkError::Transport { .. }) {
+                if matches!(
+                    err,
+                    UplinkError::Transport { .. }
+                        | UplinkError::Refused { .. }
+                        | UplinkError::Unauthenticated
+                ) {
                     let _ = self.batcher.requeue_backfill_for_lane(lane, durable);
                 }
                 degraded_event(&cmd.command_id, &cmd.lane, durable, &err)
             }
         }
     }
-
-    fn prune_record_hashes_through(&mut self, lane: Lane, durable: u64) {
-        let keys: Vec<(Lane, u64)> = self
-            .record_hashes
-            .range((lane, 0)..=(lane, durable))
-            .map(|(k, _)| *k)
-            .collect();
-        for key in keys {
-            let _ = self.record_hashes.remove(&key);
-        }
-    }
-
-    fn handle_check_in(&mut self, cmd: &UplinkCommandFrame, clock: &dyn Clock) -> UplinkEventFrame {
-        let (now_mono, now_wall_s) = match read_clocks(clock) {
-            Ok(pair) => pair,
-            Err(err) => {
-                return degraded_event(
-                    &cmd.command_id,
-                    "checkin",
-                    self.watermarks.durable_through(),
-                    &err,
-                );
-            }
-        };
-
-        let outcome = match process_checkin_command(
-            &mut self.http_pool,
-            cmd,
-            self.server_url.as_deref(),
-            self.policy.live_env(now_wall_s, now_mono),
-            self.verifier.as_mut(),
-            &mut self.seen_request_digests,
-        ) {
-            Ok(out) => out,
-            Err(err) => {
-                return degraded_event(
-                    &cmd.command_id,
-                    "checkin",
-                    self.watermarks.durable_through(),
-                    &err,
-                );
-            }
-        };
-
-        self.channel.enter_subscribe("cell-0", now_mono);
-        UplinkEventFrame {
-            command_id: cmd.command_id.clone(),
-            ack_lane: outcome.server_url,
-            durable_through_seq: self.watermarks.durable_through(),
-            checkin_blob: outcome.response_body,
-            checkin_signature_b64: outcome.proof.signature_b64,
-            checkin_response_cert_b64: outcome.proof.response_cert_b64,
-            staged_manifest_path: String::new(),
-            degraded_reason: String::new(),
-            ..UplinkEventFrame::default()
-        }
-    }
-}
-
-fn read_clocks(clock: &dyn Clock) -> Result<(u64, i64), UplinkError> {
-    Ok((boot_mono_ms(clock)?, wall_unix_s(clock)?))
 }

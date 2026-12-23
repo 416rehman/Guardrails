@@ -443,8 +443,8 @@ mod tests {
             std::process::id(),
             SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
-        let owner_sid = grdr_peer_os::win_peer::current_process_sid().unwrap();
-        let sddl = format!("O:{owner_sid}D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)");
+        let sid = grdr_peer_os::win_peer::current_process_sid().unwrap();
+        let sddl = format!("O:{sid}D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)");
         let mut acceptor = WindowsNamedPipeAcceptor::bind(&endpoint, &sddl).unwrap();
         let handle = std::thread::spawn(move || -> Result<(), String> {
             let link = acceptor
@@ -640,7 +640,7 @@ mod tests {
             &[("p.slow", "ignore"), ("p.hang", "fail_closed")],
         );
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert_eq!(output.status.code(), Some(2), "{stdout}");
+        assert_eq!(output.status.code(), Some(0), "{stdout}");
         assert!(
             stdout.contains("\"permissionDecision\":\"deny\""),
             "{stdout}"
@@ -659,7 +659,7 @@ mod tests {
             &[("p.slow", "ignore"), ("p.hang", "fail_closed")],
         );
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert_eq!(output.status.code(), Some(2), "{stdout}");
+        assert_eq!(output.status.code(), Some(0), "{stdout}");
         assert!(
             stdout.contains("\"permissionDecision\":\"deny\""),
             "{stdout}"

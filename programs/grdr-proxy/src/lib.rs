@@ -39,6 +39,10 @@ mod otlp_redact;
 pub mod otlp_wire;
 pub mod peer_provenance;
 mod request_inspect;
+mod response_eventstream;
+mod response_markdown;
+mod response_markdown_dest;
+mod response_markdown_refs;
 mod response_scan;
 pub mod router;
 mod router_forward;
@@ -103,6 +107,8 @@ pub enum ProxyError {
     SessionEgressCut(String),
     #[error("GRDR-PROXY-0006: proxy transport or upstream error: {0}")]
     Transport(String),
+    #[error("GRDR-PROXY-0006: upstream payload rejected: {0}")]
+    UpstreamPayloadRejected(String),
     #[error("GRDR-PROXY-0007: daemon unavailable; proxy operating fail-closed / floor: {0}")]
     DaemonDegraded(String),
     #[error("GRDR-PROXY-0008: net.sni-mismatch TLS SNI disagrees with CONNECT target: {0}")]
@@ -112,9 +118,26 @@ pub enum ProxyError {
 pub type ProxyDecideFuture<'a> =
     Pin<Box<dyn Future<Output = Result<DecisionReceipt, ProxyError>> + Send + 'a>>;
 
+/// Authorization delegate for one mediated session (`grdr-proxy` -> `grdr-daemon`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SessionPrincipal {
+    #[serde(default)]
+    pub uid: Option<u32>,
+    #[serde(default)]
+    pub windows_sid: Option<String>,
+}
+
 /// Zero local policy state: all authorization decisions delegate to `grdr-daemon`.
 pub trait ProxyDecisionClient: Send + Sync {
     fn decide<'a>(&'a self, attempt: &'a ActionAttempt) -> ProxyDecideFuture<'a>;
+
+    fn decide_with_owner<'a>(
+        &'a self,
+        attempt: &'a ActionAttempt,
+        _session_owner: Option<&'a SessionPrincipal>,
+    ) -> ProxyDecideFuture<'a> {
+        self.decide(attempt)
+    }
 }
 
 /// Authoritative per-route tenant-restriction headers set (never appended) on upstream calls.
@@ -131,7 +154,9 @@ impl From<ProxyError> for CodedError {
             ProxyError::PolicyDenied(_) => CODE_PROXY_POLICY_DENIED,
             ProxyError::CredentialDenied(_) => CODE_PROXY_CREDENTIAL,
             ProxyError::SessionEgressCut(_) => CODE_PROXY_EGRESS_CUT,
-            ProxyError::Transport(_) => CODE_PROXY_TRANSPORT,
+            ProxyError::Transport(_) | ProxyError::UpstreamPayloadRejected(_) => {
+                CODE_PROXY_TRANSPORT
+            }
             ProxyError::DaemonDegraded(_) => CODE_PROXY_DEGRADED,
             ProxyError::SniMismatch(_) => CODE_PROXY_SNI_MISMATCH,
         };
@@ -165,9 +190,28 @@ impl TenantHeaderPolicy {
         Ok(())
     }
 
-    /// Applies tenant headers by removing all prior values and inserting the single
-    /// authoritative value so caller-supplied spoofed values are never appended.
+    /// Applies tenant headers by removing all prior values (including conflicting sibling headers
+    /// in the same provider group) and inserting the single authoritative configured value.
     pub fn apply_overwrite(&self, outbound: &mut HeaderMap) -> Result<(), ProxyError> {
+        for group in crate::tenant_extract::TENANT_POLICY_GROUPS {
+            let configures_group = group.headers.iter().any(|candidate| {
+                self.headers
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case(candidate.name))
+            });
+            if configures_group {
+                for candidate in group.headers {
+                    let hdr_name =
+                        HeaderName::from_bytes(candidate.name.as_bytes()).map_err(|e| {
+                            ProxyError::Transport(format!(
+                                "invalid header name `{}`: {e}",
+                                candidate.name
+                            ))
+                        })?;
+                    while outbound.remove(&hdr_name).is_some() {}
+                }
+            }
+        }
         for (name, val) in &self.headers {
             let hdr_name = HeaderName::from_bytes(name.as_bytes())
                 .map_err(|e| ProxyError::Transport(format!("invalid header name `{name}`: {e}")))?;
@@ -227,6 +271,8 @@ pub fn build_proxy_receipt(
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
     }
 }
 

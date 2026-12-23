@@ -46,6 +46,7 @@ sys.path.insert(0, str(HERE))
 
 import install_tool
 import minisign
+import release_check_scope
 
 ROOT = HERE.parents[2]
 PINS = ROOT / "security" / "supply-chain" / "build-tools.toml"
@@ -1000,15 +1001,229 @@ class CheckReleaseTest(Offline):
         def missing(command, timeout):
             raise FileNotFoundError(command[0])
         cases = {
-            "gh missing": missing,
-            "gh exiting 1": lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b""),
-            "output that is not JSON": lambda command, timeout: subprocess.CompletedProcess(command, 0, b"assets", b""),
-            "JSON without assets": lambda command, timeout: subprocess.CompletedProcess(command, 0, b'{"tagName": "v1"}', b""),
+            "gh missing": (missing, "FileNotFoundError"),
+            "gh exiting 1": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"secret-token-value"),
+                "exited 1",
+            ),
+            "gh rate limited": (
+                lambda command, timeout: subprocess.CompletedProcess(
+                    command, 1, b"", b"API rate limit exceeded for installation secret-token-value"
+                ),
+                "rate limit exceeded",
+            ),
+            "gh http 429 text": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"HTTP 429: too many requests"),
+                "HTTP 429",
+            ),
+            "gh 429 too many": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"429 too many requests"),
+                "HTTP 429",
+            ),
+            "gh http 403": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"HTTP 403: Forbidden"),
+                "HTTP 403",
+            ),
+            "gh http 401": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"HTTP 401: Unauthorized"),
+                "HTTP 401",
+            ),
+            "gh http 404": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"release not found"),
+                "HTTP 404",
+            ),
+            "gh http 503": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"HTTP 503: Service Unavailable"),
+                "HTTP 503",
+            ),
+            "gh unicode 5xx digits": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", "HTTP 5\u0660\u0663".encode("utf-8")),
+                "exited 1",
+            ),
+            "gh timeout": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"request timeout"),
+                "timeout",
+            ),
+            "gh timed out": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"connection timed out"),
+                "timeout",
+            ),
+            "gh str stderr": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", "HTTP 403 forbidden secret-token-value"),
+                "HTTP 403",
+            ),
+            "gh none stderr": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 2, b"", None),
+                "exited 2",
+            ),
+            "gh http 400 has no suffix": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"HTTP 400: Bad Request"),
+                "exited 1",
+            ),
+            "output that is not JSON": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 0, b"assets", b""),
+                "invalid JSON",
+            ),
+            "JSON without assets": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 0, b'{"tagName": "v1"}', b""),
+                "no asset list",
+            ),
+            "malformed asset entry": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 0, b'{"assets": [{}]}', b""),
+                "invalid asset entry",
+            ),
         }
-        for name, run in cases.items():
+        no_suffix_cases = {"gh exiting 1", "gh unicode 5xx digits", "gh none stderr", "gh http 400 has no suffix"}
+        for name, (run, expected_reason) in cases.items():
             with self.subTest(case=name), self.assertRaises(install_tool.Refusal) as refused:
                 self.check("buf", run)
             self.assertEqual(refused.exception.code, "GRDR-SUPPLY-0006")
+            self.assertIn(expected_reason, refused.exception.reason)
+            self.assertNotIn("secret-token-value", refused.exception.reason)
+            if name in no_suffix_cases:
+                self.assertNotIn("(", refused.exception.reason)
+
+
+class ReleaseCheckScopeTest(Folder):
+    def run_scope(self, *args):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = release_check_scope.main(list(args))
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def git(self, repo, *args, stdin=b"", env=None):
+        run_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        if env:
+            run_env.update(env)
+        return subprocess.run(
+            ["git", "--no-replace-objects", "-C", str(repo), *args],
+            input=stdin,
+            env=run_env,
+            capture_output=True,
+            check=True,
+        ).stdout.decode("utf-8").strip()
+
+    def commit_tree(self, repo, paths, parents=()):
+        index = self.folder / f"idx-{len(list(self.folder.glob('idx-*')))}"
+        blob = self.git(repo, "hash-object", "-w", "--stdin", stdin=b"fixture\n")
+        entries = "".join(f"100644 {blob}\t{path}\0" for path in sorted(paths)).encode("utf-8")
+        self.git(repo, "update-index", "--add", "-z", "--index-info", stdin=entries, env={"GIT_INDEX_FILE": str(index)})
+        tree = self.git(repo, "write-tree", env={"GIT_INDEX_FILE": str(index)})
+        parent_args = [arg for parent in parents for arg in ("-p", parent)]
+        return self.git(
+            repo,
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit-tree",
+            tree,
+            *parent_args,
+            "-m",
+            "fixture",
+        )
+
+    def test_unrelated_paths_exit_zero(self):
+        for paths in (
+            [],
+            ["crates/grdr-core/src/lib.rs", "docs/README.md"],
+            [".github/workflows/scan.yml", ".github/zizmor.yml"],
+            [".github/actions/install-tool-extra/file.py"],
+        ):
+            with self.subTest(paths=paths):
+                code, out, err = self.run_scope("--watch", ".github/workflows/verify.yml", "--paths", *paths)
+                self.assertEqual((code, out, err), (0, "", ""))
+
+    def test_watched_paths_exit_one_printing_matches(self):
+        cases = {
+            "pins file": ("security/supply-chain/build-tools.toml", "security/supply-chain/build-tools.toml"),
+            "pins file mixed case": ("SECURITY/SUPPLY-CHAIN/BUILD-TOOLS.TOML", "SECURITY/SUPPLY-CHAIN/BUILD-TOOLS.TOML"),
+            "install-tool action": (".github/actions/install-tool/install_tool.py", ".github/actions/install-tool/install_tool.py"),
+            "pins action": (".github/actions/pins/read_pins.py", ".github/actions/pins/read_pins.py"),
+            "verify workflow": (".github/workflows/verify.yml", ".github/workflows/verify.yml"),
+        }
+        for name, (changed_path, expected) in cases.items():
+            with self.subTest(case=name):
+                code, out, err = self.run_scope(
+                    "--watch",
+                    ".github/workflows/verify.yml",
+                    "--paths",
+                    "docs/README.md",
+                    changed_path,
+                )
+                self.assertEqual((code, out.splitlines(), err), (1, [expected], ""))
+
+    def test_watch_glob_matches_only_its_folder(self):
+        self.assertEqual(self.run_scope("--watch", "deploy/ci/**", "--paths", "deploy/ci/dast.toml")[0], 1)
+        self.assertEqual(self.run_scope("--watch", "deploy/ci/**", "--paths", "deploy/ci-extra/dast.toml")[0], 0)
+
+    def test_invalid_inputs_exit_two_fail_closed(self):
+        for args in (
+            ["--paths", "../escape"],
+            ["--paths", "/abs/path"],
+            ["--diff", "main", "HEAD"],
+            ["--diff", "0" * 40, "0" * 40],
+        ):
+            with self.subTest(args=args):
+                code, out, err = self.run_scope(*args)
+                self.assertEqual((code, out), (2, ""))
+                self.assertTrue(err.strip())
+
+    def test_diff_mode_checks_only_pr_changes_and_fails_closed_on_errors(self):
+        repo = self.folder / "repo"
+        repo.mkdir()
+        self.git(repo, "init", "-q")
+        base0 = self.commit_tree(repo, ["README.md", "security/supply-chain/build-tools.toml"])
+        base1 = self.commit_tree(repo, ["README.md", "security/supply-chain/build-tools.toml", "docs/other.md"], parents=(base0,))
+        pr_unrelated = self.commit_tree(repo, ["README.md", "security/supply-chain/build-tools.toml", "crates/a.rs"], parents=(base0,))
+        # Advance main with a pins change after branch point; unrelated PR still skips check-release.
+        blob2 = self.git(repo, "hash-object", "-w", "--stdin", stdin=b"changed\n")
+        idx = self.folder / "idx-base2"
+        entries = (
+            f"100644 {blob2}\tsecurity/supply-chain/build-tools.toml\0"
+            f"100644 {blob2}\tREADME.md\0"
+        ).encode("utf-8")
+        self.git(repo, "update-index", "--add", "-z", "--index-info", stdin=entries, env={"GIT_INDEX_FILE": str(idx)})
+        tree2 = self.git(repo, "write-tree", env={"GIT_INDEX_FILE": str(idx)})
+        base2 = self.git(
+            repo, "-c", "user.name=fixture", "-c", "user.email=fixture@example.test",
+            "commit-tree", tree2, "-p", base1, "-m", "main pins bump",
+        )
+        pr_verify = self.commit_tree(repo, ["README.md", "security/supply-chain/build-tools.toml", ".github/workflows/verify.yml"], parents=(base0,))
+
+        self.assertEqual(
+            self.run_scope("--root", str(repo), "--watch", ".github/workflows/verify.yml", "--diff", base2, pr_unrelated),
+            (0, "", ""),
+        )
+        code_verify, out_verify, _ = self.run_scope(
+            "--root", str(repo), "--watch", ".github/workflows/verify.yml", "--diff", base1, pr_verify,
+        )
+        self.assertEqual((code_verify, out_verify.splitlines()), (1, [".github/workflows/verify.yml"]))
+
+        pr_mod_pins = self.git(
+            repo, "-c", "user.name=fixture", "-c", "user.email=fixture@example.test",
+            "commit-tree", tree2, "-p", base0, "-m", "pr pins bump",
+        )
+        code_mod, out_mod, _ = self.run_scope(
+            "--root", str(repo), "--watch", ".github/workflows/verify.yml", "--diff", base0, pr_mod_pins,
+        )
+        self.assertEqual((code_mod, out_mod.splitlines()), (1, ["security/supply-chain/build-tools.toml"]))
+
+        self.assertEqual(self.run_scope("--root", str(repo), "--diff", "1" * 40, pr_unrelated)[0], 2)
+
+        self.git(repo, "replace", base0, base1)
+        self.assertEqual(self.run_scope("--root", str(repo), "--diff", base0, pr_unrelated)[0], 2)
+
+    def test_workflows_gate_github_api_calls_on_pull_requests(self):
+        scan_yml = (ROOT / ".github" / "workflows" / "scan.yml").read_text(encoding="utf-8")
+        self.assertIn("zizmorcore/zizmor-action@", scan_yml)
+        self.assertIn("online-audits: ${{ github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}", scan_yml)
+
+        verify_yml = (ROOT / ".github" / "workflows" / "verify.yml").read_text(encoding="utf-8")
+        self.assertIn("check_release: ${{ steps.plan.outputs.check_release }}", verify_yml)
+        self.assertIn("release_check_scope.py", verify_yml)
+        self.assertIn("--watch .github/workflows/verify.yml", verify_yml)
+        self.assertIn("if: matrix.os == 'ubuntu-26.04' && (github.event_name != 'pull_request' || needs.plan.outputs.check_release == 'true')", verify_yml)
 
 
 if __name__ == "__main__":

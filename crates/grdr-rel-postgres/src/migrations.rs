@@ -2,9 +2,11 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_ports::{
-    DEVICE_LAST_SEEN_INDEX_SQL, DialectMigration, SQLITE_CORE_TABLES_SQL, SQLITE_OPERATOR_KV_SQL,
+    DEVICE_LAST_SEEN_INDEX_SQL, DialectMigration, SQLITE_CORE_TABLES_SQL,
+    SQLITE_JUDGE_VERDICT_CACHE_SQL, SQLITE_NO_OP_SQL, SQLITE_OPERATOR_KV_SQL,
     SQLITE_TOKEN_USE_LEDGER_SQL, STEP_CORE_TABLES, STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH,
-    STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV, STEP_TOKEN_USE_LEDGER,
+    STEP_JOBS_AND_OUTBOX, STEP_JUDGE_VERDICT_CACHE, STEP_OPERATOR_KV, STEP_OPERATOR_KV_REALM,
+    STEP_OPERATOR_KV_ROLE, STEP_TOKEN_USE_LEDGER,
 };
 
 const CORE_TABLES_SQL: &str = r#"
@@ -334,6 +336,105 @@ CREATE TABLE IF NOT EXISTS operator_kv (
 );
 "#;
 
+/// Only a transaction that declared the operator realm (`SET LOCAL grdr.realm = 'operator'`)
+/// sees or changes a row, so a tenant query, which sets only its organisation, reads nothing.
+/// Defence in depth: the boundary is the `grdr_operator` role, the only one granted
+/// `operator_kv` (`OPERATOR_KV_ROLE_POSTGRES_SQL`).
+const OPERATOR_KV_REALM_POSTGRES_SQL: &str = r#"
+ALTER TABLE operator_kv ENABLE ROW LEVEL SECURITY;
+ALTER TABLE operator_kv FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS operator_kv_realm_rls ON operator_kv;
+CREATE POLICY operator_kv_realm_rls ON operator_kv FOR ALL
+    USING (current_setting('grdr.realm', true) = 'operator')
+    WITH CHECK (current_setting('grdr.realm', true) = 'operator');
+"#;
+
+/// Only `grdr_operator` keeps access to `operator_kv`, so a tenant statement, even one that
+/// declares the realm, fails with `permission denied`. The role is created without a login when
+/// it does not exist; the deployment gives it a credential. Every other grant, table or column,
+/// including ones `ALTER DEFAULT PRIVILEGES` added at creation, is revoked.
+const OPERATOR_KV_ROLE_POSTGRES_SQL: &str = r#"
+DO $role$
+DECLARE
+    schema_name text := current_schema();
+    target_sql text;
+    target regclass;
+    grantee_oid oid;
+    grantee_sql text;
+BEGIN
+    IF schema_name IS NULL THEN
+        RAISE EXCEPTION 'no current schema selected when granting operator_kv to grdr_operator';
+    END IF;
+    target_sql := format('%I.%I', schema_name, 'operator_kv');
+    target := to_regclass(target_sql);
+    IF target IS NULL THEN
+        RAISE EXCEPTION 'operator_kv not found in current schema %', schema_name;
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'grdr_operator') THEN
+        CREATE ROLE grdr_operator NOLOGIN;
+    END IF;
+    FOR grantee_oid IN
+        SELECT grants.grantee
+        FROM pg_class AS tbl CROSS JOIN LATERAL aclexplode(tbl.relacl) AS grants
+        WHERE tbl.oid = target AND grants.grantee <> tbl.relowner
+        UNION
+        SELECT grants.grantee
+        FROM pg_attribute AS col CROSS JOIN LATERAL aclexplode(col.attacl) AS grants
+        WHERE col.attrelid = target
+    LOOP
+        grantee_sql := CASE WHEN grantee_oid = 0 THEN 'PUBLIC'
+                            ELSE quote_ident(pg_get_userbyid(grantee_oid)) END;
+        EXECUTE format('REVOKE ALL ON TABLE %s FROM %s', target_sql, grantee_sql);
+    END LOOP;
+    EXECUTE format('GRANT USAGE ON SCHEMA %I TO grdr_operator', schema_name);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %s TO grdr_operator', target_sql);
+END
+$role$;
+"#;
+
+const JUDGE_VERDICT_CACHE_PG_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS judge_verdict_cache (
+    organisation_id TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    content_digest TEXT NOT NULL CHECK (content_digest ~ '^[0-9a-f]{64}$'),
+    prompt_pack_version TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'resolved')),
+    verdict TEXT CHECK (verdict IS NULL OR verdict IN ('benign', 'suspicious', 'malicious')),
+    could_not_look_cause TEXT CHECK (could_not_look_cause IS NULL),
+    reason_code TEXT NOT NULL,
+    started_at_ms BIGINT NOT NULL,
+    recorded_at_ms BIGINT,
+    last_used_at_ms BIGINT NOT NULL,
+    CHECK (
+        (status = 'pending' AND verdict IS NULL AND recorded_at_ms IS NULL)
+        OR (status = 'resolved' AND verdict IS NOT NULL AND recorded_at_ms IS NOT NULL)
+    ),
+    PRIMARY KEY (organisation_id, purpose, content_digest, prompt_pack_version, model_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_judge_verdict_cache_lru
+    ON judge_verdict_cache (organisation_id, status, last_used_at_ms DESC);
+
+ALTER TABLE judge_verdict_cache ENABLE ROW LEVEL SECURITY;
+ALTER TABLE judge_verdict_cache FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS judge_verdict_cache_select_rls ON judge_verdict_cache;
+CREATE POLICY judge_verdict_cache_select_rls ON judge_verdict_cache FOR SELECT USING (
+    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+);
+DROP POLICY IF EXISTS judge_verdict_cache_insert_rls ON judge_verdict_cache;
+CREATE POLICY judge_verdict_cache_insert_rls ON judge_verdict_cache FOR INSERT WITH CHECK (
+    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+);
+DROP POLICY IF EXISTS judge_verdict_cache_update_rls ON judge_verdict_cache;
+CREATE POLICY judge_verdict_cache_update_rls ON judge_verdict_cache FOR UPDATE
+    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''))
+    WITH CHECK (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+DROP POLICY IF EXISTS judge_verdict_cache_delete_rls ON judge_verdict_cache;
+CREATE POLICY judge_verdict_cache_delete_rls ON judge_verdict_cache FOR DELETE
+    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+"#;
+
 pub const POSTGRES_MIGRATIONS: &[DialectMigration] = &[
     DialectMigration {
         step: &STEP_CORE_TABLES,
@@ -358,6 +459,18 @@ pub const POSTGRES_MIGRATIONS: &[DialectMigration] = &[
     DialectMigration {
         step: &STEP_TOKEN_USE_LEDGER,
         sql: TOKEN_USE_LEDGER_PG_SQL,
+    },
+    DialectMigration {
+        step: &STEP_OPERATOR_KV_REALM,
+        sql: OPERATOR_KV_REALM_POSTGRES_SQL,
+    },
+    DialectMigration {
+        step: &STEP_OPERATOR_KV_ROLE,
+        sql: OPERATOR_KV_ROLE_POSTGRES_SQL,
+    },
+    DialectMigration {
+        step: &STEP_JUDGE_VERDICT_CACHE,
+        sql: JUDGE_VERDICT_CACHE_PG_SQL,
     },
 ];
 
@@ -385,5 +498,17 @@ pub(crate) const OFFLINE_MIGRATIONS: &[DialectMigration] = &[
     DialectMigration {
         step: &STEP_TOKEN_USE_LEDGER,
         sql: SQLITE_TOKEN_USE_LEDGER_SQL,
+    },
+    DialectMigration {
+        step: &STEP_OPERATOR_KV_REALM,
+        sql: SQLITE_NO_OP_SQL,
+    },
+    DialectMigration {
+        step: &STEP_OPERATOR_KV_ROLE,
+        sql: SQLITE_NO_OP_SQL,
+    },
+    DialectMigration {
+        step: &STEP_JUDGE_VERDICT_CACHE,
+        sql: SQLITE_JUDGE_VERDICT_CACHE_SQL,
     },
 ];

@@ -81,7 +81,9 @@ impl Reply {
 
 impl Fleet {
     fn start() -> Self {
-        let state = AppState::init(StorageBackend::Memory, false).expect("server state");
+        let state = AppState::init(StorageBackend::Memory, false)
+            .expect("server state")
+            .with_placed_fleet_key();
         let app = routes::build_router(state.clone(), None);
         let pinned = state.trusted_keys();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -104,6 +106,7 @@ impl Fleet {
                 .iter()
                 .map(|k| (k.key_id.clone(), k.public_key_b64.clone()))
                 .collect::<BTreeMap<_, _>>(),
+            deployment_root: grdr_uplink::deployment_root::DeploymentRootPin::Unpinned,
         }
     }
 
@@ -228,6 +231,8 @@ impl Device {
             device_public_key: None,
             last_refusal,
             server_tls: None,
+            leaving: false,
+            inventory_delta: None,
         })
         .expect("request json");
         let headers = self.endpoint.headers(CHECKIN_PATH, &body);
@@ -340,7 +345,10 @@ fn server_reply_is_accepted_by_the_uplink_worker_and_the_daemon_verifier() {
         .expect("the daemon verifier accepts the proof the worker forwards");
     let (server_packs, server_kill_switch) = fleet.runtime.block_on(async {
         let guard = fleet.state.inner.read().await;
-        (guard.packs.clone(), guard.kill_switch.clone())
+        (
+            guard.packs_for(crate::auth::DEFAULT_TENANT).to_vec(),
+            guard.kill_switch_for(crate::auth::DEFAULT_TENANT).clone(),
+        )
     });
     assert_eq!(applied.device.id, test_device_id(DEVICE_LABEL));
     assert!(!applied.packs.is_empty());
@@ -741,6 +749,7 @@ fn a_check_in_trims_the_audit_log_to_its_retention_bound() {
             actor: "test".to_owned(),
             summary: "filler".to_owned(),
             target: "none".to_owned(),
+            org_id: None,
         });
         guard.audit = vec![filler; 700];
         guard.audit.len()
@@ -766,7 +775,8 @@ fn a_device_key_is_stored_with_the_purposes_the_server_gives_it() {
     let token = fleet
         .runtime
         .block_on(deployment_key(&fleet.state, 1))
-        .plaintext_token;
+        .plaintext_token
+        .clone();
     assert_eq!(
         fleet
             .post(endpoint.request(ENROL_DEVICE_PATH, &report, Some(&token)))

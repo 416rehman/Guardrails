@@ -72,10 +72,20 @@ impl TestEndpoint {
         path: &str,
         body: &[u8],
     ) -> crate::device_auth::EndpointRequest {
+        crate::device_auth::EndpointRequest::from_test(state, self.proof(state, path, body))
+            .unwrap()
+    }
+
+    fn proof(
+        &self,
+        state: &AppState,
+        path: &str,
+        body: &[u8],
+    ) -> grdr_wire::device_request::DeviceRequestProof {
         let now = Timestamp::now().as_second();
         let headers = self.headers(path, body);
         let uri = format!("https://{HOST}{path}");
-        let proof = grdr_wire::device_request::SignedDeviceRequest {
+        grdr_wire::device_request::SignedDeviceRequest {
             target: grdr_wire::device_request::DeviceRequestTarget {
                 method: "POST",
                 uri: &uri,
@@ -90,8 +100,19 @@ impl TestEndpoint {
             signature: &headers.signature,
         }
         .verify(state.fleet_replies.deployment_id(), now)
-        .unwrap();
-        crate::device_auth::EndpointRequest::from_test(state, proof).unwrap()
+        .unwrap()
+    }
+
+    /// A verified request from this endpoint that presents `token` to join.
+    pub(crate) fn endpoint_request_with_token(
+        &self,
+        state: &AppState,
+        token: &str,
+    ) -> crate::device_auth::EndpointRequest {
+        crate::device_auth::EndpointRequest::joining_for_test(
+            self.proof(state, CHECKIN_PATH, b"{}"),
+            token,
+        )
     }
 
     pub(crate) fn report(&self, hostname: &str) -> Value {
@@ -167,13 +188,18 @@ pub(crate) fn request_with_proof(
 
 pub(crate) async fn deployment_key(state: &AppState, max_uses: u32) -> CreateDeploymentKeyResponse {
     state
-        .create_deployment_key(CreateDeploymentKeyRequest {
-            label: "Fleet".into(),
-            wave: String::new(),
-            install_profile: "user".into(),
-            max_uses,
-            ttl_days: 1,
-        })
+        .create_deployment_key(
+            crate::auth::DEFAULT_TENANT,
+            CreateDeploymentKeyRequest {
+                label: "Fleet".into(),
+                wave: String::new(),
+                install_profile: Some(grdr_model::InstallProfile::User),
+                max_uses,
+                ttl_days: 1,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
         .await
         .unwrap()
 }
@@ -191,22 +217,34 @@ const REVOKE_DEVICE: &str = "/grdr.api.inventory.v1alpha1.InventoryService/Revok
 const REENROL_DEVICE: &str = "/grdr.api.inventory.v1alpha1.InventoryService/AllowDeviceReenrolment";
 
 async fn console(app: &Router, path: &str, token: &str, body: &Value) -> StatusCode {
-    post(
+    let auth_header = format!("Bearer {token}");
+    let raw = body.to_string();
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("content-type", "application/json"),
+        ("authorization", &auth_header),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
         app,
-        Request::post(path)
-            .header("content-type", "application/json")
-            .header("authorization", format!("Bearer {token}"))
-            .header("x-grdr-confirm", "confirmed")
-            .body(Body::from(body.to_string()))
-            .unwrap(),
+        axum::http::Method::POST,
+        path,
+        &src,
+        raw.as_bytes(),
     )
-    .await
-    .0
+    .await;
+    let mut builder = Request::post(path)
+        .header("content-type", "application/json")
+        .header("authorization", auth_header);
+    for (k, v) in confirm {
+        builder = builder.header(k, v);
+    }
+    post(app, builder.body(Body::from(raw)).unwrap()).await.0
 }
 
 #[tokio::test]
 async fn checkin_and_enrollment_require_distinct_credentials_and_bind_identity() {
-    let state = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(crate::store::StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = crate::routes::build_router(state.clone(), None);
     let a = TestEndpoint::named(&state, "a");
     let b = TestEndpoint::named(&state, "b");
@@ -300,8 +338,12 @@ async fn checkin_and_enrollment_require_distinct_credentials_and_bind_identity()
 
 #[tokio::test]
 async fn transport_credential_is_bound_to_its_deployment() {
-    let first = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
-    let second = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
+    let first = AppState::init(crate::store::StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
+    let second = AppState::init(crate::store::StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let first_app = crate::routes::build_router(first.clone(), None);
     let second_app = crate::routes::build_router(second.clone(), None);
     let first_endpoint = TestEndpoint::named(&first, "endpoint");
@@ -335,7 +377,9 @@ async fn transport_credential_is_bound_to_its_deployment() {
 
 #[tokio::test]
 async fn enrollment_proof_binds_the_token_and_content_type() {
-    let state = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(crate::store::StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = crate::routes::build_router(state.clone(), None);
     let endpoint = TestEndpoint::named(&state, "endpoint");
     let key = deployment_key(&state, 1).await;
@@ -365,7 +409,7 @@ async fn enrollment_proof_binds_the_token_and_content_type() {
     assert!(state.inner.read().await.devices.is_empty());
     assert!(
         state
-            .deployment_keys()
+            .deployment_keys(crate::auth::DEFAULT_TENANT)
             .unwrap()
             .iter()
             .all(|key| key.used_count == 0)
@@ -375,14 +419,18 @@ async fn enrollment_proof_binds_the_token_and_content_type() {
 
 #[tokio::test]
 async fn expired_deployment_key_refuses_enrollment_without_spending_a_use() {
-    let state = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(crate::store::StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = crate::routes::build_router(state.clone(), None);
     let endpoint = TestEndpoint::named(&state, "expired-deployment");
-    let mut expired = deployment_key(&state, 1).await.key;
+    let mut expired = deployment_key(&state, 1).await.key.clone();
     expired.id = "key-expired".into();
     expired.expires_at = Timestamp::UNIX_EPOCH.to_string();
     let token = "test-expired-deployment-token";
-    state.issue_deployment_credential(&expired, token).unwrap();
+    state
+        .issue_deployment_credential(crate::auth::DEFAULT_TENANT, &expired, token)
+        .unwrap();
 
     let req = endpoint.request(ENROL_DEVICE_PATH, &endpoint.report("expired"), Some(token));
     assert_eq!(post(&app, req).await.0, StatusCode::FORBIDDEN);
@@ -395,7 +443,7 @@ async fn expired_deployment_key_refuses_enrollment_without_spending_a_use() {
             && entry.summary == crate::store::device_credentials::CODE_DEVICE_FORBIDDEN
     }));
     let expired = state
-        .deployment_keys()
+        .deployment_keys(crate::auth::DEFAULT_TENANT)
         .unwrap()
         .into_iter()
         .find(|key| key.id == expired.id)
@@ -407,7 +455,10 @@ async fn expired_deployment_key_refuses_enrollment_without_spending_a_use() {
 #[tokio::test]
 async fn quotas_and_revocation_survive_server_restart() {
     let dir = std::env::temp_dir().join(format!("grdr-device-auth-{}", uuid::Uuid::now_v7()));
-    let open = || AppState::init(crate::store::StorageBackend::Disk(dir.clone()), false).unwrap();
+    let open = || {
+        crate::fleet_key::ensure_online_keys(&dir);
+        AppState::init(crate::store::StorageBackend::Disk(dir.clone()), false).unwrap()
+    };
     let state = open();
     let app = crate::routes::build_router(state.clone(), None);
     let key = deployment_key(&state, 1).await;
@@ -480,7 +531,9 @@ async fn rotation_reenrollment_and_revocation_require_the_right_keys_and_realm()
         NEXT_DEVICE_KEY_DOMAIN, ROTATE_DEVICE_KEY_PATH, next_device_key_payload,
     };
 
-    let state = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(crate::store::StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let security = ServerSecurityConfig {
         api_token: Some("console".into()),
         operator_token: Some("operator".into()),
@@ -491,7 +544,8 @@ async fn rotation_reenrollment_and_revocation_require_the_right_keys_and_realm()
                     principal_id: "acc_foreign".into(),
                     tenant_id: "org-other".into(),
                     plane: AuthPlane::Console,
-                    scopes: vec!["*".into()],
+                    kind: crate::auth::PrincipalKind::ServiceAccount,
+                    roles: crate::access::builtin_roles_without_response(),
                     assurance: ConfirmAssertion::StepUpVerified,
                 },
             ),
@@ -501,7 +555,8 @@ async fn rotation_reenrollment_and_revocation_require_the_right_keys_and_realm()
                     principal_id: "acc_reader".into(),
                     tenant_id: crate::auth::DEFAULT_TENANT.into(),
                     plane: AuthPlane::Console,
-                    scopes: vec!["keys:read".into()],
+                    kind: crate::auth::PrincipalKind::ServiceAccount,
+                    roles: vec!["auditor".into()],
                     assurance: ConfirmAssertion::StepUpVerified,
                 },
             ),
@@ -511,7 +566,8 @@ async fn rotation_reenrollment_and_revocation_require_the_right_keys_and_realm()
                     principal_id: "session:device-management".into(),
                     tenant_id: crate::auth::DEFAULT_TENANT.into(),
                     plane: AuthPlane::Console,
-                    scopes: vec!["*".into()],
+                    kind: crate::auth::PrincipalKind::ServiceAccount,
+                    roles: crate::access::builtin_roles_without_response(),
                     assurance: ConfirmAssertion::StepUpVerified,
                 },
             ),
@@ -645,7 +701,7 @@ async fn rotation_reenrollment_and_revocation_require_the_right_keys_and_realm()
     }
     assert_eq!(
         console(&app, REVOKE_DEVICE, "other-org", &revoke).await,
-        StatusCode::FORBIDDEN
+        StatusCode::NOT_FOUND
     );
     assert_eq!(
         console(&app, REVOKE_DEVICE, "read-only", &revoke).await,
@@ -734,6 +790,8 @@ fn receipt(device_id: &str, grant: Option<&str>) -> grdr_model::DecisionReceipt 
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
     }
 }
 
@@ -760,7 +818,9 @@ fn grant(device_id: &str, id: &str) -> grdr_model::Grant {
 async fn ingest_rejects_entire_batch_for_invalid_receipt_or_foreign_grant() {
     use grdr_wire::device_request::INGEST_PATH;
 
-    let state = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(crate::store::StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = crate::routes::build_router(state.clone(), None);
     let a = TestEndpoint::named(&state, "a");
     let b = TestEndpoint::named(&state, "b");
@@ -877,7 +937,9 @@ async fn ingest_rejects_entire_batch_for_invalid_receipt_or_foreign_grant() {
 
 #[tokio::test]
 async fn a_stored_receipt_is_verified_only_against_its_own_device_keys() {
-    let state = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(crate::store::StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = crate::routes::build_router(state.clone(), None);
     let a = TestEndpoint::named(&state, "a");
     let b = TestEndpoint::named(&state, "b");
@@ -896,7 +958,8 @@ async fn a_stored_receipt_is_verified_only_against_its_own_device_keys() {
         target: record.target.clone(),
         summary: None,
     }
-    .into_attempt("sess-test", &b.id, "b", "test", record.decided_at);
+    .into_attempt("test", record.decided_at)
+    .expect("attempt identity");
     {
         let mut data = state.inner.write().await;
         data.attempts.push(attempt);
@@ -932,7 +995,9 @@ fn signed_grant_with(
 async fn checkin_returns_only_active_verified_device_scoped_grants() {
     use grdr_model::GrantScope;
 
-    let state = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(crate::store::StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = crate::routes::build_router(state.clone(), None);
     let a = TestEndpoint::named(&state, "a");
     let b = TestEndpoint::named(&state, "b");
@@ -1023,7 +1088,9 @@ async fn ingest_refuses_exhausted_and_expired_grants_while_preserving_idempotent
     use grdr_model::GrantScope;
     use grdr_wire::device_request::INGEST_PATH;
 
-    let state = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(crate::store::StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = crate::routes::build_router(state.clone(), None);
     let a = TestEndpoint::named(&state, "a");
     a.enrol(&app, &state, "a").await;
@@ -1120,7 +1187,9 @@ async fn rotation_and_reenrollment_reject_reuse_of_current_historical_or_foreign
         NEXT_DEVICE_KEY_DOMAIN, ROTATE_DEVICE_KEY_PATH, next_device_key_payload,
     };
 
-    let state = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(crate::store::StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = crate::routes::build_router(state.clone(), None);
     let a = TestEndpoint::named(&state, "a");
     let b = TestEndpoint::named(&state, "b");
@@ -1244,7 +1313,10 @@ async fn historical_prerotation_receipts_stay_verified_across_rotation_and_disk_
     };
 
     let dir = std::env::temp_dir().join(format!("grdr-rotate-persist-{}", uuid::Uuid::now_v7()));
-    let open = || AppState::init(crate::store::StorageBackend::Disk(dir.clone()), false).unwrap();
+    let open = || {
+        crate::fleet_key::ensure_online_keys(&dir);
+        AppState::init(crate::store::StorageBackend::Disk(dir.clone()), false).unwrap()
+    };
 
     let state = open();
     let app = crate::routes::build_router(state.clone(), None);
@@ -1408,7 +1480,9 @@ async fn ingest_rejects_grant_mismatch_or_excessive_clock_skew() {
     use grdr_model::{ActionClass, GrantScope, receipt_target_fingerprint};
     use grdr_wire::device_request::INGEST_PATH;
 
-    let state = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(crate::store::StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = crate::routes::build_router(state.clone(), None);
     let a = TestEndpoint::named(&state, "a");
     a.enrol(&app, &state, "a").await;
@@ -1576,7 +1650,10 @@ async fn post_rotation_k2_ingest_accepts_prerotation_k1_receipt_retries_and_pres
     };
 
     let dir = std::env::temp_dir().join(format!("grdr-rotate-retry-{}", uuid::Uuid::now_v7()));
-    let open = || AppState::init(crate::store::StorageBackend::Disk(dir.clone()), false).unwrap();
+    let open = || {
+        crate::fleet_key::ensure_online_keys(&dir);
+        AppState::init(crate::store::StorageBackend::Disk(dir.clone()), false).unwrap()
+    };
 
     let state = open();
     let app = crate::routes::build_router(state.clone(), None);
@@ -1723,7 +1800,9 @@ async fn post_rotation_k2_ingest_accepts_prerotation_k1_receipt_retries_and_pres
 
 #[tokio::test]
 async fn enrol_device_rejects_replayed_nonce() {
-    let state = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(crate::store::StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = crate::routes::build_router(state.clone(), None);
     let key = deployment_key(&state, 2).await;
     let a = TestEndpoint::named(&state, "a");
@@ -1803,7 +1882,7 @@ async fn enrol_device_rejects_replayed_nonce() {
         .0,
         StatusCode::UNAUTHORIZED
     );
-    let keys_before = state.deployment_keys().unwrap();
+    let keys_before = state.deployment_keys(crate::auth::DEFAULT_TENANT).unwrap();
     assert_eq!(keys_before[0].used_count, 1);
 
     let fresh_proof = replacement
@@ -1834,7 +1913,9 @@ async fn enrol_device_rejects_replayed_nonce() {
 
 #[tokio::test]
 async fn device_routes_throttle_unauthenticated_flood_without_evicting_authenticated_denials() {
-    let state = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(crate::store::StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = crate::routes::build_router(state.clone(), None);
     let a = TestEndpoint::named(&state, "a");
     a.enrol(&app, &state, "a").await;
@@ -1882,6 +1963,7 @@ async fn device_routes_throttle_unauthenticated_flood_without_evicting_authentic
 #[tokio::test]
 async fn enrolment_rollback_removes_orphan_inventory_row_on_audit_failure() {
     let dir = std::env::temp_dir().join(format!("grdr-b1-rollback-{}", uuid::Uuid::now_v7()));
+    crate::fleet_key::ensure_online_keys(&dir);
     let state = AppState::init(crate::store::StorageBackend::Disk(dir.clone()), false).unwrap();
     let app = crate::routes::build_router(state.clone(), None);
     let a = TestEndpoint::named(&state, "a");
@@ -1916,7 +1998,7 @@ async fn enrolment_rollback_removes_orphan_inventory_row_on_audit_failure() {
         .inventory_device(&a.id)
         .unwrap();
     assert!(stored.is_none(), "orphan inventory row left after rollback");
-    let keys = state.deployment_keys().unwrap();
+    let keys = state.deployment_keys(crate::auth::DEFAULT_TENANT).unwrap();
     assert_eq!(keys[0].used_count, 0);
 
     state.kv.delete("server_state", "audit").unwrap();
@@ -1948,6 +2030,7 @@ async fn ingest_dedup_survives_500_event_eviction_and_connect_enforces_max_batch
     use grdr_wire::device_request::INGEST_PATH;
 
     let dir = std::env::temp_dir().join(format!("grdr-dedup-500-{}", uuid::Uuid::now_v7()));
+    crate::fleet_key::ensure_online_keys(&dir);
     let state = AppState::init(crate::store::StorageBackend::Disk(dir.clone()), false).unwrap();
     let app = crate::routes::build_router(state.clone(), None);
     let a = TestEndpoint::named(&state, "a");
@@ -2048,6 +2131,7 @@ async fn ingest_dedup_survives_500_event_eviction_and_connect_enforces_max_batch
 #[tokio::test]
 async fn audit_endpoint_preserves_concurrent_in_memory_audit_entries() {
     let dir = std::env::temp_dir().join(format!("grdr-audit-merge-{}", uuid::Uuid::now_v7()));
+    crate::fleet_key::ensure_online_keys(&dir);
     let state = AppState::init(crate::store::StorageBackend::Disk(dir.clone()), false).unwrap();
     state
         .audit_endpoint("device.seed", "a", "a", "seed")
@@ -2062,6 +2146,7 @@ async fn audit_endpoint_preserves_concurrent_in_memory_audit_entries() {
             actor: "console-admin".into(),
             summary: "concurrent in-memory mutation".into(),
             target: "rule-1".into(),
+            org_id: None,
             policy_change: None,
         },
     );
@@ -2082,7 +2167,9 @@ async fn trusted_proxy_isolates_client_ips_and_ingest_bypasses_enrolment_hourly_
     use grdr_wire::device_request::INGEST_PATH;
     use std::net::SocketAddr;
 
-    let mut state = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
+    let mut state = AppState::init(crate::store::StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let mut limits = (*state.limits).clone();
     limits.server.enrolment.default_rate_per_hour = 2;
     state.limits = std::sync::Arc::new(limits);

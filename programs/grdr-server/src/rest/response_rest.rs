@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use grdr_model::proto_conv::{
     approval_to_proto, deployment_key_to_proto, integration_to_proto, kill_switch_to_proto,
     proto_to_finding_lifecycle, proto_to_kill_action, proto_to_kill_scope,
+    proto_to_requested_install_profile,
 };
 use grdr_model::{
     CreateDeploymentKeyRequest as ModelCreateKeyReq, DecideApprovalInput, GrantScope, KillAction,
@@ -33,10 +34,15 @@ pub async fn get_kill_switch(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("response:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
-    let ks = state.inner.read().await.kill_switch.clone();
+    let ks = state
+        .inner
+        .read()
+        .await
+        .kill_switch_for(&auth.tenant_id)
+        .clone();
     let tag = super::etag::source_etag(&state, &auth, super::endpoints::EtagSource::KillSwitch);
     super::etag::with_tag(
         Json(json!({ "killSwitch": kill_switch_to_proto(&ks) })).into_response(),
@@ -49,10 +55,7 @@ pub async fn put_kill_switch(
     Extension(auth): Extension<AuthContext>,
     body: axum::body::Bytes,
 ) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("response:kill", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Typed)) {
         return api_error_json_response(&err);
     }
     let Ok(Value::Object(obj)) =
@@ -66,6 +69,9 @@ pub async fn put_kill_switch(
     let Some(scope) = obj.get("scope").and_then(parse_kill_scope) else {
         return bad_arg("Missing or invalid kill-switch scope");
     };
+    if let Err(err) = crate::access::require_kill_scope(&state, &auth, scope) {
+        return api_error_json_response(&err);
+    }
     let target_id = match obj_strict_opt_str(&obj, "targetId", "target_id") {
         Ok(v) => v.unwrap_or_default(),
         Err(msg) => return bad_arg(&msg),
@@ -85,7 +91,7 @@ pub async fn put_kill_switch(
         reason,
         duration_minutes,
     };
-    match state.set_kill_switch(input).await {
+    match state.set_kill_switch_as(&auth, input).await {
         Ok(ks) => {
             state.bump_revision(CollectionKind::KillSwitch);
             state.bump_revision(CollectionKind::AuditEvents);
@@ -101,10 +107,7 @@ pub async fn update_finding(
     Path(id): Path<String>,
     Json(req): Json<UpdateFindingRequest>,
 ) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("response:write", AssuranceRule::None),
-    ) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::None)) {
         return api_error_json_response(&err);
     }
     let Some(lifecycle) = proto_to_finding_lifecycle(req.lifecycle) else {
@@ -112,7 +115,9 @@ pub async fn update_finding(
     };
     match state
         .update_finding(
+            &auth.tenant_id,
             &id,
+            &auth.principal_id,
             UpdateFindingInput {
                 lifecycle,
                 note: req.note,
@@ -140,21 +145,23 @@ pub async fn decide_approval(
     if action != "decide" {
         return (StatusCode::NOT_FOUND, Json(json!({ "code": "not_found" }))).into_response();
     }
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("response:approve", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
+    if let Err(err) = state.require_approval_decider(&auth, id).await {
+        return api_error_json_response(&err);
+    }
+    let actor = auth.principal_id.clone();
     match state
-        .decide_approval(
+        .decide_approval_as(
             id,
             DecideApprovalInput {
                 approve: req.approve,
                 scope: Some(GrantScope::Once),
                 note: req.note,
-                actor: Some(auth.principal_id),
+                actor: Some(actor),
             },
+            &auth,
         )
         .await
     {
@@ -170,11 +177,11 @@ pub async fn list_integrations(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("integrations:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let integrations: Vec<_> = state
-        .list_integrations()
+        .list_integrations(&auth.tenant_id)
         .await
         .iter()
         .map(integration_to_proto)
@@ -186,10 +193,10 @@ pub async fn list_deployment_keys(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("keys:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
-    let keys = match state.deployment_keys() {
+    let keys = match state.deployment_keys(&auth.tenant_id) {
         Ok(keys) => keys.iter().map(deployment_key_to_proto).collect::<Vec<_>>(),
         Err(err) => return api_error_json_response(&err.into()),
     };
@@ -202,10 +209,10 @@ pub async fn get_deployment_key(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("keys:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
-    let found = match state.deployment_keys() {
+    let found = match state.deployment_keys(&auth.tenant_id) {
         Ok(keys) => keys
             .iter()
             .find(|k| k.id == id)
@@ -228,20 +235,26 @@ pub async fn create_deployment_key(
     Extension(auth): Extension<AuthContext>,
     Json(req): Json<CreateDeploymentKeyRequest>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(
-        &auth,
-        RestPolicy::human_write("keys:write", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
+    let install_profile = match proto_to_requested_install_profile(req.install_profile) {
+        Ok(profile) => profile,
+        Err(err) => return api_error_json_response(&err.into()),
+    };
     match state
-        .create_deployment_key(ModelCreateKeyReq {
-            label: req.label,
-            wave: req.wave,
-            install_profile: req.install_profile,
-            max_uses: req.max_uses,
-            ttl_days: req.ttl_days,
-        })
+        .create_deployment_key_as(
+            &auth,
+            ModelCreateKeyReq {
+                label: req.label,
+                wave: req.wave,
+                install_profile,
+                max_uses: req.max_uses,
+                ttl_days: req.ttl_days,
+                requires_approval: req.requires_approval,
+                readers: req.readers,
+            },
+        )
         .await
     {
         Ok(out) => {
@@ -261,13 +274,10 @@ pub async fn delete_deployment_key(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(
-        &auth,
-        RestPolicy::human_write("keys:write", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::human_write(AssuranceRule::Typed)) {
         return api_error_json_response(&err);
     }
-    match state.revoke_deployment_key(&id).await {
+    match state.revoke_deployment_key_as(&auth, &id).await {
         Ok(key) => {
             state.bump_revision(CollectionKind::Keys);
             Json(json!({ "key": deployment_key_to_proto(&key) })).into_response()
@@ -281,7 +291,7 @@ pub async fn get_operation(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("policy:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     match gitops.get_operation(&auth, &id).await {
@@ -306,10 +316,7 @@ pub async fn operation_action(
     if action != "cancel" {
         return (StatusCode::NOT_FOUND, Json(json!({ "code": "not_found" }))).into_response();
     }
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("policy:write", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
     match state.cancel_operation(&auth, id).await {
@@ -318,7 +325,7 @@ pub async fn operation_action(
     }
 }
 
-fn parse_kill_action(val: &Value) -> Option<KillAction> {
+pub(crate) fn parse_kill_action(val: &Value) -> Option<KillAction> {
     if let Some(n) = val.as_i64().and_then(|v| i32::try_from(v).ok()) {
         return proto_to_kill_action(n);
     }

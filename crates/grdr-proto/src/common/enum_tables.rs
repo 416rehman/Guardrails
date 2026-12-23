@@ -284,33 +284,6 @@ pub static ARTIFACT_KIND_VALUES: EnumValueTable = EnumValueTable {
     ],
 };
 
-pub static ARTIFACT_RISK_FLAG_VALUES: EnumValueTable = EnumValueTable {
-    enum_name: "ArtifactRiskFlag",
-    unspecified_name: "ARTIFACT_RISK_FLAG_UNSPECIFIED",
-    entries: &[
-        EnumValueEntry {
-            number: 1,
-            proto_name: "ARTIFACT_RISK_FLAG_HAS_SCRIPTS",
-            wire_name: "has_scripts",
-        },
-        EnumValueEntry {
-            number: 2,
-            proto_name: "ARTIFACT_RISK_FLAG_REQUESTS_BROAD_TOOLS",
-            wire_name: "requests_broad_tools",
-        },
-        EnumValueEntry {
-            number: 3,
-            proto_name: "ARTIFACT_RISK_FLAG_BIDI_OBFUSCATION",
-            wire_name: "bidi_obfuscation",
-        },
-        EnumValueEntry {
-            number: 4,
-            proto_name: "ARTIFACT_RISK_FLAG_UNPINNED_DIGEST",
-            wire_name: "unpinned_digest",
-        },
-    ],
-};
-
 pub static ARTIFACT_SCOPE_VALUES: EnumValueTable = EnumValueTable {
     enum_name: "ArtifactScope",
     unspecified_name: "ARTIFACT_SCOPE_UNSPECIFIED",
@@ -781,6 +754,50 @@ pub static CONTROL_STRENGTH_VALUES: EnumValueTable = EnumValueTable {
     ],
 };
 
+pub static COULD_NOT_LOOK_REASON_VALUES: EnumValueTable = EnumValueTable {
+    enum_name: "CouldNotLookReason",
+    unspecified_name: "COULD_NOT_LOOK_REASON_UNSPECIFIED",
+    entries: &[
+        EnumValueEntry {
+            number: 1,
+            proto_name: "COULD_NOT_LOOK_REASON_DEVICE_GAP",
+            wire_name: "device_gap",
+        },
+        EnumValueEntry {
+            number: 2,
+            proto_name: "COULD_NOT_LOOK_REASON_RETENTION",
+            wire_name: "retention",
+        },
+        EnumValueEntry {
+            number: 3,
+            proto_name: "COULD_NOT_LOOK_REASON_PIPELINE_LAG",
+            wire_name: "pipeline_lag",
+        },
+    ],
+};
+
+pub static COVERAGE_SOURCE_VALUES: EnumValueTable = EnumValueTable {
+    enum_name: "CoverageSource",
+    unspecified_name: "COVERAGE_SOURCE_UNSPECIFIED",
+    entries: &[
+        EnumValueEntry {
+            number: 1,
+            proto_name: "COVERAGE_SOURCE_RAW",
+            wire_name: "raw",
+        },
+        EnumValueEntry {
+            number: 2,
+            proto_name: "COVERAGE_SOURCE_ROLLUP_HOUR",
+            wire_name: "rollup_hour",
+        },
+        EnumValueEntry {
+            number: 3,
+            proto_name: "COVERAGE_SOURCE_ROLLUP_DAY",
+            wire_name: "rollup_day",
+        },
+    ],
+};
+
 pub static CREDENTIAL_MODE_VALUES: EnumValueTable = EnumValueTable {
     enum_name: "CredentialMode",
     unspecified_name: "CREDENTIAL_MODE_UNSPECIFIED",
@@ -968,6 +985,23 @@ pub static EVIDENCE_KIND_VALUES: EnumValueTable = EnumValueTable {
     ],
 };
 
+pub static FACET_VISIBILITY_VALUES: EnumValueTable = EnumValueTable {
+    enum_name: "FacetVisibility",
+    unspecified_name: "FACET_VISIBILITY_UNSPECIFIED",
+    entries: &[
+        EnumValueEntry {
+            number: 1,
+            proto_name: "FACET_VISIBILITY_SHOWN",
+            wire_name: "shown",
+        },
+        EnumValueEntry {
+            number: 2,
+            proto_name: "FACET_VISIBILITY_COLLAPSED",
+            wire_name: "collapsed",
+        },
+    ],
+};
+
 pub static FACT_ORIGIN_VALUES: EnumValueTable = EnumValueTable {
     enum_name: "FactOrigin",
     unspecified_name: "FACT_ORIGIN_UNSPECIFIED",
@@ -1131,6 +1165,23 @@ pub static GRANT_SCOPE_VALUES: EnumValueTable = EnumValueTable {
             number: 3,
             proto_name: "GRANT_SCOPE_ONE_HOUR",
             wire_name: "one_hour",
+        },
+    ],
+};
+
+pub static GROUPING_VALUES: EnumValueTable = EnumValueTable {
+    enum_name: "Grouping",
+    unspecified_name: "GROUPING_UNSPECIFIED",
+    entries: &[
+        EnumValueEntry {
+            number: 1,
+            proto_name: "GROUPING_OPEN",
+            wire_name: "open",
+        },
+        EnumValueEntry {
+            number: 2,
+            proto_name: "GROUPING_PERSON_LINKED",
+            wire_name: "person_linked",
         },
     ],
 };
@@ -1451,6 +1502,23 @@ pub static ON_FAILURE_VALUES: EnumValueTable = EnumValueTable {
     ],
 };
 
+pub static ORG_INTEL_SIGNER_ROLE_VALUES: EnumValueTable = EnumValueTable {
+    enum_name: "OrgIntelSignerRole",
+    unspecified_name: "ORG_INTEL_SIGNER_ROLE_UNSPECIFIED",
+    entries: &[
+        EnumValueEntry {
+            number: 1,
+            proto_name: "ORG_INTEL_SIGNER_ROLE_DEPLOYMENT",
+            wire_name: "deployment",
+        },
+        EnumValueEntry {
+            number: 2,
+            proto_name: "ORG_INTEL_SIGNER_ROLE_ORGANISATION",
+            wire_name: "organisation",
+        },
+    ],
+};
+
 pub static PATH_CLASS_VALUES: EnumValueTable = EnumValueTable {
     enum_name: "PathClass",
     unspecified_name: "PATH_CLASS_UNSPECIFIED",
@@ -1700,6 +1768,23 @@ pub static RISK_TIER_VALUES: EnumValueTable = EnumValueTable {
             number: 4,
             proto_name: "RISK_TIER_CRITICAL",
             wire_name: "critical",
+        },
+    ],
+};
+
+pub static ROLLUP_GRAIN_VALUES: EnumValueTable = EnumValueTable {
+    enum_name: "RollupGrain",
+    unspecified_name: "ROLLUP_GRAIN_UNSPECIFIED",
+    entries: &[
+        EnumValueEntry {
+            number: 1,
+            proto_name: "ROLLUP_GRAIN_HOUR",
+            wire_name: "hour",
+        },
+        EnumValueEntry {
+            number: 2,
+            proto_name: "ROLLUP_GRAIN_DAY",
+            wire_name: "day",
         },
     ],
 };
@@ -1978,7 +2063,6 @@ pub static COMMON_ENUM_TABLES: &[&EnumValueTable] = &[
     &APPROVAL_GRADE_VALUES,
     &APPROVAL_STATUS_VALUES,
     &ARTIFACT_KIND_VALUES,
-    &ARTIFACT_RISK_FLAG_VALUES,
     &ARTIFACT_SCOPE_VALUES,
     &ASSURANCE_LEVEL_VALUES,
     &ATTRIBUTION_EVIDENCE_KIND_VALUES,
@@ -1994,18 +2078,22 @@ pub static COMMON_ENUM_TABLES: &[&EnumValueTable] = &[
     &CONTENT_KIND_VALUES,
     &CONTROL_POINT_VALUES,
     &CONTROL_STRENGTH_VALUES,
+    &COULD_NOT_LOOK_REASON_VALUES,
+    &COVERAGE_SOURCE_VALUES,
     &CREDENTIAL_MODE_VALUES,
     &DATA_CLASS_VALUES,
     &DEPLOYMENT_KEY_STATUS_VALUES,
     &DISPOSITION_VALUES,
     &ERROR_CLASS_VALUES,
     &EVIDENCE_KIND_VALUES,
+    &FACET_VISIBILITY_VALUES,
     &FACT_ORIGIN_VALUES,
     &FINDING_CLASS_VALUES,
     &FINDING_LIFECYCLE_VALUES,
     &FINDING_SEVERITY_VALUES,
     &GAP_REASON_VALUES,
     &GRANT_SCOPE_VALUES,
+    &GROUPING_VALUES,
     &HASH_ALGORITHM_VALUES,
     &IDENTITY_MODE_VALUES,
     &IDENTITY_PROOF_VALUES,
@@ -2019,6 +2107,7 @@ pub static COMMON_ENUM_TABLES: &[&EnumValueTable] = &[
     &MDM_FORMAT_VALUES,
     &MODE_VALUES,
     &ON_FAILURE_VALUES,
+    &ORG_INTEL_SIGNER_ROLE_VALUES,
     &PATH_CLASS_VALUES,
     &PROVENANCE_KIND_VALUES,
     &PROVENANCE_SOURCE_VALUES,
@@ -2028,6 +2117,7 @@ pub static COMMON_ENUM_TABLES: &[&EnumValueTable] = &[
     &RESOLUTION_KIND_VALUES,
     &REVIEW_CLUSTER_STATUS_VALUES,
     &RISK_TIER_VALUES,
+    &ROLLUP_GRAIN_VALUES,
     &SCHEMA_DATA_CLASS_VALUES,
     &SERVER_HEALTH_VALUES,
     &SESSION_LABEL_VALUES,

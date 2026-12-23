@@ -7,40 +7,46 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use grdr_os_clock::{Clock, SystemClock};
-use grdr_store_local::daemon_codecs::{encode_history_entries_json, encode_receipt_list_json};
 use grdr_wire::frame::{WireFrame, WirePayload};
 use grdr_wire::messages::{
     DaemonHealthSummary, DecideRequestFrame, DecideVerdictFrame, EndpointServiceKind, ErrorFrame,
     HandoverStage, HeartbeatFrame, LocalCommandKind, LocalRequestFrame, LocalResponseFrame,
-    UpdaterCommandFrame, WireVerdict,
+    WireVerdict,
 };
 use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream};
 use prost::Message;
+use zeroize::Zeroize as _;
 
 use crate::approval_ops::{
     handle_issue_grant, handle_kill_switch, handle_prepare_approval, handle_revoke_grant,
 };
-use crate::dir_guard::session_recorder_key;
+use crate::local_queries::{
+    handle_list_receipts, handle_local_status, handle_query_history, handle_query_spool,
+};
+use crate::mcp_obs::handle_mcp_observation_frame;
 use crate::p8_scrub::scrub_p8_text;
 use crate::sensor_ingest::handle_sensor_ingest_frame;
-use crate::state::{
-    AuthenticatedClientInfo, CallerPrincipal, DaemonState, DecisionOrigin, now_wall,
-};
+use crate::state::{AuthenticatedClientInfo, CallerPrincipal, DaemonState, DecisionOrigin};
 use crate::types::LocalAccess;
-
-const MAX_LOCAL_RECEIPTS: usize = 64;
-const MAX_LOCAL_HISTORY: usize = 64;
 
 pub(crate) fn authorize_client<S: FrameStream>(
     chan: &AuthenticatedChannel<S>,
     service: EndpointServiceKind,
     expected_started_at_ticks: Option<u64>,
     win_elevated_admin: Option<bool>,
+    peer_hold: Option<std::sync::Arc<grdr_peer_os::peer_hold::PeerProcessHold>>,
+    state: &DaemonState,
 ) -> AuthenticatedClientInfo {
     let peer = chan.peer();
+    let decide_origin = if service == EndpointServiceKind::Decide
+        && state.is_supervised_proxy_peer(peer.pid(), expected_started_at_ticks)
+    {
+        DecisionOrigin::SupervisedProxy
+    } else {
+        DecisionOrigin::Interactive
+    };
     AuthenticatedClientInfo {
-        principal: CallerPrincipal::from_peer(peer),
-        peer_pid: peer.pid(),
+        principal: CallerPrincipal::from_peer_with_hold(peer, peer_hold),
         local_access: if service == EndpointServiceKind::Local {
             crate::dir_guard::local_caller_access(
                 peer,
@@ -50,6 +56,7 @@ pub(crate) fn authorize_client<S: FrameStream>(
         } else {
             LocalAccess::ReadOnly
         },
+        decide_origin,
     }
 }
 
@@ -72,7 +79,7 @@ pub fn handle_authenticated_client<S: FrameStream>(
                 let mono = clock
                     .boot_uptime()
                     .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-                let epoch = state.inner.lock().map_or(1, |g| g.epoch);
+                let epoch = state.current_epoch();
                 if let Err(err) = chan.send_frame(WireFrame::with_payload(
                     stream_id,
                     0,
@@ -90,11 +97,9 @@ pub fn handle_authenticated_client<S: FrameStream>(
             }
             Some(WirePayload::CreditGrant(_)) => {}
             Some(WirePayload::DecideRequest(req)) if service == EndpointServiceKind::Decide => {
-                state.register_interactive_session(
-                    &req.session_id,
-                    &client.principal,
-                    client.peer_pid,
-                );
+                if client.decide_origin == DecisionOrigin::Interactive {
+                    state.register_interactive_session(&req.session_id, &client.principal);
+                }
                 handle_decide_frame(
                     &mut chan,
                     stream_id,
@@ -102,7 +107,18 @@ pub fn handle_authenticated_client<S: FrameStream>(
                     state,
                     &clock,
                     &client.principal,
-                    DecisionOrigin::Interactive,
+                    client.decide_origin,
+                );
+            }
+            Some(WirePayload::McpObservation(obs)) if service == EndpointServiceKind::Decide => {
+                handle_mcp_observation_frame(
+                    &mut chan,
+                    stream_id,
+                    &obs,
+                    state,
+                    &clock,
+                    &client.principal,
+                    client.decide_origin,
                 );
             }
             Some(WirePayload::DecideRequest(req))
@@ -119,9 +135,37 @@ pub fn handle_authenticated_client<S: FrameStream>(
                     break;
                 }
             }
-            Some(WirePayload::LocalRequest(req)) if service == EndpointServiceKind::Local => {
+            Some(WirePayload::BrowserHelloRequest(req))
+                if service == EndpointServiceKind::Decide =>
+            {
+                let reply = browser_reply(
+                    crate::browser_host::handle_browser_hello(state, &req, &client.principal),
+                    WirePayload::BrowserHelloResponse,
+                );
+                if chan
+                    .send_frame(WireFrame::with_payload(stream_id, 0, reply))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Some(WirePayload::BrowserEvent(req)) if service == EndpointServiceKind::Decide => {
+                let reply = browser_reply(
+                    crate::browser_host::handle_browser_event(state, &req, &client.principal),
+                    WirePayload::BrowserEventAck,
+                );
+                if chan
+                    .send_frame(WireFrame::with_payload(stream_id, 0, reply))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Some(WirePayload::LocalRequest(mut req)) if service == EndpointServiceKind::Local => {
                 let resp =
                     dispatch_with_access(&req, state, client.local_access, &client.principal);
+                // A join request carries the enrolment key: wipe every request body once handled.
+                req.payload.zeroize();
                 if chan
                     .send_frame(WireFrame::with_payload(
                         stream_id,
@@ -152,6 +196,17 @@ pub fn handle_authenticated_client<S: FrameStream>(
     }
 }
 
+fn browser_reply<T>(result: Result<T, String>, wrap: fn(T) -> WirePayload) -> WirePayload {
+    match result {
+        Ok(frame) => wrap(frame),
+        Err(err) => WirePayload::Error(ErrorFrame {
+            code: crate::browser_host::CODE_BROWSER_HOST.to_owned(),
+            message: scrub_p8_text(&err),
+            retryable: false,
+        }),
+    }
+}
+
 pub(crate) fn handle_decide_frame<S: FrameStream>(
     chan: &mut AuthenticatedChannel<S>,
     stream_id: u64,
@@ -161,7 +216,7 @@ pub(crate) fn handle_decide_frame<S: FrameStream>(
     caller: &CallerPrincipal,
     origin: DecisionOrigin,
 ) {
-    let epoch = state.inner.lock().map_or(1, |g| g.epoch);
+    let epoch = state.current_epoch();
     let accepted_mono = clock
         .boot_uptime()
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -182,7 +237,7 @@ pub(crate) fn handle_decide_frame<S: FrameStream>(
         return;
     }
 
-    let verdict = match state.decide_request_with_origin(req, Some(caller), origin) {
+    let verdict = match state.decide_request_with_origin(req, Some(caller), origin, None) {
         Ok(v) => v,
         Err(err) => DecideVerdictFrame {
             retry_token: None,
@@ -198,6 +253,10 @@ pub(crate) fn handle_decide_frame<S: FrameStream>(
             floor_fallback: false,
             audit_fsynced: false,
             labels: Vec::new(),
+            claimed_session_id: (!req.session_id.trim().is_empty())
+                .then(|| req.session_id.trim().to_owned()),
+            root_session_id: None,
+            approval_denied: false,
         },
     };
     if let Err(err) = chan.send_frame(WireFrame::with_payload(
@@ -239,8 +298,10 @@ pub(crate) fn dispatch_with_access(
     let accessible = match kind {
         LocalCommandKind::Ping
         | LocalCommandKind::Status
+        | LocalCommandKind::UpdateStatus
         | LocalCommandKind::QuerySpool
-        | LocalCommandKind::ListReceipts => true,
+        | LocalCommandKind::ListReceipts
+        | LocalCommandKind::ReadActivity => true,
         LocalCommandKind::PrepareApproval
         | LocalCommandKind::ListApprovals
         | LocalCommandKind::GetApproval
@@ -269,6 +330,8 @@ pub(crate) fn dispatch_with_access(
             | LocalCommandKind::RevokeGrant
             | LocalCommandKind::Reload
             | LocalCommandKind::SetRuleMode
+            | LocalCommandKind::Join
+            | LocalCommandKind::Leave
     );
     if mutates_trust_or_policy && let Some((code, reason)) = recovery {
         return local_err(req, code, &scrub_p8_text(&reason));
@@ -278,6 +341,7 @@ pub(crate) fn dispatch_with_access(
         LocalCommandKind::Status => handle_local_status(req, state, privileged_caller, caller),
         LocalCommandKind::Evaluate => handle_local_evaluate(req, state, caller),
         LocalCommandKind::ListReceipts => handle_list_receipts(req, state, caller),
+        LocalCommandKind::ReadActivity => crate::activity_reads::handle(req, state, caller),
         LocalCommandKind::SetKillSwitch => handle_kill_switch(req, state, caller),
         LocalCommandKind::IssueGrant => handle_issue_grant(req, state, caller),
         LocalCommandKind::PrepareApproval => handle_prepare_approval(req, state, caller),
@@ -296,99 +360,21 @@ pub(crate) fn dispatch_with_access(
         LocalCommandKind::SetRuleMode => {
             crate::rule_ops::handle_set_rule_mode(req, state, privileged_caller, caller)
         }
+        LocalCommandKind::Join => crate::enrol_join::handle_join(req, state),
+        LocalCommandKind::Leave => crate::enrol_join::handle_leave(req, state),
+        LocalCommandKind::UpdateStatus
+        | LocalCommandKind::UpdateCheck
+        | LocalCommandKind::UpdateApply
+        | LocalCommandKind::UpdateRollback
+        | LocalCommandKind::UpdatePause
+        | LocalCommandKind::UpdateResume
+        | LocalCommandKind::UpdatePin => {
+            crate::update_ops::handle_local_update_command(kind, req, state, privileged_caller)
+        }
         LocalCommandKind::Unspecified => {
             local_err(req, "GRDR-DAEM-0004", "unspecified local command kind")
         }
     }
-}
-
-fn handle_local_status(
-    req: &LocalRequestFrame,
-    state: &DaemonState,
-    privileged_caller: bool,
-    caller: &CallerPrincipal,
-) -> LocalResponseFrame {
-    if privileged_caller
-        && let Some(updater) = crate::child_loop::live_link(&state.updater_child)
-        && let Err(err) = updater.send_updater_command(UpdaterCommandFrame {
-            command_id: req.request_id.clone(),
-            action: "query_slots".to_string(),
-            security_floor: 0,
-            payload: Vec::new(),
-        })
-    {
-        tracing::warn!(error = %err, "updater slot query failed during status");
-    }
-    let health = state.health_summary();
-    let payload = state
-        .inner
-        .lock()
-        .ok()
-        .and_then(|g| {
-            let uplink = match &g.uplink {
-                crate::state::UplinkState::LocalOnly
-                    if g.fleet == crate::state::FleetEnrollment::Unenrolled =>
-                {
-                    "not_enrolled".to_string()
-                }
-                crate::state::UplinkState::LocalOnly => "connecting".to_string(),
-                crate::state::UplinkState::Connected { server_url } => {
-                    if privileged_caller {
-                        format!("connected:{server_url}")
-                    } else {
-                        "connected".to_string()
-                    }
-                }
-                crate::state::UplinkState::Degraded { reason } => {
-                    if privileged_caller {
-                        format!("degraded:{}", scrub_p8_text(reason))
-                    } else {
-                        "degraded".to_string()
-                    }
-                }
-            };
-            let mut discovery = g.discovery.clone();
-            if !privileged_caller {
-                discovery.scanned_paths.clear();
-                discovery.warnings.clear();
-                discovery.mcp_servers.clear();
-                discovery.artifacts.clear();
-                for ag in &mut discovery.agents {
-                    ag.config_path = String::new();
-                }
-            }
-            let now = now_wall();
-            let grants =
-                crate::status_projection::collect_status_grants(&g, privileged_caller, caller, now);
-            let rules = crate::status_projection::collect_status_rules(&g);
-            let mut device_key = g.device_keystore.report();
-            device_key.fallback_reason = device_key.fallback_reason.map(|r| scrub_p8_text(&r));
-            let key_custody_tier = device_key.custody_tier.as_str();
-            serde_json::to_vec(&serde_json::json!({
-                "device_id": g.device_id,
-                "hostname": g.hostname,
-                "install_profile": g.install_profile,
-                "uplink": uplink,
-                "kill_switch": g.kill_switch,
-                "packs_count": g.packs.len(),
-                "grants_count": g.grants.len(),
-                "discovery": discovery,
-                "epoch": g.epoch,
-                "lifecycle": g.lifecycle.as_str(),
-                "recovery_code": g.lifecycle.recovery_code(),
-                "recovery_snapshot_code": g.lifecycle.recovery_snapshot_code(),
-                "caller_privileged": privileged_caller,
-                "grants": grants,
-                "rules": rules,
-                "sensors": g.sensors,
-                "device_key": device_key,
-                "key_custody_tier": key_custody_tier,
-                "identity_signing_custody": "software-file",
-            }))
-            .ok()
-        })
-        .unwrap_or_default();
-    local_ok(req, "status", payload, Some(health))
 }
 
 fn handle_local_evaluate(
@@ -406,87 +392,8 @@ fn handle_local_evaluate(
             verdict.encode_to_vec(),
             Some(state.health_summary()),
         ),
-        Err(err) => local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err)),
+        Err(err) => local_err_for_message(req, "GRDR-DAEM-0002", &scrub_p8_text(&err)),
     }
-}
-
-fn handle_list_receipts(
-    req: &LocalRequestFrame,
-    state: &DaemonState,
-    caller: &CallerPrincipal,
-) -> LocalResponseFrame {
-    let limit = usize::try_from(req.limit)
-        .unwrap_or(MAX_LOCAL_RECEIPTS)
-        .clamp(1, MAX_LOCAL_RECEIPTS);
-    let session_filter = req.argument.trim();
-    let Ok(guard) = state.inner.lock() else {
-        return local_err(req, "GRDR-DAEM-0002", "state lock poisoned");
-    };
-    let filtered: Vec<_> = guard
-        .recent_receipts
-        .iter()
-        .rev()
-        .filter(|r| {
-            let owner_ok = guard.receipt_owners.iter().any(|owner| {
-                owner.receipt_id == r.receipt_id && owner.principal.same_account(caller)
-            });
-            owner_ok && (session_filter.is_empty() || r.session_id == session_filter)
-        })
-        .take(limit)
-        .cloned()
-        .collect();
-    let mut ordered = filtered;
-    ordered.reverse();
-    match encode_receipt_list_json(&ordered) {
-        Ok(bytes) => local_ok(req, &format!("receipts:{}", ordered.len()), bytes, None),
-        Err(err) => local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err.to_string())),
-    }
-}
-
-fn handle_query_history(req: &LocalRequestFrame, state: &DaemonState) -> LocalResponseFrame {
-    let limit = usize::try_from(req.limit)
-        .unwrap_or(MAX_LOCAL_HISTORY)
-        .clamp(1, MAX_LOCAL_HISTORY);
-    let now_s = now_wall().as_second();
-    let from_s = now_s.saturating_sub(72 * 3600);
-    let session_arg = req.argument.trim();
-    if session_arg.is_empty() {
-        return local_err(
-            req,
-            "GRDR-DAEM-0004",
-            "QueryHistory requires non-empty session argument",
-        );
-    }
-    let query_res = {
-        let Ok(guard) = state.inner.lock() else {
-            return local_err(req, "GRDR-DAEM-0002", "state lock poisoned");
-        };
-        let hashed_session = session_recorder_key(&guard.device_id, session_arg);
-        guard
-            .recorder
-            .query_events(from_s, now_s, Some(&hashed_session), limit)
-    };
-    match query_res {
-        Ok(entries) => match encode_history_entries_json(&entries) {
-            Ok(bytes) => local_ok(
-                req,
-                &format!("history_entries:{}", entries.len()),
-                bytes,
-                Some(state.health_summary()),
-            ),
-            Err(err) => local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err.to_string())),
-        },
-        Err(err) => local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err.to_string())),
-    }
-}
-
-fn handle_query_spool(req: &LocalRequestFrame, state: &DaemonState) -> LocalResponseFrame {
-    let health = state.health_summary();
-    let summary = format!(
-        "spool_bytes:{};gap_count:{}",
-        health.spool_bytes, health.gap_count
-    );
-    local_ok(req, &summary, Vec::new(), Some(health))
 }
 
 pub(crate) fn local_ok(
@@ -536,11 +443,12 @@ pub(crate) fn local_err_for_message(
 mod tests {
     use super::*;
     use crate::dir_guard::{default_principal, private_ephemeral_base_dir};
+    use crate::state::now_wall;
     use grdr_model::{
         ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile, SigningKeypairExt,
     };
     use grdr_store_local::daemon_codecs::{decode_history_entries_json, encode_grant_json};
-    use grdr_wire::messages::{WireActionClass, WireControlPoint};
+    use grdr_wire::messages::{WireActionClass, WireControlPoint, WireEnforcementMode};
     use std::path::PathBuf;
 
     #[test]
@@ -603,6 +511,16 @@ mod tests {
             doc.get("identity_signing_custody").and_then(|v| v.as_str()),
             Some("software-file")
         );
+        let health = status_resp.health.as_ref().expect("status carries health");
+        assert_eq!(
+            health.daemon_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert!(!health.active_pack_ids.is_empty());
+        assert_ne!(
+            health.enforcement_mode,
+            WireEnforcementMode::Unspecified as i32
+        );
 
         // Privileged DecideRequest evaluation, grant issue/revoke, kill-switch, and history query.
         let dreq = DecideRequestFrame {
@@ -620,6 +538,7 @@ mod tests {
             emitted_mono_ms: 10,
             tool_name: "Bash".into(),
             raw_payload: Vec::new(),
+            ..Default::default()
         };
         let eval_resp = dispatch_local_command(
             &LocalRequestFrame {
@@ -1215,6 +1134,8 @@ mod tests {
             EndpointServiceKind::SensorIngest,
             Some(10),
             Some(true),
+            None,
+            &state,
         );
         assert_eq!(client.local_access, LocalAccess::ReadOnly);
         let stop = AtomicBool::new(false);
@@ -1296,6 +1217,7 @@ mod tests {
                     target: "/home/user/.ssh/id_rsa".into(),
                     ..Default::default()
                 },
+                None,
                 "essentials.credential-stores",
                 now,
                 DecisionOrigin::ExternalSensor,
@@ -1357,7 +1279,14 @@ mod tests {
                 1_048_576,
             )
             .expect("handshake2");
-        let client2 = authorize_client(&chan2, EndpointServiceKind::SensorIngest, Some(10), None);
+        let client2 = authorize_client(
+            &chan2,
+            EndpointServiceKind::SensorIngest,
+            Some(10),
+            None,
+            None,
+            &state,
+        );
         handle_authenticated_client(
             chan2,
             EndpointServiceKind::SensorIngest,
@@ -1621,5 +1550,238 @@ mod tests {
         let non_daemon =
             local_err_for_message(&req, "GRDR-DAEM-0002", "GRDR-WIRE-0006: untrusted key");
         assert_eq!(non_daemon.error_code, "GRDR-DAEM-0002");
+    }
+
+    #[test]
+    fn local_evaluate_and_decide_dispatch_restrict_proxy_control_point_by_peer_identity() {
+        use std::collections::{BTreeMap, VecDeque};
+        use std::sync::{Arc, Mutex};
+
+        use crate::types::{Containment, ProcessIdentity, SupervisedProxyIdentity};
+        use grdr_model::{ActionAttempt, ControlPoint, ProvenanceSource};
+        use grdr_wire::frame::{
+            IPC_WIRE_VERSION, IpcFrameError, decode_proto_payload, encode_proto_payload,
+        };
+        use grdr_wire::messages::{ChannelProfileKind, HelloFrame, WireVerdict};
+        use grdr_wire::peer_auth::{
+            OsPeerClaims, Profile, ServerIdentityPolicy, UnixPeerClaims, accept,
+        };
+
+        struct RecordingPipe {
+            inbound: VecDeque<Vec<u8>>,
+            outbound: Arc<Mutex<Vec<Vec<u8>>>>,
+        }
+
+        impl FrameStream for RecordingPipe {
+            fn send_frame_bytes(&mut self, payload: &[u8]) -> Result<(), IpcFrameError> {
+                if let Ok(mut out) = self.outbound.lock() {
+                    out.push(payload.to_vec());
+                }
+                Ok(())
+            }
+
+            fn recv_frame_bytes(&mut self, _max_bytes: usize) -> Result<Vec<u8>, IpcFrameError> {
+                self.inbound.pop_front().ok_or_else(|| IpcFrameError::Io {
+                    detail: "eof".to_owned(),
+                })
+            }
+        }
+
+        let root = private_ephemeral_base_dir().join(format!(
+            "grdr-local-proxy-origin-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = DaemonState::initialize_unprivileged_for_test(
+            root.join("data"),
+            root.join("state"),
+            InstallProfile::User,
+        )
+        .expect("daemon state");
+        let caller = CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+            containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
+        };
+        let mediated_attempt = ActionAttempt {
+            id: "att-eval-1".into(),
+            session_id: "sess-proxy-dispatch".into(),
+            agent_name: "codex".into(),
+            action_class: ActionClass::LlmRequest,
+            control_point: ControlPoint::Proxy,
+            target: "https://api.example.com/v1/chat".into(),
+            summary: "proxy".into(),
+            timestamp: now_wall(),
+            provenance: ProvenanceSource::Mediated,
+            attributes: BTreeMap::from([
+                ("cloud.verified".into(), "true".into()),
+                ("tenant.verified".into(), "true".into()),
+            ]),
+            ..Default::default()
+        };
+        let proxy_req = DecideRequestFrame {
+            request_id: "proxy-eval-1".into(),
+            session_id: "sess-proxy-dispatch".into(),
+            agent: "codex".into(),
+            control_point: WireControlPoint::Proxy as i32,
+            action_class: WireActionClass::LlmRequest as i32,
+            target: "https://api.example.com/v1/chat".into(),
+            raw_payload: serde_json::to_vec(&mediated_attempt).expect("serialize mediated attempt"),
+            ..Default::default()
+        };
+
+        let local_eval = dispatch_local_command(
+            &LocalRequestFrame {
+                request_id: "local-proxy-eval".into(),
+                kind: LocalCommandKind::Evaluate as i32,
+                payload: proxy_req.encode_to_vec(),
+                ..LocalRequestFrame::default()
+            },
+            &state,
+            true,
+            &caller,
+        );
+        assert!(!local_eval.ok);
+        assert_eq!(local_eval.error_code, "GRDR-DAEM-0022");
+        assert!(local_eval.message.contains("GRDR-DAEM-0022"));
+
+        *state
+            .supervised_proxy
+            .lock()
+            .expect("lock supervised proxy") = SupervisedProxyIdentity::Running(ProcessIdentity {
+            pid: 4242,
+            started_at_ticks: 777,
+        });
+
+        let encode = |frame: WireFrame| encode_proto_payload(&frame, 1_048_576).expect("encode");
+        let policy = ServerIdentityPolicy {
+            profile: Profile::User,
+            allowed_client_uids: vec![1000],
+            allowed_windows_sids: vec![],
+            minimum_integrity_rid: 0x2000,
+            reject_app_container: true,
+            require_start_time_before_connect: true,
+            require_open_as_self_pipe_check: false,
+            require_kernel_peer_token: true,
+        };
+        let make_chan =
+            |pid: u32, service: EndpointServiceKind, started_ms: Option<u64>, req_id: &str| {
+                let hello = encode(WireFrame::with_payload(
+                    1,
+                    1,
+                    WirePayload::Hello(HelloFrame {
+                        protocol_version: IPC_WIRE_VERSION,
+                        service: service as i32,
+                        profile: ChannelProfileKind::User as i32,
+                        client_nonce: vec![0xAB; 24],
+                        pid,
+                        capabilities: vec![],
+                    }),
+                ));
+                let decide = encode(WireFrame::with_payload(
+                    1,
+                    2,
+                    WirePayload::DecideRequest(DecideRequestFrame {
+                        request_id: req_id.to_owned(),
+                        ..proxy_req.clone()
+                    }),
+                ));
+                let outbound = Arc::new(Mutex::new(Vec::new()));
+                let pipe = RecordingPipe {
+                    inbound: VecDeque::from([hello, decide]),
+                    outbound: Arc::clone(&outbound),
+                };
+                let claims = OsPeerClaims::Unix(UnixPeerClaims {
+                    uid: 1000,
+                    gid: 1000,
+                    pid: Some(pid),
+                    peer_started_at_ticks: started_ms,
+                    has_pidfd: true,
+                    local_peertoken_verified: false,
+                    logon_session: None,
+                });
+                let (chan, _) = accept(pipe, &claims, 1_000, &policy)
+                    .expect("accept")
+                    .first_frame(service, "sha256:floor", 1, HandoverStage::Normal, 1_048_576)
+                    .expect("handshake");
+                (chan, outbound)
+            };
+
+        let (local_chan, _) = make_chan(4242, EndpointServiceKind::Local, Some(777), "loc");
+        let local_client = authorize_client(
+            &local_chan,
+            EndpointServiceKind::Local,
+            Some(777),
+            None,
+            None,
+            &state,
+        );
+        assert_eq!(local_client.decide_origin, DecisionOrigin::Interactive);
+
+        let (mismatch_chan, mismatch_out) =
+            make_chan(4242, EndpointServiceKind::Decide, Some(888), "bad-start");
+        let mismatch_client = authorize_client(
+            &mismatch_chan,
+            EndpointServiceKind::Decide,
+            Some(888),
+            None,
+            None,
+            &state,
+        );
+        assert_eq!(mismatch_client.decide_origin, DecisionOrigin::Interactive);
+        handle_authenticated_client(
+            mismatch_chan,
+            EndpointServiceKind::Decide,
+            &state,
+            &AtomicBool::new(false),
+            mismatch_client,
+        );
+        let mismatch_frames: Vec<WireFrame> = mismatch_out
+            .lock()
+            .expect("out")
+            .iter()
+            .map(|b| decode_proto_payload(b, 1_048_576).expect("decode"))
+            .collect();
+        let Some(WirePayload::DecideVerdict(mismatch_verdict)) = &mismatch_frames[2].payload else {
+            panic!("expected DecideVerdict");
+        };
+        assert_eq!(mismatch_verdict.verdict, WireVerdict::Block as i32);
+        assert_eq!(mismatch_verdict.rule_id, "DAEMON-FAIL-CLOSED");
+        assert!(mismatch_verdict.reason.contains("GRDR-DAEM-0022"));
+
+        let (proxy_chan, proxy_out) =
+            make_chan(4242, EndpointServiceKind::Decide, Some(777), "ok-proxy");
+        let proxy_client = authorize_client(
+            &proxy_chan,
+            EndpointServiceKind::Decide,
+            Some(777),
+            None,
+            None,
+            &state,
+        );
+        assert_eq!(proxy_client.decide_origin, DecisionOrigin::SupervisedProxy);
+        handle_authenticated_client(
+            proxy_chan,
+            EndpointServiceKind::Decide,
+            &state,
+            &AtomicBool::new(false),
+            proxy_client,
+        );
+        let proxy_frames: Vec<WireFrame> = proxy_out
+            .lock()
+            .expect("out")
+            .iter()
+            .map(|b| decode_proto_payload(b, 1_048_576).expect("decode"))
+            .collect();
+        let Some(WirePayload::DecideVerdict(proxy_verdict)) = &proxy_frames[2].payload else {
+            panic!("expected DecideVerdict");
+        };
+        assert_ne!(proxy_verdict.rule_id, "DAEMON-FAIL-CLOSED");
+        assert!(!proxy_verdict.reason.contains("GRDR-DAEM-0022"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

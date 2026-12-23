@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useEffect, useMemo, useState } from "react";
-import { api, type ConfigRevisionEntry, type OperatorRuntimeConfig } from "@grdr/api";
+import {
+  api,
+  CONNECT_PATHS,
+  previewAction,
+  type ConfigRevisionEntry,
+  type OperatorRuntimeConfig,
+} from "@grdr/api";
 import { capitalizeLabel, formatTimestamp } from "@grdr/i18n";
 import {
   Badge,
@@ -24,15 +30,12 @@ import {
   type ConfirmDialogState,
 } from "./OperatorRuntimeConfirmDialog";
 import {
-  CAPTURE_LEVEL_OPTIONS,
-  PRIVACY_PROFILE_OPTIONS,
-  RELEASE_CHANNEL_OPTIONS,
-  RETENTION_PRESET_OPTIONS,
   formatCaptureLevel,
   formatPrivacyProfile,
   formatReleaseChannel,
   formatRetentionPreset,
   isRuntimeConfigWidening,
+  selectOptionsWithFallback,
 } from "./operatorFormat";
 import type { OperatorSnapshot } from "./queries";
 
@@ -77,34 +80,40 @@ export function OperatorRuntimeConfigPanel({
     setCustomSummary(null);
   }, [cfg]);
 
+  const schemaOpts = opState.config_options;
+  const captureOptions = selectOptionsWithFallback(schemaOpts?.operator_capture_levels, captureLevel);
+  const privacyOptions = selectOptionsWithFallback(schemaOpts?.privacy_profiles, privacyProfile);
+  const presetOptions = selectOptionsWithFallback(schemaOpts?.retention_presets, retentionPreset);
+  const channelOptions = selectOptionsWithFallback(schemaOpts?.release_channels, releaseChannel);
+
   const draftDiffs = useMemo<DraftDiffRow[]>(() => {
     const rows: DraftDiffRow[] = [];
     if (captureLevel !== cfg.capture_level) {
       rows.push({
         label: "Capture ceiling",
-        previous: formatCaptureLevel(cfg.capture_level),
-        next: formatCaptureLevel(captureLevel),
+        previous: formatCaptureLevel(cfg.capture_level, schemaOpts?.operator_capture_levels),
+        next: formatCaptureLevel(captureLevel, schemaOpts?.operator_capture_levels),
       });
     }
     if (privacyProfile !== cfg.privacy_profile) {
       rows.push({
         label: "Privacy regime",
-        previous: formatPrivacyProfile(cfg.privacy_profile),
-        next: formatPrivacyProfile(privacyProfile),
+        previous: formatPrivacyProfile(cfg.privacy_profile, schemaOpts?.privacy_profiles),
+        next: formatPrivacyProfile(privacyProfile, schemaOpts?.privacy_profiles),
       });
     }
     if (retentionPreset !== cfg.retention_preset) {
       rows.push({
         label: "Retention preset",
-        previous: formatRetentionPreset(cfg.retention_preset),
-        next: formatRetentionPreset(retentionPreset),
+        previous: formatRetentionPreset(cfg.retention_preset, schemaOpts?.retention_presets),
+        next: formatRetentionPreset(retentionPreset, schemaOpts?.retention_presets),
       });
     }
     if (releaseChannel !== cfg.release_channel) {
       rows.push({
         label: "Release channel",
-        previous: formatReleaseChannel(cfg.release_channel),
-        next: formatReleaseChannel(releaseChannel),
+        previous: formatReleaseChannel(cfg.release_channel, schemaOpts?.release_channels),
+        next: formatReleaseChannel(releaseChannel, schemaOpts?.release_channels),
       });
     }
     if (otlpEnabled !== cfg.otlp_enabled) {
@@ -115,7 +124,7 @@ export function OperatorRuntimeConfigPanel({
       });
     }
     return rows;
-  }, [captureLevel, cfg, otlpEnabled, privacyProfile, releaseChannel, retentionPreset]);
+  }, [captureLevel, cfg, otlpEnabled, privacyProfile, releaseChannel, retentionPreset, schemaOpts]);
 
   const smartDefaultSummary = useMemo(() => {
     if (draftDiffs.length === 0) {
@@ -169,15 +178,28 @@ export function OperatorRuntimeConfigPanel({
       summary: `Activate v${rev.version} (${rev.revision_id}): ${rev.summary}`,
       rollbackReason: "",
       requiresStepUp: isRuntimeConfigWidening(cfg, rev.config),
-      stepUpToken: "",
       submitting: false,
     });
+    void previewAction(CONNECT_PATHS.applyConfigRevision, { revisionId: rev.revision_id })
+      .then((prev) => {
+        setDialog((curr) =>
+          curr.kind === "confirming" &&
+          curr.action === "apply" &&
+          curr.revisionId === rev.revision_id &&
+          !curr.submitting &&
+          !curr.error
+            ? { ...curr, previewSummary: prev.summary, previewNonce: prev.nonce }
+            : curr,
+        );
+      })
+      .catch(() => {});
   }
 
   function openRollbackDialog(targetRevisionId?: string) {
     const candidateRev = targetRevisionId
       ? opState.revisions.find((r) => r.revision_id === targetRevisionId)
       : opState.revisions.find((r) => r.revision_id !== cfg.revision_id);
+    const defaultReason = "Reverting to verified runtime revision";
     setDialog({
       kind: "confirming",
       action: "rollback",
@@ -185,17 +207,32 @@ export function OperatorRuntimeConfigPanel({
       summary: candidateRev
         ? `Restore configuration v${candidateRev.version} (${candidateRev.revision_id})`
         : `Restore configuration from active v${cfg.version}`,
-      rollbackReason: "Reverting to verified runtime revision",
+      rollbackReason: defaultReason,
       requiresStepUp: isRuntimeConfigWidening(cfg, candidateRev?.config),
-      stepUpToken: "",
       submitting: false,
     });
+    void previewAction(CONNECT_PATHS.rollbackConfigRevision, {
+      targetRevisionId: targetRevisionId,
+      reason: defaultReason,
+    })
+      .then((prev) => {
+        setDialog((curr) =>
+          curr.kind === "confirming" &&
+          curr.action === "rollback" &&
+          curr.revisionId === targetRevisionId &&
+          curr.rollbackReason === defaultReason &&
+          !curr.submitting &&
+          !curr.error
+            ? { ...curr, previewSummary: prev.summary, previewNonce: prev.nonce }
+            : curr,
+        );
+      })
+      .catch(() => {});
   }
 
   async function executeConfirmedDialog() {
     if (dialog.kind !== "confirming" || dialog.submitting) return;
-    const { action, revisionId, stepUpToken, rollbackReason } = dialog;
-    const token = stepUpToken.trim();
+    const { action, revisionId, rollbackReason, previewNonce } = dialog;
     const cleanReason = rollbackReason.trim();
     setDialog({ ...dialog, submitting: true, error: undefined });
     try {
@@ -203,8 +240,7 @@ export function OperatorRuntimeConfigPanel({
         const res = await api.applyConfigRevision({
           revision_id: revisionId,
           passkey: usesPasskey,
-          step_up: token.length > 0,
-          step_up_token: token || undefined,
+          previewNonce,
         });
         setDialog({ kind: "closed" });
         setPhase({
@@ -216,8 +252,7 @@ export function OperatorRuntimeConfigPanel({
           target_revision_id: revisionId,
           reason: cleanReason,
           passkey: usesPasskey,
-          step_up: token.length > 0,
-          step_up_token: token || undefined,
+          previewNonce,
         });
         setDialog({ kind: "closed" });
         setPhase({
@@ -232,6 +267,7 @@ export function OperatorRuntimeConfigPanel({
           ? {
               ...prev,
               submitting: false,
+              previewNonce: undefined,
               error: err instanceof Error ? err.message : "Configuration transition failed",
             }
           : prev,
@@ -269,25 +305,25 @@ export function OperatorRuntimeConfigPanel({
             <GrdrSelect
               label="Capture ceiling"
               value={captureLevel}
-              options={CAPTURE_LEVEL_OPTIONS}
+              options={captureOptions}
               onChange={setCaptureLevel}
             />
             <GrdrSelect
               label="Privacy regime"
               value={privacyProfile}
-              options={PRIVACY_PROFILE_OPTIONS}
+              options={privacyOptions}
               onChange={setPrivacyProfile}
             />
             <GrdrSelect
               label="Retention preset"
               value={retentionPreset}
-              options={RETENTION_PRESET_OPTIONS}
+              options={presetOptions}
               onChange={setRetentionPreset}
             />
             <GrdrSelect
               label="Release channel"
               value={releaseChannel}
-              options={RELEASE_CHANNEL_OPTIONS}
+              options={channelOptions}
               onChange={setReleaseChannel}
             />
           </div>
@@ -334,7 +370,7 @@ export function OperatorRuntimeConfigPanel({
               description={
                 usesPasskey
                   ? "Activating this staged revision will require passkey confirmation."
-                  : "Activating this staged revision will require explicit confirmation and a fresh step-up token."
+                  : "Activating this staged revision will require explicit confirmation and Ed25519 CLI or passkey step-up."
               }
               collapsible={false}
             />

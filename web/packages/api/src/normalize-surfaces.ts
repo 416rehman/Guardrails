@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-import { enumWireValue } from "./enum_helpers";
+import { enumWireValue, enumWireValueOr } from "./enum_helpers";
 import {
   BACKUP_DRILL_STATUS_VALUES,
   COMPAT_OUTCOME_KIND_VALUES,
@@ -30,8 +30,10 @@ import type {
   ComplianceExportArtifact,
   ComplianceWorkspaceResponse,
   ConfigDiffEntry,
+  ConfigOption,
   ConfigRevisionEntry,
   ConfigRevisionState,
+  ConfigSchemaOptions,
   DisclosureLedgerEntry,
   DisclosureMetrics,
   FirstRunState,
@@ -49,10 +51,48 @@ import type {
   ReviewCluster,
   ReviewQueueResponse,
   ReviewStatus,
+  SettingValueSource,
   SubjectRequestEntry,
   TargetHealthEntry,
   WhyExplanation,
 } from "./types-surfaces";
+
+const UNCHECKED_TARGET = "unchecked";
+
+export function normConfigOptionsList(raw: unknown): ConfigOption[] {
+  return recArr(raw)
+    .map((item) => ({
+      value: str(item.value),
+      label: str(item.label, str(item.value)),
+    }))
+    .filter((item) => item.value.length > 0);
+}
+
+export function normSettingSources(raw: unknown): SettingValueSource[] {
+  return recArr(raw)
+    .map((item) => ({
+      key: str(item.key),
+      value: str(item.value),
+      source: str(item.source, "shipped"),
+    }))
+    .filter((item) => item.key.length > 0);
+}
+
+export function normConfigSchemaOptions(raw: unknown): ConfigSchemaOptions | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = rec(raw);
+  return {
+    install_profiles: normConfigOptionsList(r.installProfiles ?? r.install_profiles),
+    capture_levels: normConfigOptionsList(r.captureLevels ?? r.capture_levels),
+    operator_capture_levels: normConfigOptionsList(
+      r.operatorCaptureLevels ?? r.operator_capture_levels,
+    ),
+    privacy_profiles: normConfigOptionsList(r.privacyProfiles ?? r.privacy_profiles),
+    retention_presets: normConfigOptionsList(r.retentionPresets ?? r.retention_presets),
+    release_channels: normConfigOptionsList(r.releaseChannels ?? r.release_channels),
+    residency_zones: normConfigOptionsList(r.residencyZones ?? r.residency_zones),
+  };
+}
 
 export function normWhyExplanation(raw: RawRecord): WhyExplanation {
   return {
@@ -139,14 +179,15 @@ export function normRetention(raw: RawRecord): RetentionStateSummary {
     organisation: str(raw.organisation, "org-default"),
     privacy_profile: prof === "works-council" ? "works-council" : "standard",
     presets: presets.length > 0 ? presets : ["default"],
-    content_days: num(raw.contentDays ?? raw.content_days, 30),
-    activity_days: num(raw.activityDays ?? raw.activity_days, 90),
-    decision_days: num(raw.decisionDays ?? raw.decision_days, 396),
-    audit_days: num(raw.auditDays ?? raw.audit_days, 396),
-    hot_days: num(raw.hotDays ?? raw.hot_days, 30),
-    backup_days_max: num(raw.backupDaysMax ?? raw.backup_days_max, 35),
+    content_days: num(raw.contentDays ?? raw.content_days),
+    activity_days: num(raw.activityDays ?? raw.activity_days),
+    decision_days: num(raw.decisionDays ?? raw.decision_days),
+    audit_days: num(raw.auditDays ?? raw.audit_days),
+    hot_days: num(raw.hotDays ?? raw.hot_days),
+    backup_days_max: num(raw.backupDaysMax ?? raw.backup_days_max),
     legal_basis: strArr(raw.legalBasis ?? raw.legal_basis),
     conflict_note: str(raw.conflictNote ?? raw.conflict_note),
+    capture_level: optStr(raw.captureLevel ?? raw.capture_level) ?? undefined,
   };
 }
 
@@ -193,6 +234,7 @@ export function normFirstRunState(raw: RawRecord): FirstRunState {
       label: str(s.label),
       done: Boolean(s.done),
       detail: str(s.detail),
+      action: str(s.action),
     })),
   };
 }
@@ -271,6 +313,8 @@ export function normComplianceWorkspace(raw: RawRecord): ComplianceWorkspaceResp
     disclosures,
     disclosure_metrics,
     first_run: normFirstRunState(rec(raw.firstRun ?? raw.first_run)),
+    config_options: normConfigSchemaOptions(raw.configOptions ?? raw.config_options),
+    setting_sources: normSettingSources(raw.settingSources ?? raw.setting_sources),
   };
 }
 
@@ -374,13 +418,13 @@ export function normConfigRevision(raw: RawRecord): ConfigRevisionEntry {
 }
 
 export function normCompatCheck(raw: RawRecord): CompatCheckEntry {
-  const st = enumWireValue(COMPAT_OUTCOME_KIND_VALUES, raw.status, "compatible");
+  const st = enumWireValue(COMPAT_OUTCOME_KIND_VALUES, raw.status, "incompatible");
   return {
     component: str(raw.component),
     current_version: str(raw.currentVersion ?? raw.current_version),
     target_version: str(raw.targetVersion ?? raw.target_version),
     supported_range: str(raw.supportedRange ?? raw.supported_range),
-    status: st === "compatible_with_warnings" || st === "incompatible" ? st : "compatible",
+    status: st === "compatible" || st === "compatible_with_warnings" ? st : "incompatible",
     agreed_capabilities: strArr(raw.agreedCapabilities ?? raw.agreed_capabilities),
     warnings: strArr(raw.warnings),
     remediation: str(raw.remediation),
@@ -388,13 +432,13 @@ export function normCompatCheck(raw: RawRecord): CompatCheckEntry {
 }
 
 export function normTargetHealth(raw: RawRecord): TargetHealthEntry {
-  const st = enumWireValue(TARGET_HEALTH_STATUS_VALUES, raw.status, "healthy");
+  const st = enumWireValueOr(TARGET_HEALTH_STATUS_VALUES, raw.status, UNCHECKED_TARGET);
   return {
     id: str(raw.id),
     name: str(raw.name),
     tier: num(raw.tier),
     kind: str(raw.kind),
-    status: st === "degraded" || st === "open_circuit" ? st : "healthy",
+    status: st,
     circuit_state: str(raw.circuitState ?? raw.circuit_state, "closed"),
     failure_count: num(raw.failureCount ?? raw.failure_count),
     latency_ms: num(raw.latencyMs ?? raw.latency_ms),
@@ -404,11 +448,11 @@ export function normTargetHealth(raw: RawRecord): TargetHealthEntry {
 }
 
 export function normBackupDrill(raw: RawRecord): BackupDrillRecord {
-  const st = enumWireValue(BACKUP_DRILL_STATUS_VALUES, raw.status, "passed");
+  const st = enumWireValue(BACKUP_DRILL_STATUS_VALUES, raw.status, "failed");
   return {
     drill_id: str(raw.drillId ?? raw.drill_id),
     kind: str(raw.kind, "backup"),
-    status: st === "running" || st === "failed" ? st : "passed",
+    status: st === "running" || st === "passed" ? st : "failed",
     snapshot_digest: str(raw.snapshotDigest ?? raw.snapshot_digest),
     record_count: num(raw.recordCount ?? raw.record_count),
     verified_tables: num(raw.verifiedTables ?? raw.verified_tables),
@@ -424,9 +468,12 @@ export function normOperatorState(raw: RawRecord): OperatorStateResponse {
     runtime_config: normOperatorConfig(rec(raw.runtimeConfig ?? raw.runtime_config)),
     revisions: recArr(raw.revisions).map(normConfigRevision),
     preflight_matrix: recArr(raw.preflightMatrix ?? raw.preflight_matrix).map(normCompatCheck),
-    target_version: str(raw.targetVersion ?? raw.target_version, "0.2.0"),
-    overall_compatible: Boolean(raw.overallCompatible ?? raw.overall_compatible ?? true),
+    target_version: str(raw.targetVersion ?? raw.target_version),
+    overall_compatible: Boolean(raw.overallCompatible ?? raw.overall_compatible),
     targets: recArr(raw.targets).map(normTargetHealth),
     drills: recArr(raw.drills).map(normBackupDrill),
+    config_options: normConfigSchemaOptions(raw.configOptions ?? raw.config_options),
+    default_residency_zone: optStr(raw.defaultResidencyZone ?? raw.default_residency_zone) ?? undefined,
+    setting_sources: normSettingSources(raw.settingSources ?? raw.setting_sources),
   };
 }

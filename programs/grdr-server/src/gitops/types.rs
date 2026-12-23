@@ -5,6 +5,8 @@ use grdr_model::eval::FourBucketSummary;
 use grdr_model::{ApprovalGrade, Mode, PolicyPack, RuleMatch, TrustedKeyInfo};
 use serde::{Deserialize, Serialize};
 
+pub use grdr_core::policy::ChangeEffect as DiffEffect;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PolicyChangeState {
@@ -46,14 +48,6 @@ pub enum ProposerKind {
     AgentSession,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiffEffect {
-    Narrowing,
-    Neutral,
-    Widening,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PolicyChangeOp {
@@ -78,6 +72,10 @@ pub enum PolicyChangeOp {
     },
     ReplacePackRules {
         pack_id: String,
+        packs: Vec<PolicyPack>,
+    },
+    /// Makes `packs` the organisation's packs: a pack missing from the list is removed.
+    ReplaceAllPacks {
         packs: Vec<PolicyPack>,
     },
 }
@@ -118,6 +116,9 @@ pub struct PolicyChangeRecord {
     pub state: PolicyChangeState,
     pub proposer_id: String,
     pub proposer_kind: ProposerKind,
+    /// The person the proposing agent session acts for, who may not approve the change either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposer_sponsor: Option<String>,
     pub source_ref: String,
     pub operations: Vec<PolicyChangeOp>,
     pub diff: Option<PolicyDiffSummary>,
@@ -256,8 +257,13 @@ pub enum LockChange {
 #[serde(rename_all = "snake_case")]
 pub enum GitopsOperationState {
     AwaitingAttestations,
+    /// Both proofs are in and the change is being applied; it can no longer be attested.
+    Applying,
     Applied,
     Expired,
+    /// The operation was left `Applying` past its approval window: its outcome was never
+    /// recorded, so the change may or may not have taken effect.
+    OutcomeUnrecorded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

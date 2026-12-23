@@ -352,8 +352,8 @@ pub fn verify_hook_canary(
         health: HookHealthState::Configured,
         canary: CanaryStatus::Missed,
         detail: format!(
-            "probe payload parsed for dialect `{}`; live execution or OS-sensor canary proof required before Effective ({attempt_summary})",
-            manifest.hook.dialect
+            "probe payload parsed for agent `{}`; live execution or OS-sensor canary proof required before Effective ({attempt_summary})",
+            manifest.id
         ),
     }
 }
@@ -388,7 +388,7 @@ pub fn verify_hook_canary_with_passive(
             canary: CanaryStatus::Passed,
             detail: format!(
                 "canary verified via passive OS-sensor corroboration for `{}` ({attempt_summary})",
-                manifest.hook.dialect
+                manifest.id
             ),
         };
     }
@@ -456,6 +456,19 @@ fn validate_hook_canary_prereqs(
             ),
         });
     }
+    if status.state == HookInstallState::Outdated {
+        return Err(HookCanaryReport {
+            agent_id: manifest.id.clone(),
+            health: HookHealthState::ConfiguredNotEffective,
+            canary: CanaryStatus::Missed,
+            detail: format!(
+                "hook entry in {} is outdated (stale_matcher={}, outdated_events={})",
+                status.config_path.display(),
+                status.stale_matcher,
+                status.outdated_events.join(",")
+            ),
+        });
+    }
     if status.state == HookInstallState::NotConfigured || !status.installed {
         return Err(HookCanaryReport {
             agent_id: manifest.id.clone(),
@@ -464,17 +477,13 @@ fn validate_hook_canary_prereqs(
             detail: format!("hook entry absent from {}", status.config_path.display()),
         });
     }
-    let attempt = parse_hook_stdin_with_catalogue(
-        &manifest.hook.dialect,
-        probe_json,
-        "canary-host",
-        catalogue,
-    )
-    .map_err(|err| HookCanaryReport {
-        agent_id: manifest.id.clone(),
-        health: HookHealthState::CanaryFailed,
-        canary: CanaryStatus::ProbeRejected,
-        detail: err,
-    })?;
+    let attempt =
+        parse_hook_stdin_with_catalogue(&manifest.id, probe_json, "canary-host", catalogue)
+            .map_err(|err| HookCanaryReport {
+                agent_id: manifest.id.clone(),
+                health: HookHealthState::CanaryFailed,
+                canary: CanaryStatus::ProbeRejected,
+                detail: err,
+            })?;
     Ok(format!("class={:?}", attempt.action_class))
 }

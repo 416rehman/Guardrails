@@ -5,9 +5,14 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use grdr_crypto::{Sha256Hasher, Zeroizing};
+use grdr_crypto::{
+    KeyFileScope, MAX_KEY_FILE_BYTES, Sha256Hasher, Zeroizing, read_verified_key_bytes, sha256_hex,
+    write_private_key_bytes_no_clobber,
+};
 use grdr_model::CodedError;
-use grdr_server_config::state_layout::{EntryKind, LayoutEntry};
+use grdr_server_config::state_layout::{
+    DEPLOYMENT_KEYS_FILE, EntryKind, LayoutEntry, ROOT_KEY_FILE,
+};
 use rusqlite::Connection;
 use serde::Serialize;
 
@@ -15,13 +20,36 @@ use crate::fs_safe;
 use crate::server_migrate::source::{migrate_sql_err, open_sqlite_readonly};
 use crate::server_migrate::{CODE_MIGRATE_SOURCE_INVALID, CODE_MIGRATE_TARGET_IO};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DigestAlgorithm {
+    Sha256,
+    PerRunHmacSha256,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct KeyFileBounds {
+    pub(super) deployment_key_set_bytes: usize,
+    pub(super) root_key_bytes: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ParityRecord {
     pub item: String,
+    pub digest_algorithm: DigestAlgorithm,
     pub source_count: u64,
     pub target_count: u64,
     pub source_digest: String,
     pub target_digest: String,
+}
+
+impl DigestAlgorithm {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Sha256 => "sha256",
+            Self::PerRunHmacSha256 => "keyed per-run hmac-sha256",
+        }
+    }
 }
 
 impl ParityRecord {
@@ -37,9 +65,11 @@ pub(super) fn copy_entry(
     src: &Path,
     dst: Option<&Path>,
     chunk_bytes: usize,
+    bounds: &KeyFileBounds,
 ) -> Result<ParityRecord, CodedError> {
     match entry.kind {
         EntryKind::File => copy_file(src, dst, entry.name, chunk_bytes),
+        EntryKind::KeyFile => copy_key_file(src, dst, entry.name, bounds),
         EntryKind::Sqlite => copy_sqlite(src, dst, entry.name),
         EntryKind::Dir => copy_tree(src, dst, entry.name, chunk_bytes),
     }
@@ -60,6 +90,7 @@ fn copy_file(
         .map_err(|e| io_err(format!("Failed re-reading {name}: {e}")))?;
     Ok(ParityRecord {
         item: name.to_string(),
+        digest_algorithm: DigestAlgorithm::Sha256,
         source_count,
         target_count,
         source_digest,
@@ -67,9 +98,60 @@ fn copy_file(
     })
 }
 
-/// Copies `src` to a new owner-only file at `dst`, hashing what it read, and syncs it.
+/// Copies key material through the key-file permission checks, so the cluster reads it back
+/// under the same owner-only rule the embedded server wrote it with.
+fn copy_key_file(
+    src: &Path,
+    dst: Option<&Path>,
+    name: &str,
+    bounds: &KeyFileBounds,
+) -> Result<ParityRecord, CodedError> {
+    let max_bytes = match name {
+        DEPLOYMENT_KEYS_FILE => bounds.deployment_key_set_bytes,
+        ROOT_KEY_FILE => bounds.root_key_bytes,
+        _ => MAX_KEY_FILE_BYTES,
+    };
+    let read = |path: &Path| -> Result<Zeroizing<Vec<u8>>, CodedError> {
+        read_verified_key_bytes(path, max_bytes, KeyFileScope::User)
+            .map_err(|e| io_err(format!("Failed reading `{}`: {e}", path.display())))?
+            .ok_or_else(|| io_err(format!("`{}` disappeared during the copy.", path.display())))
+    };
+    let bytes = read(src)?;
+    let source_count = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    let source_digest = sha256_hex(&bytes);
+    let Some(dst) = dst else {
+        return Ok(planned(name, source_count, source_digest));
+    };
+    if !write_private_key_bytes_no_clobber(dst, &bytes, KeyFileScope::User)
+        .map_err(|e| io_err(format!("Failed writing `{}`: {e}", dst.display())))?
+    {
+        return Err(io_err(format!("`{}` already exists.", dst.display())));
+    }
+    sync_file_parent(dst)?;
+    let copied = read(dst)?;
+    Ok(ParityRecord {
+        item: name.to_string(),
+        digest_algorithm: DigestAlgorithm::Sha256,
+        source_count,
+        target_count: u64::try_from(copied.len()).unwrap_or(u64::MAX),
+        source_digest,
+        target_digest: sha256_hex(&copied),
+    })
+}
+
+/// Copies `src` to a new owner-only file at `dst`, refusing symlinks or non-regular files,
+/// hashing what it read, and syncing both the file and its parent directory on Unix.
 fn stream_copy(src: &Path, dst: &Path, chunk_bytes: usize) -> Result<(u64, String), CodedError> {
-    let mut input = File::open(src).map_err(|e| source_err(src, &e))?;
+    grdr_peer_os::fs_open::check_no_ancestor_symlinks(src)
+        .map_err(|e| io_err(format!("Unsafe source path `{}`: {e}", src.display())))?;
+    grdr_peer_os::fs_open::check_no_ancestor_symlinks(dst)
+        .map_err(|e| io_err(format!("Unsafe target path `{}`: {e}", dst.display())))?;
+    let mut input = grdr_peer_os::fs_open::open_nofollow_file(
+        src,
+        grdr_peer_os::fs_open::OpenNofollowAccess::ReadOnly,
+        0,
+    )
+    .map_err(|e| io_err(format!("Failed opening `{}`: {e}", src.display())))?;
     let mut output = fs_safe::create_private_file(dst)
         .map_err(|e| io_err(format!("Failed creating `{}`: {e}", dst.display())))?;
     let mut hasher = Sha256Hasher::new();
@@ -89,7 +171,17 @@ fn stream_copy(src: &Path, dst: &Path, chunk_bytes: usize) -> Result<(u64, Strin
     output
         .sync_all()
         .map_err(|e| io_err(format!("Failed syncing `{}`: {e}", dst.display())))?;
+    sync_file_parent(dst)?;
     Ok((total, hasher.finalize_hex()))
+}
+
+fn sync_file_parent(dst: &Path) -> Result<(), CodedError> {
+    let parent = dst
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    grdr_peer_os::fs_open::sync_parent_dir(parent)
+        .map_err(|e| io_err(format!("Failed syncing `{}`: {e}", parent.display())))
 }
 
 fn hash_file(path: &Path, chunk_bytes: usize) -> std::io::Result<(u64, String)> {
@@ -124,6 +216,7 @@ fn copy_sqlite(src: &Path, dst: Option<&Path>, name: &str) -> Result<ParityRecor
     let (target_count, target_digest) = sqlite_fingerprint(&open_sqlite_readonly(dst)?)?;
     Ok(ParityRecord {
         item: name.to_string(),
+        digest_algorithm: DigestAlgorithm::Sha256,
         source_count,
         target_count,
         source_digest,
@@ -212,6 +305,7 @@ fn copy_tree(
     }
     Ok(ParityRecord {
         item: item.to_string(),
+        digest_algorithm: DigestAlgorithm::Sha256,
         source_count: count,
         target_count: count,
         source_digest,
@@ -219,7 +313,7 @@ fn copy_tree(
     })
 }
 
-fn push_entry(transcript: &mut Sha256Hasher, rel: &Path, digest: &str) {
+pub(super) fn push_entry(transcript: &mut Sha256Hasher, rel: &Path, digest: &str) {
     transcript.update(rel.to_string_lossy().as_bytes());
     transcript.update(&[0]);
     transcript.update(digest.as_bytes());
@@ -250,8 +344,18 @@ fn collect_files(root: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<(), 
 }
 
 pub(super) fn planned(item: &str, count: u64, digest: String) -> ParityRecord {
+    planned_with(item, DigestAlgorithm::Sha256, count, digest)
+}
+
+pub(super) fn planned_with(
+    item: &str,
+    digest_algorithm: DigestAlgorithm,
+    count: u64,
+    digest: String,
+) -> ParityRecord {
     ParityRecord {
         item: item.to_string(),
+        digest_algorithm,
         source_count: count,
         target_count: 0,
         source_digest: digest,

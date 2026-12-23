@@ -5,9 +5,8 @@ use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use grdr_crypto::sha256_hex;
-use grdr_proto::common::all_methods;
+use grdr_proto::common::served_methods;
 use grdr_proto::descriptor::load_embedded_descriptor_set;
-use grdr_schema::{brand_identity, load_embedded_brand_display};
 use serde_json::{Map, Value, json};
 
 use crate::aip::pagination::PageBounds;
@@ -16,7 +15,7 @@ use crate::store::AppState;
 use super::endpoints::{EndpointManifestError, EndpointPlane, EndpointSpec, rest_endpoints};
 use super::idempotency::idempotency_error_response;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct BrandInfo {
     pub product_name: String,
     pub short_name: String,
@@ -26,16 +25,14 @@ pub struct BrandInfo {
 
 impl BrandInfo {
     pub fn embedded() -> Self {
-        let (product_name, short_name) = load_embedded_brand_display()
-            .map(|display| (display.product_name, display.short_name))
-            .unwrap_or_default();
-        let identity = brand_identity();
-        Self {
-            product_name,
-            short_name,
-            namespace: identity.namespace,
-            domain: identity.domain,
-        }
+        grdr_schema::brand::embedded()
+            .map(|brand| Self {
+                product_name: brand.identity.product_name.clone(),
+                short_name: brand.identity.short_name.clone(),
+                namespace: brand.identity.namespace.clone(),
+                domain: brand.identity.domain.clone(),
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -103,6 +100,9 @@ fn operation_object(endpoint: &EndpointSpec, page: PageBounds) -> Value {
     if endpoint.agent_runtime {
         op.insert("x-grdr-agent-runtime".into(), json!(true));
     }
+    if let Some(permission) = &endpoint.permission {
+        op.insert("x-grdr-permission".into(), json!(permission));
+    }
     op.insert(
         "responses".into(),
         json!({
@@ -133,7 +133,7 @@ pub fn build_openapi_document(page: PageBounds) -> Result<Value, &'static Endpoi
     }
 
     let mut rpc_methods = Vec::new();
-    for spec in all_methods() {
+    for spec in served_methods() {
         if spec.service.contains("OperatorService") {
             continue;
         }
@@ -141,6 +141,7 @@ pub fn build_openapi_document(page: PageBounds) -> Result<Value, &'static Endpoi
             "service": spec.service,
             "method": spec.method,
             "connectPath": spec.path,
+            "permission": spec.permission,
             "idempotency": format!("{:?}", spec.idempotency),
             "mcpExposed": spec.mcp_exposed,
         }));

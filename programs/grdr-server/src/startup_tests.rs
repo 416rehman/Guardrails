@@ -6,7 +6,9 @@ use std::net::SocketAddr;
 use grdr_ports::operator_namespaces::BFF_OPERATOR_REALM;
 use zeroize::Zeroizing;
 
-use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::auth::{
+    AuthPlane, ConfirmAssertion, PrincipalIdentity, PrincipalKind, ServerSecurityConfig,
+};
 use crate::listeners::ListenAddress;
 use crate::store::kv::Expect;
 use crate::store::{AppState, StorageBackend};
@@ -43,7 +45,13 @@ fn security(console: Credential, operator: Credential) -> ServerSecurityConfig {
                         principal_id: "usr_a".into(),
                         tenant_id: "org-default".into(),
                         plane,
-                        scopes: Vec::new(),
+                        kind: PrincipalKind::Person,
+                        roles: crate::access::all_builtin_roles(match plane {
+                            AuthPlane::Console => grdr_schema::access::Realm::Console,
+                            AuthPlane::Operator | AuthPlane::Device => {
+                                grdr_schema::access::Realm::Operator
+                            }
+                        }),
                         assurance: ConfirmAssertion::None,
                     },
                 );
@@ -121,7 +129,8 @@ fn a_shared_server_reads_its_outbox_key_before_any_port_opens() {
     let mut state = AppState::init(StorageBackend::Memory, false).unwrap();
     state.backend = StorageBackend::Ha {
         postgres_dsn: Zeroizing::new(String::new()),
-        object_store_dir: dir.clone(),
+        operator_postgres_dsn: Zeroizing::new(String::new()),
+        lake: grdr_server_config::ClusterLake::Dir(dir.clone()),
         state_dir: dir.clone(),
     };
     let key_file = dir.join("outbox.key");
@@ -338,7 +347,13 @@ async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart
         stored["Available"]["digest"],
         grdr_crypto::sha256_hex(token.as_bytes())
     );
-    assert_eq!(state.deployment_keys().unwrap().len(), 1);
+    assert_eq!(
+        state
+            .deployment_keys(crate::auth::DEFAULT_TENANT)
+            .unwrap()
+            .len(),
+        1
+    );
     drop(browser);
     drop(state);
     std::fs::remove_dir_all(&dir).ok();
@@ -475,7 +490,16 @@ async fn start_with_a_poller(bootstrap_readable: bool) -> (AppState, bool, usize
         prepare_runtime_services(&state, browser.operator.as_deref(), None, integrations).await;
     let started = prepared.is_ok();
     if let Ok(services) = prepared {
-        services.start(&state);
+        services.start(
+            &state,
+            &crate::targets::TaskStarter::new(
+                std::sync::Arc::new(
+                    crate::targets::Selection::resolve(&crate::targets::TargetChoice::All, &[])
+                        .unwrap(),
+                ),
+                None,
+            ),
+        );
     }
     std::fs::remove_dir_all(&dir).unwrap();
     (state, started, running_tasks().saturating_sub(idle))
@@ -493,10 +517,11 @@ async fn a_start_refused_at_the_bootstrap_token_starts_no_worker() {
             .load(std::sync::atomic::Ordering::SeqCst)
     );
 
-    // The outbox loop, the certificate pin gate, support retention and the poller.
+    // The outbox loop, the certificate pin gate, the ceiling sync, the expired apply reaper,
+    // the GitOps sweep, support retention and the poller.
     let (_, started, spawned) = start_with_a_poller(true).await;
     assert!(started);
-    assert_eq!(spawned, 4);
+    assert_eq!(spawned, 7);
 }
 
 struct FakeSeedStore {
@@ -514,9 +539,16 @@ impl FakeSeedStore {
 }
 
 impl crate::store::outbox::store::SharedMetadata for FakeSeedStore {
-    fn outbox_signing_seed(&self, sealed: &str) -> Result<String, grdr_model::CodedError> {
-        let mut guard = self.seed.lock().unwrap();
-        Ok(guard.get_or_insert_with(|| sealed.to_owned()).clone())
+    fn outbox_delivery_signer(
+        &self,
+        seal: &grdr_rel_postgres::OutboxSeal,
+    ) -> Result<grdr_crypto::SigningKeypair, grdr_model::CodedError> {
+        let candidate = seal.seal_new_signer()?;
+        let stored = {
+            let mut guard = self.seed.lock().unwrap();
+            guard.get_or_insert(candidate).clone()
+        };
+        seal.open_signer(&stored)
     }
 
     fn outbox_organisations(&self) -> Result<Vec<grdr_ports::OrgId>, grdr_model::CodedError> {
@@ -558,7 +590,8 @@ fn a_replica_with_another_shared_outbox_key_is_refused_before_bind() {
         let mut state = AppState::init(StorageBackend::Memory, false).unwrap();
         state.backend = StorageBackend::Ha {
             postgres_dsn: Zeroizing::new(String::new()),
-            object_store_dir: dir.clone(),
+            operator_postgres_dsn: Zeroizing::new(String::new()),
+            lake: grdr_server_config::ClusterLake::Dir(dir.clone()),
             state_dir: dir.clone(),
         };
         let key_file = dir.join(format!("{stem}.key"));
@@ -665,7 +698,8 @@ fn a_refused_integration_check_leaves_vpa_and_chat_hooks_unloaded() {
     let mut ha_state = AppState::init(StorageBackend::Memory, false).unwrap();
     ha_state.backend = StorageBackend::Ha {
         postgres_dsn: Zeroizing::new(String::new()),
-        object_store_dir: dir.clone(),
+        operator_postgres_dsn: Zeroizing::new(String::new()),
+        lake: grdr_server_config::ClusterLake::Dir(dir.clone()),
         state_dir: dir.clone(),
     };
     ha_state.outbox_key_file = Some(dir.join("missing.key"));
@@ -744,7 +778,8 @@ async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or
 
     use crate::feed::FeedSubscription;
     use crate::store::outbox::bootstrap::{DeclaredOutbox, OutboxInputs};
-    use crate::store::outbox::dispatch::{OutboxDestinationSpec, OutboxSinkKind};
+    use crate::store::outbox::dispatch::OutboxDestinationSpec;
+    use crate::store::outbox::sink_spec::SinkSpec;
 
     let org = grdr_ports::OrgId::new(crate::auth::DEFAULT_TENANT).unwrap();
     let declared = || DeclaredOutbox {
@@ -761,7 +796,7 @@ async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or
                 destination_id: "siem".to_owned(),
                 endpoint_url: "https://siem.example.invalid/hook".to_owned(),
                 host_constraints: Vec::new(),
-                sink_kind: OutboxSinkKind::WebhookEd25519,
+                sink_kind: SinkSpec::webhook_ed25519(),
                 paused: false,
                 feed: FeedSubscription {
                     streams: BTreeSet::from([ExportStream::Finding, ExportStream::Audit]),

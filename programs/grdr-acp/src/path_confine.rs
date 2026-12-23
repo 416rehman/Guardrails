@@ -21,6 +21,7 @@ const DOS_DEVICE_NAMES: &[&str] = &[
 pub(crate) struct ValidatedTerminalSpec {
     pub(crate) target: String,
     pub(crate) summary: String,
+    pub(crate) cwd: String,
 }
 
 /// Resolve a caller-supplied path and confine it inside `workspace_root`.
@@ -183,7 +184,45 @@ pub(crate) fn validate_terminal_create_params(
     };
     let summary = format!("ACP terminal/create {full_cmd} cwd={confined_cwd} env_keys={env_tag}");
     let target = format!("{full_cmd} [cwd:{confined_cwd} env:{env_tag}]");
-    Ok(ValidatedTerminalSpec { target, summary })
+    Ok(ValidatedTerminalSpec {
+        target,
+        summary,
+        cwd: confined_cwd,
+    })
+}
+
+fn is_file_path_action(action_class: ActionClass) -> bool {
+    matches!(
+        action_class,
+        ActionClass::FileRead
+            | ActionClass::FileWrite
+            | ActionClass::FileDelete
+            | ActionClass::ConfigChange
+    )
+}
+
+pub(crate) fn resolve_tool_call_target(
+    workspace_root: &Path,
+    action_class: ActionClass,
+    raw_input: Option<&Value>,
+    fallback_title: &str,
+) -> Result<String, &'static str> {
+    if is_file_path_action(action_class) {
+        let raw_path = raw_input
+            .and_then(|r| r.get("path"))
+            .and_then(Value::as_str)
+            .ok_or("file-path action requires string rawInput.path")?;
+        return resolve_confined_path(workspace_root, raw_path, false);
+    }
+    let target = raw_input
+        .and_then(|r| {
+            r.get("path")
+                .or_else(|| r.get("command"))
+                .or_else(|| r.get("url"))
+        })
+        .and_then(Value::as_str)
+        .unwrap_or(fallback_title);
+    Ok(target.to_string())
 }
 
 pub(crate) fn validate_modify_target(
@@ -195,11 +234,10 @@ pub(crate) fn validate_modify_target(
     if trimmed.is_empty() || trimmed.chars().any(is_control_or_bidi) {
         return Err("modify target empty or contains control characters");
     }
+    if is_file_path_action(action_class) {
+        return resolve_confined_path(workspace_root, trimmed, false);
+    }
     match action_class {
-        ActionClass::FileRead
-        | ActionClass::FileWrite
-        | ActionClass::FileDelete
-        | ActionClass::ConfigChange => resolve_confined_path(workspace_root, trimmed, false),
         ActionClass::Exec => {
             if trimmed
                 .chars()

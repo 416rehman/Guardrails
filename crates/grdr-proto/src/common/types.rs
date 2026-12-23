@@ -198,6 +198,9 @@ pub enum CollectionKind {
     ComplianceWorkspace,
     ProviderWorkspace,
     OperatorState,
+    Suppressions,
+    RuleTunables,
+    SavedViews,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -208,6 +211,52 @@ pub struct RevisionMeta {
     #[prost(uint64, tag = "2")]
     #[serde(alias = "high_water_mark")]
     pub high_water_mark: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ConfigOption {
+    #[prost(string, tag = "1")]
+    pub value: String,
+    #[prost(string, tag = "2")]
+    pub label: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SettingValueSource {
+    #[prost(string, tag = "1")]
+    pub key: String,
+    #[prost(string, tag = "2")]
+    pub value: String,
+    #[prost(string, tag = "3")]
+    pub source: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ConfigSchemaOptions {
+    #[prost(message, repeated, tag = "1")]
+    #[serde(alias = "install_profiles")]
+    pub install_profiles: Vec<ConfigOption>,
+    #[prost(message, repeated, tag = "2")]
+    #[serde(alias = "capture_levels")]
+    pub capture_levels: Vec<ConfigOption>,
+    #[prost(message, repeated, tag = "3")]
+    #[serde(alias = "operator_capture_levels")]
+    pub operator_capture_levels: Vec<ConfigOption>,
+    #[prost(message, repeated, tag = "4")]
+    #[serde(alias = "privacy_profiles")]
+    pub privacy_profiles: Vec<ConfigOption>,
+    #[prost(message, repeated, tag = "5")]
+    #[serde(alias = "retention_presets")]
+    pub retention_presets: Vec<ConfigOption>,
+    #[prost(message, repeated, tag = "6")]
+    #[serde(alias = "release_channels")]
+    pub release_channels: Vec<ConfigOption>,
+    #[prost(message, repeated, tag = "7")]
+    #[serde(alias = "residency_zones")]
+    pub residency_zones: Vec<ConfigOption>,
 }
 
 pub use crate::canonical::common_types::ClockReading;

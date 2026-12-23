@@ -1,0 +1,5 @@
+{
+  "title": "Core concepts",
+  "description": "Verdicts, assurance levels, and offline receipt verification.",
+  "pages": ["modes-and-verdicts", "offline-verification"]
+}

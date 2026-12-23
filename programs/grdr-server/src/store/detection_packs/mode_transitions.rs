@@ -18,7 +18,7 @@ use super::types::{
     get_stored_pack, get_stored_rule, resolve_from_scoped, resolve_from_scoped_up_to,
     same_layer_pack_mode, same_layer_rule_mode, upsert_layer_pack_mode, upsert_layer_rule_mode,
 };
-use super::{APPROVER_SCOPE, WRITER_SCOPE, require_console_tenant, require_scope};
+use super::{require_console_tenant, require_permission};
 use crate::auth::AuthContext;
 use crate::store::AppState;
 
@@ -41,9 +41,16 @@ impl AppState {
         now: Timestamp,
     ) -> Result<ResolvedDetectionPackModes, CodedError> {
         require_console_tenant(auth, org_id)?;
-        require_scope(auth, WRITER_SCOPE, "Updating detection pack mode")?;
+        require_permission(
+            self,
+            auth,
+            crate::access::perm::POLICY_DRAFT_WRITE,
+            "Updating detection pack mode",
+        )?;
         let mut guard = self.inner.write().await;
-        let _ = get_stored_pack(&guard.detections, org_id, pack_id)?;
+        let installed_by = get_stored_pack(&guard.detections, org_id, pack_id)?
+            .installed_by
+            .clone();
         let existing_layers = guard
             .detections
             .org_layers
@@ -60,7 +67,7 @@ impl AppState {
             },
             next: setting,
         };
-        enforce_approver_for_transition(auth, &[pre_transition])?;
+        enforce_approver_for_transition(self, auth, pack_id, &installed_by, &[pre_transition])?;
 
         let mut candidate_detections = guard.detections.clone();
         let candidate_layers = candidate_detections
@@ -93,7 +100,7 @@ impl AppState {
                 },
             ),
         );
-        enforce_approver_for_transition(auth, &transitions)?;
+        enforce_approver_for_transition(self, auth, pack_id, &installed_by, &transitions)?;
 
         let (from_mode, to_mode) = display_mode_pair(&transitions);
         let audit = AuditEntry {
@@ -108,6 +115,7 @@ impl AppState {
                 layer
             ),
             target: pack_id.to_owned(),
+            org_id: Some(org_id.to_owned()),
             policy_change: None,
         };
         self.commit_detection_change(&mut guard, candidate_detections, audit)?;
@@ -129,7 +137,12 @@ impl AppState {
             setting,
         } = change;
         require_console_tenant(auth, org_id)?;
-        require_scope(auth, WRITER_SCOPE, "Updating detection rule mode")?;
+        require_permission(
+            self,
+            auth,
+            crate::access::perm::POLICY_DRAFT_WRITE,
+            "Updating detection rule mode",
+        )?;
         let mut guard = self.inner.write().await;
         let rule = get_stored_rule(&guard.detections, org_id, pack_id, rule_id)?.clone();
         if rule.status == SigmaStatus::Deprecated {
@@ -151,6 +164,9 @@ impl AppState {
             ));
         }
 
+        let installed_by = get_stored_pack(&guard.detections, org_id, pack_id)?
+            .installed_by
+            .clone();
         let existing_layers = guard
             .detections
             .org_layers
@@ -169,7 +185,7 @@ impl AppState {
             },
             next: setting,
         };
-        enforce_approver_for_transition(auth, &[pre_transition])?;
+        enforce_approver_for_transition(self, auth, pack_id, &installed_by, &[pre_transition])?;
 
         let mut candidate_detections = guard.detections.clone();
         let candidate_layers = candidate_detections
@@ -211,7 +227,7 @@ impl AppState {
                 },
             ),
         );
-        enforce_approver_for_transition(auth, &transitions)?;
+        enforce_approver_for_transition(self, auth, pack_id, &installed_by, &transitions)?;
 
         let hits_7d = count_rule_hits_7d(
             &candidate_detections.simulated_hits,
@@ -232,6 +248,7 @@ impl AppState {
                 to_mode.label()
             ),
             target: rule_id.to_owned(),
+            org_id: Some(org_id.to_owned()),
             policy_change: None,
         };
         self.commit_detection_change(&mut guard, candidate_detections, audit)?;
@@ -292,7 +309,10 @@ fn detection_mode_audit_kind(subject: &str, transitions: &[SettingTransition]) -
 }
 
 fn enforce_approver_for_transition(
+    state: &AppState,
     auth: &AuthContext,
+    pack_id: &str,
+    installed_by: &str,
     transitions: &[SettingTransition],
 ) -> Result<(), CodedError> {
     let mut weakening: Option<SettingTransition> = None;
@@ -314,16 +334,27 @@ fn enforce_approver_for_transition(
     }
 
     if let Some(sample) = weakening.or(promotion)
-        && !auth.allows_scope(APPROVER_SCOPE)
+        && let Err(err) = crate::access::require_on(
+            state,
+            auth,
+            crate::access::perm::POLICY_CHANGE_APPROVE,
+            crate::access::Target::PolicyChange {
+                id: pack_id,
+                author: installed_by,
+                author_sponsor: None,
+            },
+        )
     {
         return Err(CodedError::new(
             CODE_UNAUTHORIZED,
             format!(
-                "Transitioning detection mode from {} to {} requires the approver role (`{APPROVER_SCOPE}`).",
+                "Transitioning detection mode from {} to {} requires `{}` ({}).",
                 sample.previous.mode.label(),
-                sample.next.mode.label()
+                sample.next.mode.label(),
+                crate::access::perm::POLICY_CHANGE_APPROVE,
+                err.reason(),
             ),
-            "Authenticate with a principal carrying `policy:approve` before promoting out of Watch or weakening enforcement.",
+            "Authenticate with another principal carrying `policy.change.approve` before promoting out of Watch or weakening enforcement.",
         ));
     }
     if let Some(w) = weakening

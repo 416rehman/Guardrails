@@ -12,7 +12,8 @@ use tokio::net::TcpListener;
 
 use super::OutboxWorker;
 use super::bootstrap::read_trusted_destinations_file;
-use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
+use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload};
+use super::sink_spec::SinkSpec;
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
 use crate::store::{AppState, StorageBackend};
 
@@ -50,7 +51,7 @@ fn webhook(url: String, paused: bool) -> OutboxDestinationSpec {
         destination_id: "hook".to_owned(),
         endpoint_url: url,
         host_constraints: Vec::new(),
-        sink_kind: OutboxSinkKind::WebhookEd25519,
+        sink_kind: SinkSpec::webhook_ed25519(),
         paused,
         feed: Default::default(),
     }
@@ -173,14 +174,14 @@ async fn unprovisioned_secret_defers_without_burning_attempts_or_dead_lettering(
                 destination_id: "siem".to_owned(),
                 endpoint_url: "https://hec.siem.invalid/event".to_owned(),
                 host_constraints: Vec::new(),
-                sink_kind: OutboxSinkKind::SplunkHec {
-                    secret_ref: SecretRef {
+                sink_kind: SinkSpec::splunk_hec(
+                    SecretRef {
                         key: "hec-token".to_owned(),
                         store: "keystore".to_owned(),
                     },
-                    index: "main".to_owned(),
-                    use_ack: false,
-                },
+                    "main",
+                    false,
+                ),
                 paused: false,
                 feed: Default::default(),
             },
@@ -216,14 +217,14 @@ async fn grc_push_to_a_splunk_destination_is_rejected_as_a_mismatch() {
                 destination_id: "ciso-assistant".to_owned(),
                 endpoint_url: "https://hec.siem.invalid/event".to_owned(),
                 host_constraints: Vec::new(),
-                sink_kind: OutboxSinkKind::SplunkHec {
-                    secret_ref: SecretRef {
+                sink_kind: SinkSpec::splunk_hec(
+                    SecretRef {
                         key: "hec-token".to_owned(),
                         store: "keystore".to_owned(),
                     },
-                    index: "main".to_owned(),
-                    use_ack: false,
-                },
+                    "main",
+                    false,
+                ),
                 paused: false,
                 feed: Default::default(),
             },
@@ -233,7 +234,10 @@ async fn grc_push_to_a_splunk_destination_is_rejected_as_a_mismatch() {
         principal_id: "op-admin".to_owned(),
         tenant_id: "org_mismatch".to_owned(),
         plane: AuthPlane::Operator,
-        scopes: vec!["*".to_owned()],
+        kind: crate::auth::PrincipalKind::ServiceAccount,
+        roles: crate::access::builtin_roles_without_response(),
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     };
     let err = state
@@ -262,7 +266,11 @@ async fn grc_push_to_a_splunk_destination_is_rejected_as_a_mismatch() {
     let summary = worker.drain_once().await.expect("drain");
     assert_eq!(summary.dead_lettered, 1, "{summary:?}");
     let dead = worker.list_dead_letters(&org);
-    assert!(dead[0].reason.contains("mismatched"), "{}", dead[0].reason);
+    assert!(
+        dead[0].reason.contains("does not fit"),
+        "{}",
+        dead[0].reason
+    );
 }
 
 #[test]
@@ -270,7 +278,7 @@ fn destinations_naming_an_unknown_secret_store_are_rejected_when_parsed() {
     let text = r#"{"destinations": [{"organisation_id": "org_a", "destination_id": "siem",
         "endpoint_url": "https://hec.siem.invalid/event",
         "host_constraints": [],
-        "sink_kind": {"kind": "splunk_hec", "secret_ref": {"key": "tok", "store": "vault-typo"}, "index": "main"},
+        "sink_kind": {"kind": "splunk_hec", "auth": {"scheme": "bearer", "secret_ref": {"key": "tok", "store": "vault-typo"}}, "index": "main"},
         "paused": false}]}"#;
     let err = super::bootstrap::parse_declared_outbox(text).expect_err("unknown store");
     assert!(err.message.contains("vault-typo"), "{}", err.message);

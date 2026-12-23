@@ -4,6 +4,8 @@
 use grdr_strings::{MessageKey, sanitize_untrusted_text};
 use serde::{Deserialize, Serialize};
 
+use crate::sync_defaults::default_recommended_profile;
+pub use crate::sync_defaults::resolve_agent_icon_key;
 use crate::sync_project::{
     LiveReceiptInput, SetupFacts, TileFacts, build_home_summary, build_home_tiles,
     build_setup_steps, compute_boundary_pct, default_privacy_vm, empty_velocity, project_receipts,
@@ -57,6 +59,8 @@ pub struct LiveSyncInput {
     pub daemon_degraded_reason: Option<String>,
     /// `None` while the daemon does not report whether its rules are stale.
     pub stale_bundle: Option<bool>,
+    /// Packs the daemon reports as applied; empty while it reports none.
+    pub active_pack_ids: Vec<String>,
     pub spool_backlog: u64,
     /// Receipts the daemon holds in total; `receipts` is only the newest window of them.
     pub receipts_total: u64,
@@ -70,37 +74,6 @@ pub struct LiveSyncInput {
     pub rules: Vec<RuleRowVm>,
     pub conditions: Vec<LiveConditionInput>,
     pub last_sync_label: String,
-}
-
-/// Resolves an icon key from P14 catalogue kind and surface metadata rather than vendor names.
-#[must_use]
-pub fn resolve_agent_icon_key(catalogue_kind: &str, surfaces: &[String]) -> String {
-    let kind = catalogue_kind.trim().to_ascii_lowercase();
-    if surfaces
-        .iter()
-        .any(|s| s.eq_ignore_ascii_case("browser") || s.eq_ignore_ascii_case("cloud"))
-        || kind == "cloud"
-    {
-        return "globe".to_owned();
-    }
-    if surfaces.iter().any(|s| s.eq_ignore_ascii_case("mcp")) {
-        return "route".to_owned();
-    }
-    if surfaces
-        .iter()
-        .any(|s| s.eq_ignore_ascii_case("ide") || s.eq_ignore_ascii_case("editor"))
-        || kind == "ide"
-    {
-        return "layers".to_owned();
-    }
-    if surfaces
-        .iter()
-        .any(|s| s.eq_ignore_ascii_case("terminal") || s.eq_ignore_ascii_case("cli"))
-        || kind == "cli"
-    {
-        return "nav.test".to_owned();
-    }
-    "nav.inventory".to_owned()
 }
 
 /// Builds an initial connecting or unreachable view model using real host and local scan facts.
@@ -167,6 +140,7 @@ pub fn build_offline_vm(
             steps: build_setup_steps(
                 locale,
                 &SetupFacts {
+                    reachable: false,
                     agents_found: agent_count,
                     profile: install_profile,
                     has_receipts: false,
@@ -174,8 +148,8 @@ pub fn build_offline_vm(
                     rules_reported: false,
                 },
             ),
-            recommended_profile: InstallProfile::Protected,
-            selected_profile: InstallProfile::Protected,
+            recommended_profile: default_recommended_profile(),
+            selected_profile: default_recommended_profile(),
             profile_picked: false,
         },
         home: HomeVm {
@@ -325,6 +299,7 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
                 target_quoted: sanitize_untrusted_text(&request.target),
                 required_grade: crate::approval_grade_label(locale, request.required_grade),
                 expires_at: Some(expires_at),
+                requested_by: approval.requested_by,
             })
         })
         .collect();
@@ -367,16 +342,11 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
             &[("ask", &ask_text), ("blocked", &blocked_text)],
         )
     };
-    let active_packs: Vec<String> = {
-        let mut ids: Vec<String> = input
-            .rules
-            .iter()
-            .map(|r| sanitize_untrusted_text(&r.pack_id))
-            .collect();
-        ids.sort();
-        ids.dedup();
-        ids
-    };
+    let active_packs: Vec<String> = input
+        .active_pack_ids
+        .iter()
+        .map(|id| sanitize_untrusted_text(id))
+        .collect();
 
     let conditions: Vec<HealthConditionVm> = input
         .conditions
@@ -395,13 +365,14 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
     } else {
         DaemonConnectionState::Connected
     };
+    let recommended_profile = default_recommended_profile();
     let picked = app.first_run.profile_picked && !app.agent_caller;
     let selected_profile = if app.agent_caller {
         input.install_profile
     } else if picked {
         app.first_run.selected_profile
     } else {
-        InstallProfile::Protected
+        recommended_profile
     };
     app.first_run = FirstRunVm {
         view_state,
@@ -409,6 +380,7 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
         steps: build_setup_steps(
             locale,
             &SetupFacts {
+                reachable: true,
                 agents_found: agents_seen,
                 profile: input.install_profile,
                 has_receipts: !input.receipts.is_empty(),
@@ -416,7 +388,7 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
                 rules_reported: !input.rules.is_empty(),
             },
         ),
-        recommended_profile: InstallProfile::Protected,
+        recommended_profile,
         selected_profile,
         profile_picked: picked,
     };

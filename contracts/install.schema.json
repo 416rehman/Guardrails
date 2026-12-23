@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "grdr.install.v1alpha1",
+  "title": "Guardrails ADR install settings file (install.toml)",
+  "description": "The one settings file a silent install carries. Packages, `grdr install apply` and the console's MDM renderer read and write it through `grdr_wire::install_file::InstallFile`; a test holds this schema and that type to the same keys.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema"],
+  "properties": {
+    "schema": { "const": "grdr.install.v1alpha1" },
+    "install": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "profile": { "enum": ["user", "protected"] },
+        "first_run": { "enum": ["prompt", "protect", "user"] },
+        "update_authority": { "enum": ["self", "managed", "image"] },
+        "start": { "type": "boolean", "description": "false installs the service without starting it." }
+      }
+    },
+    "enrolment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server_origin"],
+      "anyOf": [{ "required": ["enrol_file"] }, { "required": ["key_file", "server_fingerprint"] }],
+      "properties": {
+        "server_origin": { "type": "string", "pattern": "^https://.+" },
+        "enrol_file": { "type": "string", "description": "The signed enrol.toml the console renders; relative paths resolve beside this file. Deleted once the join is accepted." },
+        "key_file": { "type": "string", "description": "A file holding only the enrolment key. Deleted once the join is accepted." },
+        "server_fingerprint": { "type": "string", "pattern": "^sha256:[0-9a-fA-F]{64}$" }
+      }
+    },
+    "endpoints": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "docs_origin": { "type": "string" },
+        "status_origin": { "type": "string" },
+        "enrol_origin": { "type": "string" },
+        "telemetry_origin": { "type": "string" }
+      }
+    },
+    "updates": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "channel": { "type": "string" },
+        "pin": { "type": "string" },
+        "paused": { "type": "boolean" },
+        "consistent_snapshots": { "type": "boolean" },
+        "sources": { "type": "array", "items": { "type": "string" } },
+        "project_root": { "type": "string" },
+        "pgp_keyring": { "type": "string" }
+      }
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "enum": ["standard", "isolated"] },
+        "allow": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

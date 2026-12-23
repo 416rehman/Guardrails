@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useState } from "react";
-import type { DeploymentKey } from "@grdr/api";
+import type { ConfigOption, DeploymentKey } from "@grdr/api";
 import { presentDeploymentKeyStatus, presentInstallProfile } from "@grdr/i18n";
 import { Quoted } from "@grdr/kit";
 import {
+  Banner,
   Badge,
   Button,
   Card,
@@ -17,45 +18,88 @@ import {
   IconButton,
   ProgressBar,
   StatusInline,
+  Switch,
   Text,
   TextInput,
   VStack,
 } from "@grdr/ui";
 
+/** The wave key form as typed. Numbers stay text until the key is issued. */
+export interface WaveKeyForm {
+  label: string;
+  wave: string;
+  profile: string;
+  maxUses: string;
+  ttlDays: string;
+  requiresApproval: boolean;
+  /** Comma-separated readers shown to the person joining. */
+  readers: string;
+}
+
+export const DEFAULT_WAVE_KEY_FORM: WaveKeyForm = {
+  label: "Finance Pilot",
+  wave: "",
+  profile: "",
+  maxUses: "",
+  ttlDays: "",
+  requiresApproval: false,
+  readers: "",
+};
+
+export type RevokeKeyResult = { ok: true } | { ok: false; error?: string };
+
 interface ConnectWaveKeysSectionProps {
   keys: DeploymentKey[];
-  keyLabel: string;
-  onChangeKeyLabel: (v: string) => void;
-  keyWave: string;
-  onChangeKeyWave: (v: string) => void;
-  keyProfile: string;
-  onChangeKeyProfile: (v: string) => void;
-  keyMaxUses: string;
-  onChangeKeyMaxUses: (v: string) => void;
-  keyTtlDays: string;
-  onChangeKeyTtlDays: (v: string) => void;
+  profileOptions: readonly ConfigOption[];
+  form: WaveKeyForm;
+  onChangeForm: (patch: Partial<WaveKeyForm>) => void;
   issuingKey: boolean;
   onIssueKey: () => void;
-  onRevokeKey: (id: string) => void;
+  onRevokeKey: (id: string, typedText: string) => Promise<RevokeKeyResult>;
 }
 
 export function ConnectWaveKeysSection({
   keys,
-  keyLabel,
-  onChangeKeyLabel,
-  keyWave,
-  onChangeKeyWave,
-  keyProfile,
-  onChangeKeyProfile,
-  keyMaxUses,
-  onChangeKeyMaxUses,
-  keyTtlDays,
-  onChangeKeyTtlDays,
+  profileOptions,
+  form,
+  onChangeForm,
   issuingKey,
   onIssueKey,
   onRevokeKey,
 }: ConnectWaveKeysSectionProps) {
   const [revokeTarget, setRevokeTarget] = useState<DeploymentKey | null>(null);
+  const [revokePhrase, setRevokePhrase] = useState("");
+  const [revoking, setRevoking] = useState(false);
+  const [localError, setLocalError] = useState<string | undefined>();
+
+  function closeRevokeDialog() {
+    if (revoking) return;
+    setRevokeTarget(null);
+    setRevokePhrase("");
+    setLocalError(undefined);
+  }
+
+  async function confirmRevoke() {
+    if (!revokeTarget || revoking) return;
+    setRevoking(true);
+    setLocalError(undefined);
+    try {
+      const result = await onRevokeKey(revokeTarget.id, revokePhrase.trim());
+      if (result.ok) {
+        setRevokeTarget(null);
+        setRevokePhrase("");
+        setLocalError(undefined);
+      } else {
+        setLocalError(
+          result.error ?? "Typed confirmation did not match this key ID. Check the ID and retry.",
+        );
+      }
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : "Failed revoking deployment key.");
+    } finally {
+      setRevoking(false);
+    }
+  }
 
   return (
     <Card padding={3}>
@@ -70,22 +114,35 @@ export function ConnectWaveKeysSection({
         </HStack>
 
         <div className="connect-key-form">
-          <TextInput label="Wave label" value={keyLabel} onChange={onChangeKeyLabel} />
-          <TextInput label="Wave cohort" value={keyWave} onChange={onChangeKeyWave} />
+          <TextInput label="Wave label" value={form.label} onChange={(label) => onChangeForm({ label })} />
+          <TextInput label="Wave cohort" value={form.wave} onChange={(wave) => onChangeForm({ wave })} />
           <GrdrSelect
             label="Install profile"
             size="md"
             variant="input"
-            value={keyProfile}
-            options={[
-              { value: "standard", label: "Standard" },
-              { value: "enforced", label: "Enforced boundary" },
-              { value: "watch", label: "Watch baseline" },
-            ]}
-            onChange={onChangeKeyProfile}
+            value={form.profile}
+            options={
+              profileOptions.length > 0
+                ? [...profileOptions]
+                : form.profile
+                  ? [{ value: form.profile, label: form.profile }]
+                  : []
+            }
+            onChange={(profile) => onChangeForm({ profile })}
           />
-          <TextInput label="Max uses" value={keyMaxUses} onChange={onChangeKeyMaxUses} />
-          <TextInput label="Valid days" value={keyTtlDays} onChange={onChangeKeyTtlDays} />
+          <TextInput label="Max uses" value={form.maxUses} onChange={(maxUses) => onChangeForm({ maxUses })} />
+          <TextInput label="Valid days" value={form.ttlDays} onChange={(ttlDays) => onChangeForm({ ttlDays })} />
+          <TextInput
+            label="Who reads activity"
+            placeholder="security@example.com"
+            value={form.readers}
+            onChange={(readers) => onChangeForm({ readers })}
+          />
+          <Switch
+            label="Approve each machine"
+            value={form.requiresApproval}
+            onChange={(requiresApproval) => onChangeForm({ requiresApproval })}
+          />
           <div className="connect-key-submit">
             <Button
               variant="primary"
@@ -135,7 +192,16 @@ export function ConnectWaveKeysSection({
                         </VStack>
                       </td>
                       <td data-label="Profile">
-                        <Badge variant="neutral" label={presentInstallProfile(key.install_profile)} />
+                        <VStack gap={1}>
+                          <Badge variant="neutral" label={presentInstallProfile(key.install_profile)} />
+                          {key.requires_approval && (
+                            <StatusInline
+                              tone="ask"
+                              icon={<GrdrIcon name="clock" size={13} />}
+                              label="Approval required"
+                            />
+                          )}
+                        </VStack>
                       </td>
                       <td data-label="Quota usage" style={{ minWidth: 160 }}>
                         <VStack gap={1}>
@@ -166,7 +232,11 @@ export function ConnectWaveKeysSection({
                             size="sm"
                             variant="secondary"
                             label="Revoke"
-                            onClick={() => setRevokeTarget(key)}
+                            onClick={() => {
+                              setRevokePhrase("");
+                              setLocalError(undefined);
+                              setRevokeTarget(key);
+                            }}
                           />
                         ) : (
                           <Text size="sm" color="secondary">
@@ -186,7 +256,7 @@ export function ConnectWaveKeysSection({
       <Dialog
         isOpen={revokeTarget !== null}
         onOpenChange={(open) => {
-          if (!open) setRevokeTarget(null);
+          if (!open) closeRevokeDialog();
         }}
         purpose="required"
         width={480}
@@ -205,23 +275,40 @@ export function ConnectWaveKeysSection({
                 icon={<GrdrIcon name="x" size={14} />}
                 variant="ghost"
                 size="sm"
-                onClick={() => setRevokeTarget(null)}
+                onClick={closeRevokeDialog}
               />
             </HStack>
             <Text size="sm" color="secondary">
-              {`Revoking "${revokeTarget.label}" (${revokeTarget.token_preview}) immediately blocks new endpoint enrollments using this wave key. Existing enrolled endpoints stay connected.`}
+              {`Revoking "${revokeTarget.label}" (${revokeTarget.token_preview}) immediately blocks new endpoint enrollments using this wave key. Existing enrolled endpoints stay connected. Type the key ID to confirm:`}
             </Text>
+            <Quoted text={revokeTarget.id} />
+            {localError && (
+              <Banner status="error" title={localError} collapsible={false} role="alert" />
+            )}
+            <TextInput
+              label="Type key ID to confirm"
+              placeholder="Enter key ID"
+              value={revokePhrase}
+              onChange={(next) => {
+                setRevokePhrase(next);
+                setLocalError(undefined);
+              }}
+              width="100%"
+            />
             <HStack justify="end" gap={2}>
-              <Button variant="secondary" size="sm" label="Cancel" onClick={() => setRevokeTarget(null)} />
+              <Button
+                variant="secondary"
+                size="sm"
+                label="Cancel"
+                isDisabled={revoking}
+                onClick={closeRevokeDialog}
+              />
               <Button
                 variant="destructive"
                 size="sm"
-                label="Revoke deployment key"
-                onClick={() => {
-                  const targetId = revokeTarget.id;
-                  setRevokeTarget(null);
-                  onRevokeKey(targetId);
-                }}
+                label={revoking ? "Revoking..." : "Revoke deployment key"}
+                isDisabled={revoking || revokePhrase.trim() === ""}
+                onClick={() => void confirmRevoke()}
               />
             </HStack>
           </VStack>

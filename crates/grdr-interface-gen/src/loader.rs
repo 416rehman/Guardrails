@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use crate::catalogue_icons::{AGENT_KIND, load_catalogue_harness_icons};
 use crate::loader_extra::{
     ensure_not_symlink, load_optional_cli, load_optional_notifications, load_optional_shortcuts,
     load_translations, opt_str, opt_str_array, opt_table_array, parse_toml_file, req_str,
@@ -25,7 +26,7 @@ use crate::validate::validate_bundle;
 /// Loads and validates all single-source specs under `contracts/interface/`.
 pub fn load_interface_bundle(repo_root: &Path) -> Result<InterfaceBundle, GenError> {
     let iface = repo_root.join("contracts").join("interface");
-    let brand = load_brand(&iface.join("brand").join("brand.toml"))?;
+    let brand = load_brand(repo_root)?;
     let limits = load_limits(&repo_root.join("contracts").join("limits.toml"))?;
     let tokens = load_tokens(&iface)?;
     let locales = load_locales(&iface.join("strings").join("locales.toml"))?;
@@ -33,6 +34,8 @@ pub fn load_interface_bundle(repo_root: &Path) -> Result<InterfaceBundle, GenErr
     let translations = load_translations(&iface.join("strings").join("tr"))?;
     let vocabulary = load_vocabulary(&iface.join("vocabulary.toml"))?;
     let icon_catalog = load_icons(&iface.join("icons.toml"))?;
+    let mut harness_icons = load_catalogue_harness_icons(repo_root)?;
+    harness_icons.extend(icon_catalog.harnesses);
     let presentations = load_presentations(&iface.join("presentation.toml"))?;
     let routes = load_route_tree(&iface, &icon_catalog.icons, &messages)?;
     let cli = load_optional_cli(&iface.join("cli.toml"))?;
@@ -48,7 +51,7 @@ pub fn load_interface_bundle(repo_root: &Path) -> Result<InterfaceBundle, GenErr
         translations,
         vocabulary,
         icons: icon_catalog.icons,
-        harness_icons: icon_catalog.harnesses,
+        harness_icons,
         os_icons: icon_catalog.operating_systems,
         presentations,
         routes,
@@ -56,7 +59,7 @@ pub fn load_interface_bundle(repo_root: &Path) -> Result<InterfaceBundle, GenErr
         shortcuts,
         notifications,
     };
-    validate_bundle(&bundle, repo_root)?;
+    validate_bundle(&bundle)?;
     Ok(bundle)
 }
 
@@ -88,21 +91,95 @@ fn read_text(path: &Path) -> Result<String, GenError> {
     })
 }
 
-fn load_brand(path: &Path) -> Result<BrandSpec, GenError> {
-    let doc = parse_toml_file(path)?;
-    let file = "contracts/interface/brand/brand.toml".to_owned();
-    let identity = req_table(&doc, "identity", &file)?;
-    let tokens = req_table(&doc, "tokens", &file)?;
+fn load_brand(repo_root: &Path) -> Result<BrandSpec, GenError> {
+    let file = grdr_schema::brand::MANIFEST_PATH;
+    let raw = read_text(&repo_root.join(file))?;
+    let brand =
+        grdr_schema::BrandManifest::parse_source(&raw).map_err(|err| GenError::Validation {
+            file: file.to_owned(),
+            detail: err.to_string(),
+        })?;
+    let literals = brand.literals().map_err(|err| GenError::Validation {
+        file: file.to_owned(),
+        detail: err.to_string(),
+    })?;
+    let assets = &brand.assets;
+    for (key, asset) in [
+        ("assets.logo_light", &assets.logo_light),
+        ("assets.logo_dark", &assets.logo_dark),
+    ] {
+        let relative = Path::new(asset);
+        let inside_repo = relative.is_relative()
+            && relative
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)));
+        if !inside_repo || !repo_root.join(relative).is_file() {
+            return Err(GenError::Validation {
+                file: file.to_owned(),
+                detail: format!("{key} `{asset}` is not a file inside the repository"),
+            });
+        }
+    }
+    let source_url = load_source_url(repo_root)?;
+    let tokens = brand.tokens;
     Ok(BrandSpec {
-        product_name: req_str(identity, "product_name", &file)?,
-        short_name: req_str(identity, "short_name", &file)?,
-        accent: req_str(tokens, "accent", &file)?,
-        accent_dark: req_str(tokens, "accent_dark", &file)?,
-        surface_light: req_str(tokens, "surface_light", &file)?,
-        surface_dark: req_str(tokens, "surface_dark", &file)?,
-        font_sans: req_str(tokens, "font_sans", &file)?,
-        font_mono: req_str(tokens, "font_mono", &file)?,
+        product_name: brand.identity.product_name,
+        short_name: brand.identity.short_name,
+        accent: tokens.accent,
+        accent_dark: tokens.accent_dark,
+        surface_light: tokens.surface_light,
+        surface_dark: tokens.surface_dark,
+        font_sans: tokens.font_sans,
+        font_mono: tokens.font_mono,
+        copyright_holder: brand.legal.copyright_holder,
+        assets: brand.assets,
+        literals,
+        docs_host: brand.hosts.docs.value,
+        docs_url: brand.links.docs,
+        source_url,
     })
+}
+
+fn load_source_url(repo_root: &Path) -> Result<String, GenError> {
+    let file = "deploy/release/dist.toml";
+    let doc = parse_toml_file(&repo_root.join(file))?;
+    let sources = req_table_array(&doc, "updates.sources", file)?;
+    let mut best: Option<(u32, String)> = None;
+    for source in sources {
+        if opt_str(source, "role").as_deref() != Some("targets") {
+            continue;
+        }
+        let priority = match source.get("priority") {
+            None => 100_u32,
+            Some(value) => value
+                .as_i64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| GenError::Validation {
+                    file: file.to_owned(),
+                    detail: "updates.sources.priority must be a non-negative 32-bit integer"
+                        .to_owned(),
+                })?,
+        };
+        let uri = req_str(source, "uri", file)?;
+        if best.as_ref().is_none_or(|(cur, _)| priority < *cur) {
+            best = Some((priority, uri));
+        }
+    }
+    let Some((_, targets_origin)) = best else {
+        return Err(GenError::Validation {
+            file: file.to_owned(),
+            detail: "missing [[updates.sources]] entry with role = 'targets'".to_owned(),
+        });
+    };
+    targets_origin
+        .trim_end_matches('/')
+        .strip_suffix("/releases/download")
+        .filter(|base| !base.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| GenError::Validation {
+            file: file.to_owned(),
+            detail: "targets update source uri must end with '/releases/download'".to_owned(),
+        })
 }
 
 fn load_limits(path: &Path) -> Result<InterfaceLimits, GenError> {
@@ -315,7 +392,7 @@ fn load_icons(path: &Path) -> Result<IconCatalogSpec, GenError> {
             id: req_str(row, "id", &file)?,
             display_name: req_str(row, "display_name", &file)?,
             vendor: opt_str(row, "vendor").unwrap_or_default(),
-            kind: opt_str(row, "kind").unwrap_or_else(|| "coding-agent".to_owned()),
+            kind: harness_kind(row, &file)?,
             aliases: opt_str_array(row, "aliases"),
             simple_icon: opt_str(row, "simple_icon").unwrap_or_default(),
             lucide: req_str(row, "lucide", &file)?,
@@ -341,6 +418,20 @@ fn load_icons(path: &Path) -> Result<IconCatalogSpec, GenError> {
         harnesses,
         operating_systems,
     })
+}
+
+fn harness_kind(row: &BTreeMap<String, TomlValue>, file: &str) -> Result<String, GenError> {
+    let kind = req_str(row, "kind", file)?;
+    if kind == AGENT_KIND {
+        return Err(GenError::Validation {
+            file: file.to_owned(),
+            detail: format!(
+                "harness_icon '{}' is a coding agent: declare it in packs/catalogue/agents instead",
+                opt_str(row, "id").unwrap_or_default()
+            ),
+        });
+    }
+    Ok(kind)
 }
 
 fn load_presentations(path: &Path) -> Result<Vec<PresentationSpec>, GenError> {

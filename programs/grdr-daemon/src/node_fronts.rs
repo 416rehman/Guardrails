@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! `Mediate` open decider bridging [`grdr_sensor_host::OpenDecider`] to
-//! [`DaemonState::decide_sensor_request`].
+//! [`DaemonState::decide_fanotify_open_pid`].
 
 use grdr_sensor_host::{OpenDecider, OpenDecisionRequest};
 use grdr_wire::messages::{DecideRequestFrame, WireActionClass, WireControlPoint, WireVerdict};
@@ -22,9 +22,12 @@ impl DaemonOpenDecider {
 impl OpenDecider for DaemonOpenDecider {
     fn decide_open(&self, request: OpenDecisionRequest<'_>) -> Result<bool, String> {
         let mut frame = decide_open_frame(request);
-        let verdict =
-            self.state
-                .decide_fanotify_open_pid(request.pid, request.session_id, &mut frame)?;
+        let verdict = self.state.decide_fanotify_open_pid(
+            request.pid,
+            request.session_id,
+            &mut frame,
+            None,
+        )?;
         Ok(verdict.verdict == WireVerdict::Allow as i32)
     }
 }
@@ -49,7 +52,6 @@ mod tests {
     fn open_request_maps_to_sensor_file_read_decide_frame() {
         let frame = decide_open_frame(OpenDecisionRequest {
             request_id: "req-1",
-            pid: 0,
             session_id: "sess-cg-77",
             target: "/home/dev/.claude.json",
             summary: "fanotify open permission",

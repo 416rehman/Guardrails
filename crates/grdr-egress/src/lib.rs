@@ -7,10 +7,12 @@
 //! delivery outcome shared by SIEM exports, chat, paging, webhooks and mail.
 
 mod address;
+mod enrol_verify;
 mod error;
 mod http;
 mod outcome;
 mod policy;
+mod retry_after;
 mod target;
 mod tls;
 
@@ -18,8 +20,11 @@ mod tls;
 mod tests;
 
 pub use address::{is_internal_ip, is_metadata_ip, is_valid_dns_suffix, matches_dns_suffix};
+pub use enrol_verify::{
+    EnrolmentTlsTrust, EnrolmentVerdict, enrolment_tls_config, verify_enrolment,
+};
 pub use error::EgressError;
-pub use http::{HttpRequest, HttpResponse, send, send_pinned, verify_enrolment};
+pub use http::{HttpRequest, HttpResponse, proxy_applies_to, read_bounded_body, send, send_pinned};
 pub use outcome::DeliveryOutcome;
 pub use policy::{EgressPolicy, OrgEgressSettings};
 pub use target::{
@@ -27,6 +32,7 @@ pub use target::{
     validate_host_port, validate_url,
 };
 pub use tls::{
-    connect_tcp, connect_tls, default_tls_client_config, fips_rustls_provider,
-    rustls_provider_for_mode, tls_client_config_with_roots,
+    ClientIdentityPem, connect_tcp, connect_tls, default_tls_client_config, fips_rustls_provider,
+    rustls_provider_for_mode, tls_client_config_for_mode, tls_client_config_for_mode_with_identity,
+    tls_client_config_with_roots,
 };

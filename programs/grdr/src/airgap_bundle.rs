@@ -21,6 +21,9 @@ use crate::airgap::airgap_bundle_sign::{
 };
 use crate::airgap::airgap_bundle_tuf::build_signed_tuf_chain;
 pub use crate::airgap::airgap_bundle_tuf::root_fingerprint;
+use crate::airgap::airgap_org_policy::{
+    OrgPolicyInput, OrgPolicySummary, load_verified_org_policy,
+};
 use crate::airgap::airgap_policy::{
     ArtefactClass, BundleTransferKind, DependenciesLockFile, ExtendedBundleDescriptor,
     PATH_BUNDLE_EXTENDED, PATH_DEPS_LOCK, PATH_RELEASE_MANIFEST, PATH_ROLLOUT_JSON,
@@ -74,6 +77,7 @@ pub struct AirgapFullBuildRequest<'a> {
     pub models_dir: Option<&'a Path>,
     pub csaf_dir: Option<&'a Path>,
     pub sources_dir: Option<&'a Path>,
+    pub org_policy: Option<OrgPolicyInput<'a>>,
     pub sbom_path: Option<&'a Path>,
     pub vex_path: Option<&'a Path>,
     pub dependencies_lock_path: Option<&'a Path>,
@@ -100,6 +104,8 @@ pub struct AirgapBuildSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parts_manifest: Option<String>,
     pub parts_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_policy: Option<OrgPolicySummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,6 +191,15 @@ pub fn build_full_airgap_tar(
                 has_extended = true;
             }
         }
+    }
+
+    let mut org_policy = None;
+    if let Some(input) = &req.org_policy {
+        let (artifacts, summary) = load_verified_org_policy(input)?;
+        assets.extend(artifacts);
+        classes.insert(ArtefactClass::OrgPolicy);
+        has_extended = true;
+        org_policy = Some(summary);
     }
 
     let optional_files: [(&str, Option<&Path>, ArtefactClass); 6] = [
@@ -389,6 +404,7 @@ pub fn build_full_airgap_tar(
         out: base.out.display().to_string(),
         parts_manifest,
         parts_count,
+        org_policy,
     }))
 }
 

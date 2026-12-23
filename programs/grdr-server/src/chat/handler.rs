@@ -10,22 +10,21 @@ use grdr_integrations::{
     chat_callback_json, verify_chat_callback_action, verify_chat_callback_signature,
 };
 use grdr_model::{
-    ApprovalGrade, ApprovalRequest, ApprovalState, DecideApprovalInput, FindingClass, GrantScope,
-    KillSwitchState, PolicyPack,
+    ApprovalGrade, ApprovalRequest, ApprovalState, FindingClass, KillSwitchState, PolicyPack,
 };
 use jiff::Timestamp;
 use serde_json::Value;
 
-use crate::auth::DEFAULT_TENANT;
-use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::resolve_org_id;
+use crate::store::{AppState, OutboxMode, org_owns_record};
 
 const TIMESTAMP_HEADER: &str = "x-slack-request-timestamp";
 const SIGNATURE_HEADER: &str = "x-slack-signature";
 const APPROVE_ACTION_PREFIX: &str = "approve:";
 const APPROVAL_NOTE: &str = "Approved from chat";
 const SELF_APPROVER: &str = "self";
+const QUORUM_APPROVER: &str = "quorum";
 const CHAT_SESSION: &str = "chat-callback";
 
 /// The alert id a callback is about: a top-level or nested `alert_id`, or the id in an
@@ -83,9 +82,11 @@ fn chat_may_decide(packs: &[PolicyPack], rule_id: &str, now: Timestamp) -> bool 
         return false;
     };
     compiled.active_rules.iter().any(|meta| {
+        let approver = meta.approver.trim();
         meta.rule_id == rule_id
             && meta.min_grade == ApprovalGrade::G0
-            && !meta.approver.trim().eq_ignore_ascii_case(SELF_APPROVER)
+            && !approver.eq_ignore_ascii_case(SELF_APPROVER)
+            && !approver.eq_ignore_ascii_case(QUORUM_APPROVER)
     })
 }
 
@@ -114,7 +115,7 @@ pub(super) async fn callback(
     let Ok(worker) = OutboxWorker::for_app_state(&state) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let Ok(org) = resolve_org_id(DEFAULT_TENANT) else {
+    let Ok(org) = resolve_org_id(&spec.organisation_id) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let secret = match worker
@@ -151,12 +152,23 @@ pub(super) async fn callback(
         tracing::warn!(instance = %instance_id, "chat callback from an unmapped user refused");
         return refused();
     };
+    let local = state.outbox_mode() != OutboxMode::Shared;
     let (approval, author, packs) = {
         let guard = state.inner.read().await;
         let Some(approval) = guard
             .approvals
             .iter()
-            .find(|a| a.id == alert_id && matches!(a.state, ApprovalState::Pending { .. }))
+            .find(|a| {
+                a.id == alert_id
+                    && matches!(a.state, ApprovalState::Pending { .. })
+                    && org_owns_record(
+                        &guard,
+                        &spec.organisation_id,
+                        &a.session_id,
+                        &a.device_id,
+                        local,
+                    )
+            })
             .cloned()
         else {
             return refused();
@@ -166,7 +178,11 @@ pub(super) async fn callback(
             .get(&approval.device_id)
             .filter(|owner| owner.bound_at <= approval.requested_at)
             .map(|owner| owner.user_id.clone());
-        (approval, author, guard.packs.clone())
+        (
+            approval,
+            author,
+            guard.packs_for(&spec.organisation_id).to_vec(),
+        )
     };
     let Some(author) = author else {
         tracing::warn!(approval = %approval.id, "chat approval refused: no owner was bound before the Ask");
@@ -188,13 +204,15 @@ pub(super) async fn callback(
         tracing::warn!(error = %err, "chat callback refused");
         return refused();
     }
-    let input = DecideApprovalInput {
-        approve: true,
-        scope: Some(GrantScope::Once),
-        note: Some(APPROVAL_NOTE.to_owned()),
-        actor: Some(principal.clone()),
-    };
-    match state.decide_approval(&approval.id, input).await {
+    match state
+        .decide_approval_from_chat(
+            &spec.organisation_id,
+            &approval.id,
+            principal,
+            APPROVAL_NOTE,
+        )
+        .await
+    {
         Ok(_) => StatusCode::OK.into_response(),
         Err(err) => {
             tracing::warn!(code = %err.code, "chat approval could not be recorded");

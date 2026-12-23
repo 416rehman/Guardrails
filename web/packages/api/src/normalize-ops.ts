@@ -12,6 +12,7 @@ import {
   FINDING_SEVERITY_VALUES,
   GRANT_SCOPE_VALUES,
   IDENTITY_MODE_VALUES,
+  INSTALL_PROFILE_VALUES,
   INTEGRATION_CATEGORY_VALUES,
   INTEGRATION_HEALTH_STATE_VALUES,
   KILL_SCOPE_VALUES,
@@ -39,6 +40,7 @@ import {
   strArr,
   type RawRecord,
 } from "./normalize";
+import { normConfigOptionsList } from "./normalize-surfaces";
 import type {
   ApprovalRequest,
   ApprovalState,
@@ -49,6 +51,7 @@ import type {
   HealthResponse,
   IdentityMode,
   Incident,
+  InstallProfile,
   KillScope,
   KillSwitchState,
   NavRoute,
@@ -281,6 +284,7 @@ export function normOverview(raw: RawRecord): OverviewResponse {
       label: str(s.label),
       done: Boolean(s.done),
       detail: str(s.detail),
+      action: str(s.action),
     })),
   };
 }
@@ -362,7 +366,11 @@ export function normDeploymentKey(raw: RawRecord): DeploymentKey {
     id: str(raw.id),
     label: str(raw.label),
     token_preview: str(raw.tokenPreview ?? raw.token_preview),
-    install_profile: str(raw.installProfile ?? raw.install_profile),
+    install_profile: enumWireValue(
+      INSTALL_PROFILE_VALUES,
+      raw.installProfile ?? raw.install_profile,
+      "user",
+    ) as InstallProfile,
     wave: str(raw.wave),
     max_uses: num(raw.maxUses ?? raw.max_uses),
     used_count: num(raw.usedCount ?? raw.used_count),
@@ -374,6 +382,8 @@ export function normDeploymentKey(raw: RawRecord): DeploymentKey {
     created_at: str(raw.createdAt ?? raw.created_at),
     expires_at: str(raw.expiresAt ?? raw.expires_at),
     created_by: str(raw.createdBy ?? raw.created_by),
+    requires_approval: Boolean(raw.requiresApproval ?? raw.requires_approval),
+    readers: strArr(raw.readers),
   };
 }
 
@@ -433,6 +443,19 @@ export function normConnectConfig(raw: RawRecord): ConnectConfigResponse {
       accepted_spans_24h: num(otlp.acceptedSpans24h ?? otlp.accepted_spans_24h),
     },
     integrations: recArr(raw.integrations).map(normIntegration),
+    deployment_key_profile_options: normConfigOptionsList(
+      raw.deploymentKeyProfileOptions ?? raw.deployment_key_profile_options,
+    ),
+    default_key_profile: optStr(raw.defaultKeyProfile ?? raw.default_key_profile) ?? undefined,
+    default_key_wave: optStr(raw.defaultKeyWave ?? raw.default_key_wave) ?? undefined,
+    default_key_max_uses:
+      raw.defaultKeyMaxUses !== undefined || raw.default_key_max_uses !== undefined
+        ? num(raw.defaultKeyMaxUses ?? raw.default_key_max_uses)
+        : undefined,
+    default_key_ttl_days:
+      raw.defaultKeyTtlDays !== undefined || raw.default_key_ttl_days !== undefined
+        ? num(raw.defaultKeyTtlDays ?? raw.default_key_ttl_days)
+        : undefined,
   };
 }
 

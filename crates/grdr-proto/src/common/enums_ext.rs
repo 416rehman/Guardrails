@@ -91,26 +91,6 @@ proto_enum_codec!(ProvenanceSource, provenance_source_serde, [
     ProvenanceSource::Reconciled => "PROVENANCE_SOURCE_RECONCILED" | "reconciled",
 ]);
 
-pub(super) fn deserialize_provenance<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<i32, D::Error> {
-    use crate::serde_proto::ProtoEnumCodec as _;
-    use serde::Deserialize as _;
-
-    #[derive(serde::Deserialize)]
-    #[serde(untagged)]
-    enum Value {
-        Name(String),
-        Number(i32),
-    }
-
-    Ok(match Option::<Value>::deserialize(deserializer)? {
-        Some(Value::Name(name)) => ProvenanceSource::from_proto_str(&name).unwrap_or_default(),
-        Some(Value::Number(number)) => number,
-        None => ProvenanceSource::Unspecified as i32,
-    })
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
 pub enum SessionLabel {
@@ -157,27 +137,6 @@ proto_enum_codec_from_table!(
     ArtifactScope,
     artifact_scope_serde,
     super::enum_tables::ARTIFACT_SCOPE_VALUES
-);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
-#[repr(i32)]
-pub enum ArtifactRiskFlag {
-    Unspecified = 0,
-    HasScripts = 1,
-    RequestsBroadTools = 2,
-    BidiObfuscation = 3,
-    UnpinnedDigest = 4,
-}
-proto_enum_codec_from_table!(
-    ArtifactRiskFlag,
-    artifact_risk_flag_serde,
-    super::enum_tables::ARTIFACT_RISK_FLAG_VALUES,
-    aliases: [
-        "has-scripts" => ArtifactRiskFlag::HasScripts,
-        "requests-broad-tools" => ArtifactRiskFlag::RequestsBroadTools,
-        "bidi-obfuscation" => ArtifactRiskFlag::BidiObfuscation,
-        "unpinned-digest" => ArtifactRiskFlag::UnpinnedDigest,
-    ]
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
@@ -345,3 +304,23 @@ proto_enum_codec!(StorageKind, storage_kind_serde, [
     StorageKind::Sqlite => "STORAGE_KIND_SQLITE" | "sqlite",
     StorageKind::Postgres => "STORAGE_KIND_POSTGRES" | "postgres",
 ]);
+
+pub(super) fn deserialize_provenance<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<i32, D::Error> {
+    use crate::serde_proto::ProtoEnumCodec as _;
+    use serde::Deserialize as _;
+
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Value {
+        Name(String),
+        Number(i32),
+    }
+
+    Ok(match Option::<Value>::deserialize(deserializer)? {
+        Some(Value::Name(name)) => ProvenanceSource::from_proto_str(&name).unwrap_or_default(),
+        Some(Value::Number(number)) => number,
+        None => ProvenanceSource::Unspecified as i32,
+    })
+}

@@ -5,6 +5,7 @@
 //! Child supervision loop (`grdr-engine`, `grdr-uplink`, `grdr-updater`) and CLI arg assembly.
 
 use std::path::{Path, PathBuf};
+#[cfg(any(not(windows), test))]
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -12,19 +13,24 @@ use std::time::Instant;
 use grdr_model::InstallProfile;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::ladder::{LadderAction, LadderRung};
+#[cfg(any(not(windows), test))]
 use grdr_peer_os::fs_open::create_private_dir_all;
+#[cfg(any(not(windows), test))]
 use grdr_sandbox_engine::spawn::{ContainedLaunch, prepare_contained_spawn};
+#[cfg(any(not(windows), test))]
 use grdr_sandbox_engine::worker::engine_worker_spec;
+#[cfg(any(not(windows), test))]
 use grdr_store_local::fs_hardening::redact_path_label;
 use jiff::Timestamp;
 
+#[cfg(any(not(windows), test))]
 use self::pinned_binary::{VerifiedBinary, verify_binary_ancestors_and_file};
 use crate::DaemonError;
 use crate::state::{ChildSlot, DaemonState, now_wall};
 use crate::supervisor::bundle_delivery::ResendAction;
 use crate::supervisor::child_link::ChildLink;
 use crate::supervisor::link_fault::LinkFault;
-use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild, SupervisorError};
+use crate::supervisor::{RestartSpec, SupervisedChild, SupervisorError};
 
 #[cfg(test)]
 mod containment_tests;
@@ -44,20 +50,9 @@ const SAFE_ENV_ALLOWLIST: &[&str] = &[
     grdr_crypto::FIPS_REQUIRE_VALIDATED_ENV,
 ];
 
-pub(crate) struct UplinkArgSpec<'a> {
-    pub state_dir: &'a Path,
-    pub device_id: &'a str,
-    pub server: Option<&'a str>,
-    pub isolated: bool,
-    pub protected: bool,
-    pub deployment_id: Option<&'a str>,
-    pub pinned_keys: &'a [String],
-    pub spki_pins: &'a [String],
-    pub tls_ca_file: Option<&'a Path>,
-}
-
 /// A child command ready to start, with the checked binary handle it must be started from and,
 /// for the engine, the containment that must be attached to it and outlive it.
+#[cfg(any(not(windows), test))]
 pub(crate) struct PreparedChild {
     pub(crate) command: Command,
     pub(crate) containment: Option<ContainedLaunch>,
@@ -76,6 +71,7 @@ pub(crate) fn minimal_child_env() -> Vec<(String, String)> {
         .collect()
 }
 
+#[cfg(any(not(windows), test))]
 pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, SupervisorError> {
     let binary = verify_binary_ancestors_and_file(&spec.bin_path, spec.protected_profile)
         .map_err(SupervisorError::ChildError)?;
@@ -122,7 +118,7 @@ pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, S
 }
 
 /// The folders of the child's binary and of every helper it starts, each once.
-fn install_dirs(spec: &RestartSpec) -> Vec<PathBuf> {
+pub(crate) fn install_dirs(spec: &RestartSpec) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     for bin in std::iter::once(&spec.bin_path).chain(&spec.helper_bins) {
         if let Some(dir) = bin.parent()
@@ -140,28 +136,33 @@ pub(crate) fn supervise_children(state: &DaemonState, clock: &SystemClock, hb_se
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
     let now = now_wall();
     let now_s = now.as_second();
-    let (epoch, active_digests) = state.inner.lock().map_or((1, Vec::new()), |g| {
-        let digests = g
-            .packs
-            .iter()
-            .map(|p| format!("{}:{}", p.id, p.version))
-            .collect();
-        (g.epoch, digests)
-    });
+    // Never block heartbeats behind a slow policy compile or snapshot write holding `state.inner`.
+    let epoch_opt = state.inner.try_lock().ok().map(|g| g.epoch);
 
-    supervise_engine_slot(state, hb_seq, mono, epoch, now, now_s, &active_digests);
-    supervise_auxiliary_slot(&state.uplink_child, hb_seq, mono, epoch, now, now_s);
-    supervise_auxiliary_slot(&state.updater_child, hb_seq, mono, epoch, now, now_s);
+    supervise_engine_slot(state, hb_seq, mono, epoch_opt, now, now_s);
+    supervise_auxiliary_slot(&state.uplink_child, hb_seq, mono, epoch_opt, now, now_s);
+    supervise_auxiliary_slot(&state.updater_child, hb_seq, mono, epoch_opt, now, now_s);
+}
+
+fn read_active_digests(state: &DaemonState) -> Vec<String> {
+    state.inner.lock().map_or_else(
+        |_| Vec::new(),
+        |g| {
+            g.packs
+                .iter()
+                .map(|p| format!("{}:{}", p.id, p.version))
+                .collect()
+        },
+    )
 }
 
 fn supervise_engine_slot(
     state: &DaemonState,
     hb_seq: u64,
     mono: u64,
-    epoch: u64,
+    epoch_opt: Option<u64>,
     now: Timestamp,
     now_s: i64,
-    active_digests: &[String],
 ) {
     let Ok(mut slot) = state.engine.lock() else {
         return;
@@ -171,13 +172,14 @@ fn supervise_engine_slot(
     let mut owed_engine_epoch = None;
     let mut failed_child = None;
     if let Some(child) = slot.child.as_mut() {
-        if !child.heartbeat_tick(hb_seq, mono, epoch, now) {
+        let hb_epoch = epoch_opt.unwrap_or_else(|| child.acked_epoch().unwrap_or(1));
+        if !child.heartbeat_tick(hb_seq, mono, hb_epoch, now) {
             let reason = child
                 .unhealthy_reason
                 .clone()
                 .unwrap_or_else(|| "child-unresponsive".to_string());
             failed_child = slot.child.take().map(|c| (reason, c));
-        } else {
+        } else if let Some(epoch) = epoch_opt {
             resend_action = child.resend_action(epoch, Instant::now());
             owed_engine_epoch = child.acked_epoch();
             if resend_action == ResendAction::Escalate {
@@ -194,7 +196,8 @@ fn supervise_engine_slot(
     }
 
     if let Some((reason, mut child)) = failed_child {
-        let transition = child.record_crash_event(now, active_digests);
+        let active_digests = read_active_digests(state);
+        let transition = child.record_crash_event(now, &active_digests);
         let fail_closed_ids = child.ladder.effective_floor().fail_closed_rule_ids.clone();
         slot.last_ladder_rung = transition.to;
         if let LadderAction::EnterSafeMode { retry_after_secs } = transition.action {
@@ -219,7 +222,7 @@ fn supervise_engine_slot(
         if state.resend_bundle_in_background() {
             tracing::warn!(
                 engine_epoch = ?owed_engine_epoch,
-                daemon_epoch = epoch,
+                daemon_epoch = ?epoch_opt,
                 "engine missed a policy change; sending the bundle again"
             );
         }
@@ -272,7 +275,7 @@ fn supervise_auxiliary_slot(
     slot_mutex: &Arc<Mutex<ChildSlot>>,
     hb_seq: u64,
     mono: u64,
-    epoch: u64,
+    epoch_opt: Option<u64>,
     now: Timestamp,
     now_s: i64,
 ) {
@@ -281,7 +284,8 @@ fn supervise_auxiliary_slot(
     };
     let mut respawn_needed = false;
     if let Some(child) = slot.child.as_mut() {
-        if !child.heartbeat_tick(hb_seq, mono, epoch, now) {
+        let hb_epoch = epoch_opt.unwrap_or_else(|| child.acked_epoch().unwrap_or(1));
+        if !child.heartbeat_tick(hb_seq, mono, hb_epoch, now) {
             let transition = child.record_crash_event(now, &[]);
             slot.last_ladder_rung = transition.to;
             if let LadderAction::EnterSafeMode { retry_after_secs } = transition.action {
@@ -341,307 +345,28 @@ pub(crate) fn retire_slot(slot_mutex: &Arc<Mutex<ChildSlot>>) {
     kill_slot_inner(slot_mutex, true);
 }
 
-pub(crate) fn build_engine_args(
-    device_id: &str,
-    infer_bin: Option<&Path>,
-    protected: bool,
-) -> Vec<String> {
-    let mut args = vec![
-        "--device-id".to_string(),
-        device_id.to_string(),
-        "--profile".to_string(),
-        if protected {
-            "protected".to_string()
-        } else {
-            "user".to_string()
-        },
-    ];
-    if let Some(infer) = infer_bin {
-        args.push("--infer-bin".to_string());
-        args.push(infer.display().to_string());
-    }
-    args
+/// Whether an install must run the policy engine. The one answer for startup (a Protected
+/// daemon never serves without one) and for the floor's engine-unavailable rows (D-15).
+pub(crate) const fn engine_required(profile: InstallProfile) -> bool {
+    matches!(profile, InstallProfile::Protected)
 }
 
-pub(crate) fn build_uplink_args(spec: UplinkArgSpec<'_>) -> Vec<String> {
-    let staging = spec.state_dir.join("uplink-staging");
-    let mut args = vec![
-        "daemon-worker".to_string(),
-        "--staging-root".to_string(),
-        staging.display().to_string(),
-        "--device-id".to_string(),
-        spec.device_id.to_string(),
-    ];
-    if spec.isolated {
-        args.push("--isolated".to_string());
+pub(crate) fn resolve_engine_bin(
+    cli_engine_bin: Option<PathBuf>,
+    profile: InstallProfile,
+    state_dir: Option<&Path>,
+) -> Result<Option<PathBuf>, DaemonError> {
+    if !engine_required(profile) {
+        return Ok(cli_engine_bin);
     }
-    if spec.protected {
-        args.push("--protected".to_string());
-    }
-    if let Some(srv) = spec.server {
-        args.push("--server".to_string());
-        args.push(srv.to_string());
-        args.push("--allow".to_string());
-        args.push(srv.to_string());
-    }
-    if let Some(dep) = spec.deployment_id {
-        args.push("--deployment-id".to_string());
-        args.push(dep.to_string());
-        for pk in spec.pinned_keys {
-            args.push("--pinned-key".to_string());
-            args.push(pk.clone());
-        }
-    }
-    for pin in spec.spki_pins {
-        args.push("--spki-pin".to_string());
-        args.push(pin.clone());
-    }
-    if let Some(ca_file) = spec.tls_ca_file {
-        args.push("--tls-ca-file".to_string());
-        args.push(ca_file.display().to_string());
-    }
-    args
-}
-
-pub(crate) fn build_updater_args(
-    state_dir: &Path,
-    data_dir: &Path,
-    deployment_id: Option<&str>,
-    install_profile: InstallProfile,
-) -> Result<Vec<String>, DaemonError> {
-    let updater_root = state_dir.join("updater-slots");
-    let mut args = vec![
-        "daemon-worker".to_string(),
-        "--state-root".to_string(),
-        updater_root.display().to_string(),
-        "--authority".to_string(),
-        "self".to_string(),
-        "--install-profile".to_string(),
-        install_profile.as_str().to_string(),
-    ];
-    let proj_root = data_dir.join("project-root.json");
-    if proj_root.is_file() {
-        args.push("--project-root-json".to_string());
-        args.push(proj_root.display().to_string());
-    }
-    let dep_root = data_dir.join("deployment-root.json");
-    if dep_root.is_file() {
-        args.push("--deployment-root-json".to_string());
-        args.push(dep_root.display().to_string());
-    }
-    if let Some(dep_id) = deployment_id {
-        if !grdr_model::enrolment::is_valid_deployment_id(dep_id) {
-            return Err(DaemonError::InitFailed(
-                "deployment_id must be non-empty without whitespace or control characters"
-                    .to_string(),
-            ));
-        }
-        args.push("--deployment-id".to_string());
-        args.push(dep_id.to_string());
-    }
-    Ok(args)
-}
-
-pub(crate) fn build_updater_spec(
-    updater_bin: &Path,
-    state_dir: &Path,
-    data_dir: &Path,
-    deployment_id: Option<&str>,
-    is_protected: bool,
-) -> Result<RestartSpec, DaemonError> {
-    Ok(RestartSpec {
-        role: ChildRole::Updater,
-        uplink_origin: None,
-        bin_path: updater_bin.to_path_buf(),
-        extra_args: build_updater_args(
-            state_dir,
-            data_dir,
-            deployment_id,
-            if is_protected {
-                InstallProfile::Protected
-            } else {
-                InstallProfile::User
-            },
-        )?,
-        work_dir: state_dir.to_path_buf(),
-        ladder_path: data_dir.join("updater-ladder.bin"),
-        protected_profile: is_protected,
-        helper_bins: Vec::new(),
-    })
-}
-
-pub(crate) fn reconcile_updater_child(
-    state: &DaemonState,
-    state_dir: &Path,
-    data_dir: &Path,
-    updater_bin: Option<&Path>,
-    is_protected: bool,
-    deployment_id: Option<&str>,
-    now: Timestamp,
-) {
-    let Some(bin_path) = updater_bin else {
-        retire_slot(&state.updater_child);
-        return;
-    };
-    let new_spec =
-        match build_updater_spec(bin_path, state_dir, data_dir, deployment_id, is_protected) {
-            Ok(spec) => spec,
-            Err(err) => {
-                tracing::warn!(error = %err, "refusing invalid deployment_id on updater reconcile");
-                retire_slot(&state.updater_child);
-                return;
-            }
-        };
-    let updated_spec = {
-        let Ok(mut slot) = state.updater_child.lock() else {
-            return;
-        };
-        if slot
-            .spec
-            .as_ref()
-            .is_some_and(|existing| existing.extra_args == new_spec.extra_args)
-        {
-            return;
-        }
-        if let Some(mut old) = slot.child.take() {
-            old.kill_and_wait();
-        }
-        slot.spec = Some(new_spec.clone());
-        slot.retry_not_before_s = 0;
-        new_spec
-    };
-    if let Ok(child) = SupervisedChild::spawn(&updated_spec, now)
-        && let Ok(mut slot) = state.updater_child.lock()
-    {
-        slot.last_ladder_rung = child.ladder.rung();
-        slot.child = Some(child);
-    }
+    crate::runtime_loops::discover_trusted_worker_for_state_dir("grdr-engine", true, state_dir)
+        .map(Some)
+        .map_err(DaemonError::EngineMissing)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn build_updater_args_passes_bootstrap_seeds_and_deployment_id() {
-        let base = std::env::temp_dir().join(format!(
-            "grdr-daemon-args-{}",
-            uuid::Uuid::now_v7().simple()
-        ));
-        let state_dir = base.join("state");
-        let data_dir = base.join("data");
-        std::fs::create_dir_all(&data_dir).unwrap();
-        std::fs::write(data_dir.join("project-root.json"), b"{}").unwrap();
-        std::fs::write(data_dir.join("deployment-root.json"), b"{}").unwrap();
-
-        let args = build_updater_args(
-            &state_dir,
-            &data_dir,
-            Some("dep-prod-1"),
-            InstallProfile::User,
-        )
-        .unwrap();
-        assert!(args.windows(2).any(|w| w == ["--install-profile", "user"]));
-        let protected_args = build_updater_args(
-            &state_dir,
-            &data_dir,
-            Some("dep-prod-1"),
-            InstallProfile::Protected,
-        )
-        .unwrap();
-        assert!(
-            protected_args
-                .windows(2)
-                .any(|w| w == ["--install-profile", "protected"])
-        );
-        assert!(args.windows(2).any(|w| w
-            == [
-                "--project-root-json",
-                &data_dir.join("project-root.json").display().to_string()
-            ]));
-        assert!(args.windows(2).any(|w| w
-            == [
-                "--deployment-root-json",
-                &data_dir.join("deployment-root.json").display().to_string()
-            ]));
-        assert!(
-            args.windows(2)
-                .any(|w| w == ["--deployment-id", "dep-prod-1"])
-        );
-        for bad in ["", "   ", " dep-1", "dep 1", "dep\t1"] {
-            assert!(
-                build_updater_args(&state_dir, &data_dir, Some(bad), InstallProfile::User).is_err(),
-                "invalid deployment_id `{bad}` must fail closed instead of being ignored"
-            );
-        }
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn reconcile_updater_child_retires_slot_on_invalid_deployment_id_and_rearms() {
-        let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
-            "grdr-daemon-reconcile-{}",
-            uuid::Uuid::now_v7().simple()
-        ));
-        let data_dir = base.join("data");
-        let state_dir = base.join("state");
-        let state = DaemonState::initialize_unprivileged_for_test(
-            data_dir.clone(),
-            state_dir.clone(),
-            grdr_model::InstallProfile::Protected,
-        )
-        .expect("init DaemonState");
-        let fake_bin = base.join("grdr-updater-missing");
-        let now = jiff::Timestamp::now();
-        {
-            let mut slot = state.updater_child.lock().expect("slot lock");
-            slot.spec = Some(
-                build_updater_spec(&fake_bin, &state_dir, &data_dir, Some("dep-initial"), true)
-                    .expect("initial spec"),
-            );
-        }
-
-        reconcile_updater_child(
-            &state,
-            &state_dir,
-            &data_dir,
-            Some(&fake_bin),
-            true,
-            Some("dep invalid"),
-            now,
-        );
-        {
-            let slot = state.updater_child.lock().expect("slot lock");
-            assert!(
-                slot.spec.is_none(),
-                "invalid deployment_id must clear updater slot.spec to prevent stale respawn"
-            );
-            assert!(slot.child.is_none());
-        }
-
-        reconcile_updater_child(
-            &state,
-            &state_dir,
-            &data_dir,
-            Some(&fake_bin),
-            true,
-            Some("dep-recovered"),
-            now,
-        );
-        {
-            let slot = state.updater_child.lock().expect("slot lock");
-            let spec = slot.spec.as_ref().expect("valid recovery must re-arm spec");
-            assert!(
-                spec.extra_args
-                    .windows(2)
-                    .any(|w| w == ["--deployment-id", "dep-recovered"]),
-                "recovered spec must carry new deployment_id"
-            );
-        }
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
 
     #[test]
     fn safe_env_allowlist_preserves_fips_mode_var() {

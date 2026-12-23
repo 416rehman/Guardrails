@@ -70,6 +70,7 @@ fn reg_session(token: String, session_id: &str) -> SessionRegistration {
         lifecycle: AgentLifecycle::Active,
         expected_phantom_tokens: BTreeMap::new(),
         routes: BTreeMap::new(),
+        session_owner: None,
     }
 }
 
@@ -521,13 +522,23 @@ async fn litellm_on_failure_template_injection_honeytokens_clipboard_cow_and_sig
     assert_eq!(honey_resp.status(), StatusCode::FORBIDDEN);
     assert_eq!(client.recorded.lock().await.len(), recorded_before);
 
-    // 4. CoW snapshot required where CoW cap is absent returns policy.obligation-unmet DENY,
-    // and passes when CoW snapshot support is enabled.
-    state
-        .controls
-        .lock()
-        .await
-        .set_snapshot_support(ObligationSupport::Unsupported);
+    // 4. CoW snapshot required without an attached capture port returns policy.obligation-unmet
+    // DENY, and denied requests never invoke capture; attaching a port captures the raw target.
+    #[derive(Debug, Default)]
+    struct TestCapture(std::sync::Mutex<Vec<(String, Vec<String>)>>);
+    impl grdr_ports::WorkspaceCapturePort for TestCapture {
+        fn capture_before_write(
+            &self,
+            session_id: &str,
+            targets: &[String],
+        ) -> Result<(), grdr_model::CodedError> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((session_id.to_owned(), targets.to_vec()));
+            Ok(())
+        }
+    }
     let cow_resp = app
         .clone()
         .oneshot(
@@ -553,11 +564,58 @@ async fn litellm_on_failure_template_injection_honeytokens_clipboard_cow_and_sig
     )
     .unwrap();
     assert!(cow_body.contains("policy.obligation-unmet"));
+
+    let test_capture = Arc::new(TestCapture::default());
     state
         .controls
         .lock()
         .await
-        .set_snapshot_support(ObligationSupport::Supported);
+        .attach_snapshot_capture(test_capture.clone());
+    // Denied request must not trigger capture.
+    *client.next_rule.lock().await =
+        Some((Verdict::Deny, Some("deny.test".into()), "denied".into()));
+    let denied_cow = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/guard")
+                .header("host", "127.0.0.1:18080")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"session_id":"sess-gw-c","target":"workspace/file.rs","requires_snapshot":true}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied_cow.status(), StatusCode::FORBIDDEN);
+    assert!(test_capture.0.lock().unwrap().is_empty());
+
+    // Allowed request captures the raw unprefixed target even for production targets.
+    *client.next_rule.lock().await = None;
+    let allowed_cow = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/guard")
+                .header("host", "127.0.0.1:18080")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"session_id":"sess-gw-c","target":"workspace/file.rs","requires_snapshot":true}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(allowed_cow.status(), StatusCode::OK);
+    assert_eq!(
+        *test_capture.0.lock().unwrap(),
+        vec![("sess-gw-c".to_owned(), vec!["workspace/file.rs".to_owned()])]
+    );
 
     // 5. Clipboard-write (`pbcopy`) emits UiAct attempt with zero clipboard bytes captured!
     let secret_clipboard_val = "ULTRA_SECRET_CLIPBOARD_BYTES_NEVER_STORED";

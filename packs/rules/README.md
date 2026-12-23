@@ -5,6 +5,7 @@ The Essentials rules with their full annotations: the strongest Mode, the minimu
 ## What it contains
 
 - `essentials-parity.cedar`: nine `forbid` rules. They are the same protections as [`essentials`](../essentials/) plus a rule for editing control files from an unattributed process. Each rule has `@max_mode` (`Block` or `Ask`), `@min_grade`, `@on_loss`, `@message` and `@steer`.
+- `session-label-scopes.yaml`: declares which session labels follow observed process edges (`lineage`) into child sessions and which stay local to one session (`session`).
 - `pack.toml`: the pack manifest, with id `grdr.essentials`.
 
 ## How it is used

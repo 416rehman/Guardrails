@@ -6,10 +6,21 @@ schema = "grdr.release-components.v1alpha1"
 [brand]
 contract = "contracts/interface/brand/brand.toml"
 
+[dist]
+contract = "deploy/release/dist.toml"
+
 [fips]
 feature = "fips"
 asset_suffix = "-fips"
 extra_test_packages = ["grdr-crypto"]
+
+[[charts]]
+path = "deploy/helm/grdr-server"
+component = "grdr-server"
+
+[[charts]]
+path = "deploy/helm/grdr-node-sensor"
+component = "grdr-node-sensor"
 
 [drift_checks]
 wix_manifests = ["deploy/packaging/wix/Package.wxs"]
@@ -19,6 +30,10 @@ nfpm_manifests = [
   "deploy/packaging/rpm/nfpm.yaml",
   "deploy/packaging/rpm/nfpm-server.yaml",
 ]
+
+[templates]
+user_install_script = "deploy/packaging/user-install/install.sh.in"
+user_systemd_unit = "deploy/packaging/systemd/user/grdr-daemon.service.in"
 
 [targets.linux]
 exe_ext = ""
@@ -41,8 +56,13 @@ shared_lib_ext = ".dll"
 bin_mode = 0o755
 lib_mode = 0o755
 
+# `binaries_target` says whether a self-updating install may install an asset of this kind: the
+# release signs a TUF `binaries` target for it (docs/design/22 section 6.4). A kind that is one sets
+# `component`, the name its targets carry in their layout path.
 [archives.user]
 kind = "user-archive"
+binaries_target = true
+component = "grdr-endpoint"
 suffix = "-user"
 layout = "archive"
 checksum_suffix = ".bins.sha256"
@@ -55,18 +75,23 @@ windows = "zip"
 
 [archives.server]
 kind = "server-binary"
+binaries_target = true
+component = "grdr-server"
 name_suffix = "-server"
 layout = "standalone"
 checksum_suffix = ".bins.sha256"
 sbom_suffix = ".cdx.json"
 
 [artefact_kinds]
-sbom = { suffixes = [".cdx.json"], kind = "sbom" }
-provenance = { suffixes = [".sigstore.json"], kind = "provenance" }
-helm_chart = { suffixes = [".tgz"], kind = "helm-chart" }
-kernel_object = { suffixes = [".o"], kind = "kernel-object" }
-kernel_object_manifest = { suffixes = [".o.manifest.json", ".o.manifest.sig"], kind = "kernel-object-manifest" }
-checksums = { suffixes = [".bins.sha256", ".o.sha256", ".sha256"], kind = "checksums" }
+sbom = { suffixes = [".cdx.json"], kind = "sbom", binaries_target = false }
+provenance = { suffixes = [".sigstore.json"], kind = "provenance", binaries_target = false }
+helm_chart = { suffixes = [".tgz"], kind = "helm-chart", binaries_target = false }
+kernel_object = { suffixes = [".o"], kind = "kernel-object", binaries_target = false }
+kernel_object_manifest = { suffixes = [".o.manifest.json", ".o.manifest.sig"], kind = "kernel-object-manifest", binaries_target = false }
+checksums = { suffixes = [".bins.sha256", ".o.sha256", ".sha256"], kind = "checksums", binaries_target = false }
+msix_bundle = { suffixes = [".msixbundle"], kind = "windows-msixbundle", os = "windows", arch = "multi", unsigned_label = "not-installable-without-developer-mode", binaries_target = false }
+app_installer = { suffixes = [".appinstaller"], kind = "app-installer", os = "windows", arch = "multi", binaries_target = false }
+windows_test_certificate = { suffixes = ["-test-certificate.cer"], kind = "windows-test-certificate", os = "windows", arch = "multi", binaries_target = false }
 
 [[components]]
 package = "grdr"
@@ -217,7 +242,26 @@ kind = "cdylib"
 fips_capable = false
 os = ["windows"]
 archives = ["user"]
-aliases = ["grdr-wsl.dll"]
+
+[[components]]
+package = "grdr-wsl-guest"
+manifest_path = "programs/grdr-wsl-guest/Cargo.toml"
+workspace = true
+artifact_stem = "grdr-wsl-guest"
+kind = "bin"
+fips_capable = false
+os = ["linux"]
+archives = []
+
+[[components]]
+package = "grdr-amsi"
+manifest_path = "programs/grdr-amsi/Cargo.toml"
+workspace = true
+artifact_stem = "grdr_amsi"
+kind = "cdylib"
+fips_capable = false
+os = ["windows"]
+archives = ["user"]
 
 [[components]]
 package = "grdr-server"

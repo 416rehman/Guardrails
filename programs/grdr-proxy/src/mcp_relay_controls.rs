@@ -16,6 +16,7 @@ use grdr_llm_proto::strict_json::{MAX_JSON_DEPTH, parse_strict_json_bytes};
 use grdr_mcp_proto::{McpAttemptContext, McpRequest, mcp_call_to_attempt, parse_mcp_request};
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint, ProvenanceSource, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
+use grdr_schema::limits::EndpointMcpLimits;
 use grdr_strings::sanitize_untrusted_text;
 
 use crate::egress_controls::ProxyRuntimeControls;
@@ -98,7 +99,7 @@ pub(crate) async fn enforce_mcp_runtime_controls<C: ProxyDecisionClient + 'stati
             provenance: ProvenanceSource::Mediated,
             ..Default::default()
         };
-        let ui_rcpt = state.decision_client.decide(&ui_attempt).await?;
+        let ui_rcpt = state.decide_action(&ui_attempt).await?;
         if ui_rcpt.verdict != Verdict::Allow {
             return Err(ProxyError::PolicyDenied(format!(
                 "GRDR-PROXY-0003: McpRelay clipboard-write ui.act denied ({:?})",
@@ -153,6 +154,7 @@ pub(crate) fn parse_mcp_sigv4(
 pub(crate) fn parse_mcp_post_req(
     method: &Method,
     body: &[u8],
+    limits: &EndpointMcpLimits,
 ) -> Result<Option<McpRequest>, ProxyError> {
     if method != Method::POST || body.is_empty() {
         return Ok(None);
@@ -160,7 +162,7 @@ pub(crate) fn parse_mcp_post_req(
     let body_str = std::str::from_utf8(body).map_err(|_| {
         ProxyError::Sr39Rejected("McpRelay POST payload must be UTF-8 JSON-RPC".into())
     })?;
-    parse_mcp_request(body_str)
+    parse_mcp_request(body_str, limits.max_frame_bytes, limits.json_max_depth)
         .map(Some)
         .map_err(|e| ProxyError::Sr39Rejected(format!("invalid MCP JSON-RPC: {e}")))
 }
@@ -172,10 +174,13 @@ pub(crate) fn build_mcp_relay_attempt(
     method: &Method,
     target_url: &str,
     parsed_req: Option<&McpRequest>,
+    facts: &grdr_model::McpAttemptFacts,
 ) -> Result<ActionAttempt, ProxyError> {
     let now = SystemClock::new()
         .now_wall()
         .map_err(|e| ProxyError::Transport(format!("wall clock unavailable: {e}")))?;
+    let canon_route = grdr_model::canonicalize_mcp_server_id(route_id)
+        .map_err(|e| ProxyError::Sr39Rejected(format!("invalid MCP route id: {e}")))?;
     if let Some(parsed) = parsed_req {
         let ctx = McpAttemptContext {
             attempt_id: format!("att_{}", Uuid::now_v7().simple()),
@@ -183,12 +188,14 @@ pub(crate) fn build_mcp_relay_attempt(
             device_id: "dev-local".into(),
             device_name: "local-host".into(),
             agent_name: agent_name.to_owned(),
-            server_name: route_id.to_owned(),
+            server_name: canon_route,
             timestamp: now,
         };
         let mut attempt = mcp_call_to_attempt(parsed, &ctx)
             .map_err(|e| ProxyError::Sr39Rejected(format!("MCP attempt conversion failed: {e}")))?;
-        attempt.provenance = ProvenanceSource::Mediated;
+        facts
+            .stamp(&mut attempt)
+            .map_err(|e| ProxyError::Sr39Rejected(format!("invalid MCP server id: {e}")))?;
         attempt.summary = sanitize_untrusted_text(&attempt.summary);
         return Ok(attempt);
     }
@@ -197,7 +204,7 @@ pub(crate) fn build_mcp_relay_attempt(
     } else {
         ActionClass::NetRequest
     };
-    Ok(ActionAttempt {
+    let mut attempt = ActionAttempt {
         id: format!("att_{}", Uuid::now_v7().simple()),
         session_id: session_id.to_owned(),
         device_id: "dev-local".into(),
@@ -206,11 +213,15 @@ pub(crate) fn build_mcp_relay_attempt(
         action_class,
         control_point: ControlPoint::McpBroker,
         target: target_url.to_owned(),
-        summary: sanitize_untrusted_text(&format!("mcp-relay {method} {route_id}")),
+        summary: sanitize_untrusted_text(&format!("mcp-relay {method} {canon_route}")),
         timestamp: now,
         provenance: ProvenanceSource::Mediated,
         ..Default::default()
-    })
+    };
+    facts
+        .stamp(&mut attempt)
+        .map_err(|e| ProxyError::Sr39Rejected(format!("invalid MCP server id: {e}")))?;
+    Ok(attempt)
 }
 
 pub(crate) async fn read_bounded_bytes(

@@ -82,6 +82,8 @@ impl LaunchGateClient for StubGateClient {
                 key_id: None,
                 signature: None,
                 signature_verified: None,
+                claimed_session_id: None,
+                root_session_id: None,
             })
         })
     }
@@ -161,6 +163,7 @@ fn sample_req(
             sandbox_sid: "S-1-15-2-1001".into(),
             extra_allow_env: Vec::new(),
             macos_supervise: None,
+            trust_bundle: None,
         },
         guard,
     )
@@ -253,7 +256,7 @@ fn plans_delegate_wrap_tools_wrap_agent_and_scrubs_secrets() {
     match lin_plan.platform {
         PlatformContainmentPlan::Linux { plan } => {
             assert!(plan.unshare_network_except_proxy);
-            assert!(plan.seccomp_denied_syscalls.contains(&"ptrace"));
+            assert!(plan.seccomp_denied_syscalls.iter().any(|s| s == "ptrace"));
         }
         _ => panic!("expected Linux plan"),
     }
@@ -342,6 +345,7 @@ fn exec_floor_pack(marker: &str) -> PolicyPack {
             reason_template: "blocked by compiled floor".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     }
@@ -605,6 +609,7 @@ async fn daemon_gate_falls_back_to_signed_floor_and_rejects_tampered_floor() {
             reason_template: "blocked by compiled floor".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };
@@ -965,6 +970,14 @@ fn execute_prepared_launch_enforces_real_os_containment_and_clears_secrets() {
     }
 }
 
+#[cfg(windows)]
+fn test_user_pipe_sddl() -> Result<String, String> {
+    let owner_sid = grdr_peer_os::win_peer::current_process_sid().map_err(|e| e.to_string())?;
+    Ok(format!(
+        "O:{owner_sid}D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)"
+    ))
+}
+
 #[tokio::test]
 async fn live_peer_verified_ipc_gate_roundtrip() {
     use grdr_ipc_os::proto_io::ProtoIpcStream;
@@ -981,11 +994,8 @@ async fn live_peer_verified_ipc_gate_roundtrip() {
         use grdr_wire::peer_auth::{Evidence, Refusal, accept_deferred_windows};
 
         let pipe_name = format!(r"\\.\pipe\grdr-run-ipc-test-{}", std::process::id());
-        let mut acceptor = WindowsNamedPipeAcceptor::bind(
-            &pipe_name,
-            "D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)",
-        )
-        .unwrap();
+        let sddl = test_user_pipe_sddl().unwrap();
+        let mut acceptor = WindowsNamedPipeAcceptor::bind(&pipe_name, &sddl).unwrap();
         let handle = std::thread::spawn(move || -> Result<(), String> {
             let link = acceptor
                 .accept(Duration::from_secs(3))
@@ -1074,6 +1084,9 @@ async fn live_peer_verified_ipc_gate_roundtrip() {
                     degraded_reason: String::new(),
                     audit_fsynced: true,
                     labels: Vec::new(),
+                    claimed_session_id: None,
+                    root_session_id: None,
+                    approval_denied: false,
                 }),
             ))
             .map_err(|e| e.to_string())?;
@@ -1191,6 +1204,9 @@ async fn live_peer_verified_ipc_gate_roundtrip() {
                     degraded_reason: String::new(),
                     audit_fsynced: true,
                     labels: Vec::new(),
+                    claimed_session_id: None,
+                    root_session_id: None,
+                    approval_denied: false,
                 }),
             ))
             .map_err(|e| e.to_string())?;
@@ -1268,11 +1284,8 @@ async fn active_peer_auth_failure_fails_closed_even_when_floor_exists() {
     let (endpoint_str, cleanup_dir, srv_handle) = {
         use grdr_ipc_os::windows_pipe_server::WindowsNamedPipeAcceptor;
         let pipe_name = format!(r"\\.\pipe\grdr-run-bad-peer-{}", std::process::id());
-        let mut acceptor = WindowsNamedPipeAcceptor::bind(
-            &pipe_name,
-            "D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)",
-        )
-        .unwrap();
+        let sddl = test_user_pipe_sddl().unwrap();
+        let mut acceptor = WindowsNamedPipeAcceptor::bind(&pipe_name, &sddl).unwrap();
         let handle = std::thread::spawn(move || {
             if let Ok(mut link) = acceptor.accept(Duration::from_secs(3)) {
                 let _ = std::io::Write::write_all(&mut link, b"INVALID_GARBAGE_FRAME");
@@ -1341,7 +1354,7 @@ async fn active_peer_auth_failure_fails_closed_even_when_floor_exists() {
 fn resolves_delegate_strategy_from_embedded_and_custom_catalogue() {
     use grdr_run::linux_probe::AgentCataloguePolicy;
 
-    let embedded = AgentCataloguePolicy::embedded();
+    let embedded = AgentCataloguePolicy::embedded().unwrap();
     assert!(embedded.supports_delegation("codex", true));
     assert!(embedded.supports_delegation("claude", true));
     assert!(embedded.supports_delegation("cursor", true));
@@ -1349,8 +1362,9 @@ fn resolves_delegate_strategy_from_embedded_and_custom_catalogue() {
     assert!(!embedded.supports_delegation("codex", false));
 
     let custom_yaml = "\
-agents:\n  - id: custom-sandbox-agent\n    aliases: [csa]\n    catalogue_tier: A\n    containment_default: guided\n    hook:\n      supported: true\n";
-    let custom = AgentCataloguePolicy::from_yaml_str(custom_yaml);
+schema: grdr.catalogue/v1alpha1\nid: custom-sandbox-agent\naliases: [csa]\nname: Custom Sandbox Agent\ncatalogue_tier: A\ncontainment_default: guided\nroutes:\n  binaries: [csa]\nhook:\n  supported: true\n  config_rel: .csa/hooks.json\n";
+    let catalogue = grdr_agents::AgentCatalogue::from_agent_yamls([custom_yaml]).unwrap();
+    let custom = AgentCataloguePolicy::from_catalogue(&catalogue);
     assert!(custom.supports_delegation("csa", true));
     assert!(!custom.supports_delegation("codex", true));
 

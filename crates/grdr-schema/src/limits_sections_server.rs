@@ -7,6 +7,10 @@ use crate::limits_federation::{FEDERATION_KEYS, FEDERATION_SECTION};
 use crate::limits_keys::{KEYS_KEYS, KEYS_SECTION};
 use crate::limits_local_identity::{LOCAL_IDENTITY_KEYS, LOCAL_IDENTITY_SECTION};
 use crate::limits_rpc::{RPC_KEYS, RPC_SECTION};
+use crate::limits_scale::{
+    ROUTER_KEYS, ROUTER_SECTION, SCALE_FULL_SECTION, SCALE_KEYS, SCALE_SMOKE_SECTION, TIER_KEYS,
+    TIER0_SECTION, TIER1_SECTION, TIER2_SECTION,
+};
 
 pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
     (
@@ -21,6 +25,10 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "ha_endpoint_ceiling_100k",
             "distributed_tls_conn_per_sec_per_cell",
         ],
+    ),
+    (
+        crate::limits_types_ops::DETECT_SECTION,
+        crate::limits_types_ops::DETECT_KEYS,
     ),
     (
         "server.lake",
@@ -38,6 +46,18 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "archive_lag_p99_s",
             "row_group_max_rows",
             "segment_max_bytes",
+            "segment_max_rows",
+            "zstd_level",
+            "bloom_filter_fpp",
+            "bloom_filter_min_rows",
+            "query_memory_bytes",
+            "query_prefetch_batches",
+            "query_batch_rows",
+            "read_merge_gap_bytes",
+            "query_default_rows",
+            "query_max_rows",
+            "query_max_group_by_keys",
+            "compaction_merge_buffer_rows",
         ],
     ),
     (
@@ -65,7 +85,15 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "payment_retry_days",
             "suspended_grace_days",
             "free_inactive_days",
-            "structural_default_retention_days",
+            "custom_roles_max",
+            "custom_role_name_max_chars",
+            "custom_role_summary_max_chars",
+            "custom_role_cache_secs",
+            "custom_role_cache_entries",
+            "service_accounts_max",
+            "service_account_name_max_chars",
+            "service_account_token_default_days",
+            "service_account_token_max_days",
         ],
     ),
     (
@@ -97,45 +125,15 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
     ),
     (FEDERATION_SECTION, FEDERATION_KEYS),
     (
-        "server.enrolment",
-        &[
-            "default_rate_per_hour",
-            "vdi_pool_rate_per_hour",
-            "max_devices_default",
-            "token_ttl_hours",
-            "verify_rate_per_min_per_ip",
-            "device_request_nonces",
-        ],
+        crate::limits_validate_enrolment::SERVER_ENROLMENT_SECTION,
+        crate::limits_validate_enrolment::SERVER_ENROLMENT_KEYS,
     ),
     (crate::limits_tls::TLS_SECTION, crate::limits_tls::TLS_KEYS),
     (LOCAL_IDENTITY_SECTION, LOCAL_IDENTITY_KEYS),
     (KEYS_SECTION, KEYS_KEYS),
     (
-        "server.operator",
-        &[
-            "settings_apply_timeout_s",
-            "rto_relational_minutes",
-            "rto_events_hours",
-            "rollback_circuit_breaker_pct",
-            "boot_file_max_bytes",
-            "bootstrap_ttl_s",
-            "bootstrap_holder_lease_s",
-            "max_config_revisions",
-            "max_backup_drills",
-            "max_operator_note_chars",
-            "max_audit_entries",
-            "support_grant_default_hours",
-            "support_grant_max_hours",
-            "break_glass_hours",
-            "support_text_max_chars",
-            "support_requests_per_requester_day",
-            "support_pending_hours",
-            "support_pending_per_requester",
-            "support_decision_attempts",
-            "support_quota_release_attempts",
-            "support_request_window_hours",
-            "support_record_retention_days",
-        ],
+        crate::limits_types_ops::OPERATOR_SECTION,
+        crate::limits_types_ops::OPERATOR_KEYS,
     ),
     (
         "server.rest",
@@ -170,7 +168,9 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "idempotency_in_flight_secs",
             "edit_anyway_ttl_secs",
             "step_up_challenge_secs",
+            "confirmation_nonce_secs",
             "console_launch_secs",
+            "cors_preflight_max_age_secs",
             "shutdown_drain_ms",
             "console_session_secs",
             "console_session_idle_secs",
@@ -178,9 +178,16 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "policy_changes_per_tenant",
             "managed_resources_per_collection",
             "mcp_proposals_per_tenant",
+            "audit_ring_total_entries",
         ],
     ),
     (RPC_SECTION, RPC_KEYS),
+    (TIER0_SECTION, TIER_KEYS),
+    (TIER1_SECTION, TIER_KEYS),
+    (TIER2_SECTION, TIER_KEYS),
+    (ROUTER_SECTION, ROUTER_KEYS),
+    (SCALE_SMOKE_SECTION, SCALE_KEYS),
+    (SCALE_FULL_SECTION, SCALE_KEYS),
     (
         "server.mcp",
         &[
@@ -226,5 +233,9 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "deny_reason_max_chars",
             "identifier_max_chars",
         ],
+    ),
+    (
+        crate::limits_judge::JUDGE_SECTION,
+        crate::limits_judge::JUDGE_KEYS,
     ),
 ];

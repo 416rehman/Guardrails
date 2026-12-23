@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_activity::{ACTIVITY_KEYS, ACTIVITY_SECTION};
 use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
+use crate::limits_attribution::{ATTRIBUTION_KEYS, ATTRIBUTION_SECTION};
+use crate::limits_connector_wasm::{CONNECTOR_WASM_KEYS, CONNECTOR_WASM_SECTION};
+use crate::limits_detect::{DETECT_TUNING_KEYS, DETECT_TUNING_SECTION};
+use crate::limits_discovery::{DISCOVERY_KEYS, DISCOVERY_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
+use crate::limits_filter::{FILTER_KEYS, FILTER_SECTION};
+use crate::limits_mcp::{MCP_KEYS, MCP_SECTION};
 use crate::limits_model::{MODEL_KEYS, MODEL_SECTION};
 use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
+use crate::limits_sections_server::SERVER_SECTIONS;
+use crate::limits_session_join::{SESSION_JOIN_KEYS, SESSION_JOIN_SECTION};
 use crate::limits_updater::{UPDATER_KEYS, UPDATER_SECTION};
+use crate::limits_workspace_baseline::{WORKSPACE_BASELINE_KEYS, WORKSPACE_BASELINE_SECTION};
 
 const RETRY_KEYS: &[&str] = &[
     "max_attempts",
@@ -19,6 +29,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ("", &["schema"]),
     (AIRGAP_SECTION, AIRGAP_KEYS),
     (UPDATER_SECTION, UPDATER_KEYS),
+    (CONNECTOR_WASM_SECTION, CONNECTOR_WASM_KEYS),
     (
         "endpoint.memory_mb",
         &[
@@ -39,35 +50,11 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         "endpoint.disk_mb",
         &["total_cap", "spool_cap", "decision_reserve", "cache_cap"],
     ),
-    (
-        "endpoint.latency_ms",
-        &[
-            "hook_linux_p50",
-            "hook_linux_p99",
-            "hook_macos_p50",
-            "hook_macos_p99",
-            "hook_windows_p50",
-            "hook_windows_p99",
-            "shim_hang_max",
-            "watchdog_margin",
-            "policy_1000_p99",
-            "fastpath_cached_us",
-            "fastpath_uncached_us",
-            "proxy_added_p99",
-            "proxy_first_byte_p99",
-        ],
-    ),
+    crate::limits_latency::LATENCY_ALLOWED_SECTION,
     crate::limits_ipc::IPC_ALLOWED_SECTION,
     (
-        "endpoint.enrolment",
-        &[
-            "record_max_bytes",
-            "credential_file_max_bytes",
-            "audit_scan_max_bytes",
-            "verify_timeout_ms",
-            "state_reset_request_ttl_s",
-            "state_reset_request_max_future_s",
-        ],
+        crate::limits_validate_enrolment::ENDPOINT_ENROLMENT_SECTION,
+        crate::limits_validate_enrolment::ENDPOINT_ENROLMENT_KEYS,
     ),
     (
         "endpoint.prompts",
@@ -110,50 +97,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "console_quoted_max_chars",
         ],
     ),
-    (
-        "endpoint.linux_sensor",
-        &[
-            "catalogue_file_max_bytes",
-            "seccheck_line_max_bytes",
-            "cri_field_max_bytes",
-            "cri_annotations_max",
-            "trampoline_cap",
-            "trampoline_slots_enforce",
-            "dns_map_max_entries",
-            "expectation_map_max_entries",
-            "protected_inodes_max_entries",
-            "proc_lineage_max_entries",
-            "net_scope_policy_max_entries",
-            "broker_sockets_max_entries",
-            "self_protect_max_entries",
-            "session_cgroups_max_entries",
-            "ringbuf_size_per_cpu_bytes",
-            "dns_ttl_max_secs",
-            "dns_upstream_timeout_ms",
-            "dns_message_max_bytes",
-            "cri_request_timeout_ms",
-            "cri_message_max_bytes",
-            "fanotify_hold_max_ms",
-            "fanotify_worker_threads",
-            "seccheck_read_timeout_ms",
-            "store_watch_processes_max",
-            "store_watch_findings_max",
-            "cri_containers_max",
-            "cri_poll_interval_s",
-            "cgroup_scan_entries_max",
-            "ring_drain_frames_max",
-            "kernel_object_max_bytes",
-            "kernel_btf_max_bytes",
-            "kernel_config_max_bytes",
-            "fanotify_poll_ms",
-            "dns_workers",
-            "dns_peer_queries_per_s",
-            "dns_peers_max",
-            "dns_listen_poll_ms",
-            "dns_failure_backoff_ms",
-            "seccomp_send_max_bytes",
-        ],
-    ),
+    crate::limits_linux_sensor::LINUX_SENSOR_ALLOWED_SECTION,
     (
         "endpoint.macos_sensor",
         &[
@@ -177,8 +121,17 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "helper_exec_wait_ms",
         ],
     ),
+    (DISCOVERY_SECTION, DISCOVERY_KEYS),
     (PROXY_MITM_SECTION, PROXY_MITM_KEYS),
+    (MCP_SECTION, MCP_KEYS),
+    (
+        crate::limits_session::SESSION_SECTION,
+        crate::limits_session::SESSION_KEYS,
+    ),
+    (SESSION_JOIN_SECTION, SESSION_JOIN_KEYS),
+    (ATTRIBUTION_SECTION, ATTRIBUTION_KEYS),
     (EGRESS_DELIVERY_SECTION, EGRESS_DELIVERY_KEYS),
+    (DETECT_TUNING_SECTION, DETECT_TUNING_KEYS),
     (
         "packs",
         &[
@@ -187,6 +140,14 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "intel_base_max_mb",
             "intel_daily_segment_max_kb",
             "max_pack_bundle_mb",
+            "artifact_inspection_max_kb",
+            "artifact_scan_max_mb",
+            "artifact_scan_max_files",
+            "schedule_windows_per_layer_max",
+            "schedule_ranges_per_window_max",
+            "schedule_windows_per_bundle_max",
+            "org_intel_max_kb",
+            "org_intel_max_files",
         ],
     ),
     (
@@ -219,6 +180,9 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ("retry.kms_unwrap", RETRY_KEYS),
     ("retry.webhook_deliver", RETRY_KEYS),
     ("cli", &["lineage_query_timeout_ms"]),
+    (ACTIVITY_SECTION, ACTIVITY_KEYS),
+    (FILTER_SECTION, FILTER_KEYS),
+    (WORKSPACE_BASELINE_SECTION, WORKSPACE_BASELINE_KEYS),
     ("broker", &["max_worker_threads"]),
     (
         "broker.circuit_breaker",
@@ -232,12 +196,20 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (MODEL_SECTION, MODEL_KEYS),
+    (
+        crate::limits_docs::DOCS_SECTION,
+        crate::limits_docs::DOCS_KEYS,
+    ),
+    (
+        crate::limits_release_tuf::RELEASE_TUF_SECTION,
+        crate::limits_release_tuf::RELEASE_TUF_KEYS,
+    ),
 ];
 
 pub(crate) fn allowed_keys_for_section(section: &str) -> Option<&'static [&'static str]> {
     ALLOWED_SECTIONS
         .iter()
-        .chain(crate::limits_sections_server::SERVER_SECTIONS.iter())
+        .chain(SERVER_SECTIONS.iter())
         .find(|(sec, _)| *sec == section)
         .map(|(_, keys)| *keys)
 }

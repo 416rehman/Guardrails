@@ -9,17 +9,27 @@ use grdr_ports::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::catalogue::{AgentCatalogue, AgentFlagMode, AgentManifest, HookEntryStyle, TimeoutUnit};
-use crate::hook_dialects::{HookDialectTable, HookFormatState};
+use crate::catalogue::{AgentCatalogue, AgentManifest, HookEntryStyle, TimeoutUnit};
+use crate::install_audit::{entry_matcher_matches, expected_matcher_for};
 use crate::json_edit::insert_array_entries_preserving_spans;
 use crate::parse::{json_value_contains_hook_command, runs_hook_command};
 
 pub(crate) const MAX_CONFIG_BYTES: u64 = 1_048_576;
+const COMMAND_KEYS: [&str; 3] = ["command", "cmd", "script"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MergeOutcome {
     Added,
     AlreadyPresent,
+}
+
+/// How one event's array holds the Guardrails entry the installer would write now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryState {
+    Current,
+    Missing,
+    /// A Guardrails entry written by another version, such as one without `--event` or with a stale matcher.
+    Stale,
 }
 
 /// A declared hook timeout the agent's config unit cannot hold exactly.
@@ -87,18 +97,12 @@ pub(crate) fn resolve_hook_manifest<'a>(
     Ok(manifest)
 }
 
-pub(crate) fn require_hook_format(manifest: &AgentManifest) -> Result<(), String> {
-    embedded_hook_formats()?
-        .require_format(manifest)
-        .map(|_| ())
-}
-
-pub(crate) fn hook_format_state(manifest: &AgentManifest) -> Result<HookFormatState, String> {
-    Ok(embedded_hook_formats()?.format_state(manifest))
-}
-
-fn embedded_hook_formats() -> Result<&'static HookDialectTable, String> {
-    HookDialectTable::embedded().map_err(|e| format!("{}: {}", e.code, e.message))
+pub(crate) fn hook_root_key(manifest: &AgentManifest) -> &str {
+    if manifest.hook.root_key.is_empty() {
+        "hooks"
+    } else {
+        manifest.hook.root_key.as_str()
+    }
 }
 
 pub(crate) fn compute_hook_preview(
@@ -107,11 +111,7 @@ pub(crate) fn compute_hook_preview(
     config_path: &Path,
     hook_command: &str,
 ) -> Result<(MergeOutcome, String, Vec<String>), String> {
-    let root_key = if manifest.hook.root_key.is_empty() {
-        "hooks"
-    } else {
-        manifest.hook.root_key.as_str()
-    };
+    let root_key = hook_root_key(manifest);
 
     if let Some(raw) = existing_raw {
         let mut root: Value = serde_json::from_str(raw)
@@ -155,15 +155,6 @@ pub(crate) fn compute_hook_preview(
     Ok((MergeOutcome::Added, format!("{serialized}\n"), added))
 }
 
-/// How one event's array holds the Guardrails entry the installer would write now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EntryState {
-    Current,
-    Missing,
-    /// A Guardrails entry written by another version, such as one without `--event`.
-    Stale,
-}
-
 fn plan_event_entries(
     root: &Value,
     manifest: &AgentManifest,
@@ -181,6 +172,7 @@ fn plan_event_entries(
         None => None,
     };
 
+    let expected_matcher = expected_matcher_for(manifest);
     let mut plan = Vec::with_capacity(manifest.hook.events.len());
     for event_key in &manifest.hook.events {
         let items = match hooks_obj.and_then(|hooks| hooks.get(event_key.as_str())) {
@@ -197,7 +189,10 @@ fn plan_event_entries(
             .peekable();
         let state = if ours.peek().is_none() {
             EntryState::Missing
-        } else if ours.all(|item| our_commands_are(item, hook_command, &expected)) {
+        } else if ours.all(|item| {
+            our_commands_are(item, hook_command, &expected)
+                && entry_matcher_matches(item, expected_matcher)
+        }) {
             EntryState::Current
         } else {
             EntryState::Stale
@@ -206,8 +201,6 @@ fn plan_event_entries(
     }
     Ok(plan)
 }
-
-const COMMAND_KEYS: [&str; 3] = ["command", "cmd", "script"];
 
 /// Whether every command in the entry that runs `hook_command` is exactly `expected`.
 fn our_commands_are(item: &Value, hook_command: &str, expected: &str) -> bool {
@@ -248,7 +241,37 @@ fn rewrite_our_commands(item: &mut Value, hook_command: &str, expected: &str) {
     }
 }
 
-/// Rewrites stale Guardrails entries in place and adds missing ones; other entries are kept.
+/// Whether an entry holds any command that does not run `hook_command`.
+fn has_other_commands(item: &Value, hook_command: &str) -> bool {
+    match item {
+        Value::Object(map) => map.iter().any(|(key, val)| {
+            if COMMAND_KEYS.contains(&key.as_str()) && val.is_string() {
+                !runs_hook_command(val, hook_command)
+            } else {
+                has_other_commands(val, hook_command)
+            }
+        }),
+        Value::Array(items) => items
+            .iter()
+            .any(|val| has_other_commands(val, hook_command)),
+        _ => false,
+    }
+}
+
+/// Drops Guardrails commands from an entry's `hooks` array, keeping sibling hooks untouched.
+fn strip_our_commands(item: &mut Value, hook_command: &str) {
+    let Some(hooks) = item
+        .as_object_mut()
+        .and_then(|obj| obj.get_mut("hooks"))
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    hooks.retain(|entry| !json_value_contains_hook_command(entry, hook_command));
+}
+
+/// Rewrites stale Guardrails entries in place and splits shared matcher blocks so sibling hooks
+/// keep their narrower matchers.
 fn rewrite_event_entries(
     root: &mut Value,
     manifest: &AgentManifest,
@@ -277,19 +300,32 @@ fn rewrite_event_entries(
             continue;
         }
         let expected = format_hook_command(manifest, hook_command, event_key);
+        let expected_matcher = expected_matcher_for(manifest);
+        let mut needs_split_entry = false;
         for item in arr
             .iter_mut()
             .filter(|item| json_value_contains_hook_command(item, hook_command))
         {
+            let matcher_stale = !entry_matcher_matches(item, expected_matcher);
+            if matcher_stale && has_other_commands(item, hook_command) {
+                strip_our_commands(item, hook_command);
+                needs_split_entry = true;
+                continue;
+            }
             rewrite_our_commands(item, hook_command, &expected);
+            if let Some(matcher) = expected_matcher
+                && let Some(obj) = item.as_object_mut()
+            {
+                obj.insert("matcher".into(), Value::String(matcher.to_owned()));
+            }
+        }
+        if needs_split_entry {
+            arr.push(build_entry_for_manifest(manifest, hook_command, event_key));
         }
     }
     let serialized = serde_json::to_string_pretty(root)
         .map_err(|e| format!("failed serializing merged hook config: {e}"))?;
-    Ok(format!(
-        "{serialized}
-"
-    ))
+    Ok(format!("{serialized}\n"))
 }
 
 fn merge_new_hook_entries(
@@ -329,11 +365,7 @@ pub(crate) fn remove_grdr_entries(
     manifest: &AgentManifest,
     hook_command: &str,
 ) -> bool {
-    let root_key = if manifest.hook.root_key.is_empty() {
-        "hooks"
-    } else {
-        manifest.hook.root_key.as_str()
-    };
+    let root_key = hook_root_key(manifest);
     let Some(hooks_obj) = root.get_mut(root_key).and_then(Value::as_object_mut) else {
         return false;
     };
@@ -353,20 +385,98 @@ pub(crate) fn remove_grdr_entries(
     changed
 }
 
+/// Wraps one argument in POSIX single quotes so `/bin/sh` never splits or interprets it.
+pub(crate) fn posix_shell_quote(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len().saturating_add(2));
+    out.push('\'');
+    for ch in arg.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+fn is_windows_path(arg: &str) -> bool {
+    let bytes = arg.as_bytes();
+    let has_drive = matches!(bytes, [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic());
+    has_drive || arg.starts_with(r"\\")
+}
+
+/// Quotes one argument for Windows `CommandLineToArgvW` command lines.
+fn windows_double_quote(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len().saturating_add(2));
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes = backslashes.saturating_add(1);
+        } else if ch == '"' {
+            for _ in 0..backslashes.saturating_mul(2).saturating_add(1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            out.push(ch);
+            backslashes = 0;
+        }
+    }
+    for _ in 0..backslashes.saturating_mul(2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+fn quote_if_needed(arg: &str) -> String {
+    let safe = !arg.is_empty()
+        && arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '@'));
+    if safe {
+        arg.to_owned()
+    } else if cfg!(windows) || is_windows_path(arg) {
+        windows_double_quote(arg)
+    } else {
+        posix_shell_quote(arg)
+    }
+}
+
 /// The command one hook entry runs; `--event` binds the entry's phase so the shim never has to
-/// infer pre-action or post-action from the payload alone.
+/// infer pre-action or post-action from the payload alone. Elements with whitespace or shell
+/// metacharacters are double-quoted on Windows (or for Windows paths) and POSIX-single-quoted otherwise.
 pub(crate) fn format_hook_command(
     manifest: &AgentManifest,
     hook_command: &str,
     event_key: &str,
 ) -> String {
-    match manifest.hook.agent_flag {
-        AgentFlagMode::Append => format!(
-            "{hook_command} --agent {} --event {event_key}",
-            manifest.hook.dialect
-        ),
-        AgentFlagMode::Omit => format!("{hook_command} --event {event_key}"),
-    }
+    hook_command_argv(manifest, hook_command, event_key)
+        .into_iter()
+        .map(|arg| quote_if_needed(&arg))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The same command as separate arguments, for an agent that starts it without a shell.
+pub(crate) fn hook_command_argv(
+    manifest: &AgentManifest,
+    hook_command: &str,
+    event_key: &str,
+) -> Vec<String> {
+    vec![
+        hook_command.to_owned(),
+        "--agent".to_owned(),
+        manifest.id.clone(),
+        "--event".to_owned(),
+        event_key.to_owned(),
+    ]
 }
 
 pub(crate) fn build_entry_for_manifest(
@@ -451,18 +561,28 @@ mod tests {
         let (outcome, updated, added) =
             compute_hook_preview(&manifest, Some(installed_before), path, HOOK).unwrap();
         assert_eq!(outcome, MergeOutcome::Added);
-        assert_eq!(added, vec!["PreToolUse".to_owned()]);
+        assert_eq!(added, manifest.hook.events);
         let expected = format_hook_command(&manifest, HOOK, "PreToolUse");
         assert!(expected.ends_with("--event PreToolUse"), "{expected}");
         let root: Value = serde_json::from_str(&updated).unwrap();
-        let entry = &root["hooks"]["PreToolUse"][0];
-        assert_eq!(entry["matcher"], "Bash", "the entry is rewritten in place");
-        assert_eq!(entry["hooks"][0]["command"], expected.as_str());
-        assert_eq!(entry["hooks"][1]["command"], "other-tool check");
+        let sibling_entry = &root["hooks"]["PreToolUse"][0];
+        let grdr_entry = &root["hooks"]["PreToolUse"][1];
+        let expected_matcher = manifest.hook.matcher.as_deref().unwrap_or(".*");
+        assert_eq!(
+            sibling_entry["matcher"], "Bash",
+            "sibling hook keeps its narrower matcher"
+        );
+        assert_eq!(sibling_entry["hooks"].as_array().map(Vec::len), Some(1));
+        assert_eq!(sibling_entry["hooks"][0]["command"], "other-tool check");
+        assert_eq!(
+            grdr_entry["matcher"], expected_matcher,
+            "guardrails entry gets its own full matcher"
+        );
+        assert_eq!(grdr_entry["hooks"][0]["command"], expected.as_str());
         assert_eq!(root["hooks"]["Stop"][0]["hooks"][0]["command"], "keep-me");
         assert_eq!(
             root["hooks"]["PreToolUse"].as_array().map(Vec::len),
-            Some(1)
+            Some(2)
         );
 
         let (again, unchanged, none) =
@@ -470,5 +590,64 @@ mod tests {
         assert_eq!(again, MergeOutcome::AlreadyPresent);
         assert_eq!(unchanged, updated);
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn an_entry_naming_the_agent_by_an_old_hook_name_is_rewritten_to_its_id() {
+        let catalogue = AgentCatalogue::embedded().unwrap();
+        let path = Path::new("settings.json");
+        for (id, old_name) in [("gemini-cli", "gemini"), ("github-copilot", "copilot")] {
+            let manifest = catalogue.resolve(id).unwrap();
+            let (_, fresh, _) = compute_hook_preview(manifest, None, path, HOOK).unwrap();
+            let current = format!("--agent {id} --event");
+            assert!(fresh.contains(&current), "{fresh}");
+            let installed_before = fresh.replace(&current, &format!("--agent {old_name} --event"));
+            let (outcome, updated, added) =
+                compute_hook_preview(manifest, Some(&installed_before), path, HOOK).unwrap();
+            assert_eq!(outcome, MergeOutcome::Added, "{id}: the old entry is stale");
+            assert_eq!(added, manifest.hook.events, "{id}");
+            assert!(updated.contains(&current), "{updated}");
+            assert!(
+                !updated.contains(&format!("--agent {old_name} ")),
+                "{updated}"
+            );
+            let (again, _, _) = compute_hook_preview(manifest, Some(&updated), path, HOOK).unwrap();
+            assert_eq!(again, MergeOutcome::AlreadyPresent, "{id}");
+        }
+    }
+
+    #[test]
+    fn format_hook_command_quotes_spaces_and_shell_metacharacters() {
+        let manifest = claude();
+        assert_eq!(
+            format_hook_command(&manifest, HOOK, "PreToolUse"),
+            "/opt/grdr/grdr-hook --agent claude-code --event PreToolUse"
+        );
+        let tricky = "/opt/My Hooks/grdr's; $(id)/grdr-hook";
+        let formatted = format_hook_command(&manifest, tricky, "PreToolUse");
+        if cfg!(windows) {
+            assert_eq!(
+                formatted,
+                "\"/opt/My Hooks/grdr's; $(id)/grdr-hook\" --agent claude-code --event PreToolUse"
+            );
+        } else {
+            assert_eq!(
+                formatted,
+                "'/opt/My Hooks/grdr'\\''s; $(id)/grdr-hook' --agent claude-code --event PreToolUse"
+            );
+        }
+        assert_eq!(
+            posix_shell_quote(tricky),
+            "'/opt/My Hooks/grdr'\\''s; $(id)/grdr-hook'"
+        );
+        let win_path = r"C:\Program Files\grdr\grdr-hook.exe";
+        assert_eq!(
+            format_hook_command(&manifest, win_path, "PreToolUse"),
+            "\"C:\\Program Files\\grdr\\grdr-hook.exe\" --agent claude-code --event PreToolUse"
+        );
+        assert_eq!(
+            windows_double_quote(r#"C:\a\"b\grdr-hook.exe"#),
+            r#""C:\a\\\"b\grdr-hook.exe""#
+        );
     }
 }

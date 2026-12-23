@@ -5,7 +5,7 @@
 //! and highest-severity escalation evaluator (`D-54`, `D-28`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use grdr_model::{ActionAttempt, ActionClass, ApprovalGrade, SessionLabel, Verdict};
 
@@ -15,7 +15,7 @@ use super::rules_parse::{
 };
 use crate::analyze::TargetAnalysis;
 use crate::detect::types::DetectError;
-use crate::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 
 const EMBEDDED_ESSENTIALS_SESSION_YAML: &str =
     include_str!("../../../../packs/essentials/session-rules.yaml");
@@ -25,6 +25,13 @@ const MAX_SESSION_RULE_WINDOW_SECS: u64 = 86_400;
 const MAX_SESSION_RULE_THRESHOLD: u32 = 10_000;
 
 static DEFAULT_RULES_CACHE: OnceLock<Result<SessionRuleSet, DetectError>> = OnceLock::new();
+static SHARED_DEFAULT_RULES: OnceLock<Arc<SessionRuleSet>> = OnceLock::new();
+
+pub use super::inheritance::LabelScope;
+use super::inheritance::{
+    load_embedded_label_scopes, merge_label_scope_map, parse_label_scope, parse_label_scopes_value,
+    record_rule_label_scope,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DynamicLabelKey {
@@ -37,6 +44,7 @@ pub enum DynamicLabelKey {
 pub struct SessionRuleSpec {
     pub id: String,
     pub when_label: DynamicLabelKey,
+    pub label_scope: Option<LabelScope>,
     pub action_classes: Vec<ActionClass>,
     pub min_risk_score: Option<u32>,
     pub count_threshold: Option<u32>,
@@ -60,17 +68,28 @@ pub struct DynamicSessionEscalation {
 pub struct SessionRuleSet {
     pub pack_id: String,
     pub rules: Vec<SessionRuleSpec>,
+    pub label_scopes: BTreeMap<String, LabelScope>,
 }
 
 impl SessionRuleSet {
-    /// Parses both embedded session packs with restrict-only channel non-shadowing and caches the result.
+    /// Parses embedded session packs and label scope declarations with restrict-only merging.
     pub fn try_load_default_dynamic() -> Result<Self, DetectError> {
         DEFAULT_RULES_CACHE
             .get_or_init(|| {
                 let ess = Self::from_yaml(EMBEDDED_ESSENTIALS_SESSION_YAML)?;
                 let ext = Self::from_yaml(EMBEDDED_EXTENDED_SESSION_YAML)?;
-                Self::merge_restrict_only(&ess, &ext)
+                let mut merged = Self::merge_restrict_only(&ess, &ext)?;
+                load_embedded_label_scopes(&mut merged.label_scopes)?;
+                Ok(merged)
             })
+            .clone()
+    }
+
+    /// Returns the process-wide default rules without copying them per evaluation.
+    #[must_use]
+    pub fn shared_default_dynamic() -> Arc<Self> {
+        SHARED_DEFAULT_RULES
+            .get_or_init(|| Arc::new(Self::load_default_dynamic()))
             .clone()
     }
 
@@ -96,9 +115,12 @@ impl SessionRuleSet {
             }
             combined.push(ext_rule.clone());
         }
+        let mut label_scopes = base.label_scopes.clone();
+        merge_label_scope_map(&mut label_scopes, &restricted_ext.label_scopes);
         Ok(Self {
             pack_id: format!("{}+{}", base.pack_id, restricted_ext.pack_id),
             rules: combined,
+            label_scopes,
         })
     }
 
@@ -110,6 +132,10 @@ impl SessionRuleSet {
             .and_then(YamlValue::as_str)
             .ok_or_else(|| DetectError::InvalidRule("session rules missing `pack_id`".into()))?
             .to_owned();
+        let mut label_scopes = match doc.get("label_scopes") {
+            Some(map) => parse_label_scopes_value(map)?,
+            None => BTreeMap::new(),
+        };
         let raw_rules = doc
             .get("rules")
             .and_then(YamlValue::as_seq)
@@ -124,9 +150,16 @@ impl SessionRuleSet {
             if !seen_ids.insert(rule.id.clone()) {
                 return Err(DetectError::DuplicateRule(rule.id));
             }
+            if let Some(scope) = rule.label_scope {
+                record_rule_label_scope(&mut label_scopes, &rule.when_label, scope);
+            }
             rules.push(rule);
         }
-        Ok(Self { pack_id, rules })
+        Ok(Self {
+            pack_id,
+            rules,
+            label_scopes,
+        })
     }
 
     #[must_use]
@@ -341,6 +374,16 @@ fn parse_single_rule(entry: &YamlValue) -> Result<SessionRuleSpec, DetectError> 
         }
     };
 
+    let label_scope = match entry.get("label_scope") {
+        None => None,
+        Some(v) => {
+            let raw = v
+                .as_str()
+                .ok_or_else(|| DetectError::InvalidRule("`label_scope` must be a string".into()))?;
+            Some(parse_label_scope(raw)?)
+        }
+    };
+
     let reason = entry
         .get("reason")
         .and_then(YamlValue::as_str)
@@ -355,6 +398,7 @@ fn parse_single_rule(entry: &YamlValue) -> Result<SessionRuleSpec, DetectError> 
     Ok(SessionRuleSpec {
         id,
         when_label,
+        label_scope,
         action_classes,
         min_risk_score,
         count_threshold,

@@ -17,7 +17,9 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::auth::{
+    AuthPlane, ConfirmAssertion, PrincipalIdentity, PrincipalKind, ServerSecurityConfig,
+};
 use crate::routes;
 use crate::store::access_audit::{AccessChannel, AccessRecord};
 use crate::store::users::DirectoryUserRecord;
@@ -47,15 +49,20 @@ fn scratch_dir(name: &str) -> PathBuf {
 
 fn console_app(state: AppState) -> Router {
     let mut principal_tokens = BTreeMap::new();
-    for (token, principal, tenant, scopes) in [
-        (ALPHA_TOK, ALPHA_PRINCIPAL, ALPHA_TENANT, vec!["*".into()]),
-        (BETA_TOK, BETA_PRINCIPAL, BETA_TENANT, vec!["*".into()]),
+    for (token, principal, tenant, roles) in [
         (
-            NARROW_TOK,
-            "narrow@alpha.example",
+            ALPHA_TOK,
+            ALPHA_PRINCIPAL,
             ALPHA_TENANT,
-            vec!["overview:read".into()],
+            crate::access::builtin_roles_without_response(),
         ),
+        (
+            BETA_TOK,
+            BETA_PRINCIPAL,
+            BETA_TENANT,
+            crate::access::builtin_roles_without_response(),
+        ),
+        (NARROW_TOK, "narrow@alpha.example", ALPHA_TENANT, Vec::new()),
     ] {
         principal_tokens.insert(
             token.to_owned(),
@@ -63,7 +70,8 @@ fn console_app(state: AppState) -> Router {
                 principal_id: principal.to_owned(),
                 tenant_id: tenant.to_owned(),
                 plane: AuthPlane::Console,
-                scopes,
+                kind: PrincipalKind::Person,
+                roles,
                 assurance: ConfirmAssertion::ConfirmedIntent,
             },
         );
@@ -106,6 +114,10 @@ async fn seed_user_and_session(state: &AppState) {
         now,
     );
     let mut guard = state.inner.write().await;
+    guard
+        .respond
+        .device_orgs
+        .insert("dev-rest-audit-1".into(), ALPHA_TENANT.into());
     guard.user_directory.push(DirectoryUserRecord {
         id: USER_ID.into(),
         display_name: "Rest Audit User".into(),
@@ -123,6 +135,7 @@ async fn seed_user_and_session(state: &AppState) {
         actor: "system".into(),
         summary: "Seeded admin audit event".into(),
         target: "pack-essentials-slice0".into(),
+        org_id: None,
         policy_change: None,
     });
 }
@@ -206,6 +219,34 @@ fn drop_access_audit_failure_trigger(dir: &std::path::Path) {
     let conn = Connection::open(db_path).expect("open relational sqlite");
     conn.execute_batch("DROP TRIGGER fail_audit_access;")
         .expect("drop fail_audit_access trigger");
+}
+
+fn install_state_audit_failure_trigger(dir: &std::path::Path) {
+    let db_path = dir.join(grdr_server_config::state_layout::RELATIONAL_FILE);
+    let conn = Connection::open(db_path).expect("open relational sqlite");
+    conn.execute_batch(
+        "CREATE TRIGGER fail_state_audit_insert BEFORE INSERT ON tenant_kv
+         WHEN NEW.namespace = 'state' AND NEW.key = 'audit'
+         BEGIN
+             SELECT RAISE(ABORT, 'injected state audit insert failure');
+         END;
+         CREATE TRIGGER fail_state_audit_update BEFORE UPDATE ON tenant_kv
+         WHEN NEW.namespace = 'state' AND NEW.key = 'audit'
+         BEGIN
+             SELECT RAISE(ABORT, 'injected state audit update failure');
+         END;",
+    )
+    .expect("create fail_state_audit triggers");
+}
+
+fn drop_state_audit_failure_trigger(dir: &std::path::Path) {
+    let db_path = dir.join(grdr_server_config::state_layout::RELATIONAL_FILE);
+    let conn = Connection::open(db_path).expect("open relational sqlite");
+    conn.execute_batch(
+        "DROP TRIGGER fail_state_audit_insert;
+         DROP TRIGGER fail_state_audit_update;",
+    )
+    .expect("drop fail_state_audit triggers");
 }
 
 #[tokio::test]
@@ -320,6 +361,13 @@ async fn rest_sensitive_reads_record_scoped_access_entries_with_rpc_parity() {
     );
     let beta_users = rest_get(&app, Some(BETA_TOK), "/v1/users", &[]).await;
     assert_eq!(beta_users.status, StatusCode::OK);
+    let beta_user_list = beta_users.body["users"].as_array().unwrap();
+    assert!(
+        beta_user_list.is_empty(),
+        "BETA_TENANT GET /v1/users must exclude ALPHA_TENANT users: {}",
+        beta_users.body
+    );
+    assert!(!beta_users.body.to_string().contains(USER_ID));
     let beta_records = access_records(&state, BETA_TENANT);
     assert_eq!(beta_records.len(), 1);
     assert_eq!(beta_records[0].principal, BETA_PRINCIPAL);
@@ -535,6 +583,28 @@ async fn rest_sensitive_read_path_parameters_remain_authoritative_over_query_par
             now,
         );
         let mut guard = state.inner.write().await;
+        guard
+            .respond
+            .device_orgs
+            .insert("dev-rest-audit-2".into(), ALPHA_TENANT.into());
+        guard.devices.push(grdr_model::Device {
+            id: "dev-rest-audit-2".into(),
+            hostname: "laptop-rest-2".into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            install_profile: grdr_model::InstallProfile::Protected,
+            daemon_version: "0.1.0".into(),
+            online: true,
+            hook_effective: true,
+            agents: Vec::new(),
+            artifacts: Vec::new(),
+            mcp_servers: Vec::new(),
+            user_id: Some("usr_rest_audit_2".into()),
+            user_display: Some("Rest Audit User Two".into()),
+            last_seen: now,
+            public_key: None,
+            last_refusal: None,
+        });
         guard.user_directory.push(DirectoryUserRecord {
             id: "usr_rest_audit_2".into(),
             display_name: "Rest Audit User Two".into(),
@@ -627,4 +697,469 @@ async fn rest_sensitive_read_path_parameters_remain_authoritative_over_query_par
     assert!(records[1].target.starts_with("sha256:"));
     assert!(records[0].target.starts_with("sha256:"));
     assert_ne!(records[0].target, records[1].target);
+}
+
+#[tokio::test]
+async fn connect_and_rest_activity_reads_keep_kv_and_audit_entries_atomic() {
+    let dir = scratch_dir("atomic-parity");
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    seed_user_and_session(&state).await;
+    let app = console_app(state.clone());
+
+    let alpha_audit_access_count = || async {
+        let store = state.inner.read().await;
+        state
+            .audit_snapshot_for(&store, ALPHA_TENANT)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == crate::store::AUDIT_ACCESS)
+            .count()
+    };
+
+    install_access_audit_failure_trigger(&dir);
+    for uri in [
+        "/v1/sessions".to_owned(),
+        format!("/v1/sessions/{SESSION_ID}"),
+    ] {
+        let reply = rest_get(&app, Some(ALPHA_TOK), &uri, &[]).await;
+        assert!(!reply.status.is_success(), "{uri}: {}", reply.body);
+    }
+    let connect_fail = connect_post(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
+        json!({}),
+    )
+    .await;
+    assert!(!connect_fail.status.is_success(), "{}", connect_fail.body);
+    assert!(access_records(&state, ALPHA_TENANT).is_empty());
+    assert_eq!(alpha_audit_access_count().await, 0);
+    drop_access_audit_failure_trigger(&dir);
+
+    install_state_audit_failure_trigger(&dir);
+    for uri in [
+        "/v1/sessions".to_owned(),
+        format!("/v1/sessions/{SESSION_ID}"),
+    ] {
+        let reply = rest_get(&app, Some(ALPHA_TOK), &uri, &[]).await;
+        assert!(!reply.status.is_success(), "{uri}: {}", reply.body);
+    }
+    for (method, body) in [
+        (
+            "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
+            json!({}),
+        ),
+        (
+            "/grdr.api.activity.v1alpha1.ActivityService/SearchEvents",
+            json!({}),
+        ),
+    ] {
+        let reply = connect_post(&app, ALPHA_TOK, method, body).await;
+        assert!(!reply.status.is_success(), "{method}: {}", reply.body);
+    }
+    assert!(
+        access_records(&state, ALPHA_TENANT).is_empty(),
+        "KV AccessRecord must roll back when audit_access fails"
+    );
+    assert_eq!(alpha_audit_access_count().await, 0);
+    drop_state_audit_failure_trigger(&dir);
+
+    let rest_list = rest_get(&app, Some(ALPHA_TOK), "/v1/sessions", &[]).await;
+    assert_eq!(rest_list.status, StatusCode::OK, "{}", rest_list.body);
+    let rest_get_one = rest_get(
+        &app,
+        Some(ALPHA_TOK),
+        &format!("/v1/sessions/{SESSION_ID}"),
+        &[],
+    )
+    .await;
+    assert_eq!(rest_get_one.status, StatusCode::OK, "{}", rest_get_one.body);
+    let connect_list = connect_post(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
+        json!({}),
+    )
+    .await;
+    assert_eq!(connect_list.status, StatusCode::OK, "{}", connect_list.body);
+    let connect_search = connect_post(
+        &app,
+        ALPHA_TOK,
+        "/grdr.api.activity.v1alpha1.ActivityService/SearchEvents",
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        connect_search.status,
+        StatusCode::OK,
+        "{}",
+        connect_search.body
+    );
+
+    assert_eq!(access_records(&state, ALPHA_TENANT).len(), 4);
+    assert_eq!(alpha_audit_access_count().await, 4);
+
+    drop(app);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn rest_inventory_device(
+    id: &str,
+    tag: &str,
+    os: &str,
+    user_id: &str,
+    user_display: &str,
+) -> grdr_model::Device {
+    use grdr_model::{
+        ArtifactEntry, ArtifactKind, ArtifactScope, AssuranceLevel, AssuranceRecord,
+        ControlStrength, Device, DiscoveredAgent, InstallProfile, McpServerEntry, OnFailure,
+        TamperGrade, Visibility,
+    };
+    let now = Timestamp::now();
+    let hostname = format!("rest-{tag}-host");
+    let agent_id = format!("ag-rest-{tag}");
+    let mcp_name = format!("mcp-rest-{tag}");
+    let artifact_id = format!("art-rest-{tag}");
+    Device {
+        id: id.into(),
+        hostname: hostname.clone(),
+        os: os.into(),
+        arch: "x86_64".into(),
+        install_profile: InstallProfile::Protected,
+        daemon_version: "0.4.0".into(),
+        online: true,
+        hook_effective: true,
+        user_id: Some(user_id.into()),
+        user_display: Some(user_display.into()),
+        agents: vec![DiscoveredAgent {
+            id: agent_id.clone(),
+            name: format!("Agent {agent_id}"),
+            kind: "claude-code".into(),
+            config_path: "~/.claude".into(),
+            hook_installed: true,
+            mcp_count: 1,
+            assurance_level: AssuranceLevel::Al2Guided,
+            assurance: AssuranceRecord {
+                visibility: Visibility::Observed,
+                control: ControlStrength::ScopedBoundary,
+                on_failure: OnFailure::Open,
+                tamper: TamperGrade::User,
+            },
+            sponsor: None,
+            detected_at: now,
+        }],
+        mcp_servers: vec![McpServerEntry {
+            name: mcp_name,
+            transport: "stdio".into(),
+            command: "npx server".into(),
+            source_agent: format!("Agent {agent_id}"),
+            source_agents: vec![format!("Agent {agent_id}")],
+            config_path: "~/.mcp.json".into(),
+            pinned: true,
+        }],
+        artifacts: vec![ArtifactEntry {
+            id: artifact_id.clone(),
+            name: format!("skill-{artifact_id}"),
+            kind: ArtifactKind::Skill,
+            kind_other: None,
+            scope: ArtifactScope::Workspace,
+            source_agent: format!("Agent {agent_id}"),
+            source_agents: vec![format!("Agent {agent_id}")],
+            path: format!("/tmp/{artifact_id}"),
+            content_digest: "sha256:4567".into(),
+            file_count: 1,
+            total_bytes: 128,
+            usage_count: 1,
+            pinned: false,
+            risk_signals: Vec::new(),
+            device_id: id.into(),
+            device_name: hostname,
+            user_id: Some(user_id.into()),
+            detected_at: now,
+        }],
+        last_seen: now,
+        public_key: None,
+        last_refusal: None,
+    }
+}
+
+async fn seed_rest_inventory_isolation(state: &AppState) {
+    let mut guard = state.inner.write().await;
+    guard.user_directory.push(DirectoryUserRecord {
+        id: "usr_rest_def".into(),
+        display_name: "Rest Default User".into(),
+        email: "def@default.example".into(),
+        department: "Eng".into(),
+        idp_source: "scim".into(),
+        pseudonym_id: "prn_rest_def".into(),
+    });
+    guard.devices.push(rest_inventory_device(
+        "dev-rest-default",
+        "def",
+        "linux",
+        "usr_rest_def",
+        "Rest Default User",
+    ));
+    guard.devices.push(rest_inventory_device(
+        "dev-rest-second",
+        "sec",
+        "macos",
+        "usr_rest_extra",
+        "Rest Extra User",
+    ));
+    guard.devices.push(rest_inventory_device(
+        "dev-rest-foreign",
+        "foreign",
+        "linux",
+        USER_ID,
+        "Alpha Foreign User",
+    ));
+    guard.respond.device_orgs.insert(
+        "dev-rest-default".into(),
+        crate::auth::DEFAULT_TENANT.into(),
+    );
+    guard
+        .respond
+        .device_orgs
+        .insert("dev-rest-second".into(), crate::auth::DEFAULT_TENANT.into());
+    guard
+        .respond
+        .device_orgs
+        .insert("dev-rest-foreign".into(), ALPHA_TENANT.into());
+    drop(guard);
+    for (dev_id, org_id) in [
+        ("dev-rest-default", crate::auth::DEFAULT_TENANT),
+        ("dev-rest-second", crate::auth::DEFAULT_TENANT),
+        ("dev-rest-foreign", ALPHA_TENANT),
+    ] {
+        let kp = grdr_crypto::SigningKeypair::generate().unwrap();
+        state
+            .seed_test_admitted_device(
+                dev_id,
+                org_id,
+                grdr_model::TrustedKeyInfo::device_key(kp.key_id().to_owned(), kp.public_key_b64()),
+            )
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn rest_inventory_endpoints_scope_to_organisation() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    seed_rest_inventory_isolation(&state).await;
+    let app = console_app(state);
+
+    for (uri, included, excluded) in [
+        (
+            "/v1/devices",
+            "dev-rest-default",
+            &["dev-rest-foreign", USER_ID, "Alpha Foreign User"][..],
+        ),
+        (
+            "/v1/agents",
+            "ag-rest-def",
+            &["ag-rest-foreign", "dev-rest-foreign"][..],
+        ),
+        (
+            "/v1/mcp-servers",
+            "mcp-rest-def",
+            &["mcp-rest-foreign", "dev-rest-foreign"][..],
+        ),
+        (
+            "/v1/artifacts",
+            "art-rest-def",
+            &["art-rest-foreign", "dev-rest-foreign"][..],
+        ),
+    ] {
+        let reply = rest_get(&app, Some("rest-default-console"), uri, &[]).await;
+        assert_eq!(reply.status, StatusCode::OK, "{uri}: {}", reply.body);
+        let text = reply.body.to_string();
+        assert!(text.contains(included), "{uri}: {}", reply.body);
+        for foreign in excluded {
+            assert!(
+                !text.contains(foreign),
+                "{uri} leaked {foreign}: {}",
+                reply.body
+            );
+        }
+
+        let denied = rest_get(&app, Some(ALPHA_TOK), uri, &[]).await;
+        assert_eq!(
+            denied.status,
+            StatusCode::FORBIDDEN,
+            "{uri}: {}",
+            denied.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn rest_list_devices_and_artifacts_enforce_pseudonymous_mode_and_etag() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    seed_rest_inventory_isolation(&state).await;
+    let app = console_app(state.clone());
+
+    let named = rest_get(
+        &app,
+        Some("rest-default-console"),
+        "/v1/devices?page_size=1",
+        &[],
+    )
+    .await;
+    assert_eq!(named.status, StatusCode::OK, "{}", named.body);
+    let named_etag = named.headers[header::ETAG]
+        .to_str()
+        .expect("ETag header")
+        .to_owned();
+    let named_tok = named.body["pageInfo"]["nextPageToken"]
+        .as_str()
+        .expect("nextPageToken")
+        .to_owned();
+
+    let not_mod = rest_get(
+        &app,
+        Some("rest-default-console"),
+        "/v1/devices?page_size=1",
+        &[("if-none-match", &named_etag)],
+    )
+    .await;
+    assert_eq!(not_mod.status, StatusCode::NOT_MODIFIED);
+
+    let named_filter = rest_get(
+        &app,
+        Some("rest-default-console"),
+        "/v1/devices?filter=user_id%3D%22usr_rest_def%22",
+        &[],
+    )
+    .await;
+    assert_eq!(named_filter.status, StatusCode::OK, "{}", named_filter.body);
+
+    state
+        .inner
+        .write()
+        .await
+        .org_privacy_mut(crate::auth::DEFAULT_TENANT)
+        .identity_mode = grdr_model::IdentityMode::Pseudonymous;
+
+    let invalidated = rest_get(
+        &app,
+        Some("rest-default-console"),
+        "/v1/devices?page_size=1",
+        &[("if-none-match", &named_etag)],
+    )
+    .await;
+    assert_eq!(
+        invalidated.status,
+        StatusCode::OK,
+        "privacy transition must invalidate cached If-None-Match 304: {}",
+        invalidated.body
+    );
+    let pseudo_etag = invalidated.headers[header::ETAG].to_str().unwrap();
+    assert_ne!(pseudo_etag, named_etag);
+
+    let full_pseudo = rest_get(&app, Some("rest-default-console"), "/v1/devices", &[]).await;
+    assert_eq!(full_pseudo.status, StatusCode::OK, "{}", full_pseudo.body);
+    let full_text = full_pseudo.body.to_string();
+    assert!(
+        !full_text.contains("usr_rest_def")
+            && !full_text.contains("usr_rest_extra")
+            && !full_text.contains("Rest Default User")
+            && !full_text.contains("Rest Extra User"),
+        "pseudonymous GET /v1/devices exposed raw identity fields: {}",
+        full_pseudo.body
+    );
+    let devs = full_pseudo.body["devices"].as_array().unwrap();
+    let def_dev = devs.iter().find(|d| d["id"] == "dev-rest-default").unwrap();
+    assert_eq!(def_dev["userDisplay"], "prn_rest_def");
+    assert!(
+        def_dev.get("userId").is_none_or(Value::is_null),
+        "{def_dev}"
+    );
+    assert!(
+        def_dev["artifacts"][0]
+            .get("userId")
+            .is_none_or(Value::is_null),
+        "{def_dev}"
+    );
+    let sec_dev = devs.iter().find(|d| d["id"] == "dev-rest-second").unwrap();
+    assert_eq!(sec_dev["userDisplay"], "prn_masked");
+    assert!(
+        sec_dev.get("userId").is_none_or(Value::is_null),
+        "{sec_dev}"
+    );
+
+    let replay = rest_get(
+        &app,
+        Some("rest-default-console"),
+        &format!("/v1/devices?page_size=1&page_token={named_tok}"),
+        &[],
+    )
+    .await;
+    assert_eq!(replay.status, StatusCode::BAD_REQUEST, "{}", replay.body);
+
+    let has_grdr_code = |body: &Value, expected: &str| {
+        body["details"].as_array().is_some_and(|details| {
+            details.iter().any(|detail| {
+                detail["debug"]["code"] == expected
+                    || detail["debug"]["metadata"]["code"] == expected
+            })
+        })
+    };
+
+    for filter_qs in [
+        "filter=user_id%3D%22usr_rest_def%22",
+        "filter=(os%3D%22linux%22%20AND%20user_id%3D%22usr_rest_def%22)",
+    ] {
+        let refused = rest_get(
+            &app,
+            Some("rest-default-console"),
+            &format!("/v1/devices?{filter_qs}"),
+            &[],
+        )
+        .await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+        assert!(
+            has_grdr_code(&refused.body, "GRDR-ACTIVITY-0003"),
+            "{}",
+            refused.body
+        );
+    }
+
+    let ok_filter = rest_get(
+        &app,
+        Some("rest-default-console"),
+        "/v1/devices?filter=os%3D%22linux%22",
+        &[],
+    )
+    .await;
+    assert_eq!(ok_filter.status, StatusCode::OK, "{}", ok_filter.body);
+    assert_eq!(ok_filter.body["devices"].as_array().unwrap().len(), 1);
+
+    let arts_pseudo = rest_get(&app, Some("rest-default-console"), "/v1/artifacts", &[]).await;
+    assert_eq!(arts_pseudo.status, StatusCode::OK, "{}", arts_pseudo.body);
+    assert!(
+        !arts_pseudo.body.to_string().contains("usr_rest_def")
+            && !arts_pseudo.body.to_string().contains("usr_rest_extra"),
+        "pseudonymous GET /v1/artifacts exposed userId: {}",
+        arts_pseudo.body
+    );
+    let arts_refused = rest_get(
+        &app,
+        Some("rest-default-console"),
+        "/v1/artifacts?filter=user_id%3D%22usr_rest_def%22",
+        &[],
+    )
+    .await;
+    assert_eq!(
+        arts_refused.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        arts_refused.body
+    );
+    assert!(
+        has_grdr_code(&arts_refused.body, "GRDR-ACTIVITY-0003"),
+        "{}",
+        arts_refused.body
+    );
 }

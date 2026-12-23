@@ -6,10 +6,14 @@
 mod airgap_bundle_verify;
 mod airgap_journal;
 pub mod ceremony;
+mod ceremony_custody;
+pub mod ceremony_online;
 pub mod ceremony_phases;
 mod ceremony_verify;
+pub mod countersign;
 pub mod dsse;
 pub mod fips_pq;
+pub mod grdrpack;
 pub mod handshake;
 pub mod mirror;
 pub mod project_root_layout;
@@ -20,6 +24,7 @@ pub mod rollout_sketch;
 pub mod slots;
 pub mod tuf;
 mod tuf_artifact;
+pub mod tuf_client;
 mod tuf_helpers;
 mod tuf_rotation;
 pub mod tuf_types;
@@ -33,10 +38,13 @@ pub use ceremony::{
     MirrorExportKind, MirrorExportPlan, RootCeremonyBundle, evaluate_mirror_convergence,
     evaluate_mirror_convergence_scoped, issue_freshness_vouch, plan_mirror_export,
 };
+pub use ceremony_custody::KeyCustody;
+pub use ceremony_online::{DEPLOYMENT_ONLINE_ROLES, OnlineKeyContribution, tuf_role_name};
 pub use ceremony_phases::{
     CeremonyContribution, DraftSignature, RootDraft, SignDraftRequest, combine_draft, contribute,
-    draft_deployment_root, draft_project_root, sign_draft,
+    contribute_with_custody, draft_deployment_root, draft_project_root, sign_draft,
 };
+pub use countersign::{countersign_dsse_envelope, countersign_metadata};
 pub use dsse::{
     DsseEnvelope, DsseLimits, DsseSignature, DsseTargetStatement, airgap_manifest_payload_type,
     dsse_pae, sign_dsse_envelope, validate_dsse_payload_type_for_pack, verify_dsse_envelope,
@@ -52,7 +60,10 @@ pub use fips_pq::{
 pub use handshake::{
     HandshakeContractOffer, HandshakePolicy, HandshakeResolution, evaluate_offer_handshake,
 };
-pub use mirror::{DEFAULT_PLATFORM_MARKERS, target_matches_platforms};
+pub use mirror::{
+    DEFAULT_PLATFORM_MARKERS, ensure_staged_rel_parent_dir, target_matches_platforms,
+    validate_staged_rel_path,
+};
 pub use project_root_layout::{
     PROJECT_ROOT_KEYS, ProjectCustodian, ProjectRootKey, check_project_root_separation,
 };
@@ -74,6 +85,7 @@ pub use slots::{
 };
 pub use tuf::UpdateTrust;
 pub use tuf_artifact::{TargetArtifact, TargetSubject};
+pub use tuf_helpers::{verify_deployment_fleet_key, verify_deployment_root};
 pub use tuf_rotation::roles_to_reset;
 pub use tuf_types::{
     FreshnessEvaluation, FreshnessStatement, PackKind, RootKeyRole, RootMetadata,

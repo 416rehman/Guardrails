@@ -53,6 +53,13 @@ pub enum ReidLifecycle {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuorumApprovalEvidence {
+    pub principal_id: String,
+    pub proof_ref: String,
+    pub approved_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReidentificationRecord {
     pub request_id: String,
     #[serde(default = "default_org_id")]
@@ -63,6 +70,8 @@ pub struct ReidentificationRecord {
     pub legal_basis: String,
     pub status: ReidLifecycle,
     pub approvers: Vec<String>,
+    #[serde(default)]
+    pub quorum_evidence: Vec<QuorumApprovalEvidence>,
     pub resolved_identity: Option<String>,
     pub created_at: String,
     pub resolved_at: Option<String>,
@@ -104,6 +113,29 @@ pub struct FirstRunPersistedState {
     pub step_up_enabled: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingHoldActionKind {
+    Release,
+    Renew,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingHoldActionRecord {
+    pub hold_id: String,
+    pub organisation: String,
+    pub kind: PendingHoldActionKind,
+    pub reason: String,
+    #[serde(default)]
+    pub new_review_by: Option<String>,
+    #[serde(default)]
+    pub defer_notice_until: Option<String>,
+    pub approvers: Vec<String>,
+    #[serde(default)]
+    pub quorum_evidence: Vec<QuorumApprovalEvidence>,
+    pub initiated_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingLegalHoldRecord {
     pub hold_id: String,
@@ -117,12 +149,16 @@ pub struct PendingLegalHoldRecord {
     pub session_ids: Vec<String>,
     pub created_by: String,
     pub approvers: Vec<String>,
+    #[serde(default)]
+    pub quorum_evidence: Vec<QuorumApprovalEvidence>,
     pub created_at: String,
     pub review_by: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingCaptureChange {
+    #[serde(default)]
+    pub organisation: Option<String>,
     pub target_capture_level: String,
     pub requested_at: String,
     pub effective_at: String,
@@ -133,7 +169,7 @@ pub struct PendingCaptureChange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingProfileDowngrade {
     pub target_profile: PrivacyCeilingProfile,
-    pub first_approver: String,
+    pub approvers: Vec<String>,
     #[serde(default)]
     pub presets: Vec<RetentionPreset>,
     pub override_legal_basis: Option<String>,
@@ -160,6 +196,10 @@ pub struct ComplianceGovernanceState {
     pub legal_holds: Vec<Hold>,
     #[serde(default)]
     pub pending_holds: Vec<PendingLegalHoldRecord>,
+    #[serde(default)]
+    pub pending_hold_actions: Vec<PendingHoldActionRecord>,
+    #[serde(default)]
+    pub synced_lake_holds: std::collections::BTreeSet<String>,
     pub subject_requests: Vec<SubjectReqRecord>,
     pub connectors: Vec<ConnectorRuntimeRecord>,
     pub reid_requests: Vec<ReidentificationRecord>,
@@ -174,6 +214,8 @@ pub struct ComplianceGovernanceState {
     pub pending_capture_change: Option<PendingCaptureChange>,
     #[serde(default)]
     pub pending_profile_downgrade: Option<PendingProfileDowngrade>,
+    #[serde(default)]
+    pub field_sources: BTreeMap<String, grdr_schema::defaults_types::ValueSource>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,6 +308,10 @@ pub struct OperatorRevisionRecord {
     pub summary: String,
     pub created_at: String,
     pub applied_at: Option<String>,
+    #[serde(default)]
+    pub previous_revision_id: Option<String>,
+    #[serde(default)]
+    pub apply_deadline_at: Option<String>,
     pub diff_lines: Vec<OperatorDiffRecord>,
     pub config: OperatorConfigSnapshot,
 }
@@ -328,14 +374,21 @@ pub struct OperatorGovernanceState {
 pub struct SurfacesGovernanceState {
     pub review_overrides: BTreeMap<String, ReviewDecisionOverride>,
     pub first_run: FirstRunPersistedState,
-    pub compliance: Option<ComplianceGovernanceState>,
-    pub provider: Option<ProviderGovernanceState>,
+    #[serde(default)]
+    pub first_run_by_org: BTreeMap<String, FirstRunPersistedState>,
+    #[serde(default)]
+    pub compliance_by_org: BTreeMap<String, ComplianceGovernanceState>,
+    #[serde(default)]
+    pub provider_by_org: BTreeMap<String, ProviderGovernanceState>,
 }
 
 impl Default for FirstRunPersistedState {
     fn default() -> Self {
+        let selected_profile = grdr_schema::defaults::load_embedded_defaults()
+            .map(|d| d.config.install.recommended_profile)
+            .unwrap_or_else(|_| "protected".to_owned());
         Self {
-            selected_profile: "protected".into(),
+            selected_profile,
             confirmed: false,
             step_up_enabled: false,
         }
@@ -343,5 +396,7 @@ impl Default for FirstRunPersistedState {
 }
 
 fn default_org_id() -> String {
-    "org-default".to_owned()
+    grdr_schema::defaults::load_embedded_defaults()
+        .map(|d| d.config.install.default_org_id)
+        .unwrap_or_else(|_| "org-default".to_owned())
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Streamable HTTP and stdio line-broker transports for `grdr-mcp`.
+//! Streamable HTTP router and stdio broker service hooking policy into `grdr-mcp-relay`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,39 +15,49 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use grdr_broker::BrokerOutcome;
+use grdr_core::analyze::content_sources::OrgContentPolicy;
+use grdr_core::analyze::mcp_content::sanitize_diag_label;
 use grdr_core::policy::control_point_caps_without_hold;
 use grdr_mcp_proto::{
     McpAttemptContext, McpMethod, McpRequest, McpResponse, ToolDescriptor,
-    is_progressive_read_tool, parse_mcp_request, parse_strict_mcp_json, progressive_read_tools,
+    is_progressive_read_tool, parse_mcp_request, parse_wire_tools_strict, progressive_read_tools,
 };
-use grdr_model::{CompiledFloorTable, ControlPoint, TrustedKeyInfo, Verdict};
+use grdr_mcp_relay::{
+    ClientRequestOutcome, HookFuture, McpRelayError, McpRelayHook, McpServerIdentity, RelayChannel,
+    ServerResponseOutcome, run_stdio_relay,
+};
+use grdr_model::{
+    CompiledFloorTable, ControlPoint, McpTransport, TrustedKeyInfo, Verdict,
+    canonicalize_mcp_server_id,
+};
 use grdr_os_clock::{Clock, SystemClock};
+use grdr_schema::limits::{EndpointMcpLimits, load_embedded_limits};
 
 use crate::McpBrokerError;
 use crate::decision::{
-    AsyncDecisionSource, mediate_mcp_request_with_controls, synthetic_floor_receipt,
+    AsyncDecisionSource, MediationEnv, denies_unapproved_server, denies_unapproved_tool,
+    mediate_mcp_request_with_controls, synthetic_floor_receipt,
 };
 use crate::egress_controls::McpRuntimeControls;
 use crate::http_upstream::{
     HttpUpstreamConfig, handle_http_mcp_delete, handle_http_mcp_get, handle_http_mcp_post,
 };
 use crate::oauth::{OAuthIssuerPinRegistry, TokenDigestRegistry};
-use crate::pinning::PinRegistry;
-use crate::revisions::{
-    MAX_HTTP_MCP_BODY_BYTES, McpProtocolRevision, McpSessionStore, format_mediated_method_response,
-};
-use crate::stdio_duplex::run_duplex_mediation;
-
-pub const MAX_STDIO_LINE_BYTES: usize = 1_048_576;
+use crate::pinning::{PinRegistry, compute_manifest_hash};
+use crate::response_scan::McpResponseTracker;
+use crate::revisions::{McpProtocolRevision, McpSessionStore, format_mediated_method_response};
+use crate::sse_filter::mediate_server_payload;
 
 pub struct McpBrokerService<S> {
     pub source: S,
     pub pins: PinRegistry,
     pub sessions: McpSessionStore,
     pub server_name: String,
+    pub server_argv: Vec<String>,
     pub agent_name: String,
     pub session_id: String,
     pub default_revision: McpProtocolRevision,
+    pub mcp_limits: EndpointMcpLimits,
     pub descriptors: BTreeMap<String, ToolDescriptor>,
     pub floor: Option<(CompiledFloorTable, Vec<TrustedKeyInfo>)>,
     pub degraded: bool,
@@ -57,15 +67,7 @@ pub struct McpBrokerService<S> {
     pub issuer_pins: OAuthIssuerPinRegistry,
     pub include_progressive_tools: bool,
     pub controls: McpRuntimeControls,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct RawWireToolDescriptor {
-    name: String,
-    #[serde(default)]
-    description: String,
-    #[serde(alias = "inputSchema", default)]
-    input_schema: Value,
+    pub response_tracker: McpResponseTracker,
 }
 
 impl<S: AsyncDecisionSource> McpBrokerService<S> {
@@ -75,16 +77,34 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
         agent_name: impl Into<String>,
         session_id: impl Into<String>,
     ) -> Result<Self, McpBrokerError> {
+        let server_name_str = canonicalize_mcp_server_id(&server_name.into())
+            .map_err(|e| McpBrokerError::Transport(format!("invalid MCP server id: {e}")))?;
+        let session_id_str = session_id.into();
+        if session_id_str.is_empty()
+            || session_id_str.len() > grdr_wire::messages::MAX_MCP_OBS_ID_BYTES
+            || sanitize_diag_label(&session_id_str) != session_id_str
+        {
+            return Err(McpBrokerError::SessionBinding(
+                "invalid MCP session_id: must be 1..=128 bytes without control or invisible chars"
+                    .to_owned(),
+            ));
+        }
+        let mcp_limits = load_embedded_limits()
+            .map_err(|e| McpBrokerError::FailClosed(format!("embedded limits.toml invalid: {e}")))?
+            .endpoint
+            .mcp;
         let controls =
             McpRuntimeControls::try_new(control_point_caps_without_hold(ControlPoint::McpBroker))?;
         Ok(Self {
             source,
             pins: PinRegistry::new(),
             sessions: McpSessionStore::new(),
-            server_name: server_name.into(),
+            server_argv: vec![server_name_str.clone()],
+            server_name: server_name_str,
             agent_name: agent_name.into(),
-            session_id: session_id.into(),
+            session_id: session_id_str,
             default_revision: McpProtocolRevision::Rev2025_11_25,
+            mcp_limits,
             descriptors: BTreeMap::new(),
             floor: None,
             degraded: false,
@@ -94,7 +114,20 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
             issuer_pins: OAuthIssuerPinRegistry::new(),
             include_progressive_tools: false,
             controls,
+            response_tracker: McpResponseTracker::from_embedded_catalog(),
         })
+    }
+
+    #[must_use]
+    pub fn with_org_content_policy(mut self, policy: OrgContentPolicy) -> Self {
+        self.response_tracker.org_policy = policy;
+        self
+    }
+
+    #[must_use]
+    pub fn with_org_mcp_servers(mut self, servers: Vec<String>) -> Self {
+        self.response_tracker.org_policy.org_mcp_servers = servers;
+        self
     }
 
     #[must_use]
@@ -109,16 +142,14 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
         self
     }
 
+    #[must_use]
+    pub fn with_server_argv(mut self, argv: Vec<String>) -> Self {
+        self.server_argv = argv;
+        self
+    }
+
     pub fn record_tools_list(&mut self, tools: &[ToolDescriptor]) -> Result<Value, McpBrokerError> {
-        let mut combined = tools.to_vec();
-        if self.include_progressive_tools {
-            for ptool in progressive_read_tools() {
-                if !combined.iter().any(|t| t.name == ptool.name) {
-                    combined.push(ptool);
-                }
-            }
-        }
-        let inspected = self.pins.inspect_tools_list(&self.server_name, &combined)?;
+        let inspected = self.inspect_combined_tools_list(tools)?;
         for tool in &inspected.allowed_tools {
             self.descriptors.insert(tool.name.clone(), tool.clone());
         }
@@ -132,13 +163,70 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
         }))
     }
 
+    /// Inspects `tools`, filters denied unapproved tools before inserting descriptors, emits a
+    /// `Modify` receipt when tools are removed, and returns the resulting `tools/list` payload.
+    pub async fn record_and_filter_tools_list(
+        &mut self,
+        tools: &[ToolDescriptor],
+    ) -> Result<Value, McpBrokerError> {
+        let mut inspected = self.inspect_combined_tools_list(tools)?;
+        let before_tools = inspected.allowed_tools.clone();
+        let before_digest = compute_manifest_hash(&before_tools);
+        let hidden = self
+            .hide_denied_unapproved_tools(&mut inspected.allowed_tools)
+            .await?;
+        for tool in &inspected.allowed_tools {
+            self.descriptors.insert(tool.name.clone(), tool.clone());
+        }
+        let mut meta = serde_json::Map::from_iter([
+            ("grdr/manifest_hash".into(), inspected.manifest_hash.into()),
+            (
+                "grdr/manifest_pinned".into(),
+                inspected.manifest_pinned.into(),
+            ),
+            (
+                "grdr/blocked_count".into(),
+                inspected.blocked_tools.len().into(),
+            ),
+        ]);
+        if hidden > 0 {
+            let after_digest = compute_manifest_hash(&inspected.allowed_tools);
+            meta.insert("grdr/unapproved_hidden_count".into(), hidden.into());
+            meta.insert("grdr/before_manifest_hash".into(), before_digest.into());
+            meta.insert("grdr/after_manifest_hash".into(), after_digest.into());
+        }
+        Ok(serde_json::json!({
+            "tools": inspected.allowed_tools,
+            "_meta": meta,
+        }))
+    }
+
+    fn inspect_combined_tools_list(
+        &mut self,
+        tools: &[ToolDescriptor],
+    ) -> Result<crate::pinning::InspectedCatalog, McpBrokerError> {
+        let mut combined = tools.to_vec();
+        if self.include_progressive_tools {
+            for ptool in progressive_read_tools() {
+                if !combined.iter().any(|t| t.name == ptool.name) {
+                    combined.push(ptool);
+                }
+            }
+        }
+        self.pins.inspect_tools_list(&self.server_name, &combined)
+    }
+
     pub async fn handle_jsonrpc_request(
         &mut self,
         raw_line: &str,
         revision: McpProtocolRevision,
     ) -> Result<Option<McpResponse>, McpBrokerError> {
-        let req =
-            parse_mcp_request(raw_line).map_err(|e| McpBrokerError::Transport(e.to_string()))?;
+        let req = parse_mcp_request(
+            raw_line,
+            self.mcp_limits.max_frame_bytes,
+            self.mcp_limits.json_max_depth,
+        )
+        .map_err(|e| McpBrokerError::Transport(e.to_string()))?;
         self.handle_parsed_request(&req, revision).await
     }
 
@@ -147,18 +235,7 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
         req: &McpRequest,
         revision: McpProtocolRevision,
     ) -> Result<Option<McpResponse>, McpBrokerError> {
-        let now = SystemClock::new()
-            .now_wall()
-            .map_err(|e| McpBrokerError::FailClosed(format!("wall clock unavailable: {e}")))?;
-        let ctx = McpAttemptContext {
-            attempt_id: format!("att_{}", Uuid::now_v7().simple()),
-            session_id: self.session_id.clone(),
-            device_id: "dev-local".into(),
-            device_name: "local-host".into(),
-            agent_name: self.agent_name.clone(),
-            server_name: self.server_name.clone(),
-            timestamp: now,
-        };
+        let ctx = self.attempt_context()?;
         if self.include_progressive_tools
             && req.method == McpMethod::ToolsCall
             && req
@@ -177,21 +254,21 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
             .as_ref()
             .map(|(table, keys)| (table, keys.as_slice()));
 
-        match mediate_mcp_request_with_controls(
-            &self.source,
-            &self.pins,
-            req,
-            desc,
-            &ctx,
-            floor_ref,
-            Some(&self.controls),
-        )
-        .await
+        let env = MediationEnv {
+            transport: self.transport(),
+            floor: floor_ref,
+            controls: Some(&self.controls),
+        };
+        match mediate_mcp_request_with_controls(&self.source, &self.pins, req, desc, &ctx, env)
+            .await
         {
             Ok(res) => {
                 self.degraded = res.degraded;
                 match res.outcome {
-                    BrokerOutcome::Forward => Ok(None),
+                    BrokerOutcome::Forward => {
+                        self.response_tracker.record_pending_request(req);
+                        Ok(None)
+                    }
                     BrokerOutcome::Ask { receipt, .. } | BrokerOutcome::Block { receipt, .. } => {
                         Ok(Some(format_mediated_method_response(
                             req.id.clone(),
@@ -225,10 +302,107 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
         }
     }
 
+    fn attempt_context(&self) -> Result<McpAttemptContext, McpBrokerError> {
+        let now = SystemClock::new()
+            .now_wall()
+            .map_err(|e| McpBrokerError::FailClosed(format!("wall clock unavailable: {e}")))?;
+        Ok(McpAttemptContext {
+            attempt_id: format!("att_{}", Uuid::now_v7().simple()),
+            session_id: self.session_id.clone(),
+            device_id: "dev-local".into(),
+            device_name: "local-host".into(),
+            agent_name: self.agent_name.clone(),
+            server_name: self.server_name.clone(),
+            timestamp: now,
+        })
+    }
+
+    fn transport(&self) -> McpTransport {
+        if self.upstream.is_some() {
+            McpTransport::Http
+        } else {
+            McpTransport::Stdio
+        }
+    }
+
+    /// Removes tools denied by server allow-list or tool-pin rules, preserving order and
+    /// exempting broker-provided progressive read-only tools.
+    async fn hide_denied_unapproved_tools(
+        &self,
+        tools: &mut Vec<ToolDescriptor>,
+    ) -> Result<usize, McpBrokerError> {
+        let is_unapproved = |name: &str| {
+            let is_builtin = self.include_progressive_tools && is_progressive_read_tool(name);
+            !is_builtin && !self.pins.is_tool_approved(&self.server_name, name)
+        };
+        if !tools.iter().any(|tool| is_unapproved(&tool.name)) {
+            return Ok(0);
+        }
+        let ctx = self.attempt_context()?;
+        let server_denied =
+            denies_unapproved_server(&self.source, &self.pins, &ctx, self.transport()).await;
+        let before = tools.len();
+        if server_denied {
+            tools.retain(|tool| {
+                self.include_progressive_tools && is_progressive_read_tool(&tool.name)
+            });
+            return Ok(before.saturating_sub(tools.len()));
+        }
+        let mut denied_names = std::collections::BTreeSet::new();
+        let mut checked_names = std::collections::BTreeSet::new();
+        for tool in tools.iter() {
+            if !is_unapproved(&tool.name) || !checked_names.insert(tool.name.clone()) {
+                continue;
+            }
+            if denies_unapproved_tool(&self.source, &self.pins, &ctx, self.transport(), &tool.name)
+                .await
+            {
+                denied_names.insert(tool.name.clone());
+            }
+        }
+        tools.retain(|tool| !denied_names.contains(&tool.name));
+        Ok(before.saturating_sub(tools.len()))
+    }
+
     fn ensure_progressive_descriptors(&mut self) {
         for tool in progressive_read_tools() {
             self.descriptors.entry(tool.name.clone()).or_insert(tool);
         }
+    }
+}
+
+impl<S: AsyncDecisionSource> McpRelayHook for McpBrokerService<S> {
+    fn on_client_request<'a>(
+        &'a mut self,
+        _server: &'a McpServerIdentity,
+        raw_frame: &'a str,
+        _limits: &'a EndpointMcpLimits,
+    ) -> HookFuture<'a, Result<ClientRequestOutcome, McpRelayError>> {
+        Box::pin(async move {
+            let trimmed = raw_frame.trim();
+            if trimmed.is_empty() {
+                return Ok(ClientRequestOutcome::Forward);
+            }
+            let rev = self.default_revision;
+            match self.handle_jsonrpc_request(trimmed, rev).await {
+                Ok(Some(reply)) => Ok(ClientRequestOutcome::Reply(Box::new(reply))),
+                Ok(None) => Ok(ClientRequestOutcome::Forward),
+                Err(err) => Err(McpRelayError::HookRejected(err.to_string())),
+            }
+        })
+    }
+
+    fn on_server_response<'a>(
+        &'a mut self,
+        channel: RelayChannel,
+        _server: &'a McpServerIdentity,
+        raw_frame: &'a str,
+        limits: &'a EndpointMcpLimits,
+    ) -> HookFuture<'a, Result<ServerResponseOutcome, McpRelayError>> {
+        Box::pin(async move {
+            let rev = self.default_revision;
+            mediate_server_payload(self, channel, raw_frame, rev, limits).await
+        })
     }
 }
 
@@ -246,66 +420,27 @@ where
     R2: AsyncBufRead + Unpin,
     W2: AsyncWrite + Unpin,
 {
-    run_duplex_mediation(service, client_in, client_out, child_in, child_out).await
+    let server = McpServerIdentity::stdio(&service.server_name, &service.server_argv);
+    let limits = service.mcp_limits.clone();
+    run_stdio_relay(
+        service, &server, &limits, client_in, client_out, child_in, child_out,
+    )
+    .await
+    .map_err(|e| McpBrokerError::Transport(e.to_string()))
 }
 
-pub(crate) fn filter_child_tools_list_response<S: AsyncDecisionSource>(
-    service: &mut McpBrokerService<S>,
-    raw_resp: &str,
-) -> Result<String, McpBrokerError> {
-    let mut val = parse_strict_mcp_json(raw_resp)
-        .map_err(|e| McpBrokerError::Transport(format!("invalid JSON from MCP child: {e}")))?;
-    match &mut val {
-        Value::Object(_) => {
-            if !filter_single_rpc_object(service, &mut val)? {
-                return Ok(raw_resp.to_owned());
-            }
-        }
-        Value::Array(items) => {
-            let mut modified = false;
-            for item in items {
-                if !item.is_object() {
-                    return Err(McpBrokerError::Transport(
-                        "JSON-RPC batch element must be an object".into(),
-                    ));
-                }
-                if filter_single_rpc_object(service, item)? {
-                    modified = true;
-                }
-            }
-            if !modified {
-                return Ok(raw_resp.to_owned());
-            }
-        }
-        _ => {
-            return Err(McpBrokerError::Transport(
-                "MCP child JSON-RPC response must be object or batch array".into(),
-            ));
-        }
-    }
-    serde_json::to_string(&val).map_err(|e| McpBrokerError::Transport(e.to_string()))
-}
-
-fn filter_single_rpc_object<S: AsyncDecisionSource>(
+pub(crate) async fn filter_tools_list_rpc_value<S: AsyncDecisionSource>(
     service: &mut McpBrokerService<S>,
     val: &mut Value,
 ) -> Result<bool, McpBrokerError> {
-    let Some(tools_val) = val.get("result").and_then(|r| r.get("tools")).cloned() else {
+    let Some(tools_val) = val.get("result").and_then(|r| r.get("tools")) else {
         return Ok(false);
     };
-    let raw_tools: Vec<RawWireToolDescriptor> = serde_json::from_value(tools_val).map_err(|e| {
+    let tools = parse_wire_tools_strict(tools_val).map_err(|e| {
         McpBrokerError::Transport(format!("malformed tools/list descriptor payload: {e}"))
     })?;
-    let tools: Vec<ToolDescriptor> = raw_tools
-        .into_iter()
-        .map(|raw| ToolDescriptor {
-            name: raw.name,
-            description: raw.description,
-            input_schema: raw.input_schema,
-        })
-        .collect();
 
-    let filtered_result = service.record_tools_list(&tools)?;
+    let filtered_result = service.record_and_filter_tools_list(&tools).await?;
     if let Some(obj) = val.as_object_mut() {
         obj.insert("result".into(), filtered_result);
     }
@@ -315,6 +450,13 @@ fn filter_single_rpc_object<S: AsyncDecisionSource>(
 pub fn build_http_router<S: AsyncDecisionSource + 'static>(
     service: Arc<Mutex<McpBrokerService<S>>>,
 ) -> Router {
+    let body_limit = service
+        .try_lock()
+        .ok()
+        .map(|g| g.mcp_limits.http_body_max_bytes)
+        .unwrap_or_else(|| {
+            load_embedded_limits().map_or(0, |limits| limits.endpoint.mcp.http_body_max_bytes)
+        });
     Router::new()
         .route(
             "/mcp",
@@ -322,6 +464,6 @@ pub fn build_http_router<S: AsyncDecisionSource + 'static>(
                 .get(handle_http_mcp_get::<S>)
                 .delete(handle_http_mcp_delete::<S>),
         )
-        .layer(DefaultBodyLimit::max(MAX_HTTP_MCP_BODY_BYTES))
+        .layer(DefaultBodyLimit::max(body_limit))
         .with_state(service)
 }

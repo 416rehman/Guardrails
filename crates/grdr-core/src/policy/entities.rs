@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Constructs complete schema-validated Cedar 4.x `v1alpha1` entity graphs.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::str::FromStr;
 
 use cedar_policy::{Entities, Entity, EntityId, EntityTypeName, EntityUid, RestrictedExpression};
@@ -11,8 +11,11 @@ use grdr_schema::cedar::resource_entity_type_for_action;
 
 use super::PolicyError;
 use super::compiler::runtime_schema;
+use super::entities_mcp;
 use super::request::{ActorKind, RequestBuildOptions};
-use super::request_ctx::{actor_kind_name, effective_actor_kind, non_empty_or, set_expr};
+use super::request_ctx::{
+    actor_kind_name, agent_entity_id, effective_actor_kind, non_empty_or, set_expr,
+};
 use super::signals::CedarSignals;
 
 pub(crate) struct EntityGraph {
@@ -31,7 +34,7 @@ pub(crate) fn build_entities(
 ) -> Result<EntityGraph, PolicyError> {
     let schema = runtime_schema()?;
     let device_id = non_empty_or(&attempt.device_id, "device-unknown");
-    let agent_lower = attempt.agent_name.trim().to_ascii_lowercase();
+    let agent_lower = agent_entity_id(&attempt.agent_name);
     let agent_id = non_empty_or(&agent_lower, "agent-unknown");
     let instance_id = format!("{device_id}:{agent_id}");
     let session_id = non_empty_or(&attempt.session_id, "session-unknown");
@@ -161,9 +164,23 @@ pub(crate) fn build_entities(
     push_skill_entity(attempt, opts, &mut entities)?;
 
     let resource_type = resource_entity_type_for_action(attempt.action_class.as_str());
-    let resource_id = non_empty_or(&attempt.id, "target");
+    let connected_server = if attempt.action_class == ActionClass::McpConnect {
+        let raw_server = opts.effective_mcp(attempt).server_id;
+        Some(
+            grdr_model::canonicalize_mcp_server_id(&raw_server).map_err(|err| {
+                PolicyError::RequestBuildFailed {
+                    detail: format!("invalid MCP server id: {err}"),
+                }
+            })?,
+        )
+    } else {
+        None
+    };
+    let resource_id = connected_server
+        .as_deref()
+        .unwrap_or_else(|| non_empty_or(&attempt.id, "target"));
     let resource_uid = if attempt.action_class == ActionClass::AgentSpawn {
-        let child_lower = attempt.target.trim().to_ascii_lowercase();
+        let child_lower = agent_entity_id(&attempt.target);
         let child_id = non_empty_or(&child_lower, "child-agent");
         let child_uid = if child_id == agent_id {
             entity_uid("Grdr::Agent", &format!("{child_id}:child"))?
@@ -249,18 +266,7 @@ fn push_skill_entity(
                 "digest_pinned".into(),
                 RestrictedExpression::new_bool(meta.digest_pinned),
             ),
-            (
-                "has_scripts".into(),
-                RestrictedExpression::new_bool(meta.has_scripts),
-            ),
-            (
-                "requests_broad_tools".into(),
-                RestrictedExpression::new_bool(meta.requests_broad_tools),
-            ),
-            (
-                "bidi_obfuscation".into(),
-                RestrictedExpression::new_bool(meta.bidi_obfuscation),
-            ),
+            ("risk_rules".into(), set_expr(&meta.risk_rules)),
             ("classes".into(), set_expr(&meta.classes)),
         ]),
         None => HashMap::from([
@@ -269,15 +275,7 @@ fn push_skill_entity(
                 RestrictedExpression::new_string("none".into()),
             ),
             ("digest_pinned".into(), RestrictedExpression::new_bool(true)),
-            ("has_scripts".into(), RestrictedExpression::new_bool(false)),
-            (
-                "requests_broad_tools".into(),
-                RestrictedExpression::new_bool(false),
-            ),
-            (
-                "bidi_obfuscation".into(),
-                RestrictedExpression::new_bool(false),
-            ),
+            ("risk_rules".into(), RestrictedExpression::new_set([])),
             ("classes".into(), RestrictedExpression::new_set([])),
         ]),
     };
@@ -322,36 +320,19 @@ fn build_resource_entity(
             );
         }
         ActionClass::McpConnect => {
-            attrs.extend(mcp_server_attrs(
-                non_empty_or(&opts.mcp_transport, "stdio"),
-                opts.mcp_hints.server_pinned.unwrap_or(false),
-            ));
-            attrs.insert("classes".into(), set_expr(&signals.resource_classes));
+            let mcp = opts.effective_mcp(attempt);
+            attrs = entities_mcp::server_attrs(
+                &mcp.transport,
+                mcp.server_pinned.unwrap_or(false),
+                mcp.server_approved.unwrap_or(false),
+                &signals.resource_classes,
+            );
         }
         ActionClass::McpCall => {
-            let server_uid = entity_uid(
-                "Grdr::McpServer",
-                non_empty_or(&opts.mcp_server_id, "default"),
-            )?;
-            let server = Entity::new(
-                server_uid.clone(),
-                mcp_server_attrs(
-                    non_empty_or(&opts.mcp_transport, "stdio"),
-                    opts.mcp_hints.server_pinned.unwrap_or(false),
-                ),
-                HashSet::new(),
-            )
-            .map_err(req_err)?;
-            extra_entities.push(server);
-            parents.insert(server_uid);
-            attrs.insert(
-                "manifest_pinned".into(),
-                RestrictedExpression::new_bool(opts.mcp_hints.tool_pinned.unwrap_or(false)),
-            );
-            attrs.insert(
-                "write_capable".into(),
-                RestrictedExpression::new_bool(signals.write_capable),
-            );
+            let tool = entities_mcp::tool_resource(&opts.effective_mcp(attempt), signals)?;
+            extra_entities.push(tool.server);
+            attrs = tool.attrs;
+            parents = tool.parents;
         }
         _ => {}
     }
@@ -434,7 +415,7 @@ fn append_baseline_resource_entities(
         entities.push(
             Entity::new(
                 srv_uid.clone(),
-                mcp_server_attrs("stdio", false),
+                entities_mcp::server_attrs("stdio", false, false, &BTreeSet::new()),
                 HashSet::new(),
             )
             .map_err(req_err)?,
@@ -459,23 +440,6 @@ fn append_baseline_resource_entities(
         );
     }
     Ok(())
-}
-
-fn mcp_server_attrs(
-    transport: &str,
-    identity_pinned: bool,
-) -> HashMap<String, RestrictedExpression> {
-    HashMap::from([
-        (
-            "transport".into(),
-            RestrictedExpression::new_string(transport.into()),
-        ),
-        (
-            "identity_pinned".into(),
-            RestrictedExpression::new_bool(identity_pinned),
-        ),
-        ("classes".into(), RestrictedExpression::new_set([])),
-    ])
 }
 
 pub(crate) fn entity_uid(ty: &str, id: &str) -> Result<EntityUid, PolicyError> {

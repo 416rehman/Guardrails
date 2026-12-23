@@ -10,6 +10,9 @@ pub const CODE_SCHEMA_EMPTY_STRING: &str = "GRDR-SCHEMA-0004";
 pub const CODE_SCHEMA_CEDAR_SCHEMA_PARSE: &str = "GRDR-SCHEMA-0005";
 pub const CODE_SCHEMA_CEDAR_POLICY_PARSE: &str = "GRDR-SCHEMA-0006";
 pub const CODE_SCHEMA_CEDAR_POLICY_VALIDATION: &str = "GRDR-SCHEMA-0007";
+pub const CODE_SCHEMA_ACCESS_CATALOGUE: &str = "GRDR-SCHEMA-0008";
+pub const CODE_SCHEMA_SETUP_MALFORMED: &str = "GRDR-SCHEMA-0009";
+pub const CODE_SCHEMA_SETUP_INVALID: &str = "GRDR-SCHEMA-0010";
 
 #[cfg(test)]
 mod tests {
@@ -26,6 +29,9 @@ mod tests {
             CODE_SCHEMA_CEDAR_SCHEMA_PARSE,
             CODE_SCHEMA_CEDAR_POLICY_PARSE,
             CODE_SCHEMA_CEDAR_POLICY_VALIDATION,
+            CODE_SCHEMA_ACCESS_CATALOGUE,
+            CODE_SCHEMA_SETUP_MALFORMED,
+            CODE_SCHEMA_SETUP_INVALID,
         ] {
             assert!(
                 reg.contains(&format!("{code} =")),

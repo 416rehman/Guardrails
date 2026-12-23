@@ -4,27 +4,24 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt;
+use std::net::SocketAddr;
 use std::ops::Deref;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use axum::Extension;
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use grdr_crypto::{AeadKey, sha256_hex};
-use grdr_server_config::valid_bearer_token;
-use grdr_wire::device_request::ENROL_TOKEN_HEADER;
-use grdr_wire::enrolment_file::ENROLMENT_CREDENTIAL_HEADER;
-use tower_http::cors::CorsLayer;
+use grdr_server_config::{AllowedOrigin, valid_bearer_token};
 use zeroize::Zeroizing;
 
 use crate::connect_codec::extract_request_id;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
-use crate::routes::rest::rate_limit::{self, TenantRateLimiter, TrafficClass};
 use crate::store::AppState;
 
+pub use crate::auth_context::{AuthContext, PrincipalKind};
 use crate::auth_principals::{
     resolve_console_principal, resolve_operator_principal, with_step_up_proof,
 };
@@ -41,12 +38,60 @@ pub enum AuthPlane {
     Device,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Verified presence evidence attached to a step-up proof.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalProofMeta {
+    pub proof_ref: String,
+    pub proven_grade: grdr_model::ApprovalGrade,
+    pub backup_eligible: bool,
+}
+
+/// Server-verified confirmation evidence recorded when a nonce, typed phrase, or step-up proof passes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedConfirmEvidence {
+    pub confirm_class: String,
+    pub nonce_id: Option<String>,
+    pub request_digest: String,
+    pub typed_name: Option<String>,
+    pub proof_ref: Option<String>,
+    pub proof_meta: Option<ApprovalProofMeta>,
+}
+
+/// Per-request shared marker tracking whether a confirmed handler already emitted a tagged audit record.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ConfirmAuditFlag(pub(crate) std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+/// Explicit confirmation / proof assertion attached to a request context.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmAssertion {
     None,
+    /// Caller sent only a plain `X-Grdr-Confirm` header, which carries no weight.
+    PlainHeaderOnly,
+    /// Configured identity intent (carries no weight for server-checked confirmation classes).
     ConfirmedIntent,
-    ApprovalKeyRegistered { confirmed: bool },
+    ApprovalKeyRegistered {
+        confirmed: bool,
+    },
+    #[cfg(test)]
     StepUpVerified,
+    StepUpProof {
+        proof_ref: String,
+        meta: ApprovalProofMeta,
+    },
+    /// Request carried `X-Grdr-Confirm-Nonce` in headers prior to server verification.
+    NonceSubmitted {
+        nonce: String,
+        typed_name: Option<String>,
+        step_up_ref: Option<String>,
+        step_up_meta: Option<ApprovalProofMeta>,
+        approval_key_registered: bool,
+    },
+    /// Confirmation verified and consumed by the server for this exact request.
+    ServerConfirmed {
+        evidence: VerifiedConfirmEvidence,
+        approval_key_registered: bool,
+        audit_recorded: ConfirmAuditFlag,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,17 +99,9 @@ pub struct PrincipalIdentity {
     pub principal_id: String,
     pub tenant_id: String,
     pub plane: AuthPlane,
-    pub scopes: Vec<String>,
+    pub kind: PrincipalKind,
+    pub roles: Vec<String>,
     pub assurance: ConfirmAssertion,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthContext {
-    pub principal_id: String,
-    pub tenant_id: String,
-    pub plane: AuthPlane,
-    pub scopes: Vec<String>,
-    pub confirmation: ConfirmAssertion,
 }
 
 /// Secret bearer credential cleared from memory on drop and hidden from debug logs.
@@ -78,8 +115,8 @@ pub struct ServerSecurityConfig {
     pub bff: Option<Arc<crate::bff::Bff>>,
     pub console_launch: Option<Arc<crate::console_launch::ConsoleLaunch>>,
     pub enroll_token: Option<SecretToken>,
-    pub cors_origins: Vec<String>,
-    pub operator_cors_origins: Vec<String>,
+    pub allowed_origins: Vec<AllowedOrigin>,
+    pub operator_cors_origins: Vec<AllowedOrigin>,
     pub trusted_proxies: Vec<String>,
     pub max_body_bytes: usize,
     pub principal_tokens: BTreeMap<String, PrincipalIdentity>,
@@ -90,20 +127,13 @@ pub struct ServerSecurityConfig {
 }
 
 #[derive(Clone)]
-pub struct EnrolmentVerifyState {
-    pub expected: Option<SecretToken>,
-    pub limiter: TenantRateLimiter,
-    pub rate_per_min_per_ip: u32,
-    pub window_secs: i64,
-}
-
-#[derive(Clone)]
 pub struct AuthLayerState {
     pub security: ServerSecurityConfig,
     pub app: AppState,
     pub(crate) device_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
     pub(crate) device_unauth_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
     pub(crate) device_ip_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
+    pub(crate) console_unauth_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
     pub(crate) trusted_proxies: Arc<Vec<crate::device_auth::TrustedProxyCidr>>,
 }
 
@@ -157,37 +187,57 @@ impl fmt::Debug for SecretToken {
     }
 }
 
-impl ConfirmAssertion {
-    pub fn is_confirmed(self) -> bool {
-        matches!(
-            self,
-            Self::ConfirmedIntent
-                | Self::ApprovalKeyRegistered { confirmed: true }
-                | Self::StepUpVerified
-        )
-    }
-
-    pub fn is_step_up(self) -> bool {
-        matches!(self, Self::StepUpVerified)
+impl PartialEq for ConfirmAuditFlag {
+    fn eq(&self, _other: &Self) -> bool {
+        true
     }
 }
 
-impl AuthContext {
-    pub fn allows_scope(&self, required: &str) -> bool {
-        if required.is_empty() {
-            return true;
+impl Eq for ConfirmAuditFlag {}
+
+impl VerifiedConfirmEvidence {
+    pub(crate) fn audit_note(&self) -> String {
+        let short_dig: String = self.request_digest.chars().take(12).collect();
+        let mut parts = vec![format!("class={}", self.confirm_class)];
+        if let Some(nonce) = &self.nonce_id {
+            parts.push(format!("nonce={nonce}"));
         }
-        if required.starts_with("operator:") && self.plane != AuthPlane::Operator {
-            return false;
+        if let Some(typed) = &self.typed_name {
+            parts.push(format!("typed={typed}"));
         }
-        let service_prefix = required
-            .split_once(':')
-            .map(|(ns, _)| format!("{ns}:*"))
-            .unwrap_or_default();
-        self.scopes.iter().any(|s| {
-            let allow_star = s == "*" && !required.starts_with("operator:");
-            allow_star || s == required || (!service_prefix.is_empty() && s == &service_prefix)
-        })
+        if let Some(proof) = &self.proof_ref {
+            parts.push(format!("proof={proof}"));
+        }
+        parts.push(format!("digest={short_dig}"));
+        parts.join(" ")
+    }
+}
+
+impl ConfirmAssertion {
+    pub fn is_server_confirmed(&self) -> bool {
+        matches!(self, Self::ServerConfirmed { .. })
+    }
+
+    pub fn is_typed_confirmed(&self) -> bool {
+        matches!(
+            self,
+            Self::ServerConfirmed { evidence, .. }
+                if evidence.typed_name.as_deref().is_some_and(|t| !t.trim().is_empty())
+        )
+    }
+
+    pub fn is_step_up(&self) -> bool {
+        match self {
+            #[cfg(test)]
+            Self::StepUpVerified => true,
+            Self::StepUpProof { .. } => true,
+            Self::NonceSubmitted {
+                step_up_ref: Some(_),
+                ..
+            } => true,
+            Self::ServerConfirmed { evidence, .. } => evidence.proof_ref.is_some(),
+            _ => false,
+        }
     }
 }
 
@@ -200,7 +250,7 @@ impl Default for ServerSecurityConfig {
             bff: None,
             console_launch: None,
             enroll_token: None,
-            cors_origins: Vec::new(),
+            allowed_origins: Vec::new(),
             operator_cors_origins: Vec::new(),
             trusted_proxies: Vec::new(),
             max_body_bytes: grdr_schema::limits::load_embedded_limits()
@@ -223,6 +273,8 @@ impl AuthLayerState {
             crate::routes::rest::rate_limit::TenantRateLimiter::new(rest_limit_cfg);
         let device_unauth_limiter =
             crate::routes::rest::rate_limit::TenantRateLimiter::new(rest_limit_cfg);
+        let console_unauth_limiter =
+            crate::routes::rest::rate_limit::TenantRateLimiter::new(rest_limit_cfg);
         let device_ip_limiter = crate::routes::rest::rate_limit::TenantRateLimiter::new(
             crate::routes::rest::rate_limit::RateLimitConfig {
                 window_seconds: 3600,
@@ -242,6 +294,7 @@ impl AuthLayerState {
             device_limiter,
             device_unauth_limiter,
             device_ip_limiter,
+            console_unauth_limiter,
             trusted_proxies,
         }
     }
@@ -253,52 +306,6 @@ pub fn random_csprng_hex(domain: &str, context: &[u8]) -> Option<String> {
     let nonce_id = uuid::Uuid::now_v7();
     let sealed = grdr_crypto::seal_token(&derived, domain, context, nonce_id.as_bytes()).ok()?;
     Some(sha256_hex(sealed.as_bytes()))
-}
-
-pub fn build_cors_layer(security: &ServerSecurityConfig) -> CorsLayer {
-    build_cors_from_origins(&security.cors_origins)
-}
-
-pub fn build_operator_cors_layer(security: &ServerSecurityConfig) -> CorsLayer {
-    build_cors_from_origins(&security.operator_cors_origins)
-}
-
-fn build_cors_from_origins(configured: &[String]) -> CorsLayer {
-    let origins: Vec<HeaderValue> = configured
-        .iter()
-        .map(|s| s.trim())
-        .filter(|s| {
-            url::Url::parse(s).is_ok_and(|url| {
-                matches!(url.scheme(), "http" | "https") && url.origin().ascii_serialization() == *s
-            })
-        })
-        .filter_map(|s| HeaderValue::from_str(s).ok())
-        .collect();
-
-    CorsLayer::new()
-        .allow_methods([
-            axum::http::Method::GET,
-            axum::http::Method::POST,
-            axum::http::Method::OPTIONS,
-        ])
-        .allow_headers([
-            header::AUTHORIZATION,
-            header::CONTENT_TYPE,
-            header::IF_NONE_MATCH,
-            header::HeaderName::from_static(ENROLMENT_CREDENTIAL_HEADER),
-            header::HeaderName::from_static(ENROL_TOKEN_HEADER),
-            header::HeaderName::from_static("connect-protocol-version"),
-            header::HeaderName::from_static("connect-timeout-ms"),
-            header::HeaderName::from_static("grdr-request-id"),
-            header::HeaderName::from_static("x-grdr-confirm"),
-            header::HeaderName::from_static(crate::step_up::CHALLENGE_HEADER),
-            header::HeaderName::from_static(crate::step_up::PROOF_HEADER),
-        ])
-        .expose_headers([
-            header::ETAG,
-            header::HeaderName::from_static("grdr-request-id"),
-        ])
-        .allow_origin(origins)
 }
 
 pub async fn require_console_auth(
@@ -358,6 +365,28 @@ pub async fn require_console_auth(
         );
     }
 
+    let peer_ip = crate::device_auth::client_ip(
+        request.headers(),
+        request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|i| i.0),
+        &auth_state.trusted_proxies,
+    );
+    let window_secs =
+        i64::try_from(auth_state.app.limits.server.rest.rate_limit_window_secs).unwrap_or(i64::MAX);
+    if let Some(decision) = auth_state
+        .console_unauth_limiter
+        .peek(
+            "console-unauth",
+            &peer_ip,
+            crate::routes::rest::rate_limit::TrafficClass::Critical,
+        )
+        .await
+    {
+        return crate::routes::rest::rate_limit::rate_limited_response(&decision, window_secs);
+    }
+
     if let Some(ctx) = resolve_console_principal(security, token, request.headers()) {
         let (ctx, mut request) = match with_step_up_proof(&auth_state, ctx, request).await {
             Ok(proved) => proved,
@@ -365,6 +394,25 @@ pub async fn require_console_auth(
         };
         request.extensions_mut().insert(ctx);
         return next.run(request).await;
+    }
+
+    if let Some(ctx) =
+        crate::access::authenticate_service_account(&auth_state.app.kv, token, request.headers())
+    {
+        request.extensions_mut().insert(ctx);
+        return next.run(request).await;
+    }
+
+    let decision = auth_state
+        .console_unauth_limiter
+        .check(
+            "console-unauth",
+            &peer_ip,
+            crate::routes::rest::rate_limit::TrafficClass::Critical,
+        )
+        .await;
+    if !decision.allowed {
+        return crate::routes::rest::rate_limit::rate_limited_response(&decision, window_secs);
     }
 
     let req_id = extract_request_id(request.headers());
@@ -441,45 +489,12 @@ pub async fn require_dedicated_operator_auth(
     )
 }
 
-pub async fn verify_enrolment_credential(
-    State(verify): State<EnrolmentVerifyState>,
-    https: Option<Extension<crate::tls_listener::HttpsRequest>>,
-    connect_info: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
-    headers: HeaderMap,
-) -> Response {
-    if https.is_none() {
-        return (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")]).into_response();
-    }
-    let peer_ip = connect_info
-        .map(|Extension(ConnectInfo(addr))| addr.ip().to_string())
-        .unwrap_or_else(|| "unknown-peer".to_owned());
-    let decision = verify
-        .limiter
-        .check_with_limit(
-            "_enrolment_verify",
-            &peer_ip,
-            TrafficClass::Critical,
-            verify.rate_per_min_per_ip,
-        )
-        .await;
-    if !decision.allowed {
-        return rate_limit::rate_limited_response(&decision, verify.window_secs);
-    }
-    let supplied = single_header(&headers, ENROLMENT_CREDENTIAL_HEADER);
-    let status = match (supplied, verify.expected.as_deref()) {
-        (Some(value), Some(expected)) if constant_time_eq(value, expected) => {
-            StatusCode::NO_CONTENT
-        }
-        _ => StatusCode::UNAUTHORIZED,
-    };
-    (status, [(header::CACHE_CONTROL, "no-store")]).into_response()
-}
 fn unauthorized_response(request_id: &str, message: &str, next_step: &str) -> Response {
     let err = ApiError::unauthenticated(message, next_step);
     encode_connect_error(WireEncoding::Json, request_id, &err)
 }
 
-fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     let (scheme, token) =
         single_header(headers, header::AUTHORIZATION.as_str())?.split_once(' ')?;
     let token = token.trim_start_matches(' ');

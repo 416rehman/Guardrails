@@ -6,14 +6,48 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 
-use grdr_core::{detect, discover, session};
+use grdr_core::{detect, session};
+use grdr_discover::discover::{self, FleetCoverageSummary};
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{
-    ApprovalState, CodedError, FindingLifecycle, InsightTile, Mode, OverviewResponse, ServerHealth,
-    SetupStep, StorageMode, summarize_sessions,
+    ApprovalState, CodedError, Device, FindingLifecycle, InsightTile, Mode, OverviewResponse,
+    ServerHealth, SetupStep, StorageMode, summarize_sessions,
 };
+use grdr_ports::SingleCtx;
 
-use super::AppState;
+use super::export_download::{audit_jsonl, export_redaction, ocsf_events};
+use super::setup_progress::{OrgSetupInputs, organisation_steps};
+use super::{AppState, OutboxMode, surfaces_exports::tenant_evidence};
+
+fn coverage_tile(devices: &[Device], coverage: &FleetCoverageSummary) -> InsightTile {
+    if devices.is_empty() {
+        return InsightTile {
+            id: "tile-coverage".into(),
+            headline: "No machines yet. Connect one to measure coverage.".into(),
+            metric: String::new(),
+            comparison: "Coverage is measured across enrolled machines".into(),
+            action_label: "Connect a machine".into(),
+            route: "inventory.devices.add".into(),
+            tone: "neutral".into(),
+        };
+    }
+    InsightTile {
+        id: "tile-coverage".into(),
+        headline: format!(
+            "Coverage is {}%: {} of {} agent instances reach AL2 Guided or higher.",
+            coverage.coverage_percent, coverage.guided_or_higher, coverage.total_agents
+        ),
+        metric: format!("{}%", coverage.coverage_percent),
+        comparison: "Measured across enrolled endpoints".into(),
+        action_label: "Inspect inventory".into(),
+        route: "inventory".into(),
+        tone: if coverage.coverage_percent >= 80 {
+            "success".into()
+        } else {
+            "warning".into()
+        },
+    }
+}
 
 impl AppState {
     pub async fn storage_mode(&self) -> Result<StorageMode, CodedError> {
@@ -58,69 +92,54 @@ impl AppState {
         }));
     }
 
-    pub async fn overview(&self) -> OverviewResponse {
+    pub async fn overview(&self, org_id: &str) -> OverviewResponse {
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
+        let owned = grdr_ports::OrgId::new(org_id)
+            .map(|id| tenant_evidence(&guard, &SingleCtx::new(id), local))
+            .unwrap_or_default();
+        let packs = guard.packs_for(org_id);
+        let kill_switch = guard.kill_switch_for(org_id).clone();
         let now = Timestamp::now();
-        let coverage = discover::summarize_coverage(&guard.devices);
-        let online_devices = guard.devices.iter().filter(|d| d.online).count();
-        let total_mcp_servers: usize = guard
+        let coverage = discover::summarize_coverage(&owned.devices);
+        let online_devices = owned.devices.iter().filter(|d| d.online).count();
+        let total_mcp_servers: usize = owned
             .devices
             .iter()
             .map(|d| d.mcp_servers.len())
             .fold(0usize, usize::saturating_add);
-        let active_sessions = summarize_sessions(&guard.attempts, &guard.receipts).len();
-        let pending_approvals = guard
+        let active_sessions = summarize_sessions(&owned.attempts, &owned.receipts).len();
+        let pending_approvals = owned
             .approvals
             .iter()
             .filter(
                 |a| matches!(a.state, ApprovalState::Pending { expires_at } if expires_at > now),
             )
             .count();
-        let open_findings = guard
+        let open_findings = owned
             .findings
             .iter()
             .filter(|f| f.lifecycle != FindingLifecycle::Resolved)
             .count();
-        let session_states = session::replay_session_states(&guard.attempts, &guard.receipts);
-        let open_incidents = detect::correlate_incidents(&guard.findings, &session_states)
+        let session_states = session::replay_session_states(&owned.attempts, &owned.receipts);
+        let open_incidents = detect::correlate_incidents(&owned.findings, &session_states)
             .into_iter()
             .filter(|inc| inc.lifecycle != FindingLifecycle::Resolved)
             .count();
 
-        let watch_hits: u64 = guard
+        let watch_hits: u64 = owned
             .receipts
             .iter()
             .filter(|r| r.mode_applied == Some(Mode::Watch))
             .count() as u64;
 
-        let has_daemon = !guard.devices.is_empty();
-        let has_hook = guard
-            .devices
-            .iter()
-            .any(|d| d.agents.iter().any(|a| a.hook_installed));
-
         let tiles = vec![
-            InsightTile {
-                id: "tile-coverage".into(),
-                headline: format!(
-                    "Coverage is {}%: {} of {} agent instances reach AL2 Guided or higher.",
-                    coverage.coverage_percent, coverage.guided_or_higher, coverage.total_agents
-                ),
-                metric: format!("{}%", coverage.coverage_percent),
-                comparison: "Measured across enrolled endpoints".into(),
-                action_label: "Inspect inventory".into(),
-                route: "inventory".into(),
-                tone: if coverage.coverage_percent >= 80 {
-                    "success".into()
-                } else {
-                    "warning".into()
-                },
-            },
+            coverage_tile(&owned.devices, &coverage),
             InsightTile {
                 id: "tile-approvals".into(),
                 headline: format!(
                     "{pending_approvals} step-up approvals waiting; {} grants active.",
-                    guard.grants.iter().filter(|g| g.is_active(now)).count()
+                    owned.grants.iter().filter(|g| g.is_active(now)).count()
                 ),
                 metric: pending_approvals.to_string(),
                 comparison: "G1/G2 scoped grants expire automatically".into(),
@@ -151,13 +170,12 @@ impl AppState {
                 id: "tile-essentials".into(),
                 headline: format!(
                     "Essentials pack enforces {} active policy rules locally on endpoints.",
-                    guard
-                        .packs
+                    packs
                         .iter()
                         .map(|p| p.rules.iter().filter(|r| r.enabled).count())
                         .fold(0usize, usize::saturating_add)
                 ),
-                metric: guard.packs.len().to_string(),
+                metric: packs.len().to_string(),
                 comparison: "Cached on endpoint daemons for offline evaluation".into(),
                 action_label: "Configure rules".into(),
                 route: "protect".into(),
@@ -165,61 +183,30 @@ impl AppState {
             },
         ];
 
-        let storage_label = match &self.backend {
-            super::StorageBackend::Disk(_) => "Encrypted local SQLite storage active",
-            super::StorageBackend::Ha { .. } | super::StorageBackend::Distributed { .. } => {
-                "PostgreSQL storage active"
-            }
-            super::StorageBackend::Memory => "In-memory ephemeral store active",
-        };
-        let setup_steps = vec![
-            SetupStep {
-                id: "step-server".into(),
-                label: "API server started".into(),
-                done: true,
-                detail: storage_label.to_owned(),
-            },
-            SetupStep {
-                id: "step-essentials".into(),
-                label: "Essentials baseline policy active".into(),
-                done: true,
-                detail: "Block control-file edits and hook bypass by default".into(),
-            },
-            SetupStep {
-                id: "step-agent".into(),
-                label: "Endpoint daemon checked in".into(),
-                done: has_daemon,
-                detail: if has_daemon {
-                    format!("{online_devices} device(s) reporting telemetry")
-                } else {
-                    "Run `cargo run -p grdr-daemon -- --server <server-url>`".into()
-                },
-            },
-            SetupStep {
-                id: "step-hook".into(),
-                label: "Agent hook shim configured".into(),
-                done: has_hook,
-                detail: if has_hook {
-                    "Claude Code PreToolUse hook verified".into()
-                } else {
-                    "Run `cargo run -p grdr -- install-hook --agent claude-code`".into()
-                },
-            },
-            SetupStep {
-                id: "step-promote".into(),
-                label: "Replay and promote one Watch rule".into(),
-                done: self
-                    .audit_snapshot(&guard)
-                    .unwrap_or_else(|_| guard.audit.clone())
-                    .iter()
-                    .any(|a| a.kind == "policy.rule.mode_updated"),
-                detail: "Simulate impact in Protect before enabling Ask or Block".into(),
-            },
-        ];
+        let first_run = guard.first_run_for(org_id);
+        let setup_steps = organisation_steps(&OrgSetupInputs {
+            devices: &owned.devices,
+            target_profile: first_run.selected_profile.parse().ok(),
+            mode_confirmed: first_run.confirmed,
+            enabled_rules: packs
+                .iter()
+                .map(|p| p.rules.iter().filter(|r| r.enabled).count())
+                .fold(0usize, usize::saturating_add),
+            approval_method: self.approval_method_reading(org_id),
+        })
+        .into_iter()
+        .map(|s| SetupStep {
+            id: s.id,
+            label: s.label,
+            done: s.done,
+            detail: s.detail,
+            action: s.action,
+        })
+        .collect();
 
         OverviewResponse {
             server_status: ServerHealth::Healthy,
-            total_devices: guard.devices.len(),
+            total_devices: owned.devices.len(),
             online_devices,
             total_agents: coverage.total_agents,
             total_mcp_servers,
@@ -227,9 +214,37 @@ impl AppState {
             pending_approvals,
             open_findings,
             open_incidents,
-            kill_switch: guard.kill_switch.clone(),
+            kill_switch,
             tiles,
             setup_steps,
         }
+    }
+
+    pub(crate) async fn org_ocsf_events(
+        &self,
+        tenant: &SingleCtx,
+        tenant_id: &str,
+    ) -> Result<Vec<serde_json::Value>, CodedError> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let guard = self.inner.read().await;
+        let owned = tenant_evidence(&guard, tenant, local);
+        let audit = self.audit_snapshot_for(&guard, tenant_id)?;
+        let redaction = export_redaction(&guard, tenant_id);
+        ocsf_events(&owned, &audit, tenant_id, redaction)
+    }
+
+    pub(crate) async fn org_audit_jsonl(
+        &self,
+        tenant: &SingleCtx,
+        tenant_id: &str,
+    ) -> Result<String, CodedError> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let guard = self.inner.read().await;
+        let owned = tenant_evidence(&guard, tenant, local);
+        let audit = self.audit_snapshot_for(&guard, tenant_id)?;
+        let states = session::replay_session_states(&owned.attempts, &owned.receipts);
+        let incidents = detect::correlate_incidents(&owned.findings, &states);
+        let redaction = export_redaction(&guard, tenant_id);
+        audit_jsonl(&owned, &incidents, &audit, tenant_id, redaction)
     }
 }

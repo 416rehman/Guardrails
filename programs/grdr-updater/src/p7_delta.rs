@@ -81,6 +81,7 @@ pub struct PackBudgetConfig {
     pub schema_policy_fallback_bytes: u64,
     pub detection_fallback_bytes: u64,
     pub intel_fallback_bytes: u64,
+    pub org_intel_fallback_bytes: u64,
     pub structured_pack_bytes: u64,
     pub dictionary_bytes: u64,
     pub model_bytes: u64,
@@ -94,6 +95,7 @@ impl Default for PackBudgetConfig {
             schema_policy_fallback_bytes: 524_288,
             detection_fallback_bytes: 4_194_304,
             intel_fallback_bytes: 16_777_216,
+            org_intel_fallback_bytes: 524_288,
             structured_pack_bytes: 2_097_152,
             dictionary_bytes: 1_048_576,
             model_bytes: 67_108_864,
@@ -121,10 +123,14 @@ pub fn max_bytes_for_pack_with_config(pack_kind: PackKind, cfg: &PackBudgetConfi
             .and_then(|l| u64::try_from(l.detections_max_bytes).ok())
             .filter(|&v| v > 0)
             .unwrap_or(cfg.detection_fallback_bytes),
-        PackKind::Intel | PackKind::OrgIntel => lim
+        PackKind::Intel => lim
             .and_then(|l| u64::try_from(l.max_pack_bundle_bytes).ok())
             .filter(|&v| v > 0)
             .unwrap_or(cfg.intel_fallback_bytes),
+        PackKind::OrgIntel => lim
+            .and_then(|l| u64::try_from(l.org_intel_max_bytes).ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(cfg.org_intel_fallback_bytes),
         PackKind::Integration
         | PackKind::LayerDocument
         | PackKind::AgentConfig
@@ -150,29 +156,67 @@ pub fn max_bytes_for_pack_with_config(pack_kind: PackKind, cfg: &PackBudgetConfi
 
 /// Enforce strict relative target path hygiene (rejecting traversal, root prefixes, backslashes).
 pub fn validate_safe_target_path(target_path: &str) -> Result<(), UpdaterError> {
-    if target_path.is_empty()
-        || target_path.starts_with('/')
-        || target_path.contains('\\')
-        || target_path.contains(':')
-        || target_path.contains('\0')
-        || target_path.chars().any(char::is_control)
-    {
-        return Err(UpdaterError::PathUnsafe {
-            detail: format!("invalid TUF target path '{target_path}'"),
-        });
-    }
-    for segment in target_path.split('/') {
-        if segment.is_empty() || segment == "." || segment == ".." {
-            return Err(UpdaterError::PathUnsafe {
-                detail: format!("unsafe segment in TUF target path '{target_path}'"),
-            });
-        }
-    }
-    Ok(())
+    grdr_update::validate_staged_rel_path(target_path).map_err(|e| UpdaterError::PathUnsafe {
+        detail: format!("invalid TUF target path '{target_path}': {e}"),
+    })
 }
 
 /// Enforce P7 schema purity: payload size bound first, then JSON object with zero forbidden keys.
 pub fn enforce_p7_json_purity(channel: &str, json_bytes: &[u8]) -> Result<(), UpdaterError> {
+    enforce_p7_json_purity_for_kind(None, channel, json_bytes)
+}
+
+pub fn enforce_p7_json_purity_for_kind(
+    pack_kind: Option<PackKind>,
+    channel: &str,
+    json_bytes: &[u8],
+) -> Result<(), UpdaterError> {
+    if pack_kind == Some(PackKind::OrgIntel) || matches!(channel, "org-intel" | "org_intel") {
+        let max_bytes =
+            usize::try_from(max_bytes_for_pack(PackKind::OrgIntel)).unwrap_or(usize::MAX);
+        if json_bytes.len() > max_bytes {
+            return Err(UpdaterError::BudgetExceeded {
+                channel: channel.to_string(),
+                actual_bytes: u64::try_from(json_bytes.len()).unwrap_or(u64::MAX),
+                max_bytes: u64::try_from(max_bytes).unwrap_or(u64::MAX),
+            });
+        }
+        let text = std::str::from_utf8(json_bytes).map_err(|e| UpdaterError::TufVerification {
+            detail: format!("pack '{channel}' payload must be valid UTF-8 JSON: {e}"),
+        })?;
+        let inner = match grdr_intel::parse_signed_org_intel_pack_json(text) {
+            Ok(env) => {
+                grdr_intel::validate_org_intel_id(&env.id).map_err(|e| {
+                    UpdaterError::TufVerification {
+                        detail: format!("pack '{channel}' org-intel id invalid: {e}"),
+                    }
+                })?;
+                grdr_intel::validate_org_intel_mode_and_role(env.mode, env.signer_role).map_err(
+                    |e| UpdaterError::TufVerification {
+                        detail: format!("pack '{channel}' org-intel envelope invalid: {e}"),
+                    },
+                )?;
+                env.pack
+            }
+            Err(_) => text.to_owned(),
+        };
+        return grdr_intel::validate_org_intel_pack_json(&inner)
+            .map(drop)
+            .map_err(|err| match err {
+                grdr_intel::IntelError::NonRestrictivePack(detail) => {
+                    UpdaterError::ForbiddenField {
+                        channel: channel.to_string(),
+                        field: detail,
+                    }
+                }
+                other => UpdaterError::TufVerification {
+                    detail: format!(
+                        "pack '{channel}' failed org-intel validation: {}",
+                        grdr_intel::sanitized_refusal_reason(&other)
+                    ),
+                },
+            });
+    }
     let max_bytes = embedded_limits()
         .ok()
         .map(|l| l.max_pack_bundle_bytes.max(DEFAULT_MAX_P7_JSON_BYTES))

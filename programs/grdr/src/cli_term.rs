@@ -30,6 +30,19 @@ pub enum CallerOrigin {
     AgentLineage,
 }
 
+#[derive(Clone, Debug)]
+pub struct TermKit {
+    pub color: bool,
+}
+
+/// Why a rule mode change did not happen: the daemon could not be reached, or it answered and
+/// did not apply the mode asked for.
+#[derive(Debug)]
+pub enum ModeApplyError {
+    Unreachable(String),
+    Refused(String),
+}
+
 impl CallerOrigin {
     /// Who is calling, by the one shared agent-lineage rule.
     #[must_use]
@@ -40,11 +53,6 @@ impl CallerOrigin {
             Self::HumanTerminal
         }
     }
-}
-
-#[derive(Clone, Debug)]
-pub struct TermKit {
-    pub color: bool,
 }
 
 impl ExitStatusCode {
@@ -112,8 +120,7 @@ fn trusted_protected_dir_exists(path: &Path) -> bool {
 pub fn resolve_sibling_binary(name: &str) -> Result<PathBuf, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("failed locating current grdr executable: {e}"))?;
-    let parent = exe
-        .parent()
+    let parent = crate::version_install::canonical_exe_bin_dir(&exe)
         .ok_or_else(|| "missing executable parent directory".to_owned())?;
     let file_name = if cfg!(windows) {
         format!("{name}.exe")
@@ -183,14 +190,6 @@ pub fn detect_wire_profile() -> grdr_wire::peer_auth::Profile {
     }
 }
 
-/// Why a rule mode change did not happen: the daemon could not be reached, or it answered and
-/// did not apply the mode asked for.
-#[derive(Debug)]
-pub enum ModeApplyError {
-    Unreachable(String),
-    Refused(String),
-}
-
 /// Asks the daemon to set a rule's mode and returns the mode it reports holding afterwards. The
 /// change counts as done only when that mode is the one asked for.
 pub fn apply_mode_via_daemon_ipc(rule: &str, mode_label: &str) -> Result<String, ModeApplyError> {
@@ -210,11 +209,11 @@ pub fn send_daemon_ipc(
     payload: Vec<u8>,
     limit: u32,
 ) -> Result<grdr_wire::messages::LocalResponseFrame, String> {
+    #[cfg(unix)]
     use grdr_ipc_os::LocalEndpointAddress;
     use grdr_ipc_os::proto_io::ProtoIpcStream;
     use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
     use grdr_os_clock::{Clock, SystemClock};
-    use grdr_wire::endpoint::{EndpointOverrides, PlatformKind, resolve_endpoint};
     use grdr_wire::fill_random_bytes;
     use grdr_wire::frame::{IPC_WIRE_VERSION, WireFrame, WirePayload, embedded_max_frame_bytes};
     use grdr_wire::limits::embedded_limits;
@@ -226,44 +225,12 @@ pub fn send_daemon_ipc(
     const MAX_CREDIT_SKIPS: usize = 8;
 
     let profile = detect_wire_profile();
-    let platform = if cfg!(target_os = "windows") {
-        PlatformKind::Windows
-    } else if cfg!(target_os = "macos") {
-        PlatformKind::MacOs
-    } else {
-        PlatformKind::Linux
-    };
-    let overrides = EndpointOverrides {
-        home_dir: std::env::var_os("HOME").map(PathBuf::from),
-        xdg_runtime_dir: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
-        local_app_data: std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
-        #[cfg(windows)]
-        windows_user_sid: (profile != Profile::Protected)
-            .then(|| grdr_peer_os::win_peer::current_process_sid().ok())
-            .flatten(),
-        ..EndpointOverrides::default()
-    };
-    let resolved = resolve_endpoint(EndpointServiceKind::Local, profile, &overrides, platform)
-        .map_err(|e| e.to_string())?;
-    let addr = if cfg!(windows) {
-        resolved
-            .pipe_name
-            .map(|pipe_name| LocalEndpointAddress::WindowsPipe { pipe_name })
-            .ok_or_else(|| "missing resolved Windows pipe".to_owned())?
-    } else {
-        resolved
-            .unix_path
-            .map(|path| LocalEndpointAddress::UnixSocket { path })
-            .ok_or_else(|| "missing resolved Unix socket".to_owned())?
-    };
+    let addr = crate::brand::resolve_service_address(EndpointServiceKind::Local, profile, None)
+        .map_err(crate::brand::IpcCallError::into_message)?;
 
     #[cfg(windows)]
     let expected_windows_sids = if profile == Profile::Protected {
-        vec![
-            "S-1-5-18".to_owned(),
-            "S-1-5-19".to_owned(),
-            "S-1-5-20".to_owned(),
-        ]
+        grdr_wire::windows_identity::protected_daemon_expected_sids()?
     } else {
         vec![
             grdr_peer_os::win_peer::current_process_sid()
@@ -333,7 +300,11 @@ pub fn send_daemon_ipc(
     };
 
     #[cfg(windows)]
-    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"]);
+    let scm_names = crate::brand::brand_paths()?.scm_service_names;
+    #[cfg(windows)]
+    let scm_refs: Vec<&str> = scm_names.iter().map(String::as_str).collect();
+    #[cfg(windows)]
+    let pre_scm = grdr_peer_os::win_peer::probe_scm_services(&scm_refs);
     let link = SystemConnector::default()
         .connect(&addr, deadline, &ts)
         .map_err(|e| format!("daemon offline: {e}"))?;
@@ -354,7 +325,7 @@ pub fn send_daemon_ipc(
         let claims = grdr_peer_os::win_peer::read_windows_pipe_server(
             link.borrowed_handle(),
             profile,
-            &["Guardrails", "GuardrailsHandover"],
+            &scm_refs,
             &pre_scm,
         )
         .map_err(|e| format!("read Windows peer claims: {e}"))?;
@@ -439,10 +410,18 @@ pub fn send_daemon_ipc(
 pub fn detect_install_profile() -> InstallProfile {
     #[cfg(windows)]
     {
-        if grdr_peer_os::win_peer::probe_scm_services(&["Guardrails", "GuardrailsHandover"])
+        let Ok(paths) = crate::brand::brand_paths() else {
+            return InstallProfile::Protected;
+        };
+        let Some(dirs) = grdr_wire::data_dirs::data_dirs(grdr_wire::peer_auth::Profile::Protected)
+        else {
+            return InstallProfile::Protected;
+        };
+        let refs: Vec<&str> = paths.scm_service_names.iter().map(String::as_str).collect();
+        if grdr_peer_os::win_peer::probe_scm_services(&refs)
             .into_iter()
             .any(|p| p.is_some())
-            || trusted_protected_dir_exists(Path::new(r"C:\ProgramData\Guardrails\data"))
+            || trusted_protected_dir_exists(&dirs.data_dir)
         {
             return InstallProfile::Protected;
         }
