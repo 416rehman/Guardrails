@@ -375,11 +375,7 @@ message IssueLiveTicketRequest {}
 // IssueLiveTicketResponse record.
 message IssueLiveTicketResponse {
   // Single-use ticket that opens the operator plane live stream.
-  string ticket = 1 [
-    (grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT,
-    (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY,
-    (grdr.common.v1alpha1.sealable) = true
-  ];
+  string ticket = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Ticket lifetime in seconds.
   uint32 expires_in_seconds = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
