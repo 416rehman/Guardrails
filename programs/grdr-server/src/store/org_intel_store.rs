@@ -6,13 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use grdr_crypto::{SigningKeypair, open_token, seal_token, validate_public_key_b64};
 use grdr_intel::{OrgIntelVerifyError, OrgIntelWatermark, SignedOrgIntelPack};
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_STORE_IO};
-use grdr_model::{AuditEntry, CodedError, KeyPurpose, TrustedKeyInfo};
+use grdr_model::{CodedError, KeyPurpose, TrustedKeyInfo};
 use grdr_ports::OrgId;
 use jiff::Timestamp;
-use uuid::Uuid;
 
 use super::kv::{DurableKv, Expect, KvError, TenantKvView};
-use super::{AppState, MAX_RETAINED_EVENTS};
+use super::{AppState, AuditActor, MAX_RETAINED_EVENTS};
 
 pub(super) const KV_NAMESPACE_ORG_INTEL: &str = "org_intel";
 pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
@@ -279,16 +278,13 @@ impl AppState {
         let snapshot_before = guard.audit.clone();
         guard.audit.insert(
             0,
-            AuditEntry {
-                id: format!("aud_{}", Uuid::now_v7().simple()),
-                timestamp: now,
-                kind: kind.to_owned(),
-                actor: actor_label.to_owned(),
+            AuditActor::person(actor_label).entry(
+                now,
+                kind,
+                target,
                 summary,
-                target: target.to_owned(),
-                org_id: Some(org_id.as_str().to_owned()),
-                policy_change: None,
-            },
+                Some(org_id.as_str().to_owned()),
+            ),
         );
         guard.audit.truncate(MAX_RETAINED_EVENTS);
         if let Err(err) = self.persist_store(&guard) {

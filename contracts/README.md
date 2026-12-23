@@ -16,6 +16,7 @@ Contributors changing behaviour, integrators reading the API, and operators who 
 | [`interface/`](interface/) | Words, icons, colours, routes, shortcuts and brand for every screen |
 | [`scim/`](scim/) | SCIM 2.0 discovery, schemas, resource types, filter rules and endpoints |
 | [`codes/`](codes/) | The register of every `GRDR-<AREA>-<NNNN>` error code |
+| `audit_kinds.json` | Every audit entry kind the server records: how long it is kept, what it links to in the console and which repeats are merged |
 | `detect-facts.toml` | How the server turns an ingested action into the fields detection rules read: log source, target fields, actor lineage and analyser tag classes |
 | `http-routes.toml` | Standards-fixed, browser BFF, vendor callback, and probe HTTP routes outside Connect RPC |
 | [`openapi/`](openapi/) | Hand-kept OpenAPI 3.1 specifications for SCIM 2.0 and OAuth 2.0 / OIDC standards routes |

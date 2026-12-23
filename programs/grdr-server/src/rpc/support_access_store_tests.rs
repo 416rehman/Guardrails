@@ -289,12 +289,20 @@ async fn support_records_leave_the_organisation_log_by_age_only() {
             .unwrap(),
         kind: kind.to_owned(),
         actor: "opr_alice".into(),
+        actor_kind: grdr_model::AuditActorKind::Person,
+        acting_as: None,
+        repeat_count: None,
         summary: format!("record {n}"),
         target: "sgr_1".into(),
         policy_change: None,
     };
     state
-        .audit_endpoint("device.enrolled", "acc_admin", "dev_1", "enrolled")
+        .audit_endpoint(
+            "device.enrolled",
+            &crate::store::AuditActor::person("acc_admin"),
+            "dev_1",
+            "enrolled",
+        )
         .await
         .unwrap();
     state
@@ -1018,6 +1026,9 @@ async fn support_retention_prunes_on_read_and_post_commit_prune_error_does_not_f
             timestamp: old_ts,
             kind: "support.access.approved".into(),
             actor: "acc_owner".into(),
+            actor_kind: grdr_model::AuditActorKind::Person,
+            acting_as: None,
+            repeat_count: None,
             summary: "old".into(),
             target: "sgr_old".into(),
             policy_change: None,
@@ -1028,6 +1039,9 @@ async fn support_retention_prunes_on_read_and_post_commit_prune_error_does_not_f
             timestamp: fresh_ts,
             kind: "support.break_glass.opened".into(),
             actor: "opr_dave".into(),
+            actor_kind: grdr_model::AuditActorKind::Person,
+            acting_as: None,
+            repeat_count: None,
             summary: "fresh".into(),
             target: "sgr_fresh".into(),
             policy_change: None,
@@ -1038,6 +1052,9 @@ async fn support_retention_prunes_on_read_and_post_commit_prune_error_does_not_f
             timestamp: old_ts,
             kind: "device.enrolled".into(),
             actor: "acc_admin".into(),
+            actor_kind: grdr_model::AuditActorKind::Person,
+            acting_as: None,
+            repeat_count: None,
             summary: "device".into(),
             target: "dev_1".into(),
             policy_change: None,

@@ -19,7 +19,7 @@ use crate::auth::AuthContext;
 
 use super::ledger_revocation::{RevokedTarget, RevokedTargetKind};
 use super::runtime::{
-    api_bad_request, api_denied, auth_actor, console_caller, orphan_sponsor_instances,
+    api_bad_request, api_denied, audit_actor, console_caller, orphan_sponsor_instances,
     push_bounded_ssf_event, revoke_tenant_leases, update_tenant_persisted,
 };
 use super::types::{FedError, FederationState, SsfStreamState, TenantFederationState};
@@ -251,7 +251,7 @@ pub async fn post_ssf_event(
     st.append_audit(
         &ctx.tenant_id,
         "ssf.caep.processed",
-        auth_actor(auth.as_deref()),
+        &audit_actor(auth.as_deref())?,
         format!(
             "Processed signed SSF/CAEP event `{}`; revoked {} JTIs",
             set_tok.jti,

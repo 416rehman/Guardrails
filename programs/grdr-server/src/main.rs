@@ -8,6 +8,9 @@ compile_error!(
 
 mod access;
 mod aip;
+mod audit_export;
+#[cfg(test)]
+mod audit_history_tests;
 mod auth;
 mod auth_context;
 mod auth_principals;

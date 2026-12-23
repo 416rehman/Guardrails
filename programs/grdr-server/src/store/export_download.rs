@@ -15,8 +15,11 @@ use grdr_export::{
 use grdr_model::enrolment::CaptureLevel;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{ActionAttempt, AuditEntry, CodedError, DecisionReceipt, IdentityMode, Incident};
+use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
+
+use crate::audit_export::{ExportCursor, ExportPage, ExportWindow};
 
 use super::StoreData;
 use super::device_admission::capture_level;
@@ -261,50 +264,95 @@ pub(crate) fn ocsf_events(
         .collect()
 }
 
-/// The decisions, incidents and audit entries of `owned` as one JSON record per line.
+enum ExportCandidate<'a> {
+    Receipt(&'a DecisionReceipt),
+    Incident(&'a Incident),
+    Audit(&'a AuditEntry),
+}
+
+struct JsonlCandidate<'a> {
+    at: Timestamp,
+    id: &'a str,
+    item: ExportCandidate<'a>,
+}
+
+/// The decisions, incidents and audit entries of `owned` within `window` as one redacted JSON
+/// record per line, oldest first, with the cursor of the next page when more follow.
 pub(crate) fn audit_jsonl(
     owned: &StoreData,
     incidents: &[Incident],
     audit: &[AuditEntry],
     org_id: &str,
     redaction: RedactionPolicy,
-) -> Result<String, CodedError> {
+    window: &ExportWindow,
+) -> Result<ExportPage, CodedError> {
+    let mut candidates = Vec::new();
+    for receipt in &owned.receipts {
+        if window.contains(receipt.decided_at, &receipt.receipt_id) {
+            candidates.push(JsonlCandidate {
+                at: receipt.decided_at,
+                id: &receipt.receipt_id,
+                item: ExportCandidate::Receipt(receipt),
+            });
+        }
+    }
+    for incident in incidents {
+        if window.contains(incident.first_seen, &incident.id) {
+            candidates.push(JsonlCandidate {
+                at: incident.first_seen,
+                id: &incident.id,
+                item: ExportCandidate::Incident(incident),
+            });
+        }
+    }
+    for entry in audit {
+        if window.contains(entry.timestamp, &entry.id) {
+            candidates.push(JsonlCandidate {
+                at: entry.timestamp,
+                id: &entry.id,
+                item: ExportCandidate::Audit(entry),
+            });
+        }
+    }
+    candidates.sort_by(|a, b| (a.at, a.id).cmp(&(b.at, b.id)));
+    let more = candidates.len() > window.limit;
+    candidates.truncate(window.limit);
+    let next = more
+        .then(|| {
+            candidates
+                .last()
+                .map(|candidate| ExportCursor::new(candidate.at, candidate.id.to_owned()))
+        })
+        .flatten();
+
     let summaries: BTreeMap<AttemptKey<'_>, &str> = owned
         .attempts
         .iter()
         .map(|attempt| (attempt_key(attempt), attempt.summary.as_str()))
         .collect();
-    let masked_audits: Vec<AuditEntry> = audit
-        .iter()
-        .map(|entry| exported_audit(owned, org_id, entry).masked_entry())
-        .collect();
-    let records = owned
-        .receipts
-        .iter()
-        .map(|receipt| AuditJsonlRecord::DecisionReceipt {
-            receipt,
-            attempt_summary: summaries.get(&receipt_key(receipt)).copied(),
-        })
-        .chain(
-            incidents
-                .iter()
-                .map(|incident| AuditJsonlRecord::Incident { incident }),
-        )
-        .chain(
-            masked_audits
-                .iter()
-                .map(|entry| AuditJsonlRecord::AuditEntry { entry }),
-        );
-
-    let mut body = String::new();
-    for record in records {
-        let mut value = serde_json::to_value(&record)
-            .map_err(|e| export_failure(ExportError::Serialization(e.to_string())))?;
+    let mut payload = String::new();
+    for candidate in candidates {
+        let mut value = match candidate.item {
+            ExportCandidate::Receipt(receipt) => {
+                serde_json::to_value(AuditJsonlRecord::DecisionReceipt {
+                    receipt,
+                    attempt_summary: summaries.get(&receipt_key(receipt)).copied(),
+                })
+            }
+            ExportCandidate::Incident(incident) => {
+                serde_json::to_value(AuditJsonlRecord::Incident { incident })
+            }
+            ExportCandidate::Audit(entry) => {
+                let entry = exported_audit(owned, org_id, entry).masked_entry();
+                serde_json::to_value(AuditJsonlRecord::AuditEntry { entry: &entry })
+            }
+        }
+        .map_err(|e| export_failure(ExportError::Serialization(e.to_string())))?;
         sanitize_native_record(&mut value, redaction).map_err(export_failure)?;
-        body.push_str(&value.to_string());
-        body.push('\n');
+        payload.push_str(&value.to_string());
+        payload.push('\n');
     }
-    Ok(body)
+    Ok(ExportPage { payload, next })
 }
 
 fn person_of(attempt: &ActionAttempt, mode: IdentityMode) -> ExportPerson {

@@ -83,7 +83,6 @@ pub async fn decide_approval(State(state): State<AppState>, request: Request<Bod
                         approve: req.approve,
                         scope: req.scope.and_then(proto_to_grant_scope),
                         note: req.note,
-                        actor: Some(auth.principal_id.clone()),
                     },
                     &auth,
                 )
@@ -155,13 +154,12 @@ pub async fn update_finding(State(state): State<AppState>, request: Request<Body
             })?;
             let finding = state
                 .update_finding(
-                    &auth.tenant_id,
                     &req.id,
-                    &auth.principal_id,
                     UpdateFindingInput {
                         lifecycle,
                         note: req.note,
                     },
+                    &auth,
                 )
                 .await?;
             state.bump_revision(CollectionKind::Findings);
@@ -265,7 +263,7 @@ pub async fn set_kill_switch(State(state): State<AppState>, request: Request<Bod
             })?;
             crate::access::require_kill_scope(&state, &auth, scope)?;
             let ks = state
-                .set_kill_switch_as(
+                .set_kill_switch(
                     &auth,
                     KillSwitchInput {
                         action,

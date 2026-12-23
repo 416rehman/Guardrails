@@ -718,7 +718,6 @@ async fn round3_rollback_review_receipt_ref_dup_renew_and_custom_provider_refusa
                 decision: "suppress".into(),
                 target_mode: None,
                 note: Some("try legacy path".into()),
-                actor: None,
             },
             &resp,
         )

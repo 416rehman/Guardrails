@@ -11,7 +11,7 @@ use grdr_comply::{
 };
 use grdr_export::redaction::{RedactionPolicy, redact_untrusted_text};
 use grdr_model::error::CODE_INVALID_INPUT;
-use grdr_model::{AuditEntry, CodedError, IdentityMode};
+use grdr_model::{AuditActorKind, AuditEntry, CodedError, IdentityMode};
 use grdr_ports::{OrgId, SingleCtx};
 use grdr_proto::api::surfaces::{
     CompleteFirstRunRequest, FirstRunState, GetComplianceWorkspaceResponse, RetentionStateSummary,
@@ -33,7 +33,7 @@ use super::surfaces_exports::{
     OutboxMode, org_owns_record, outbox::OutboxWorker, tenant_evidence, tenant_evidence_for_org,
 };
 use super::surfaces_types::DisclosureRecord;
-use super::{AppState, StoreData};
+use super::{AppState, AuditActor, StoreData};
 
 #[path = "surfaces_comply_dsar.rs"]
 pub(crate) mod dsar;
@@ -179,10 +179,13 @@ impl AppState {
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "compliance.capture.activated".to_owned(),
-                    actor: pending.actor,
+                    actor: AuditActor::system().id,
+                    actor_kind: AuditActorKind::System,
+                    acting_as: None,
+                    repeat_count: None,
                     summary: format!(
-                        "Activated scheduled capture increase to `{}` after advance notice",
-                        pending.target_capture_level
+                        "Activated scheduled capture increase to `{}` after advance notice, scheduled by {}",
+                        pending.target_capture_level, pending.actor
                     ),
                     target: "compliance-capture".to_owned(),
                     org_id: pending
@@ -214,6 +217,7 @@ impl AppState {
 
         let requested_capture_str = requested_capture.map(|c| ops::capture_level_str(c).to_owned());
         let actor = auth.principal_id.clone();
+        let audit_actor = AuditActor::from_auth(auth)?;
         if is_downgrade {
             let staged_summary = policy::stage_or_complete_downgrade(
                 &mut guard,
@@ -299,7 +303,10 @@ impl AppState {
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: "compliance.retention.updated".to_owned(),
-                actor,
+                actor: audit_actor.id,
+                actor_kind: audit_actor.kind,
+                acting_as: audit_actor.acting_as,
+                repeat_count: None,
                 summary: auth.with_confirm_note(format!(
                     "Privacy profile `{}` applied ({}d activity ceiling){notice_note}",
                     summary.privacy_profile, summary.activity_days
@@ -343,19 +350,16 @@ impl AppState {
         }
         guard.audit.insert(
             0,
-            AuditEntry {
-                policy_change: None,
-                id: format!("aud_{}", Uuid::now_v7().simple()),
-                timestamp: now,
-                kind: "onboarding.profile.updated".to_owned(),
-                actor: auth.principal_id.clone(),
-                summary: auth.with_confirm_note(format!(
+            AuditActor::from_auth(auth)?.entry(
+                now,
+                "onboarding.profile.updated",
+                "first-run",
+                auth.with_confirm_note(format!(
                     "First-run profile set to {profile} (confirmed={}, step_up={})",
                     req.confirm_protection, req.step_up_enabled
                 )),
-                target: "first-run".to_owned(),
-                org_id: Some(auth.tenant_id.clone()),
-            },
+                Some(auth.tenant_id.clone()),
+            ),
         );
         self.persist_store(&guard)?;
         auth.mark_confirm_audit_recorded();
@@ -483,19 +487,16 @@ impl AppState {
         ops::validate_live_incident_and_finding_refs(&evidence, &rec)?;
         guard.audit.insert(
             0,
-            AuditEntry {
-                policy_change: None,
-                id: format!("aud_{}", Uuid::now_v7().simple()),
-                timestamp: now,
-                kind: rec.audit_kind.clone(),
-                actor: auth.principal_id.clone(),
-                summary: format!(
+            AuditActor::from_auth(auth)?.entry(
+                now,
+                rec.audit_kind.clone(),
+                sanitize_inert_text(&rec.target_ref),
+                format!(
                     "Purpose-bound drill-down: {}",
                     sanitize_inert_text(&rec.purpose)
                 ),
-                target: sanitize_inert_text(&rec.target_ref),
-                org_id: Some(auth.tenant_id.clone()),
-            },
+                Some(auth.tenant_id.clone()),
+            ),
         );
         self.persist_store(&guard)?;
         Ok(rec)

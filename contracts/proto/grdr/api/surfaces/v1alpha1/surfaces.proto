@@ -163,8 +163,8 @@ message DecideReviewClusterRequest {
   optional string target_mode = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Field note.
   optional string note = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY, (grdr.common.v1alpha1.sealable) = true];
-  // Field actor.
-  optional string actor = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
+  reserved 5;
+  reserved "actor";
 }
 
 // DecideReviewClusterResponse record.

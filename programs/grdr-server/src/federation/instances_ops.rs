@@ -19,8 +19,8 @@ use crate::auth::AuthContext;
 
 use super::ledger_revocation::{RevokedTarget, RevokedTargetKind};
 use super::runtime::{
-    api_bad_request, auth_actor, console_caller, planned_lease_revocations, push_bounded_ssf_event,
-    revoke_tenant_leases, update_tenant_persisted,
+    api_bad_request, audit_actor, console_caller, planned_lease_revocations,
+    push_bounded_ssf_event, revoke_tenant_leases, update_tenant_persisted,
 };
 use super::types::{
     ActiveServerLease, AdoptedCredentialMetadata, FedError, FederationState, OutwardReceiptRecord,
@@ -133,7 +133,7 @@ pub async fn adopt_credential(
     st.append_audit(
         &ctx.tenant_id,
         "identity.credential.adopted",
-        auth_actor(auth.as_deref()),
+        &audit_actor(auth.as_deref())?,
         format!("Adopted credential metadata `{}`", meta.crd_id),
         meta.crd_id.clone(),
     )
@@ -190,7 +190,7 @@ pub async fn revoke_lease(
     st.append_audit(
         &ctx.tenant_id,
         "identity.lease.revoked",
-        auth_actor(auth.as_deref()),
+        &audit_actor(auth.as_deref())?,
         format!("Revoked {count} server leases for `{}`", req.target_id),
         req.target_id,
     )

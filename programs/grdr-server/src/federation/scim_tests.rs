@@ -642,8 +642,8 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
 
     // Create Protected deployment key + User deployment key
     let prot_key = state
-        .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_test"),
             CreateDeploymentKeyRequest {
                 label: "Prot".into(),
                 wave: "w1".into(),
@@ -657,8 +657,8 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
         .await
         .expect("prot key");
     let user_key = state
-        .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_test"),
             CreateDeploymentKeyRequest {
                 label: "User".into(),
                 wave: "w1".into(),
@@ -1232,8 +1232,8 @@ async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
 
     // 6. A device id enrolled in this tenant is trusted only through this tenant's credential
     let prot_key = state
-        .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_test"),
             CreateDeploymentKeyRequest {
                 label: "ProtSec".into(),
                 wave: "w1".into(),

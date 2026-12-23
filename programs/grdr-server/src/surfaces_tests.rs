@@ -351,7 +351,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
             decision: "dismiss".into(),
             target_mode: None,
             note: Some("Expected dev test read".into()),
-            actor: None,
         },
     )
     .await;
@@ -1165,7 +1164,6 @@ async fn security_planes_fail_closed_and_block_downgrades() {
             decision: "promote".into(),
             target_mode: Some("watch".into()),
             note: None,
-            actor: None,
         },
     )
     .await;
@@ -1312,7 +1310,6 @@ async fn security_planes_fail_closed_and_block_downgrades() {
             decision: "dismiss".into(),
             target_mode: None,
             note: Some("Tenant A note".into()),
-            actor: None,
         },
     )
     .await;
@@ -1342,7 +1339,6 @@ async fn security_planes_fail_closed_and_block_downgrades() {
             decision: "dismiss".into(),
             target_mode: None,
             note: Some("Cross-tenant override attempt".into()),
-            actor: None,
         },
     )
     .await;
@@ -1532,7 +1528,7 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
         CONSOLE_TOK,
         false,
-        &ExportAuditJsonlRequest {},
+        &ExportAuditJsonlRequest::default(),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -1722,7 +1718,7 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
         CONSOLE_TOK,
         false,
-        &ExportAuditJsonlRequest {},
+        &ExportAuditJsonlRequest::default(),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -3184,7 +3180,6 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             decision: "promote".into(),
             target_mode: Some("ask".into()),
             note: None,
-            actor: Some("someone-else@acme.example".into()),
         },
     )
     .await;
@@ -3205,7 +3200,6 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             decision: "promote".into(),
             target_mode: Some("ask".into()),
             note: None,
-            actor: None,
         },
     )
     .await;
@@ -3222,7 +3216,6 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             decision: "promote".into(),
             target_mode: Some("ask".into()),
             note: Some("Peer verified".into()),
-            actor: None,
         },
     )
     .await;
@@ -3273,7 +3266,6 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             decision: "promote".into(),
             target_mode: Some("ask".into()),
             note: None,
-            actor: Some("other@acme.example".into()),
         },
     )
     .await;
@@ -3292,7 +3284,6 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             decision: "promote".into(),
             target_mode: Some("ask".into()),
             note: None,
-            actor: None,
         },
     )
     .await;
@@ -3324,6 +3315,9 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
                 timestamp: now,
                 kind: "decision.recorded".into(),
                 actor: "sensor".into(),
+                actor_kind: grdr_model::AuditActorKind::Person,
+                acting_as: None,
+                repeat_count: None,
                 summary: "noise".into(),
                 target: "unrelated".into(),
                 org_id: None,
@@ -3341,7 +3335,6 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             decision: "promote".into(),
             target_mode: Some("block".into()),
             note: None,
-            actor: None,
         },
     )
     .await;
@@ -3360,7 +3353,6 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             decision: "promote".into(),
             target_mode: Some("block".into()),
             note: None,
-            actor: None,
         },
     )
     .await;
@@ -3389,6 +3381,9 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             timestamp: jiff::Timestamp::now(),
             kind: "review.promote".into(),
             actor: "tech-a@acme.example".into(),
+            actor_kind: grdr_model::AuditActorKind::Person,
+            acting_as: None,
+            repeat_count: None,
             summary: "Legacy promotion".into(),
             target: rule_legacy.clone(),
             org_id: None,
@@ -3405,7 +3400,6 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             decision: "promote".into(),
             target_mode: Some("ask".into()),
             note: None,
-            actor: None,
         },
     )
     .await;
@@ -3424,7 +3418,6 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             decision: "promote".into(),
             target_mode: Some("ask".into()),
             note: None,
-            actor: None,
         },
     )
     .await;
@@ -3450,7 +3443,6 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             decision: "promote".into(),
             target_mode: Some("ask".into()),
             note: None,
-            actor: None,
         },
     )
     .await;

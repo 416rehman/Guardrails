@@ -113,7 +113,6 @@ pub async fn update_privacy_config(
                     UpdatePrivacyConfigInput {
                         identity_mode: req.identity_mode.and_then(proto_to_identity_mode),
                         user_risk_scoring: req.user_risk_scoring,
-                        actor: Some(auth.principal_id.clone()),
                     },
                     &auth,
                 )

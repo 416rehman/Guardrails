@@ -21,7 +21,7 @@ use super::super::surfaces_comply_helpers::{comply_to_coded, hold_notice_str};
 use super::super::surfaces_types::{
     PendingHoldActionKind, PendingHoldActionRecord, QuorumApprovalEvidence,
 };
-use super::super::{AppState, StoreData};
+use super::super::{AppState, AuditActor, StoreData};
 use super::push_compliance_audit;
 
 pub(super) enum StagedAction {
@@ -297,7 +297,7 @@ pub(super) fn stage_hold_action_approval(
             &auth.tenant_id,
             params.now,
             audit_kind,
-            auth.principal_id.clone(),
+            AuditActor::from_auth(auth)?,
             auth.with_confirm_note(format!(
                 "Approval {count}/{required} recorded for legal hold {action_label} {} (proof={proof_ref})",
                 params.hold_id

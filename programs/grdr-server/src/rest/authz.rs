@@ -381,12 +381,7 @@ async fn enforce_rest_confirmation(
                 let audit_res = match updated_auth.plane {
                     AuthPlane::Console => {
                         state
-                            .record_confirmed_action_audit(
-                                &updated_auth.tenant_id,
-                                &updated_auth.principal_id,
-                                method_key,
-                                &note,
-                            )
+                            .record_confirmed_action_audit(&updated_auth, method_key, &note)
                             .await
                     }
                     AuthPlane::Operator => {

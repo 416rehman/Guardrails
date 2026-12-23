@@ -193,8 +193,6 @@ pub struct DecideReviewClusterRequest {
     pub target_mode: Option<String>,
     #[prost(string, optional, tag = "4")]
     pub note: Option<String>,
-    #[prost(string, optional, tag = "5")]
-    pub actor: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

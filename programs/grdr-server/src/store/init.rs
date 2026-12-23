@@ -241,6 +241,7 @@ impl AppState {
             policy_gate: Arc::new(tokio::sync::Mutex::new(())),
             support_request_gate: Arc::new(tokio::sync::Mutex::new(())),
             support_flush_gate: Arc::new(tokio::sync::Mutex::new(())),
+            audit_limiter: Arc::default(),
             tls_rotation: Arc::default(),
             detect,
             activity_reads: Arc::default(),

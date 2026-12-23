@@ -5,6 +5,7 @@
 pub mod access;
 #[cfg(feature = "cedar")]
 pub mod access_cedar;
+pub mod audit_kinds;
 pub mod brand;
 pub mod capture;
 #[cfg(feature = "cedar")]

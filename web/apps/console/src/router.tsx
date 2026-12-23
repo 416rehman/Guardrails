@@ -31,6 +31,7 @@ import { HomePage } from "./pages/HomePage";
 import { InventoryPage, type InventoryPageId } from "./pages/InventoryPage";
 import { ProtectPage, type ProtectPageId } from "./pages/ProtectPage";
 import { ProviderWorkbenchPage } from "./pages/ProviderWorkbenchPage";
+import { AuditLogPage } from "./pages/AuditLogPage";
 import { RespondPage, type RespondPageId } from "./pages/RespondPage";
 import { ReviewQueuePage } from "./pages/ReviewQueuePage";
 import { SessionsPage, isSessionViewMode } from "./pages/SessionsPage";
@@ -250,6 +251,11 @@ function SettingsRouteView() {
   return <SettingsPrivacyPage onChanged={invalidateAll} streamVersion={streamVersion} />;
 }
 
+function AuditLogRouteView() {
+  const { onOpenEntity, onNavigateRoute } = useConsoleWorkspace();
+  return <AuditLogPage onOpenEntity={onOpenEntity} onNavigateRoute={onNavigateRoute} />;
+}
+
 function ProviderRouteView() {
   const { invalidateAll } = useConsoleWorkspace();
   return <ProviderWorkbenchPage onChanged={invalidateAll} />;
@@ -301,6 +307,7 @@ const routeComponents: Record<ConsoleWebScreenId, RouteComponent> = {
   "coverage.overview": CoverageRouteView,
   "settings.privacy": SettingsRouteView,
   "settings.frameworks": ComplianceRouteView,
+  "settings.audit_log": AuditLogRouteView,
   workbench: ProviderRouteView,
 };
 

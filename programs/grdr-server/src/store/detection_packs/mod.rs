@@ -14,7 +14,6 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
-use uuid::Uuid;
 
 use grdr_core::detect::engine::SigmaDetectionEngine;
 use grdr_core::detect::modes::DetectionLayerSetting;
@@ -31,7 +30,7 @@ use self::types::{
     ScopedDetectionLayer, StoredDetectionPack, StoredDetectionRule, build_detection_rule_overviews,
     get_stored_pack, pack_storage_key, resolve_pack_modes,
 };
-use super::{AppState, StoreData};
+use super::{AppState, AuditActor, StoreData};
 use crate::access::perm;
 use crate::auth::{AuthContext, AuthPlane};
 
@@ -155,21 +154,18 @@ impl AppState {
             });
         }
         let resolved = resolve_pack_modes(&candidate, org_id, &content.pack_id)?;
-        let audit = AuditEntry {
-            id: format!("aud_{}", Uuid::now_v7().simple()),
-            timestamp: now,
-            kind: "detect.pack.installed".into(),
-            actor: auth.principal_id.clone(),
-            summary: format!(
+        let audit = AuditActor::from_auth(auth)?.entry(
+            now,
+            "detect.pack.installed",
+            content.pack_id.clone(),
+            format!(
                 "Installed detection pack `{}` v{} in {} mode",
                 content.pack_id,
                 content.version,
                 resolved.pack_mode.label()
             ),
-            target: content.pack_id.clone(),
-            org_id: Some(org_id.to_owned()),
-            policy_change: None,
-        };
+            Some(org_id.to_owned()),
+        );
         self.commit_detection_change(&mut guard, candidate, audit)?;
 
         Ok(InstalledDetectionPackSummary {

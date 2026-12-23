@@ -11,7 +11,8 @@ use grdr_model::{AuditEntry, Device, InstallProfile, TrustedKeyInfo};
 use grdr_proto::common::CollectionKind;
 use grdr_wire::device_request::device_id_for_key;
 use jiff::Timestamp;
-use uuid::Uuid;
+
+use crate::store::AuditActor;
 
 use super::enrol::{EnrolmentDecisionResponse, StoreUndo, revert_admitted_store};
 use super::enrol_rules::{EnrolmentRule, RuleJoin};
@@ -52,22 +53,19 @@ pub(super) fn audit_text(raw: &str) -> String {
 
 pub(super) fn audit_entry(
     kind: &str,
-    actor: &str,
+    actor: &AuditActor,
     target: &str,
     summary: String,
     tenant_id: &str,
     now: Timestamp,
 ) -> AuditEntry {
-    AuditEntry {
-        id: format!("aud-{}", Uuid::now_v7().simple()),
-        kind: kind.to_owned(),
-        actor: audit_text(actor),
+    actor.entry(
+        now,
+        kind,
+        audit_text(target),
         summary,
-        target: audit_text(target),
-        timestamp: now,
-        org_id: Some(tenant_id.to_owned()),
-        policy_change: None,
-    }
+        Some(tenant_id.to_owned()),
+    )
 }
 
 /// Audits a join an organisation's rules refused, then hands the refusal back to the caller.
@@ -80,7 +78,15 @@ pub(super) async fn refuse_join(
     summary: String,
     refusal: FedError,
 ) -> FedError {
-    let entry = audit_entry(kind, actor, target, summary, tenant_id, Timestamp::now());
+    let refused_actor = AuditActor::device(audit_text(actor));
+    let entry = audit_entry(
+        kind,
+        &refused_actor,
+        target,
+        summary,
+        tenant_id,
+        Timestamp::now(),
+    );
     let mut store = st.app.inner.write().await;
     if let Err(err) = st.app.append_endpoint_audit(&mut store, &[entry]) {
         tracing::error!(code = %err.code, "a refused enrolment could not be audited");
@@ -291,9 +297,10 @@ pub(super) async fn commit_rule_join(
             audit_text(join.identity_summary),
         ),
     };
+    let rule_actor = AuditActor::service(format!("rule:{}", join.rule.id));
     let entry = audit_entry(
         join.audit_kind,
-        &format!("rule:{}", join.rule.id),
+        &rule_actor,
         join.device_id,
         summary_text,
         join.tenant_id,

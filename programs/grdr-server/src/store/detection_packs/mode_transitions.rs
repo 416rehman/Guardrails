@@ -5,12 +5,11 @@
 //! for detection packs and per-rule overrides (`docs/design/12`, `docs/design/13`, `D-44`, `D-55`).
 
 use jiff::Timestamp;
-use uuid::Uuid;
 
 use grdr_core::detect::modes::ResolvedDetectionPackModes;
 use grdr_core::detect::types::SigmaStatus;
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_UNAUTHORIZED};
-use grdr_model::{AuditEntry, CodedError, LayerKind, LayerLock, LayerModeSetting, Mode};
+use grdr_model::{CodedError, LayerKind, LayerLock, LayerModeSetting, Mode};
 
 use super::types::{
     DetectionRuleModeChange, DetectionRuleOverview, SettingTransition,
@@ -20,7 +19,7 @@ use super::types::{
 };
 use super::{require_console_tenant, require_permission};
 use crate::auth::AuthContext;
-use crate::store::AppState;
+use crate::store::{AppState, AuditActor};
 
 #[cfg_attr(
     not(test),
@@ -103,21 +102,18 @@ impl AppState {
         enforce_approver_for_transition(self, auth, pack_id, &installed_by, &transitions)?;
 
         let (from_mode, to_mode) = display_mode_pair(&transitions);
-        let audit = AuditEntry {
-            id: format!("aud_{}", Uuid::now_v7().simple()),
-            timestamp: now,
-            kind: detection_mode_audit_kind("pack", &transitions),
-            actor: auth.principal_id.clone(),
-            summary: format!(
+        let audit = AuditActor::from_auth(auth)?.entry(
+            now,
+            detection_mode_audit_kind("pack", &transitions),
+            pack_id.to_owned(),
+            format!(
                 "Detection pack `{pack_id}` mode changed from {} to {} at {:?} layer",
                 from_mode.label(),
                 to_mode.label(),
                 layer
             ),
-            target: pack_id.to_owned(),
-            org_id: Some(org_id.to_owned()),
-            policy_change: None,
-        };
+            Some(org_id.to_owned()),
+        );
         self.commit_detection_change(&mut guard, candidate_detections, audit)?;
         Ok(next_overall)
     }
@@ -237,20 +233,17 @@ impl AppState {
             now,
         );
         let (from_mode, to_mode) = display_mode_pair(&transitions);
-        let audit = AuditEntry {
-            id: format!("aud_{}", Uuid::now_v7().simple()),
-            timestamp: now,
-            kind: detection_mode_audit_kind("rule", &transitions),
-            actor: auth.principal_id.clone(),
-            summary: format!(
+        let audit = AuditActor::from_auth(auth)?.entry(
+            now,
+            detection_mode_audit_kind("rule", &transitions),
+            rule_id.to_owned(),
+            format!(
                 "Detection rule `{rule_id}` mode changed from {} to {} (7d simulated matches: {hits_7d})",
                 from_mode.label(),
                 to_mode.label()
             ),
-            target: rule_id.to_owned(),
-            org_id: Some(org_id.to_owned()),
-            policy_change: None,
-        };
+            Some(org_id.to_owned()),
+        );
         self.commit_detection_change(&mut guard, candidate_detections, audit)?;
 
         let list = build_detection_rule_overviews(&guard.detections, org_id, pack_id, now)?;
