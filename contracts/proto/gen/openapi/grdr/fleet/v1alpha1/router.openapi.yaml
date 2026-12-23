@@ -1,0 +1,408 @@
+openapi: 3.1.0
+info:
+  title: grdr.fleet.v1alpha1
+  description: API documentation for grdr.fleet.v1alpha1
+  version: 1.0.0
+paths:
+  /grdr.fleet.v1alpha1.RouterService/LookupOrganisationRoute:
+    get:
+      tags:
+        - grdr.fleet.v1alpha1.RouterService
+      summary: LookupOrganisationRoute
+      description: Returns the signed route of one organisation.
+      operationId: grdr.fleet.v1alpha1.RouterService.LookupOrganisationRoute.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.fleet.v1alpha1.LookupOrganisationRouteRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.fleet.v1alpha1.LookupOrganisationRouteResponse'
+    post:
+      tags:
+        - grdr.fleet.v1alpha1.RouterService
+      summary: LookupOrganisationRoute
+      description: Returns the signed route of one organisation.
+      operationId: grdr.fleet.v1alpha1.RouterService.LookupOrganisationRoute
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.fleet.v1alpha1.LookupOrganisationRouteRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.fleet.v1alpha1.LookupOrganisationRouteResponse'
+  /grdr.fleet.v1alpha1.RouterService/LookupProviderRoutes:
+    get:
+      tags:
+        - grdr.fleet.v1alpha1.RouterService
+      summary: LookupProviderRoutes
+      description: Returns the signed routes of a provider's organisations, one per member.
+      operationId: grdr.fleet.v1alpha1.RouterService.LookupProviderRoutes.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.fleet.v1alpha1.LookupProviderRoutesRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.fleet.v1alpha1.LookupProviderRoutesResponse'
+    post:
+      tags:
+        - grdr.fleet.v1alpha1.RouterService
+      summary: LookupProviderRoutes
+      description: Returns the signed routes of a provider's organisations, one per member.
+      operationId: grdr.fleet.v1alpha1.RouterService.LookupProviderRoutes
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.fleet.v1alpha1.LookupProviderRoutesRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.fleet.v1alpha1.LookupProviderRoutesResponse'
+components:
+  schemas:
+    base64:
+      type: boolean
+      examples:
+        - false
+      title: base64
+      description: Specifies if the message query param is base64 encoded, which may be required for binary data
+    compression:
+      examples:
+        - gzip
+      title: compression
+      enum:
+        - identity
+        - gzip
+        - br
+      description: Which compression algorithm to use for this request
+    connect:
+      examples:
+        - v1
+      title: connect
+      enum:
+        - v1
+      description: Define the version of the Connect protocol
+    connect-protocol-version:
+      type: number
+      examples:
+        - 1
+      title: Connect-Protocol-Version
+      description: Define the version of the Connect protocol
+      const: 1
+    connect-timeout-header:
+      type: number
+      examples:
+        - 1000
+      title: Connect-Timeout-Ms
+      description: Define the timeout, in ms
+    connect.error:
+      type: object
+      properties:
+        code:
+          type: string
+          examples:
+            - not_found
+          enum:
+            - canceled
+            - unknown
+            - invalid_argument
+            - deadline_exceeded
+            - not_found
+            - already_exists
+            - permission_denied
+            - resource_exhausted
+            - failed_precondition
+            - aborted
+            - out_of_range
+            - unimplemented
+            - internal
+            - unavailable
+            - data_loss
+            - unauthenticated
+          description: The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code].
+        message:
+          type: string
+          description: A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/connect.error_details.Any'
+          description: A list of messages that carry the error details. There is no limit on the number of messages.
+      title: Connect Error
+      additionalProperties: true
+      description: 'Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation'
+    connect.error_details.Any:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`.'
+        value:
+          type: string
+          format: byte
+          description: The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field.
+        debug:
+          type: object
+          title: Debug
+          additionalProperties: true
+          description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+      additionalProperties: true
+      description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    encoding:
+      examples:
+        - json
+      title: encoding
+      enum:
+        - proto
+        - json
+      description: Define which encoding or 'Message-Codec' to use
+    grdr.fleet.v1alpha1.LookupOrganisationRouteRequest:
+      type: object
+      properties:
+        organisationId:
+          type: string
+          title: organisation_id
+          description: Organisation to route.
+      title: LookupOrganisationRouteRequest
+      additionalProperties: false
+      description: Request for LookupOrganisationRoute.
+    grdr.fleet.v1alpha1.LookupOrganisationRouteResponse:
+      type: object
+      properties:
+        route:
+          title: route
+          description: Signed route of the organisation. An unknown organisation is answered with not_found.
+          $ref: '#/components/schemas/grdr.fleet.v1alpha1.Route'
+      title: LookupOrganisationRouteResponse
+      additionalProperties: false
+      description: Response for LookupOrganisationRoute.
+    grdr.fleet.v1alpha1.LookupProviderRoutesRequest:
+      type: object
+      properties:
+        providerId:
+          type: string
+          title: provider_id
+          description: Provider whose member organisations to route.
+      title: LookupProviderRoutesRequest
+      additionalProperties: false
+      description: Request for LookupProviderRoutes.
+    grdr.fleet.v1alpha1.LookupProviderRoutesResponse:
+      type: object
+      properties:
+        routes:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.fleet.v1alpha1.Route'
+          title: routes
+          description: One signed route per member organisation, merged on organisation_id across every directory shard.
+        unavailableShards:
+          type: array
+          items:
+            type: string
+          title: unavailable_shards
+          description: Directory shards that did not answer in time; their members are missing from routes.
+      title: LookupProviderRoutesResponse
+      additionalProperties: false
+      description: Response for LookupProviderRoutes.
+    grdr.fleet.v1alpha1.Route:
+      type: object
+      properties:
+        organisationId:
+          type: string
+          title: organisation_id
+          description: Organisation the route answers for; part of the signed bytes so a route cannot be replayed for another.
+        cellId:
+          type: string
+          title: cell_id
+          description: Cell that hosts the organisation's home shard.
+        cellOrigin:
+          type: string
+          title: cell_origin
+          description: Origin clients call for that cell.
+        region:
+          type: string
+          title: region
+          description: Region of the cell, fixed when the organisation was created.
+        directoryRev:
+          type: string
+          title: directory_rev
+          format: int64
+          description: Revision of the directory the route was read from.
+        ttlS:
+          type: integer
+          title: ttl_s
+          description: Seconds a client may cache the route.
+        issuedAtS:
+          type: string
+          title: issued_at_s
+          format: int64
+          description: Unix time in seconds at which the route was signed.
+        keyId:
+          type: string
+          title: key_id
+          description: Identifier of the router key that signed the route.
+        signature:
+          type: string
+          title: signature
+          description: Base64 Ed25519 signature over the other fields.
+      title: Route
+      additionalProperties: false
+      description: A signed answer to which cell hosts an organisation. Any cache may hold it for ttl_s seconds.
+security: []
+tags:
+  - name: grdr.fleet.v1alpha1.RouterService
+    description: Organisation and provider routing. Served only by the router target.
