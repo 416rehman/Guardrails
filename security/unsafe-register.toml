@@ -5245,7 +5245,25 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/unix_proc.rs"
 symbol = "kill_process_group"
-lines = "13-39"
+lines = "19-47"
 invariant = "Converts u32 pgid via try_from to pid_t, rejects pgid <= 1 and checked_neg overflow so neg <= -2, and sends SIGKILL solely to that single process group."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_proc/macos_group.rs"
+symbol = "list_members"
+lines = "20-40"
+invariant = "Passes proc_listpgrppids a zero-initialised pid buffer it owns with its exact byte length, then reads only that buffer."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_proc/macos_group.rs"
+symbol = "is_live_member"
+lines = "44-76"
+invariant = "Passes proc_pidinfo a zeroed proc_bsdshortinfo it owns with its exact size and reads it only when the kernel reports that full size copied."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]

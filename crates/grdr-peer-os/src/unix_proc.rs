@@ -4,9 +4,15 @@
 
 //! Safe wrapper around POSIX process-group signalling.
 
+#[cfg(target_os = "macos")]
+mod macos_group;
+
 use std::io;
 
 /// Sends `SIGKILL` to every process in the Unix process group `pgid`.
+///
+/// A group with no live member (it is gone, or holds only exited processes awaiting reaping) is
+/// not an error. Every other failure is returned, `EPERM` for a live member included.
 ///
 /// Rejects `pgid <= 1` so `kill(-pgid, SIGKILL)` can never target group `0`
 /// (the caller's own group) or `-1` (every process owned by the user).
@@ -32,19 +38,48 @@ pub fn kill_process_group(pgid: u32) -> io::Result<()> {
         return Ok(());
     }
     let err = io::Error::last_os_error();
-    if err.raw_os_error() == Some(libc::ESRCH) {
-        return Ok(());
+    match err.raw_os_error() {
+        Some(libc::ESRCH) => Ok(()),
+        #[cfg(target_os = "macos")]
+        Some(libc::EPERM) if macos_group::has_no_live_member(raw) => Ok(()),
+        _ => Err(err),
     }
-    Err(err)
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead as _, BufReader, ErrorKind};
+    use std::mem::MaybeUninit;
     use std::os::unix::process::CommandExt as _;
-    use std::process::{Command, Stdio};
+    use std::process::{Child, Command, Stdio};
 
     use super::kill_process_group;
+
+    /// A group leader that has exited but is not yet reaped, so its group holds only a zombie.
+    fn spawn_unreaped_exited_leader() -> Child {
+        let child = Command::new("/bin/sh")
+            .env_clear()
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("spawn sh in own process group");
+        let mut info = MaybeUninit::<libc::siginfo_t>::zeroed();
+        #[allow(unsafe_code, reason = "Waits for the child to exit without reaping it")]
+        // SAFETY: `info` is writable for one `siginfo_t`, and `child.id()` is our own child.
+        let rc = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                child.id(),
+                info.as_mut_ptr(),
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        assert_eq!(rc, 0, "waitid: {}", std::io::Error::last_os_error());
+        child
+    }
 
     #[test]
     fn rejects_zero_one_and_overflow_pgid() {
@@ -80,5 +115,28 @@ mod tests {
         assert!(!status.success());
         drop(stdin);
         kill_process_group(pid).expect("ESRCH after reap is a no-op");
+    }
+
+    #[test]
+    fn group_holding_only_an_unreaped_exited_process_is_not_an_error() {
+        let mut leader = spawn_unreaped_exited_leader();
+        let pid = leader.id();
+        kill_process_group(pid).expect("a zombie-only group has nothing left to signal");
+        leader.wait().expect("reap exited group leader");
+        kill_process_group(pid).expect("a reaped group is gone");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_tells_zombie_only_group_from_live_group() {
+        let mut leader = spawn_unreaped_exited_leader();
+        let pgid = libc::pid_t::try_from(leader.id()).expect("pid fits pid_t");
+        assert!(super::macos_group::has_no_live_member(pgid));
+        leader.wait().expect("reap exited group leader");
+        assert!(super::macos_group::has_no_live_member(pgid));
+        #[allow(unsafe_code, reason = "Reads the test process's own group id")]
+        // SAFETY: `getpgrp` takes no arguments and cannot fail.
+        let own = unsafe { libc::getpgrp() };
+        assert!(!super::macos_group::has_no_live_member(own));
     }
 }
