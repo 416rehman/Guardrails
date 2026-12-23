@@ -17,8 +17,10 @@ pub(crate) fn caller_in_agent_lineage() -> bool {
 }
 
 pub(crate) fn refuse_mutating_command_from_agent(command_label: &str) -> Option<ExitCode> {
-    if caller_in_agent_lineage() {
-        eprintln!("GRDR-CLI-0006: `{command_label}` refused from agent lineage (D-31 / 23-24).");
+    if crate::caller::detect_caller() == crate::caller::Caller::Agent {
+        eprintln!(
+            "GRDR-CLI-0006: `{command_label}` changes state, so an agent cannot run it. Ask a person to run it."
+        );
         return Some(
             crate::caller::Contract::load().map_or(ExitCode::FAILURE, |c| c.refused_exit()),
         );
