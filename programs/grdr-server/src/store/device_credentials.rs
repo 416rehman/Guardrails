@@ -171,6 +171,16 @@ impl CredentialIssuer {
 }
 
 impl DeviceCredential {
+    /// The device itself retired the credential, as `grdr leave` does, so the machine may join
+    /// any organisation again with the key it holds.
+    pub(super) fn left_by_itself(&self, device_id: &str) -> bool {
+        matches!(
+            &self.status,
+            CredentialStatus::Retired { by, prior_status: RetiredPriorStatus::Active, .. }
+                if by == device_id
+        )
+    }
+
     pub(super) fn authenticate(&self, proof: &DeviceRequestProof) -> Result<(), CodedError> {
         match self.status {
             CredentialStatus::Active => {}
@@ -611,17 +621,18 @@ pub(super) fn check_enrol_slot(
     let previous = credentials.devices.get(device_id);
     let same_key_rejoin = match previous {
         Some(device)
-            if device.org_id == org_id
-                && keys_match(&device.key, key)
-                && ((device.admission == DeviceAdmission::Released
-                    && matches!(device.status, CredentialStatus::Active))
-                    || matches!(
-                        device.status,
-                        CredentialStatus::Retired {
-                            prior_status: RetiredPriorStatus::Active,
-                            ..
-                        }
-                    )) =>
+            if keys_match(&device.key, key)
+                && (device.left_by_itself(device_id)
+                    || (device.org_id == org_id
+                        && ((device.admission == DeviceAdmission::Released
+                            && matches!(device.status, CredentialStatus::Active))
+                            || matches!(
+                                device.status,
+                                CredentialStatus::Retired {
+                                    prior_status: RetiredPriorStatus::Active,
+                                    ..
+                                }
+                            )))) =>
         {
             true
         }
