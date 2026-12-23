@@ -7,7 +7,6 @@
 
 use std::path::{Path, PathBuf};
 
-use grdr_crypto::{SigningKeypair, verify_bytes};
 use grdr_os_clock::Clock;
 use grdr_update::UpdateSlot;
 use serde::{Deserialize, Serialize};
@@ -15,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::confine::confine_path_under_root;
 use crate::error::UpdaterError;
 use crate::fs_safe::{atomic_write_mode_bytes, ensure_safe_dir, read_bounded_bytes};
+use crate::journal_signer::JournalSigner;
 use crate::slot_store::hash_regular_file_sha256;
 
 /// Default handover retry ceiling matching the shim retry window (`1,800ms < 2,000ms` SLA).
@@ -67,6 +67,15 @@ pub struct HandoverMarker {
     pub signature_b64: String,
 }
 
+/// Coordinates atomic signed `state/handover` marker creation and verification inside `state_root`.
+#[derive(Clone)]
+pub struct HandoverCoordinator {
+    state_root: PathBuf,
+    marker_path: PathBuf,
+    signer: Option<JournalSigner>,
+    public_export_dir: Option<PathBuf>,
+}
+
 impl HandoverMarker {
     fn canonical_body(&self) -> HandoverMarkerBody {
         HandoverMarkerBody {
@@ -83,16 +92,16 @@ impl HandoverMarker {
         }
     }
 
-    fn sign_with(&mut self, signer: &SigningKeypair) -> Result<(), UpdaterError> {
+    fn sign_with(&mut self, signer: &JournalSigner) -> Result<(), UpdaterError> {
         let raw = serde_json::to_vec(&self.canonical_body()).map_err(|e| UpdaterError::Io {
             detail: format!("failed to canonicalize handover marker body: {e}"),
         })?;
         self.key_id = signer.key_id().to_owned();
-        self.signature_b64 = signer.sign_bytes(HANDOVER_MARKER_DOMAIN, &raw);
+        self.signature_b64 = signer.sign_bytes(HANDOVER_MARKER_DOMAIN, &raw)?;
         Ok(())
     }
 
-    fn verify_signature(&self, signer: &SigningKeypair) -> Result<(), UpdaterError> {
+    fn verify_signature(&self, signer: &JournalSigner) -> Result<(), UpdaterError> {
         if self.key_id != signer.key_id() || self.signature_b64.is_empty() {
             return Err(UpdaterError::HandoverInvalid {
                 detail: "handover marker signature key_id mismatch or unsigned".into(),
@@ -101,22 +110,13 @@ impl HandoverMarker {
         let raw = serde_json::to_vec(&self.canonical_body()).map_err(|e| UpdaterError::Io {
             detail: format!("failed to canonicalize handover marker body: {e}"),
         })?;
-        let pub_b64 = signer.public_key_b64();
-        verify_bytes(&pub_b64, HANDOVER_MARKER_DOMAIN, &raw, &self.signature_b64).map_err(|e| {
-            UpdaterError::HandoverInvalid {
-                detail: format!("handover marker signature verification failed: {e}"),
-            }
-        })
+        if !signer.verifies(HANDOVER_MARKER_DOMAIN, &raw, &self.signature_b64) {
+            return Err(UpdaterError::HandoverInvalid {
+                detail: "handover marker signature verification failed".into(),
+            });
+        }
+        Ok(())
     }
-}
-
-/// Coordinates atomic signed `state/handover` marker creation and verification inside `state_root`.
-#[derive(Clone)]
-pub struct HandoverCoordinator {
-    state_root: PathBuf,
-    marker_path: PathBuf,
-    signer: Option<SigningKeypair>,
-    public_export_dir: Option<PathBuf>,
 }
 
 impl HandoverCoordinator {
@@ -133,8 +133,12 @@ impl HandoverCoordinator {
 
     /// Attach the device-local artefact signing key and optional readable export directory (`<state_dir>`).
     #[must_use]
-    pub fn with_signing(mut self, signer: SigningKeypair, export_dir: Option<PathBuf>) -> Self {
-        self.signer = Some(signer);
+    pub fn with_signing(
+        mut self,
+        signer: impl Into<JournalSigner>,
+        export_dir: Option<PathBuf>,
+    ) -> Self {
+        self.signer = Some(signer.into());
         self.public_export_dir = export_dir;
         self
     }
@@ -240,7 +244,12 @@ impl HandoverCoordinator {
         // Mode 0o644 lets co-resident unprivileged grdr-hook read the signed non-secret marker.
         atomic_write_mode_bytes(&self.marker_path, &encoded, 0o644)?;
         if let Some(signer) = &self.signer {
-            let pub_line = format!("{}:{}\n", signer.key_id(), signer.public_key_b64());
+            let pub_line = format!(
+                "{}:{}:{}\n",
+                signer.key_id(),
+                signer.signature_kind().tag(),
+                signer.public_key_b64()
+            );
             atomic_write_mode_bytes(
                 &self.state_root.join("handover.pub"),
                 pub_line.as_bytes(),

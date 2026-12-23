@@ -60,6 +60,7 @@ impl UpdaterWorkerState {
         let detail =
             serde_json::to_string(&synced.descriptor).unwrap_or_else(|_| "verified".into());
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: cmd.command_id.clone(),
             active_slot: slot_label(active.slot).to_owned(),
             active_version: active.version.clone(),
@@ -168,6 +169,7 @@ impl UpdaterWorkerState {
             );
             let active = self.slots.active_slot();
             return Ok(UpdaterEventFrame {
+                journal_key_custody: String::new(),
                 command_id: cmd.command_id.clone(),
                 active_slot: slot_label(active.slot).to_owned(),
                 active_version: active.version.clone(),
@@ -233,6 +235,7 @@ impl UpdaterWorkerState {
             clock,
         );
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: cmd.command_id.clone(),
             active_slot: slot_name,
             active_version: activated.version,
@@ -251,6 +254,7 @@ impl UpdaterWorkerState {
         enforce_p7_json_purity("policy_core", &cmd.payload)?;
         let active = self.slots.active_slot();
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: cmd.command_id.clone(),
             active_slot: slot_label(active.slot).to_owned(),
             active_version: active.version.clone(),

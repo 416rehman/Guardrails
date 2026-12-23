@@ -25,8 +25,11 @@ jiff = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+base64 = { workspace = true }
 grdr-agents = { workspace = true }
 grdr-core = { workspace = true }
+grdr-crypto = { workspace = true, features = ["test-keys"] }
+grdr-model = { workspace = true }
 grdr-schema = { workspace = true }
 
 [[bench]]

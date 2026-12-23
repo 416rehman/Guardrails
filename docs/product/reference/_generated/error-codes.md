@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (849 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (854 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -177,6 +177,9 @@ Generated automatically from `contracts/codes/registry.toml` (849 registered cod
 | `GRDR-CLI-0004` | `grdr` | `programs/grdr/src/hook.rs` |
 | `GRDR-CLI-0005` | `grdr` | `programs/grdr/src/server_preflight.rs` |
 | `GRDR-CLI-0006` | `grdr` | `programs/grdr/src/check.rs` |
+| `GRDR-CLI-0007` | `grdr` | `programs/grdr/src/hook_binary.rs` |
+| `GRDR-CLI-0008` | `grdr` | `programs/grdr/src/hook.rs` |
+| `GRDR-CLI-0009` | `grdr` | `programs/grdr/src/init_render.rs` |
 | `GRDR-CLOCK-0001` | `grdr-os-clock` | `crates/grdr-os-clock/src/lib.rs` |
 | `GRDR-CLOCK-0002` | `grdr-os-clock` | `crates/grdr-os-clock/src/lib.rs` |
 | `GRDR-CLOCK-0003` | `grdr-os-clock` | `crates/grdr-os-clock/src/lib.rs` |
@@ -425,8 +428,8 @@ Generated automatically from `contracts/codes/registry.toml` (849 registered cod
 | `GRDR-ID-0018` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0019` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0020` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
-| `GRDR-ID-0021` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
-| `GRDR-ID-0022` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
+| `GRDR-ID-0021` | `grdr-os-keystore` | `crates/grdr-os-keystore/src/device_keystore.rs` |
+| `GRDR-ID-0022` | `grdr-os-keystore` | `crates/grdr-os-keystore/src/device_keystore.rs` |
 | `GRDR-INFER-0001` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INFER-0002` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INFER-0003` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
@@ -801,6 +804,8 @@ Generated automatically from `contracts/codes/registry.toml` (849 registered cod
 | `GRDR-UPDATER-0018` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
 | `GRDR-UPDATER-0019` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
 | `GRDR-UPDATER-0020` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
+| `GRDR-UPDATER-0021` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
+| `GRDR-UPDATER-0022` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
 | `GRDR-UPLINK-0001` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0002` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0003` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |

@@ -48,6 +48,10 @@ pub use zeroize::Zeroizing;
 pub mod approver;
 #[cfg(feature = "test-keys")]
 pub mod approver_test_keys;
+mod device_signature;
+pub use device_signature::{
+    DEVICE_KEY_SIG_DOMAIN_PREFIX, SignatureKind, domain_separated_device_message,
+};
 pub mod codes;
 pub use codes::{
     CODE_CRYPTO_AEAD_ENCRYPT, CODE_CRYPTO_ENTROPY, CODE_CRYPTO_FIPS_MODULE_UNAVAILABLE,

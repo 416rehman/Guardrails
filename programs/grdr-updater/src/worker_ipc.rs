@@ -10,16 +10,67 @@ use std::time::Duration;
 
 use grdr_ipc_os::inherited_stdio_pipe;
 use grdr_ipc_os::proto_io::ProtoIpcStream;
+use grdr_model::sanitize_log_fragment;
 use grdr_os_clock::{Clock, SystemClock};
+use grdr_os_keystore::device_keystore::redact_local_text;
 use grdr_os_service::current_process_rss_bytes;
-use grdr_wire::frame::{WireFrame, WirePayload};
+use grdr_wire::frame::{WireFrame, WirePayload, decode_proto_payload, encode_proto_payload};
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{EndpointServiceKind, ErrorFrame, HandoverStage, HeartbeatFrame};
 use grdr_wire::peer_auth::{
-    Evidence, OsPeerClaims, Profile, Refusal, ServerIdentityPolicy, accept,
+    Evidence, FrameStream as _, OsPeerClaims, Profile, Refusal, ServerIdentityPolicy, accept,
 };
 
+use crate::error::UpdaterError;
 use crate::worker::{UpdaterWorkerConfig, UpdaterWorkerRuntimeOptions, UpdaterWorkerState};
+
+/// Matches the daemon's cap on a child handshake error, so the reply arrives whole.
+const STARTUP_ERROR_MESSAGE_MAX_BYTES: usize = 512;
+
+fn inherited_server_policy() -> ServerIdentityPolicy {
+    ServerIdentityPolicy {
+        profile: Profile::Inherited,
+        allowed_client_uids: Vec::new(),
+        allowed_windows_sids: Vec::new(),
+        minimum_integrity_rid: 0,
+        reject_app_container: false,
+        require_start_time_before_connect: false,
+        require_open_as_self_pipe_check: false,
+        require_kernel_peer_token: false,
+    }
+}
+
+fn startup_error_message(err: &UpdaterError) -> String {
+    sanitize_log_fragment(
+        &redact_local_text(&err.to_string()),
+        STARTUP_ERROR_MESSAGE_MAX_BYTES,
+    )
+}
+
+fn reply_startup_error_on_pipe(max_frame_bytes: usize, read_timeout: Duration, err: &UpdaterError) {
+    let Ok(pipe) = inherited_stdio_pipe() else {
+        return;
+    };
+    let mut stream = ProtoIpcStream::with_timeouts(pipe, read_timeout, read_timeout);
+    let Ok(bytes) = stream.recv_frame_bytes(max_frame_bytes) else {
+        return;
+    };
+    let Ok(frame) = decode_proto_payload(&bytes, max_frame_bytes) else {
+        return;
+    };
+    let reply = WireFrame::with_payload(
+        frame.stream_id,
+        1,
+        WirePayload::Error(ErrorFrame {
+            code: err.code().to_owned(),
+            message: startup_error_message(err),
+            retryable: matches!(err, UpdaterError::JournalKeyStoreUnavailable { .. }),
+        }),
+    );
+    if let Ok(encoded) = encode_proto_payload(&reply, max_frame_bytes) {
+        let _ = stream.send_frame_bytes(&encoded);
+    }
+}
 
 /// Run the inherited-channel updater worker loop with default config.
 pub fn run_stdio_daemon_worker(state_root: &Path) -> Result<(), String> {
@@ -42,26 +93,22 @@ pub fn run_stdio_daemon_worker_with_runtime(
 ) -> Result<(), String> {
     let clock = SystemClock::new();
     let limits = embedded_limits().map_err(|e| e.to_string())?;
-    let mut state = UpdaterWorkerState::open_with_runtime_options(
+    let read_timeout = Duration::from_millis(limits.read_timeout_ms.max(1));
+    let mut state = match UpdaterWorkerState::open_with_runtime_options(
         state_root.to_path_buf(),
         config,
         runtime,
         &clock,
-    )
-    .map_err(|e| e.to_string())?;
-    let read_timeout = Duration::from_millis(limits.read_timeout_ms.max(1));
+    ) {
+        Ok(state) => state,
+        Err(err) => {
+            reply_startup_error_on_pipe(limits.max_frame_bytes, read_timeout, &err);
+            return Err(err.to_string());
+        }
+    };
     let pipe = inherited_stdio_pipe().map_err(|e| format!("GRDR-UPDATER-0005: {e}"))?;
     let stream = ProtoIpcStream::with_timeouts(pipe, read_timeout, read_timeout);
-    let policy = ServerIdentityPolicy {
-        profile: Profile::Inherited,
-        allowed_client_uids: Vec::new(),
-        allowed_windows_sids: Vec::new(),
-        minimum_integrity_rid: 0,
-        reject_app_container: false,
-        require_start_time_before_connect: false,
-        require_open_as_self_pipe_check: false,
-        require_kernel_peer_token: false,
-    };
+    let policy = inherited_server_policy();
     let pending =
         accept(stream, &OsPeerClaims::Inherited, 0, &policy).map_err(|e| e.to_string())?;
     let (mut chan, _hello) = pending
@@ -147,4 +194,17 @@ pub fn run_stdio_daemon_worker_with_runtime(
         seq = seq.saturating_add(1);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_silent_key_store_reply_keeps_the_hresult_that_names_why() {
+        let err = UpdaterError::JournalKeyStoreUnavailable {
+            detail: "open the journal key store: GRDR-ID-0021: backend WindowsCngTpm unavailable: NCryptOpenStorageProvider unavailable (HRESULT 0x80090030)".to_owned(),
+        };
+        assert!(startup_error_message(&err).ends_with("(HRESULT 0x80090030)"));
+    }
 }

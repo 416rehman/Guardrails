@@ -294,6 +294,31 @@ impl<T: Tpm2Transport> LinuxTpm2Store<T> {
     }
 }
 
+/// Load the sealed key into the TPM, proving it still opens there, and describe it.
+fn describe_loaded_key(
+    mut tpm: TpmSessionScope<'_>,
+    srk: u32,
+    sealed: SealedTpmKey,
+) -> Result<DeviceKeyDescriptor, DeviceKeyError> {
+    let child_handle = load_child_key(
+        tpm.session_mut(),
+        srk,
+        &sealed.private_blob,
+        &sealed.public_blob,
+    )?;
+    tpm.track(child_handle);
+    Ok(DeviceKeyDescriptor {
+        key_id: compute_device_key_id(&sealed.sec1_public_key),
+        custody_tier: KeyCustodyTier::HardwareTpm,
+        backend: DeviceKeyBackendKind::LinuxTpm2,
+        algorithm: DeviceKeyAlgorithm::EcdsaP256,
+        key_protection: KeyCustodyTier::HardwareTpm
+            .status_protection_label()
+            .to_string(),
+        public_key_b64: B64.encode(sealed.sec1_public_key),
+    })
+}
+
 impl<T: Tpm2Transport> DeviceKeyStore for LinuxTpm2Store<T> {
     fn backend_kind(&self) -> DeviceKeyBackendKind {
         DeviceKeyBackendKind::LinuxTpm2
@@ -329,24 +354,21 @@ impl<T: Tpm2Transport> DeviceKeyStore for LinuxTpm2Store<T> {
         label: &str,
         scope: KeyFileScope,
     ) -> Result<DeviceKeyDescriptor, DeviceKeyError> {
-        let (mut tpm, srk, sealed) = self.load_or_create_sealed(label, scope)?;
-        let child_handle = load_child_key(
-            tpm.session_mut(),
-            srk,
-            &sealed.private_blob,
-            &sealed.public_blob,
-        )?;
-        tpm.track(child_handle);
-        Ok(DeviceKeyDescriptor {
-            key_id: compute_device_key_id(&sealed.sec1_public_key),
-            custody_tier: KeyCustodyTier::HardwareTpm,
-            backend: DeviceKeyBackendKind::LinuxTpm2,
-            algorithm: DeviceKeyAlgorithm::EcdsaP256,
-            key_protection: KeyCustodyTier::HardwareTpm
-                .status_protection_label()
-                .to_string(),
-            public_key_b64: B64.encode(sealed.sec1_public_key),
-        })
+        let (tpm, srk, sealed) = self.load_or_create_sealed(label, scope)?;
+        describe_loaded_key(tpm, srk, sealed)
+    }
+
+    fn load_existing_key(
+        &self,
+        label: &str,
+        scope: KeyFileScope,
+    ) -> Result<Option<DeviceKeyDescriptor>, DeviceKeyError> {
+        let path = self.sealed_path(label)?;
+        if read_verified_key_bytes(&path, MAX_TPM_RESPONSE_BYTES, scope)?.is_none() {
+            return Ok(None);
+        }
+        let (tpm, srk, sealed) = self.open_existing_sealed(label, scope)?;
+        describe_loaded_key(tpm, srk, sealed).map(Some)
     }
 
     fn sign(
@@ -407,7 +429,7 @@ mod tests {
         flushed: Mutex<Vec<u32>>,
         seen_digests: Mutex<Vec<[u8; 32]>>,
         next_handle: Mutex<u32>,
-        fail_rc: Option<u32>,
+        fail_rc: Option<(Option<u32>, u32)>,
         key: TestApproverKey,
         payload_for_sign: Vec<u8>,
     }
@@ -419,6 +441,14 @@ mod tests {
 
     impl MockTpm2Transport {
         fn new(fail_rc: Option<u32>, domain: &str, message: &[u8]) -> Self {
+            Self::with_failure(fail_rc.map(|rc| (None, rc)), domain, message)
+        }
+
+        fn fail_command(cc: u32, rc: u32, domain: &str, message: &[u8]) -> Self {
+            Self::with_failure(Some((Some(cc), rc)), domain, message)
+        }
+
+        fn with_failure(fail_rc: Option<(Option<u32>, u32)>, domain: &str, message: &[u8]) -> Self {
             Self {
                 flushed: Mutex::new(Vec::new()),
                 seen_digests: Mutex::new(Vec::new()),
@@ -459,8 +489,9 @@ mod tests {
     impl Tpm2Session for MockTpm2Session<'_> {
         fn transmit(&mut self, command: &[u8]) -> Result<Vec<u8>, DeviceKeyError> {
             let cc = u32::from_be_bytes(command[6..10].try_into().unwrap());
-            if let Some(rc) = self.parent.fail_rc
+            if let Some((target_cc, rc)) = self.parent.fail_rc
                 && cc != TPM2_CC_FLUSH_CONTEXT
+                && target_cc.is_none_or(|expected| expected == cc)
             {
                 return Ok(MockTpm2Transport::wrap_resp(TPM2_ST_NO_SESSIONS, rc, &[]));
             }
@@ -658,6 +689,42 @@ mod tests {
             failing.probe_availability(),
             Err(DeviceKeyError::Unavailable { .. })
         ));
+
+        // Permanent owner-auth failure during key creation maps to PreconditionUnmet while probe still passes.
+        let owner_auth = LinuxTpm2Store::with_transport(
+            MockTpm2Transport::fail_command(
+                TPM2_CC_CREATE_PRIMARY,
+                0x0000_09A2,
+                "test.tpm2.v1",
+                b"attest",
+            ),
+            &dir,
+        );
+        owner_auth.probe_availability().unwrap();
+        assert!(
+            owner_auth
+                .load_existing_key("node-tpm-auth", KeyFileScope::Protected)
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            owner_auth.load_or_create_key("node-tpm-auth", KeyFileScope::Protected),
+            Err(DeviceKeyError::PreconditionUnmet { ref precondition, .. })
+                if precondition == "tpm_2_0_empty_owner_auth"
+        ));
+        let resolved = crate::device_keystore::open_device_key_store_with_primary(
+            Some(Box::new(owner_auth)),
+            &dir,
+            "node-tpm-auth",
+            KeyFileScope::User,
+        )
+        .unwrap();
+        assert_eq!(resolved.custody_tier(), KeyCustodyTier::SoftwareFallback);
+        assert!(
+            resolved
+                .fallback_reason()
+                .is_some_and(|r| r.contains("tpm_2_0_empty_owner_auth"))
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
