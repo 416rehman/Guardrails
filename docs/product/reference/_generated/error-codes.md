@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (827 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (829 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -378,6 +378,7 @@ Generated automatically from `contracts/codes/registry.toml` (827 registered cod
 | `GRDR-FS-0002` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0003` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0004` | `grdr` | `programs/grdr/src/fs_safe.rs` |
+| `GRDR-FS-0005` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-GEN-0001` | `grdr-interface-gen` | `crates/grdr-interface-gen/src/model.rs` |
 | `GRDR-GEN-0002` | `grdr-interface-gen` | `crates/grdr-interface-gen/src/model.rs` |
 | `GRDR-GEN-0003` | `grdr-interface-gen` | `crates/grdr-interface-gen/src/model.rs` |
@@ -537,6 +538,7 @@ Generated automatically from `contracts/codes/registry.toml` (827 registered cod
 | `GRDR-LSTORE-0030` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
 | `GRDR-LSTORE-0031` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
 | `GRDR-LSTORE-0032` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0033` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
 | `GRDR-MACSENS-0001` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
 | `GRDR-MACSENS-0002` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
 | `GRDR-MACSENS-0003` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
