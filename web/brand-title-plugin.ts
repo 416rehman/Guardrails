@@ -6,11 +6,11 @@ import type { Plugin } from "vite";
 
 export function escapeHtml(value: string): string {
   return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 /** Substitutes `%BRAND_NAME%` in HTML titles from the generated brand manifest artifact. */
@@ -26,7 +26,7 @@ export function brandTitlePlugin(webRoot: string): Plugin {
     transformIndexHtml: {
       order: "pre",
       handler(html) {
-        return html.replaceAll("%BRAND_NAME%", () => escaped);
+        return html.replace(/%BRAND_NAME%/g, () => escaped);
       },
     },
   };
