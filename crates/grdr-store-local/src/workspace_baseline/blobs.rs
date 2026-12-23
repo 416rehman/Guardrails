@@ -15,7 +15,8 @@ use super::fs_safety::{
     FileIdentity, ensure_parent_under_root_nofollow, file_identity, verify_under_root_nofollow,
 };
 use crate::fs_hardening::{
-    is_symlink_or_reparse, open_nofollow_read, redact_path_label, sync_parent_dir,
+    OpenReadError, is_symlink_or_reparse, open_nofollow_read_checked, redact_path_label,
+    sync_parent_dir,
 };
 
 #[cfg(unix)]
@@ -119,7 +120,7 @@ impl BlobDir {
         match fs::symlink_metadata(&target) {
             Ok(meta) => {
                 if is_symlink_or_reparse(&meta) || !meta.is_file() {
-                    return Err(BaselineError::Record(format!(
+                    return Err(BaselineError::UnsafePath(format!(
                         "blob entry {} is not a regular file",
                         redact_id(sha256)
                     )));
@@ -148,7 +149,10 @@ impl BlobDir {
         max_bytes: u64,
         expected_sha256: Option<&str>,
     ) -> Result<PutOutcome, BaselineError> {
-        let mut input = open_nofollow_read(src).map_err(|err| io_error("open", src, &err))?;
+        let mut input = open_nofollow_read_checked(src).map_err(|err| match err {
+            OpenReadError::UnsafePath(detail) => BaselineError::UnsafePath(detail),
+            OpenReadError::Io(err) => io_error("open", src, &err),
+        })?;
         let tmp_path = self.dir.join(temp_name(BLOB_TEMP_PREFIX)?);
         let mut tmp =
             create_new_private(&tmp_path).map_err(|err| io_error("create", &tmp_path, &err))?;
@@ -184,7 +188,7 @@ impl BlobDir {
             Ok(meta) => {
                 let _ = fs::remove_file(&tmp_path);
                 if is_symlink_or_reparse(&meta) || !meta.is_file() {
-                    return Err(BaselineError::Record(format!(
+                    return Err(BaselineError::UnsafePath(format!(
                         "blob entry {} is not a regular file",
                         redact_id(&sha256)
                     )));
@@ -234,8 +238,11 @@ impl BlobDir {
         }
         verify_under_root_nofollow(req.root, req.dest)?;
         let blob_path = self.path_of(req.sha256)?;
-        let mut input = open_nofollow_read(&blob_path).map_err(|err| {
-            BaselineError::Record(format!("prior content {}: {err}", redact_id(req.sha256)))
+        let mut input = open_nofollow_read_checked(&blob_path).map_err(|err| match err {
+            OpenReadError::UnsafePath(detail) => BaselineError::UnsafePath(detail),
+            OpenReadError::Io(err) => {
+                BaselineError::Record(format!("prior content {}: {err}", redact_id(req.sha256)))
+            }
         })?;
         ensure_parent_under_root_nofollow(req.root, req.dest)?;
         let parent = req
@@ -311,7 +318,11 @@ pub(crate) fn verify_expected_destination(
                 Ok((actual_sha, _, post_id)) => {
                     Ok(actual_sha == expected_sha && post_id == expected_id)
                 }
-                Err(BaselineError::NotRegular(_) | BaselineError::FileTooLarge { .. }) => Ok(false),
+                Err(
+                    BaselineError::NotRegular(_)
+                    | BaselineError::UnsafePath(_)
+                    | BaselineError::FileTooLarge { .. },
+                ) => Ok(false),
                 Err(err) => Err(err),
             }
         }
@@ -366,7 +377,10 @@ pub(crate) fn hash_file(
     path: &Path,
     max_bytes: u64,
 ) -> Result<(String, u64, FileIdentity), BaselineError> {
-    let mut input = open_nofollow_read(path).map_err(|err| io_error("open", path, &err))?;
+    let mut input = open_nofollow_read_checked(path).map_err(|err| match err {
+        OpenReadError::UnsafePath(detail) => BaselineError::UnsafePath(detail),
+        OpenReadError::Io(err) => io_error("open", path, &err),
+    })?;
     let meta = input
         .metadata()
         .map_err(|err| io_error("stat", path, &err))?;
