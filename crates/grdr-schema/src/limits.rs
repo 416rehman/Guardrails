@@ -444,6 +444,16 @@ mod tests {
                     if key == "server.operator.max_config_revisions"
             ));
         }
+        let mut note_cfg =
+            load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        for bad in [0, 31, 513] {
+            note_cfg.server.operator.max_operator_note_chars = bad;
+            assert!(matches!(
+                validate_limits(&note_cfg),
+                Err(LimitsError::InvalidBound { key, .. })
+                    if key == "server.operator.max_operator_note_chars"
+            ));
+        }
     }
 
     #[test]
