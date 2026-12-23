@@ -13,6 +13,12 @@ pub enum RegularEntryKind {
     UnsafeOrOther,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamReadOutcome {
+    Complete(u64),
+    Truncated(u64),
+}
+
 pub trait LocalFsPort: Send + Sync {
     fn check_no_ancestor_symlinks(&self, path: &Path) -> Result<(), String>;
     fn inspect_nofollow(&self, path: &Path) -> Result<RegularEntryKind, String>;
@@ -25,6 +31,41 @@ pub trait LocalFsPort: Send + Sync {
     fn is_regular_dir_nofollow(&self, path: &Path) -> bool {
         self.inspect_nofollow(path)
             .is_ok_and(|kind| kind == RegularEntryKind::Dir)
+    }
+
+    fn is_symlink_nofollow(&self, _path: &Path) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn resolve_symlink_target(&self, path: &Path) -> Result<PathBuf, String> {
+        Err(format!(
+            "symlink resolution unsupported for {}",
+            path.display()
+        ))
+    }
+
+    fn canonicalize_dir(&self, path: &Path) -> Result<PathBuf, String> {
+        if !crate::artifact_scan::is_local_non_network_path(path) {
+            return Err(format!("non-local path refused: {}", path.display()));
+        }
+        Ok(path.to_path_buf())
+    }
+
+    fn stream_regular_file_chunks(
+        &self,
+        path: &Path,
+        max_bytes: u64,
+        chunk_size: usize,
+        on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<StreamReadOutcome, String> {
+        let bytes = self.read_bounded_regular_bytes(path, max_bytes)?;
+        let step = chunk_size.max(1);
+        for chunk in bytes.chunks(step) {
+            on_chunk(chunk)?;
+        }
+        Ok(StreamReadOutcome::Complete(
+            u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        ))
     }
 
     fn read_bounded_regular_bytes(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>, String>;

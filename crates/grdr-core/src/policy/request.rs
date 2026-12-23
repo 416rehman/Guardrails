@@ -8,7 +8,7 @@ use std::sync::Arc;
 use cedar_policy::{Entities, Request};
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, BoundaryObserver, ControlPoint, Grant, IdentityMode,
-    InstallProfile, Mode, PolicyPack, ProvenanceSource,
+    InstallProfile, PolicyPack, ProvenanceSource,
 };
 pub use grdr_model::{ActorKind, SessionFreezeState};
 use jiff::Timestamp;
@@ -18,11 +18,12 @@ use super::compiler::{CompiledRuleMeta, runtime_schema};
 use super::entities::{build_entities, entity_uid, req_err};
 use super::request_ctx::{ContextSource, build_context, populate_uncertainty};
 use super::request_effects::{EffectRequest, attempt_effects, build_effect_requests};
+use super::request_grants::collect_matching_grants;
 pub use super::request_mcp::McpRequestHints;
 use super::schedule::{ScheduleContext, ScheduleWindowCatalog, default_schedule_window_catalog};
 use super::signals::extract_cedar_signals;
+use crate::analyze::classify_attempt_with_cwd;
 use crate::analyze::pack_lists::default_signal_pattern_catalog;
-use crate::analyze::{classify_attempt_with_cwd, normalize_attempt_target};
 use crate::session::SessionRuleState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -70,6 +71,39 @@ pub struct SkillRequestMeta {
     pub digest_pinned: bool,
     pub risk_rules: BTreeSet<String>,
     pub classes: BTreeSet<String>,
+}
+
+impl SkillRequestMeta {
+    /// Builds Cedar skill attributes from a discovered artifact; `scan_incomplete` behaves as unpinned.
+    #[must_use]
+    pub fn from_artifact(entry: &grdr_model::ArtifactEntry) -> Self {
+        use grdr_model::ArtifactKind as K;
+        let kind = match entry.kind {
+            K::Skill => "skill",
+            K::Rule => "rule",
+            K::Plugin => "plugin",
+            K::Command => "command",
+            K::Subagent => "subagent",
+            K::Other => "other",
+        };
+        let risk_rules = entry
+            .risk_signals
+            .iter()
+            .map(|signal| signal.rule_id.clone())
+            .collect();
+        let classes = entry
+            .scan_incomplete
+            .then(|| "scan-incomplete".to_owned())
+            .into_iter()
+            .collect();
+        Self {
+            id: entry.id.clone(),
+            kind: kind.to_owned(),
+            digest_pinned: entry.effective_digest_pinned(),
+            risk_rules,
+            classes,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -440,62 +474,4 @@ pub fn build_cedar_request_with_options(
         principal_is_process: graph.principal_is_process,
         command_status: analysis.command_status,
     })
-}
-
-fn collect_matching_grants(
-    attempt: &ActionAttempt,
-    active_rules: &[CompiledRuleMeta],
-    grants: &[Grant],
-    eligible_grant_ids: Option<&BTreeSet<String>>,
-    now: Timestamp,
-) -> (BTreeSet<String>, BTreeMap<String, String>) {
-    let normalized_target = if matches!(
-        attempt.action_class,
-        ActionClass::FileRead
-            | ActionClass::FileWrite
-            | ActionClass::FileDelete
-            | ActionClass::ConfigChange
-    ) {
-        String::new()
-    } else {
-        normalize_attempt_target(attempt.action_class, &attempt.target).0
-    };
-    let match_target = if normalized_target.is_empty() {
-        &attempt.target
-    } else {
-        &normalized_target
-    };
-
-    let mut granted_rule_ids = BTreeSet::new();
-    let mut lifted = BTreeMap::new();
-    for rule_meta in active_rules {
-        if !matches!(rule_meta.mode, Mode::Ask | Mode::Block) {
-            continue;
-        }
-        if let Some(grant) = grants.iter().find(|g| {
-            g.rule_id == rule_meta.rule_id
-                && eligible_grant_ids.is_none_or(|ids| ids.contains(&g.grant_id))
-                && grant_satisfies_rule(rule_meta, g)
-                && g.matches_with_normalized_target(attempt, match_target, now)
-        }) {
-            granted_rule_ids.insert(rule_meta.rule_id.clone());
-            lifted.insert(rule_meta.rule_id.clone(), grant.grant_id.clone());
-        }
-    }
-    (granted_rule_ids, lifted)
-}
-
-fn grant_satisfies_rule(rule: &CompiledRuleMeta, grant: &Grant) -> bool {
-    if rule.is_final || grant.grade < rule.min_grade {
-        return false;
-    }
-    if rule.mode == Mode::Block
-        && (grant.grade < ApprovalGrade::G1 || !grant.has_exception_approver())
-    {
-        return false;
-    }
-    rule.approver == "self"
-        || grant
-            .approver_kind()
-            .is_some_and(|kind| kind.eq_ignore_ascii_case(&rule.approver))
 }
