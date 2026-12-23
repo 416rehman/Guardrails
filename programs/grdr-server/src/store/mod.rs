@@ -177,7 +177,8 @@ pub use lake_task::{CODE_INGEST_BACKPRESSURE, ingest_retry_after_s};
 #[cfg(test)]
 pub(crate) use persistence::LeaseConfig;
 pub(crate) use persistence::{
-    CODE_STORE_WRITER_STANDBY, EmbeddedStorage, ephemeral_signing_key, open_signing_key_and_storage,
+    CODE_STORE_WRITER_STANDBY, EmbeddedStorage, StoreWriterRelease, ephemeral_signing_key,
+    open_signing_key_and_storage,
 };
 pub(crate) use surfaces_operator::OperatorView;
 

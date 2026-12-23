@@ -74,11 +74,22 @@ pub fn build_console_router_with_federation(
         .unwrap_or_else(crate::http_routes::fail_closed_router)
 }
 
+#[cfg(test)]
 pub(crate) fn try_build_console_router_with_federation(
     state: AppState,
     web_dir: Option<PathBuf>,
     security: ServerSecurityConfig,
     fed_state: crate::federation::FederationState,
+) -> Result<Router, crate::http_routes::RouteTableError> {
+    try_build_console_router_with_cell_guard(state, web_dir, security, fed_state, None)
+}
+
+pub(crate) fn try_build_console_router_with_cell_guard(
+    state: AppState,
+    web_dir: Option<PathBuf>,
+    security: ServerSecurityConfig,
+    fed_state: crate::federation::FederationState,
+    cell_guard: Option<crate::router::CellGuard>,
 ) -> Result<Router, crate::http_routes::RouteTableError> {
     let origins = BrowserOrigins::new(&security.allowed_origins, &state.limits.server.rest)?;
     let gate = OriginGate::new(origins.clone(), fed_state.clone(), security.bff.clone());
@@ -104,11 +115,15 @@ pub(crate) fn try_build_console_router_with_federation(
         .route(
             PENDING_COMMANDS_PATH,
             post(rpc::inventory::pending_commands),
-        )
-        .route_layer(middleware::from_fn_with_state(
-            auth_state.clone(),
-            require_device_proof,
-        ));
+        );
+    let device_routes = match &cell_guard {
+        Some(guard) => guard.wrap_route_layer(device_routes),
+        None => device_routes,
+    }
+    .route_layer(middleware::from_fn_with_state(
+        auth_state.clone(),
+        require_device_proof,
+    ));
 
     let rate_limiter = rest::rate_limit::TenantRateLimiter::new(
         rest::rate_limit::RateLimitConfig::from_limits(&state.limits),
@@ -386,11 +401,15 @@ pub(crate) fn try_build_console_router_with_federation(
         )
         .merge(rpc::activity_reads::routes())
         .merge(rpc::support_access::console_routes())
-        .merge(rpc::operations::routes())
-        .route_layer(middleware::from_fn_with_state(
-            auth_state.clone(),
-            require_console_auth,
-        ));
+        .merge(rpc::operations::routes());
+    let console_routes = match &cell_guard {
+        Some(guard) => guard.wrap_route_layer(console_routes),
+        None => console_routes,
+    }
+    .route_layer(middleware::from_fn_with_state(
+        auth_state.clone(),
+        require_console_auth,
+    ));
 
     let gitops_store = gitops::GitopsStore::new(&state);
     let idempotency_cache =
@@ -404,24 +423,26 @@ pub(crate) fn try_build_console_router_with_federation(
     let rpc_contract = rpc::RpcContract::new(&state);
     let launch = security.console_launch.clone();
     let bff = security.bff.clone();
-    let fed_protected = crate::federation::try_protected_routes(fed_state.clone())?
-        .route_layer(middleware::from_fn_with_state(
-            state.clone(),
-            rest::authz::rest_confirm_middleware,
-        ))
-        .route_layer(middleware::from_fn_with_state(
-            auth_state.clone(),
-            require_console_auth,
-        ))
-        .layer(middleware::from_fn(
-            crate::federation::scim_error_envelope_middleware,
-        ));
+    let fed_protected = crate::federation::try_protected_routes(fed_state.clone())?.route_layer(
+        middleware::from_fn_with_state(state.clone(), rest::authz::rest_confirm_middleware),
+    );
+    let fed_protected = match &cell_guard {
+        Some(guard) => guard.wrap_route_layer(fed_protected),
+        None => fed_protected,
+    }
+    .route_layer(middleware::from_fn_with_state(
+        auth_state.clone(),
+        require_console_auth,
+    ))
+    .layer(middleware::from_fn(
+        crate::federation::scim_error_envelope_middleware,
+    ));
 
     let browser_routes = Router::new()
         .merge(public_routes)
         .merge(console_routes)
         .merge(rest::public_v1_router())
-        .merge(rest::v1_router(auth_state.clone()));
+        .merge(rest::v1_router_with_guard(auth_state.clone(), cell_guard));
 
     let api = Router::new()
         .merge(gate.guard(browser_routes))
