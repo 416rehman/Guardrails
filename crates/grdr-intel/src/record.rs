@@ -9,11 +9,11 @@ use serde::{Deserialize, Serialize};
 
 use grdr_crypto::verify_bytes;
 
-use crate::IntelError;
 use crate::governance::{default_intel_governance, fold_confusable_ascii_char};
 use crate::validators::encode_validated_withdrawal_payload;
 #[cfg(test)]
 use crate::validators::{MAX_WITHDRAWAL_REASON_BYTES, WithdrawalPayload};
+use crate::{IntelError, publication::SELF_ORG_TOKEN};
 
 pub const MIN_MALICIOUS_INDEPENDENT_SOURCES: usize = 2;
 pub const WITHDRAWAL_SIGNATURE_DOMAIN: &str = "grdr.intel.withdrawal.v1";
@@ -252,9 +252,9 @@ pub fn compute_status(record: &IntelRecord) -> IntelStatus {
         let author_norm = normalize_org_token(&ev.organisation);
         let own_norm = producer_org_token(ev);
         if author_norm.is_empty()
-            || author_norm == "__self__"
+            || author_norm == SELF_ORG_TOKEN
             || own_norm.is_empty()
-            || own_norm == "__self__"
+            || own_norm == SELF_ORG_TOKEN
         {
             continue;
         }
@@ -283,8 +283,8 @@ pub fn compute_status(record: &IntelRecord) -> IntelStatus {
                     None => continue,
                     Some(EffectiveProducer::InternalEcho) => {}
                     Some(EffectiveProducer::InternalOwn) => {
-                        if malicious_pairs.insert(("__self__".to_owned(), ev.method_family)) {
-                            malicious_orgs.insert("__self__".to_owned());
+                        if malicious_pairs.insert((SELF_ORG_TOKEN.to_owned(), ev.method_family)) {
+                            malicious_orgs.insert(SELF_ORG_TOKEN.to_owned());
                             malicious_methods.insert(ev.method_family);
                         }
                     }
@@ -356,7 +356,7 @@ fn resolve_effective_producer(
     if author_norm.is_empty() || own_norm.is_empty() {
         return None;
     }
-    let is_external = author_norm != "__self__" && own_norm != "__self__";
+    let is_external = author_norm != SELF_ORG_TOKEN && own_norm != SELF_ORG_TOKEN;
     if let Some(ref_url) = ev.reference_url.as_deref() {
         let ref_norm = normalize_basis_url(ref_url);
         if !ref_norm.is_empty()
@@ -370,7 +370,7 @@ fn resolve_effective_producer(
         }
     }
     if !is_external {
-        if author_norm == "__self__" && own_norm != "__self__" {
+        if author_norm == SELF_ORG_TOKEN && own_norm != SELF_ORG_TOKEN {
             return Some(EffectiveProducer::InternalEcho);
         }
         return Some(EffectiveProducer::InternalOwn);
@@ -443,7 +443,7 @@ pub fn normalize_org_token(raw: &str) -> String {
     }
     let compact: String = words.concat();
     let Ok(gov) = default_intel_governance() else {
-        return "__self__".to_owned();
+        return SELF_ORG_TOKEN.to_owned();
     };
     let is_self = gov
         .self_org_aliases
@@ -454,7 +454,7 @@ pub fn normalize_org_token(raw: &str) -> String {
             .iter()
             .any(|a| compact.contains(a.as_str()));
     if is_self {
-        return "__self__".to_owned();
+        return SELF_ORG_TOKEN.to_owned();
     } else if gov.ossf_aliases.iter().any(|a| a == &compact) {
         return "ossf".to_owned();
     } else if gov.ghsa_aliases.iter().any(|a| a == &compact) {

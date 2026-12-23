@@ -18,6 +18,9 @@ const MAX_GOV_ITEMS_PER_LIST: usize = 2_048;
 
 #[derive(Debug, Clone)]
 pub struct IntelGovernancePolicy {
+    /// Normalised keys no pack of any kind may carry: commands, destinations and environment.
+    pub forbidden_pack_keys: BTreeSet<String>,
+    /// Keys an intel pack may not carry: the pack-wide keys plus rules, modes and grants.
     pub forbidden_intel_keys: BTreeSet<String>,
     pub self_org_aliases: Vec<String>,
     pub self_org_substring_aliases: Vec<String>,
@@ -35,8 +38,17 @@ impl IntelGovernancePolicy {
                 "intel governance YAML missing `forbidden_intel_keys`".into(),
             )
         })?;
+        let pack_raw = lists.get("forbidden_pack_keys").ok_or_else(|| {
+            IntelError::NonRestrictivePack(
+                "intel governance YAML missing `forbidden_pack_keys`".into(),
+            )
+        })?;
+        let forbidden_pack_keys: BTreeSet<String> = pack_raw
+            .iter()
+            .map(|key| normalize_intel_key_token(key))
+            .collect();
         let mut forbidden_intel_keys = BTreeSet::new();
-        for key in forbidden_raw {
+        for key in pack_raw.iter().chain(forbidden_raw) {
             forbidden_intel_keys.insert(key.clone());
             forbidden_intel_keys.insert(normalize_intel_key_token(key));
         }
@@ -54,6 +66,7 @@ impl IntelGovernancePolicy {
             }
         }
         Ok(Self {
+            forbidden_pack_keys,
             forbidden_intel_keys,
             self_org_aliases: normalized_alias_list(&lists, "self_org_aliases")?,
             self_org_substring_aliases: normalized_alias_list(
@@ -71,6 +84,13 @@ impl IntelGovernancePolicy {
         let max_bytes = gov_max_bytes()?;
         let raw = crate::gov_io::load_gov_yaml_from_packs_dir(packs_dir, max_bytes)?;
         Self::from_yaml(&raw)
+    }
+
+    /// True when `raw_key` is one no pack may carry, however it is cased, spaced or punctuated.
+    #[must_use]
+    pub fn is_forbidden_pack_key(&self, raw_key: &str) -> bool {
+        self.forbidden_pack_keys
+            .contains(&normalize_intel_key_token(raw_key))
     }
 
     #[must_use]
@@ -440,6 +460,8 @@ mod tests {
             "format: grdr.intel-governance.v1\n",
             "pack_id: test\n",
             "lists:\n",
+            "  forbidden_pack_keys:\n",
+            "    - \"command\"\n",
             "  forbidden_intel_keys:\n",
             "    - \"allow\"\n",
             "  self_org_aliases:\n",
@@ -461,6 +483,8 @@ mod tests {
             "format: grdr.intel-governance.v1\n",
             "pack_id: test\n",
             "lists:\n",
+            "  forbidden_pack_keys:\n",
+            "    - \"command\"\n",
             "  forbidden_intel_keys:\n",
             "    - \"allow\"\n",
             "  private_host_suffixes:\n",
@@ -472,6 +496,8 @@ mod tests {
             "format: grdr.intel-governance.v1\n",
             "pack_id: test\n",
             "lists:\n",
+            "  forbidden_pack_keys:\n",
+            "    - \"command\"\n",
             "  forbidden_intel_keys:\n",
             "    - \"allow\"\n",
             "  self_org_substring_aliases:\n",
@@ -489,7 +515,7 @@ mod tests {
         let real_file = lists.join("real.yaml");
         std::fs::write(
             &real_file,
-            "format: grdr.intel-governance.v1\npack_id: t\nlists:\n  forbidden_intel_keys:\n    - \"allow\"\n",
+            "format: grdr.intel-governance.v1\npack_id: t\nlists:\n  forbidden_pack_keys:\n    - \"command\"\n  forbidden_intel_keys:\n    - \"allow\"\n",
         )
         .expect("write real yaml");
 

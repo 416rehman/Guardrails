@@ -13,6 +13,7 @@ use crate::CODE_STARTUP_AUTH;
 use crate::auth::{SecretToken, ServerSecurityConfig};
 use crate::bff::{Bff, Notice};
 use crate::chat::{ChatCallbackSpec, declared_callbacks};
+use crate::intel::IntelMirror;
 use crate::pollers::{Poller, PollerSourceSpec};
 use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
@@ -27,6 +28,7 @@ use crate::vpa::{VpaInstanceSpec, declared_instances};
 pub(crate) struct Integrations {
     pub(crate) outbox: Option<OpenedOutbox>,
     pub(super) poller_sources: Vec<PollerSourceSpec>,
+    pub(super) intel_mirror: Option<IntelMirror>,
 }
 
 /// The workers a start built after bind and has not started, and the Operator bootstrap
@@ -34,6 +36,7 @@ pub(crate) struct Integrations {
 pub(crate) struct RuntimeServices {
     outbox: Option<Arc<OutboxWorker>>,
     pollers: Option<Poller>,
+    intel_mirror: Option<IntelMirror>,
     pub(super) bootstrap_notice: Option<Notice>,
 }
 
@@ -42,6 +45,7 @@ pub(super) struct IntegrationDeclarations {
     pub(super) poller_sources: Vec<PollerSourceSpec>,
     pub(super) vpa_hooks: Vec<VpaInstanceSpec>,
     pub(super) chat_callbacks: Vec<ChatCallbackSpec>,
+    pub(super) intel_mirror: Option<IntelMirror>,
 }
 
 /// CLI network and request-body limits bound into `ServerSecurityConfig` at startup.
@@ -53,8 +57,9 @@ pub(crate) struct SecurityOptions {
 
 impl RuntimeServices {
     /// Starts outbox delivery, the server certificate pin gate, the operator ceiling sync,
-    /// the expired configuration apply reaper, the stuck GitOps operation sweep, support retention
-    /// and the pollers, and hands back where to find the bootstrap credential, if one is open.
+    /// the expired configuration apply reaper, the stuck GitOps operation sweep, support retention,
+    /// the pollers and the intel mirror, and hands back where to find the bootstrap credential, if
+    /// one is open.
     pub(crate) fn start(self, state: &AppState) -> Option<Notice> {
         state.start_outbox_delivery(self.outbox.as_ref());
         tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
@@ -72,6 +77,9 @@ impl RuntimeServices {
         ));
         if let Some(pollers) = self.pollers {
             pollers.spawn();
+        }
+        if let Some(mirror) = self.intel_mirror {
+            mirror.spawn();
         }
         self.bootstrap_notice
     }
@@ -190,12 +198,15 @@ pub(super) fn prepare_integrations_with_shared(
     let vpa_hooks = declared_instances().map_err(failed("Invalid vendor hook instances file"))?;
     let chat_callbacks =
         declared_callbacks().map_err(failed("Invalid chat callback instances file"))?;
+    let intel_mirror =
+        IntelMirror::from_environment(state).map_err(failed("Invalid intel feed list"))?;
     prepare_integrations_with_declarations(
         state,
         IntegrationDeclarations {
             poller_sources,
             vpa_hooks,
             chat_callbacks,
+            intel_mirror,
         },
         shared,
     )
@@ -210,6 +221,7 @@ pub(super) fn prepare_integrations_with_declarations(
         poller_sources,
         vpa_hooks,
         chat_callbacks,
+        intel_mirror,
     } = declared;
     let poller_orgs = poller_sources
         .iter()
@@ -245,6 +257,7 @@ pub(super) fn prepare_integrations_with_declarations(
     Ok(Integrations {
         outbox,
         poller_sources,
+        intel_mirror,
     })
 }
 
@@ -291,6 +304,7 @@ pub(crate) async fn prepare_runtime_services(
     Ok(RuntimeServices {
         outbox,
         pollers,
+        intel_mirror: integrations.intel_mirror,
         bootstrap_notice,
     })
 }

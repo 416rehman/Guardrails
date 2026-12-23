@@ -11,6 +11,7 @@ use crate::limits_discovery::EndpointDiscoveryLimits;
 use crate::limits_egress::EgressLimits;
 pub use crate::limits_federation::ServerFederationLimits;
 pub use crate::limits_filter::FilterLimits;
+pub use crate::limits_intel::IntelLimits;
 pub use crate::limits_ipc::EndpointIpcLimits;
 pub use crate::limits_keys::ServerKeysLimits;
 pub use crate::limits_latency::EndpointLatencyMs;
@@ -49,6 +50,7 @@ pub struct LimitsConfig {
     pub docs: crate::limits_docs::DocsLimits,
     pub workspace_baseline: crate::limits_workspace_baseline::WorkspaceBaselineLimits,
     pub release_tuf: crate::limits_release_tuf::ReleaseTufLimits,
+    pub intel: crate::limits_intel::IntelLimits,
 }
 
 /// Bounds of the `grdr` command line program.

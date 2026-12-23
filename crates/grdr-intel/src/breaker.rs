@@ -7,9 +7,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CODE_INTEL_BREAKER_OPEN, IntelError};
+use crate::{CODE_INTEL_BREAKER_OPEN, IntelError, intel_limits};
 
-pub const MAX_HOURLY_INTEL_BLOCKS: usize = 3;
 pub const ONE_HOUR_MS: i64 = 3_600_000;
 const MAX_BREAKER_DEVICES: usize = 1_024;
 const MAX_BREAKER_ENTRIES_PER_DEVICE: usize = 64;
@@ -63,7 +62,8 @@ pub struct IntelCircuitBreaker {
 
 impl IntelCircuitBreaker {
     /// Tracks distinct `(activation_epoch, canonical_value)` `Block` activations per device
-    /// within one hour, returning `Err(IntelError::BreakerOpen)` once > 3 distinct artefacts fire.
+    /// within one hour, returning `Err(IntelError::BreakerOpen)` once more than `intel.breaker_hourly_blocks_max`
+    /// distinct artefacts fire.
     pub fn record_new_block(
         &mut self,
         device_id: &str,
@@ -95,6 +95,7 @@ impl IntelCircuitBreaker {
                 "negative timestamp rejected by circuit breaker".into(),
             ));
         }
+        let hourly_cap = hourly_block_cap()?;
         if device_id.trim().is_empty()
             || device_id.len() > MAX_DEVICE_ID_BYTES
             || device_id.chars().any(char::is_control)
@@ -120,7 +121,7 @@ impl IntelCircuitBreaker {
                 .filter(|hit| hit.activation_epoch == activation_epoch)
                 .count();
             return Ok(BreakerEvent {
-                state: if epoch_hits > MAX_HOURLY_INTEL_BLOCKS {
+                state: if epoch_hits > hourly_cap {
                     BreakerState::Tripped
                 } else {
                     BreakerState::Closed
@@ -134,7 +135,7 @@ impl IntelCircuitBreaker {
             .iter()
             .filter(|hit| hit.activation_epoch == activation_epoch)
             .count();
-        let will_trip = epoch_hits_before >= MAX_HOURLY_INTEL_BLOCKS;
+        let will_trip = epoch_hits_before >= hourly_cap;
         if state.hits.len() < MAX_BREAKER_ENTRIES_PER_DEVICE {
             state.hits.push(BreakerHit {
                 activation_epoch,
@@ -160,18 +161,18 @@ impl IntelCircuitBreaker {
         })
     }
 
-    #[must_use]
-    pub fn state(&self, device_id: &str, now_ms: i64) -> BreakerState {
+    pub fn state(&self, device_id: &str, now_ms: i64) -> Result<BreakerState, IntelError> {
+        let hourly_cap = hourly_block_cap()?;
         let count = self.per_device.get(device_id).map_or(0, |s| {
             let monotonic_now = s.last_seen_ms.max(now_ms);
             let cutoff = monotonic_now.saturating_sub(ONE_HOUR_MS);
             s.hits.iter().filter(|hit| hit.seen_at_ms >= cutoff).count()
         });
-        if count > MAX_HOURLY_INTEL_BLOCKS {
+        Ok(if count > hourly_cap {
             BreakerState::Tripped
         } else {
             BreakerState::Closed
-        }
+        })
     }
 
     #[must_use]
@@ -212,4 +213,10 @@ impl IntelCircuitBreaker {
             self.per_device.remove(&key);
         }
     }
+}
+
+fn hourly_block_cap() -> Result<usize, IntelError> {
+    intel_limits()
+        .map(|limits| limits.breaker_hourly_blocks_max)
+        .map_err(|msg| IntelError::BreakerOpen(msg.into()))
 }

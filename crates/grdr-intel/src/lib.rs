@@ -8,7 +8,7 @@
 use std::sync::OnceLock;
 
 use grdr_model::CodedError;
-use grdr_schema::limits::{LimitsConfig, load_embedded_limits};
+use grdr_schema::limits::{IntelLimits, LimitsConfig, load_embedded_limits};
 
 pub(crate) mod breaker;
 pub mod canonical;
@@ -25,6 +25,7 @@ pub(crate) mod index_ext;
 pub(crate) mod index_lookup;
 pub mod org_intel;
 pub mod pack;
+pub mod publication;
 pub mod record;
 pub mod semver;
 pub(crate) mod semver_osv;
@@ -50,6 +51,7 @@ pub const CODE_INTEL_CODEC_PARSE: &str = "GRDR-INTEL-0004";
 pub const CODE_INTEL_BREAKER_OPEN: &str = "GRDR-INTEL-0005";
 pub const CODE_INTEL_COHORT_SMALL: &str = "GRDR-INTEL-0006";
 pub const CODE_INTEL_SIGHTING_REJECTED: &str = "GRDR-INTEL-0007";
+pub const CODE_INTEL_PUBLICATION_REFUSED: &str = "GRDR-INTEL-0008";
 
 static EMBEDDED_LIMITS: OnceLock<Result<LimitsConfig, &'static str>> = OnceLock::new();
 
@@ -69,6 +71,8 @@ pub enum IntelError {
     CohortTooSmall(u32),
     #[error("GRDR-INTEL-0007: sighting rejected by public-artefact or cohort policy: {0}")]
     SightingRejected(String),
+    #[error("GRDR-INTEL-0008: publication refused by the operator's publication policy: {0}")]
+    PublicationRefused(String),
 }
 
 impl From<IntelError> for CodedError {
@@ -81,6 +85,7 @@ impl From<IntelError> for CodedError {
             IntelError::BreakerOpen(_) => CODE_INTEL_BREAKER_OPEN,
             IntelError::CohortTooSmall(_) => CODE_INTEL_COHORT_SMALL,
             IntelError::SightingRejected(_) => CODE_INTEL_SIGHTING_REJECTED,
+            IntelError::PublicationRefused(_) => CODE_INTEL_PUBLICATION_REFUSED,
         };
         CodedError::new(
             code,
@@ -97,4 +102,8 @@ pub(crate) fn embedded_limits() -> Result<&'static LimitsConfig, &'static str> {
         Ok(cfg) => Ok(cfg),
         Err(msg) => Err(*msg),
     }
+}
+
+pub(crate) fn intel_limits() -> Result<&'static IntelLimits, &'static str> {
+    embedded_limits().map(|cfg| &cfg.intel)
 }

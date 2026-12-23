@@ -30,6 +30,7 @@ mod limits_egress;
 mod limits_federation;
 mod limits_filter;
 mod limits_hook;
+mod limits_intel;
 mod limits_ipc;
 mod limits_judge;
 mod limits_keys;

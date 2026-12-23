@@ -9,6 +9,7 @@ use crate::limits_detect::{DETECT_TUNING_KEYS, DETECT_TUNING_SECTION};
 use crate::limits_discovery::{DISCOVERY_KEYS, DISCOVERY_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
 use crate::limits_filter::{FILTER_KEYS, FILTER_SECTION};
+use crate::limits_intel::{INTEL_KEYS, INTEL_SECTION};
 use crate::limits_mcp::{MCP_KEYS, MCP_SECTION};
 use crate::limits_model::{MODEL_KEYS, MODEL_SECTION};
 use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
@@ -29,6 +30,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ("", &["schema"]),
     (AIRGAP_SECTION, AIRGAP_KEYS),
     (UPDATER_SECTION, UPDATER_KEYS),
+    (INTEL_SECTION, INTEL_KEYS),
     (CONNECTOR_WASM_SECTION, CONNECTOR_WASM_KEYS),
     (
         "endpoint.memory_mb",

@@ -11,13 +11,11 @@ use zeroize::{Zeroize, Zeroizing};
 
 use grdr_crypto::{domain_hmac_sha256, encode_lower_hex};
 
-use crate::IntelError;
 use crate::canonical::{normalize_observable, validate_public_artefact};
 use crate::fuse::BinaryFuse24;
 use crate::record::ObservableKind;
+use crate::{IntelError, intel_limits};
 
-pub const MIN_SIGHTINGS_COHORT_K: usize = 5;
-pub const MIN_ORG_TENURE_DAYS: u32 = 30;
 pub const MIN_ORG_ENROLLED_DEVICES: u32 = 10;
 pub const MAX_BUCKETS_PER_ORG: usize = 256;
 pub const MAX_AGGREGATOR_BUCKETS: usize = 100_000;
@@ -70,8 +68,15 @@ struct ObservableBucket {
     last_seen_day: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PrivacyFloor {
+    cohort_min: usize,
+    org_tenure_days_min: u32,
+}
+
 #[derive(Clone)]
 pub struct SightingsAggregator {
+    floor: PrivacyFloor,
     salt_key: Zeroizing<[u8; 32]>,
     epoch_id: u64,
     public_filter: PublicArtefactFilter,
@@ -113,17 +118,25 @@ impl PublicArtefactFilter {
 }
 
 impl SightingsAggregator {
-    #[must_use]
-    pub fn new(mut salt_key: [u8; 32], public_filter: PublicArtefactFilter) -> Self {
+    /// Starts an empty aggregator whose privacy floor comes from `contracts/limits.toml`.
+    pub fn new(
+        mut salt_key: [u8; 32],
+        public_filter: PublicArtefactFilter,
+    ) -> Result<Self, IntelError> {
         let wrapped = Zeroizing::new(salt_key);
         salt_key.zeroize();
-        Self {
+        let limits = intel_limits().map_err(|msg| IntelError::SightingRejected(msg.into()))?;
+        Ok(Self {
+            floor: PrivacyFloor {
+                cohort_min: limits.sightings_cohort_min,
+                org_tenure_days_min: limits.sightings_org_tenure_days_min,
+            },
             salt_key: wrapped,
             epoch_id: 0,
             public_filter,
             buckets: BTreeMap::new(),
             org_bucket_counts: BTreeMap::new(),
-        }
+        })
     }
 
     #[must_use]
@@ -157,7 +170,9 @@ impl SightingsAggregator {
                 "invalid or empty org_id".into(),
             ));
         }
-        if tenure_days < MIN_ORG_TENURE_DAYS || enrolled_devices < MIN_ORG_ENROLLED_DEVICES {
+        if tenure_days < self.floor.org_tenure_days_min
+            || enrolled_devices < MIN_ORG_ENROLLED_DEVICES
+        {
             return Err(IntelError::SightingRejected(
                 "organisation does not meet minimum tenure/device eligibility".into(),
             ));
@@ -244,13 +259,13 @@ impl SightingsAggregator {
         observable_value: &str,
     ) -> Result<PublishedSighting, IntelError> {
         let key = normalize_observable(kind, observable_value);
-        let k_u32 = u32::try_from(MIN_SIGHTINGS_COHORT_K).unwrap_or(5);
+        let k_u32 = u32::try_from(self.floor.cohort_min).unwrap_or(u32::MAX);
         let bucket = self
             .buckets
             .get(&key)
             .ok_or(IntelError::CohortTooSmall(k_u32))?;
         let count = bucket.salted_org_digests.len();
-        let Some(prevalence_bucket) = bucket_for_count(count) else {
+        let Some(prevalence_bucket) = bucket_for_count(count, self.floor.cohort_min) else {
             return Err(IntelError::CohortTooSmall(k_u32));
         };
         Ok(PublishedSighting {
@@ -268,7 +283,8 @@ impl SightingsAggregator {
         self.buckets
             .values()
             .filter_map(|b| {
-                let prevalence_bucket = bucket_for_count(b.salted_org_digests.len())?;
+                let prevalence_bucket =
+                    bucket_for_count(b.salted_org_digests.len(), self.floor.cohort_min)?;
                 Some(PublishedSighting {
                     kind: b.kind,
                     canonical_value: b.canonical_value.clone(),
@@ -289,7 +305,7 @@ impl SightingsAggregator {
             .buckets
             .iter()
             .filter(|(_, b)| {
-                b.salted_org_digests.len() < MIN_SIGHTINGS_COHORT_K && b.last_seen_day < cutoff_day
+                b.salted_org_digests.len() < self.floor.cohort_min && b.last_seen_day < cutoff_day
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -301,14 +317,15 @@ impl SightingsAggregator {
         let promoted_keys: Vec<String> = self
             .buckets
             .iter()
-            .filter(|(_, b)| b.salted_org_digests.len() >= MIN_SIGHTINGS_COHORT_K)
+            .filter(|(_, b)| b.salted_org_digests.len() >= self.floor.cohort_min)
             .map(|(k, _)| k.clone())
             .collect();
         let promoted: Vec<PublishedSighting> = promoted_keys
             .iter()
             .filter_map(|k| {
                 let b = self.buckets.get(k)?;
-                let prevalence_bucket = bucket_for_count(b.salted_org_digests.len())?;
+                let prevalence_bucket =
+                    bucket_for_count(b.salted_org_digests.len(), self.floor.cohort_min)?;
                 Some(PublishedSighting {
                     kind: b.kind,
                     canonical_value: b.canonical_value.clone(),
@@ -390,8 +407,8 @@ impl SightingsAggregator {
     }
 }
 
-fn bucket_for_count(count: usize) -> Option<PrevalenceBucket> {
-    if count < MIN_SIGHTINGS_COHORT_K {
+fn bucket_for_count(count: usize, cohort_min: usize) -> Option<PrevalenceBucket> {
+    if count < cohort_min {
         None
     } else if count <= 20 {
         Some(PrevalenceBucket::From5To20)
@@ -413,7 +430,7 @@ mod tests {
             (ObservableKind::PackagePurl, "pkg:npm/public-bad-pkg"),
         ])
         .expect("public filter");
-        let mut agg = SightingsAggregator::new([7_u8; 32], filter);
+        let mut agg = SightingsAggregator::new([7_u8; 32], filter).expect("limits");
 
         let day_ms = 20_000 * MS_PER_DAY + 43_200_000;
         for idx in 0..4 {
@@ -484,7 +501,7 @@ mod tests {
                 .is_err()
         );
 
-        let mut agg = SightingsAggregator::new([9_u8; 32], filter);
+        let mut agg = SightingsAggregator::new([9_u8; 32], filter).expect("limits");
 
         assert!(matches!(
             agg.record_sighting(
@@ -549,7 +566,7 @@ mod tests {
             (ObservableKind::Domain, "case.example"),
         ])
         .expect("filter");
-        let mut agg = SightingsAggregator::new([7_u8; 32], filter);
+        let mut agg = SightingsAggregator::new([7_u8; 32], filter).expect("limits");
 
         let now_ms = 50 * MS_PER_DAY;
         // Backdated timestamp beyond 30-day window clamps to now_ms - 30d (day 20).
@@ -660,7 +677,7 @@ mod tests {
         let filter =
             PublicArtefactFilter::from_observables(&[(ObservableKind::Domain, "popular.example")])
                 .unwrap();
-        let mut agg = SightingsAggregator::new([3_u8; 32], filter);
+        let mut agg = SightingsAggregator::new([3_u8; 32], filter).expect("limits");
 
         let early_now = 5 * MS_PER_DAY;
         agg.record_sighting(
@@ -707,7 +724,7 @@ mod tests {
         let filter2 =
             PublicArtefactFilter::from_observables(&[(ObservableKind::Domain, "cap.example")])
                 .unwrap();
-        let mut capped_agg = SightingsAggregator::new([4_u8; 32], filter2);
+        let mut capped_agg = SightingsAggregator::new([4_u8; 32], filter2).expect("limits");
         for idx in 0..MAX_TRACKED_ORGS {
             capped_agg
                 .org_bucket_counts
@@ -734,13 +751,13 @@ mod tests {
                 .unwrap();
 
         let ascii_salt = *b"SALT_SECRET_BYTES_DO_NOT_LEAK_32";
-        let agg_ascii = SightingsAggregator::new(ascii_salt, filter.clone());
+        let agg_ascii = SightingsAggregator::new(ascii_salt, filter.clone()).unwrap();
         let dbg_ascii = format!("{agg_ascii:?}");
         assert!(dbg_ascii.contains("[REDACTED]"));
         assert!(!dbg_ascii.contains("SALT_SECRET"));
         assert!(!dbg_ascii.contains("DO_NOT_LEAK"));
 
-        let num_agg = SightingsAggregator::new([239_u8; 32], filter);
+        let num_agg = SightingsAggregator::new([239_u8; 32], filter).expect("limits");
         let dbg_num = format!("{num_agg:?}");
         assert!(dbg_num.contains("[REDACTED]"));
         assert!(!dbg_num.contains("239"));
@@ -757,11 +774,11 @@ mod tests {
             .map(|d| (ObservableKind::Domain, d.as_str()))
             .collect();
         let filter = PublicArtefactFilter::from_observables(&pairs).unwrap();
-        let mut agg = SightingsAggregator::new([11_u8; 32], filter);
+        let mut agg = SightingsAggregator::new([11_u8; 32], filter).expect("limits");
         let now_ms = 60 * MS_PER_DAY;
 
         for dom in &domains[..MAX_BUCKETS_PER_ORG] {
-            for org_idx in 0..MIN_SIGHTINGS_COHORT_K {
+            for org_idx in 0..agg.floor.cohort_min {
                 agg.record_sighting(
                     ObservableKind::Domain,
                     dom,

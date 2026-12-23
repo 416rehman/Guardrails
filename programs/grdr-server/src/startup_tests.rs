@@ -509,10 +509,10 @@ async fn a_start_refused_at_the_bootstrap_token_starts_no_worker() {
     );
 
     // The outbox loop, the certificate pin gate, the ceiling sync, the expired apply reaper,
-    // the GitOps sweep, support retention and the poller.
+    // the GitOps sweep, support retention, the poller and the intel mirror.
     let (_, started, spawned) = start_with_a_poller(true).await;
     assert!(started);
-    assert_eq!(spawned, 7);
+    assert_eq!(spawned, 8);
 }
 
 struct FakeSeedStore {
@@ -701,6 +701,7 @@ fn a_refused_integration_check_leaves_vpa_and_chat_hooks_unloaded() {
                 poller_sources: Vec::new(),
                 vpa_hooks: vec![vpa_spec()],
                 chat_callbacks: vec![chat_spec()],
+                intel_mirror: None,
             },
             None,
         )
@@ -736,6 +737,7 @@ fn a_refused_integration_check_leaves_vpa_and_chat_hooks_unloaded() {
                 poller_sources: vec![other_poller],
                 vpa_hooks: vec![vpa_spec()],
                 chat_callbacks: vec![chat_spec()],
+                intel_mirror: None,
             },
             None,
         )
@@ -750,6 +752,7 @@ fn a_refused_integration_check_leaves_vpa_and_chat_hooks_unloaded() {
             poller_sources: vec![declared_poller()],
             vpa_hooks: vec![vpa_spec()],
             chat_callbacks: vec![chat_spec()],
+            intel_mirror: None,
         },
         None,
     )
@@ -869,6 +872,7 @@ async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or
         super::services::Integrations {
             outbox: Some(opened),
             poller_sources: Vec::new(),
+            intel_mirror: None,
         },
     )
     .await;
@@ -918,6 +922,7 @@ async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or
         super::services::Integrations {
             outbox: Some(opened),
             poller_sources: Vec::new(),
+            intel_mirror: None,
         },
     )
     .await;
@@ -948,6 +953,7 @@ async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or
         super::services::Integrations {
             outbox: Some(opened),
             poller_sources: Vec::new(),
+            intel_mirror: None,
         },
     )
     .await

@@ -261,7 +261,7 @@ impl AppState {
         Ok(keys)
     }
 
-    pub(super) async fn record_org_intel_audit(
+    pub(crate) async fn record_org_intel_audit(
         &self,
         org_id: &OrgId,
         actor: &str,
