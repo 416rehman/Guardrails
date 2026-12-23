@@ -1,6 +1,6 @@
-// @vitest-environment node
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
+// @vitest-environment node
 
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
