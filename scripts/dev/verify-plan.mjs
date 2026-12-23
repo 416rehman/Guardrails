@@ -36,7 +36,6 @@ export function buildRustVerifyBatches(touchedCrates) {
     pFlags.push("-p", crate);
   }
   return [
-    ["cargo", "clean", "--locked", "--workspace"],
     ["cargo", "clippy", "--locked", ...pFlags, "--all-targets", "--", "-D", "warnings"],
     ["cargo", "test", "--locked", ...pFlags],
   ];

@@ -21,8 +21,9 @@ use super::records::{Header, Lifecycle, Manifest};
 use super::scan::{ScanScope, root_digest, scan_workspace};
 use super::session_index::{RecordingSnapshot, SessionIndex};
 use crate::fs_hardening::{
-    atomic_write_private_in_verified_dir_with_sync, ensure_private_dir_all, is_symlink_or_reparse,
-    read_bounded_nofollow, redact_path_label, sync_parent_dir,
+    FsCheckError, OpenReadError, atomic_write_private_in_verified_dir_with_sync,
+    ensure_private_dir_all_checked, is_symlink_or_reparse, read_bounded_nofollow_checked,
+    redact_path_label, sync_parent_dir,
 };
 
 #[cfg(unix)]
@@ -65,6 +66,13 @@ impl std::fmt::Debug for WorkspaceBaselineStore {
     }
 }
 
+fn map_fs_check_err(err: FsCheckError) -> BaselineError {
+    match err {
+        FsCheckError::UnsafePath(detail) => BaselineError::UnsafePath(detail),
+        FsCheckError::Io(detail) => BaselineError::Io(detail),
+    }
+}
+
 pub(super) fn validate_session_id(session_id: &str) -> Result<(), BaselineError> {
     if session_id.is_empty()
         || session_id.len() > MAX_SESSION_ID_BYTES
@@ -90,7 +98,7 @@ impl WorkspaceBaselineStore {
     ) -> Result<Self, BaselineError> {
         validate_workspace_baseline(&limits)
             .map_err(|err| BaselineError::Record(format!("invalid limits: {err}")))?;
-        ensure_private_dir_all(dir).map_err(BaselineError::Io)?;
+        ensure_private_dir_all_checked(dir).map_err(map_fs_check_err)?;
         let dir = fs::canonicalize(dir).map_err(|err| io_error("resolve", dir, &err))?;
         verify_dir_nofollow(&dir)?;
         Ok(Self {
@@ -145,11 +153,11 @@ impl WorkspaceBaselineStore {
         };
         let snapshot_dir = self.snapshot_path(&header.snapshot_id)?;
         let staging_dir = self.dir.join(format!(".staging-{}", header.snapshot_id));
-        ensure_private_dir_all(&staging_dir).map_err(BaselineError::Io)?;
+        ensure_private_dir_all_checked(&staging_dir).map_err(map_fs_check_err)?;
         let init_res = (|| -> Result<(), BaselineError> {
             for sub in [CAPTURES_DIR, BLOBS_DIR, RESTORES_DIR] {
                 let sub_path = staging_dir.join(sub);
-                ensure_private_dir_all(&sub_path).map_err(BaselineError::Io)?;
+                ensure_private_dir_all_checked(&sub_path).map_err(map_fs_check_err)?;
             }
             self.write_json(
                 &staging_dir.join(MANIFEST_FILE),
@@ -227,7 +235,7 @@ impl WorkspaceBaselineStore {
         let dir = self.snapshot_path(snapshot_id)?;
         match fs::symlink_metadata(&dir) {
             Ok(meta) if !is_symlink_or_reparse(&meta) && meta.is_dir() => Ok(dir),
-            Ok(_) => Err(BaselineError::Record(format!(
+            Ok(_) => Err(BaselineError::UnsafePath(format!(
                 "snapshot {} is not a regular directory",
                 redact_id(snapshot_id)
             ))),
@@ -263,8 +271,12 @@ impl WorkspaceBaselineStore {
         max_bytes: u64,
     ) -> Result<T, BaselineError> {
         let max = usize::try_from(max_bytes).unwrap_or(usize::MAX);
-        let bytes = read_bounded_nofollow(path, max)
-            .map_err(|err| BaselineError::Record(format!("{}: {err}", redact_path_label(path))))?;
+        let bytes = read_bounded_nofollow_checked(path, max).map_err(|err| match err {
+            OpenReadError::UnsafePath(detail) => BaselineError::UnsafePath(detail),
+            OpenReadError::Io(err) => {
+                BaselineError::Record(format!("{}: {err}", redact_path_label(path)))
+            }
+        })?;
         serde_json::from_slice(&bytes)
             .map_err(|err| BaselineError::Record(format!("{}: {err}", redact_path_label(path))))
     }

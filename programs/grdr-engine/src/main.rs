@@ -9,6 +9,7 @@
 
 mod codec;
 mod detections;
+mod discovery;
 mod infer_client;
 mod intel_match;
 mod pipeline;
@@ -40,11 +41,13 @@ use grdr_wire::peer_auth::{
     Evidence, OsPeerClaims, Profile, Refusal, ServerIdentityPolicy, accept,
 };
 
+use crate::discovery::DiscoveryState;
 use crate::pipeline::StatelessEngine;
 use crate::reply_fit::fit_engine_result;
 use crate::types::{
     Args, BindWorkspaceBaselineEnvelope, CREDIT_REPLENISH_BATCH, DAEMON_HEARTBEAT_TIMEOUT_MS,
-    ERROR_CODE_INVALID_BUNDLE, EngineError, IntelPacksSyncEnvelope, LOCAL_CMD_BIND_BASELINE,
+    ERROR_CODE_INVALID_BUNDLE, ERROR_CODE_INVALID_DISCOVERY, EngineError, IntelPacksSyncEnvelope,
+    LOCAL_CMD_BIND_BASELINE, LOCAL_CMD_CATALOGUE_PACKS_SYNC, LOCAL_CMD_DISCOVER,
     LOCAL_CMD_INTEL_PACKS_SYNC, LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT,
     LOCAL_CMD_RECORD_MCP_OBSERVATION, LOCAL_CMD_SNAPSHOT_EXPORT, LOCAL_CMD_SNAPSHOT_SYNC,
     LOCAL_CMD_SPAWN_QUARANTINED_CHILD, LOCAL_CMD_TRUST_KEYS_SYNC, RECORD_TYPE_COMPILED_DOWN,
@@ -228,6 +231,7 @@ pub(crate) fn run_engine_stream_loop<L: ProtoTransportIo>(
         detect_mode,
         infer_bin,
     )?;
+    let mut discovery = DiscoveryState::new()?;
 
     // Send ReadyFrame only after engine initialization completes so the daemon's
     // post-handshake request budget never expires while rules compile on loaded hosts.
@@ -305,7 +309,7 @@ pub(crate) fn run_engine_stream_loop<L: ProtoTransportIo>(
             Some(WirePayload::LocalRequest(req)) => {
                 engine.last_daemon_hb_mono_ms = mono_ms_checked(&clock)?;
                 let (ok, error_code, message, payload) =
-                    match handle_control_request(&mut engine, &req, now_wall) {
+                    match handle_control_request(&mut engine, &mut discovery, &req, now_wall) {
                         Ok((message, payload)) => (true, String::new(), message, payload),
                         Err(err) if req.argument == LOCAL_CMD_INTEL_PACKS_SYNC => (
                             false,
@@ -313,6 +317,19 @@ pub(crate) fn run_engine_stream_loop<L: ProtoTransportIo>(
                             err.to_string(),
                             Vec::new(),
                         ),
+                        Err(err)
+                            if matches!(
+                                req.argument.as_str(),
+                                LOCAL_CMD_CATALOGUE_PACKS_SYNC | LOCAL_CMD_DISCOVER
+                            ) =>
+                        {
+                            (
+                                false,
+                                ERROR_CODE_INVALID_DISCOVERY.to_owned(),
+                                err.to_string(),
+                                Vec::new(),
+                            )
+                        }
                         Err(err) => return Err(err),
                     };
                 let reply = WireFrame::with_payload(
@@ -350,6 +367,7 @@ pub(crate) fn run_engine_stream_loop<L: ProtoTransportIo>(
 
 fn handle_control_request(
     engine: &mut StatelessEngine,
+    discovery: &mut DiscoveryState,
     req: &LocalRequestFrame,
     now_wall: jiff::Timestamp,
 ) -> Result<(String, Vec<u8>), EngineError> {
@@ -372,6 +390,8 @@ fn handle_control_request(
             Ok((engine.sync_trust_keys(env), Vec::new()))
         }
         LOCAL_CMD_INTEL_PACKS_SYNC => sync_intel_packs(engine, &req.payload),
+        LOCAL_CMD_CATALOGUE_PACKS_SYNC => discovery::sync_catalogue_packs(discovery, &req.payload),
+        LOCAL_CMD_DISCOVER => discovery::discover(discovery, &req.payload),
         LOCAL_CMD_SPAWN_QUARANTINED_CHILD => {
             let env: SpawnQuarantinedChildEnvelope =
                 serde_json::from_slice(&req.payload).map_err(|e| {
