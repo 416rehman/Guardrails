@@ -15,9 +15,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthContext;
 
-use super::AppState;
 use super::kv::{Expect, tenant_key, tenant_prefix};
 use super::surfaces_exports::{OutboxMode, org_owns_device, org_owns_finding, owns_unassigned};
+use super::{AppState, AuditActor};
 
 const NS_SESSION_SPONSORS: &str = "access.session_sponsors";
 
@@ -143,13 +143,13 @@ impl AppState {
 
     pub async fn update_finding(
         &self,
-        org_id: &str,
         finding_id: &str,
-        actor: &str,
         input: UpdateFindingInput,
+        auth: &AuthContext,
     ) -> Result<Finding, CodedError> {
+        let org_id = auth.tenant_id.as_str();
         super::device_credentials::ensure_tenant_realm(org_id)?;
-        let actor = super::connect::require_non_empty_actor(actor, "Finding update")?;
+        let actor = AuditActor::from_auth(auth)?;
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let finding = {
@@ -181,7 +181,10 @@ impl AppState {
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "finding.lifecycle_updated".into(),
-                    actor: actor.to_owned(),
+                    actor: actor.id,
+                    actor_kind: actor.kind,
+                    acting_as: actor.acting_as,
+                    repeat_count: None,
                     summary: format!(
                         "Updated finding `{}` to {:?}{}",
                         updated.title,
@@ -211,17 +214,18 @@ impl AppState {
         Ok(finding)
     }
 
-    pub(crate) async fn set_kill_switch_as(
+    pub(crate) async fn set_kill_switch(
         &self,
         auth: &AuthContext,
         input: KillSwitchInput,
     ) -> Result<KillSwitchState, CodedError> {
         let org_id = auth.tenant_id.as_str();
+        super::device_credentials::ensure_tenant_realm(org_id)?;
+        let actor = AuditActor::from_auth(auth)?;
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let target_id = input.target_id.clone();
         let scope = input.scope;
-        let actor = auth.principal_id.clone();
         let next = match input.action {
             KillAction::Release => KillSwitchState::Inactive,
             KillAction::Freeze => {
@@ -275,7 +279,10 @@ impl AppState {
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "kill_switch.updated".into(),
-                    actor,
+                    actor: actor.id,
+                    actor_kind: actor.kind,
+                    acting_as: actor.acting_as,
+                    repeat_count: None,
                     summary,
                     target: "kill-switch".into(),
                     org_id: Some(org_id.to_owned()),
@@ -298,18 +305,23 @@ impl AppState {
     /// Records a fallback audit entry when a confirmed tenant call succeeded without emitting one.
     pub(crate) async fn record_confirmed_action_audit(
         &self,
-        org_id: &str,
-        principal_id: &str,
+        auth: &AuthContext,
         method: &str,
         evidence_note: &str,
     ) -> Result<(), CodedError> {
+        let org_id = auth.tenant_id.as_str();
+        super::device_credentials::ensure_tenant_realm(org_id)?;
+        let actor = AuditActor::from_auth(auth)?;
         let now = Timestamp::now();
         let entry = AuditEntry {
             policy_change: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
             kind: "action.confirmed".into(),
-            actor: principal_id.to_owned(),
+            actor: actor.id,
+            actor_kind: actor.kind,
+            acting_as: actor.acting_as,
+            repeat_count: None,
             summary: format!("{method} confirmed [confirm: {evidence_note}]"),
             target: method.to_owned(),
             org_id: Some(org_id.to_owned()),
@@ -319,7 +331,6 @@ impl AppState {
             storage.upsert_audit_entry(&entry)?;
         }
         guard.audit.insert(0, entry);
-        guard.audit.truncate(super::MAX_RETAINED_EVENTS);
         self.observe_live_feed(&guard);
         self.bump_revision(CollectionKind::AuditEvents);
         Ok(())

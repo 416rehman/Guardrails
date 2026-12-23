@@ -8,6 +8,9 @@ mod approval_decision;
 #[cfg(test)]
 mod approval_decision_tests;
 mod approval_policy;
+pub(crate) mod audit_actor;
+mod audit_limiter;
+mod audit_retention;
 mod browser;
 #[cfg(any(test, feature = "demo-seed"))]
 pub(crate) mod browser_demo;
@@ -30,6 +33,7 @@ mod deployment_credentials;
 pub(crate) mod detection_packs;
 pub(crate) mod device_admission;
 pub(crate) mod device_audit;
+pub(crate) use audit_actor::AuditActor;
 mod integration_suppression;
 pub(crate) use device_audit::AUDIT_ACCESS;
 #[cfg(test)]
@@ -280,6 +284,8 @@ pub struct AppState {
     pub(crate) support_request_gate: Arc<tokio::sync::Mutex<()>>,
     /// Serialises pending support audit flushes inside one process.
     pub(crate) support_flush_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Counts routine audit entries per subject so a burst is merged into one counted entry.
+    pub(crate) audit_limiter: Arc<std::sync::Mutex<audit_limiter::AuditLimiter>>,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
     pub(crate) detect: Arc<crate::detect::DetectHost>,
     pub(crate) activity_reads: Arc<activity_reads::ActivityReadGate>,

@@ -26,6 +26,14 @@ Use `ListAuditEvents` with `target = "RULE_ID"` to look up a rule by ID, includi
 after deletion. Add a `kind` filter to narrow the result. The audit JSONL and OCSF
 exports include the same change details.
 
+## Audit history
+
+The audit history keeps every entry for the organisation's audit retention (`audit_days`, an active legal hold on the audit class keeps what it covers) and is never cut by how many entries there are. Each entry names the principal the request signed in as, with its kind (person, service account, agent session, device, not signed in or server) and, for provider staff, the organisation they acted as; a name in a request body is never used. A change that reaches the store with no signed-in principal is refused with `GRDR-API-0401`.
+
+[`contracts/audit_kinds.json`](../../contracts/audit_kinds.json) declares each kind's retention class and what its target opens in the Console. Kinds not listed are kept as security entries. Routine kinds are bounded per subject instead: `server.rest.audit_routine_per_subject` entries per `audit_subject_window_secs` for each device, enrolment credential or reporting source, after which repeats are counted on the last recorded entry (`repeat_count`), so a burst of check-ins never displaces a policy change. Operator actions such as backup drills are recorded in the Operator audit trail, not in an organisation's history.
+
+`ListAuditEvents` filters by `actor`, `actor_kind`, `kind`, `target` and `timestamp`. `ExportAuditJsonl` takes `from` and `until` (RFC 3339, `until` excluded) and returns up to `server.rest.page_size_max` records per call, oldest first, with `next_page_token` to resume until it is empty. The Console shows both under Settings, Audit log.
+
 The Guardrails server. It serves the web Console for your organisation and a separate Operator interface for whoever runs the deployment, and stores the events, findings, policies and users behind them.
 
 ## Who uses it

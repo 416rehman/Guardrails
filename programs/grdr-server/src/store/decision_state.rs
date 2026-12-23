@@ -1,19 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::{BTreeMap, HashSet};
+
 use grdr_comply::HoldLifecycle;
 use grdr_core::detect;
 use grdr_model::eval::add_seconds;
 use grdr_model::{
-    ActionAttempt, ApprovalGrade, ApprovalRequest, ApprovalState, DecisionReceipt, PolicyPack,
-    Verdict,
+    ActionAttempt, ApprovalGrade, ApprovalRequest, ApprovalState, DecisionReceipt, Mode,
+    PolicyPack, Verdict,
 };
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use super::device_audit::keep_within_budgets;
+use super::surfaces_comply_helpers::build_retention_summary;
 use super::surfaces_suppressions::finding_is_suppressed;
 use super::{MAX_RETAINED_EVENTS, StoreData};
+
+/// Hard ceiling on retained review items in memory so adversarial Deny/StepUp/Watch floods stay
+/// bounded without displacing review items during routine Allow traffic.
+const EMERGENCY_RETAINED_RECEIPTS_MAX: usize = MAX_RETAINED_EVENTS.saturating_mul(4);
+
+fn drop_priority(receipt: &DecisionReceipt) -> u8 {
+    match (receipt.verdict, receipt.mode_applied) {
+        (Verdict::Allow, Some(Mode::Watch)) => 0,
+        (Verdict::Modify | Verdict::Defer, _) => 1,
+        (Verdict::StepUp, _) => 2,
+        (Verdict::Deny, _) => 3,
+        (Verdict::Allow, _) => 0,
+    }
+}
 
 pub(crate) fn record_attempt_and_receipt(
     guard: &mut StoreData,
@@ -76,6 +92,36 @@ pub(crate) fn record_receipt_side_effects(
     }
 }
 
+/// Whether the review queue shows a decision: anything that was not a plain allow stays until it
+/// is resolved or ages out, however many routine decisions follow it.
+fn is_review_item(receipt: &DecisionReceipt) -> bool {
+    receipt.verdict != Verdict::Allow || receipt.mode_applied == Some(Mode::Watch)
+}
+
+fn owner_opt<'a>(guard: &'a StoreData, receipt: &DecisionReceipt) -> Option<&'a str> {
+    guard
+        .respond
+        .device_orgs
+        .get(&receipt.device_id)
+        .or_else(|| guard.respond.session_orgs.get(&receipt.session_id))
+        .map(String::as_str)
+}
+
+fn owner_of<'a>(guard: &'a StoreData, receipt: &DecisionReceipt) -> &'a str {
+    owner_opt(guard, receipt).unwrap_or(crate::auth::DEFAULT_TENANT)
+}
+
+/// The instant before which an organisation's decisions have aged out; `None` when it keeps
+/// them without limit.
+fn decision_cutoff(guard: &StoreData, org: &str, now: Timestamp) -> Option<Timestamp> {
+    let retention = &guard.defaults.config.retention;
+    let days = match guard.effective_compliance_for(org) {
+        Some(comp) => build_retention_summary(&comp, org, retention).decision_days,
+        None => retention.decision_days,
+    };
+    (days > 0).then(|| add_seconds(now, -i64::from(days).saturating_mul(86_400)))
+}
+
 fn has_any_active_hold(guard: &StoreData) -> bool {
     guard.surfaces.compliance_by_org.values().any(|c| {
         c.legal_holds
@@ -127,78 +173,141 @@ fn is_record_held(
     }
 }
 
+/// Keeps the newest routine decisions within `MAX_RETAINED_EVENTS`, every review item inside its
+/// organisation's decision retention window, and every record pinned by an active legal hold.
 pub(crate) fn trim_retained(guard: &mut StoreData) {
     let enforce_holds = has_any_active_hold(guard);
+    if guard.receipts.len() > MAX_RETAINED_EVENTS {
+        let now = Timestamp::now();
+        let held_ids: HashSet<String> = if enforce_holds {
+            guard
+                .receipts
+                .iter()
+                .filter(|r| {
+                    is_record_held(
+                        guard,
+                        owner_opt(guard, r),
+                        &r.session_id,
+                        &r.device_id,
+                        None,
+                    )
+                })
+                .map(|r| r.receipt_id.clone())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let mut excess = guard.receipts.len().saturating_sub(MAX_RETAINED_EVENTS);
+        let mut dropped = Vec::new();
+        let mut kept = Vec::with_capacity(guard.receipts.len());
+        for receipt in std::mem::take(&mut guard.receipts) {
+            if excess > 0 && !is_review_item(&receipt) && !held_ids.contains(&receipt.receipt_id) {
+                excess = excess.saturating_sub(1);
+                dropped.push(receipt);
+            } else {
+                kept.push(receipt);
+            }
+        }
+        guard.receipts = kept;
+        if excess > 0 {
+            let mut cutoffs: BTreeMap<String, Option<Timestamp>> = BTreeMap::new();
+            let (aged, current): (Vec<_>, Vec<_>) = std::mem::take(&mut guard.receipts)
+                .into_iter()
+                .partition(|receipt| {
+                    if held_ids.contains(&receipt.receipt_id) {
+                        return false;
+                    }
+                    let org = owner_of(guard, receipt);
+                    let cutoff = *cutoffs
+                        .entry(org.to_owned())
+                        .or_insert_with(|| decision_cutoff(guard, org, now));
+                    cutoff.is_some_and(|cutoff| receipt.decided_at < cutoff)
+                });
+            guard.receipts = current;
+            dropped.extend(aged);
+        }
+        if guard.receipts.len() > EMERGENCY_RETAINED_RECEIPTS_MAX {
+            let overflow = guard
+                .receipts
+                .len()
+                .saturating_sub(EMERGENCY_RETAINED_RECEIPTS_MAX);
+            let mut order: Vec<(usize, u8, Timestamp)> = guard
+                .receipts
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| !held_ids.contains(&r.receipt_id))
+                .map(|(i, r)| (i, drop_priority(r), r.decided_at))
+                .collect();
+            order.sort_by_key(|(_, prio, at)| (*prio, *at));
+            let evict: HashSet<usize> = order
+                .into_iter()
+                .take(overflow)
+                .map(|(i, _, _)| i)
+                .collect();
+            let mut kept = Vec::with_capacity(guard.receipts.len().saturating_sub(evict.len()));
+            for (i, receipt) in std::mem::take(&mut guard.receipts).into_iter().enumerate() {
+                if evict.contains(&i) {
+                    dropped.push(receipt);
+                } else {
+                    kept.push(receipt);
+                }
+            }
+            guard.receipts = kept;
+        }
+        for receipt in &dropped {
+            let owner = guard
+                .respond
+                .device_orgs
+                .get(&receipt.device_id)
+                .or_else(|| guard.respond.session_orgs.get(&receipt.session_id))
+                .map(String::as_str);
+            guard.retained.record(owner, receipt.decided_at, now);
+        }
+    }
     if guard.attempts.len() > MAX_RETAINED_EVENTS {
-        let drop_count = guard.attempts.len().saturating_sub(MAX_RETAINED_EVENTS);
-        if enforce_holds {
-            let mut remaining = drop_count;
-            let mut keep = Vec::with_capacity(guard.attempts.len());
-            let drained = std::mem::take(&mut guard.attempts);
-            for attempt in drained {
-                let owner = guard
-                    .respond
-                    .device_orgs
-                    .get(&attempt.device_id)
-                    .or_else(|| guard.respond.session_orgs.get(&attempt.session_id))
-                    .map(String::as_str);
-                if remaining > 0
-                    && !is_record_held(
+        let referenced: HashSet<String> = guard
+            .receipts
+            .iter()
+            .filter(|receipt| is_review_item(receipt))
+            .map(|receipt| receipt.attempt_id.clone())
+            .collect();
+        let held_attempts: HashSet<String> = if enforce_holds {
+            guard
+                .attempts
+                .iter()
+                .filter(|attempt| {
+                    let owner = guard
+                        .respond
+                        .device_orgs
+                        .get(&attempt.device_id)
+                        .or_else(|| guard.respond.session_orgs.get(&attempt.session_id))
+                        .map(String::as_str);
+                    is_record_held(
                         guard,
                         owner,
                         &attempt.session_id,
                         &attempt.device_id,
                         attempt.user_id.as_deref(),
                     )
-                {
-                    remaining = remaining.saturating_sub(1);
-                } else {
-                    keep.push(attempt);
-                }
-            }
-            guard.attempts = keep;
+                })
+                .map(|attempt| attempt.id.clone())
+                .collect()
         } else {
-            guard.attempts.drain(..drop_count);
-        }
+            HashSet::new()
+        };
+        let mut excess = guard.attempts.len().saturating_sub(MAX_RETAINED_EVENTS);
+        let kept: Vec<_> = std::mem::take(&mut guard.attempts)
+            .into_iter()
+            .filter(|attempt| {
+                let drop = excess > 0
+                    && !referenced.contains(&attempt.id)
+                    && !held_attempts.contains(&attempt.id);
+                excess = excess.saturating_sub(usize::from(drop));
+                !drop
+            })
+            .collect();
+        guard.attempts = kept;
     }
-    if guard.receipts.len() > MAX_RETAINED_EVENTS {
-        let drop_count = guard.receipts.len().saturating_sub(MAX_RETAINED_EVENTS);
-        let now = Timestamp::now();
-        if enforce_holds {
-            let mut remaining = drop_count;
-            let mut keep = Vec::with_capacity(guard.receipts.len());
-            let drained = std::mem::take(&mut guard.receipts);
-            for receipt in drained {
-                let owner = guard
-                    .respond
-                    .device_orgs
-                    .get(&receipt.device_id)
-                    .or_else(|| guard.respond.session_orgs.get(&receipt.session_id))
-                    .map(String::as_str);
-                if remaining > 0
-                    && !is_record_held(guard, owner, &receipt.session_id, &receipt.device_id, None)
-                {
-                    remaining = remaining.saturating_sub(1);
-                    guard.retained.record(owner, receipt.decided_at, now);
-                } else {
-                    keep.push(receipt);
-                }
-            }
-            guard.receipts = keep;
-        } else {
-            let orgs = &guard.respond;
-            for dropped in guard.receipts.drain(..drop_count) {
-                let owner = orgs
-                    .device_orgs
-                    .get(&dropped.device_id)
-                    .or_else(|| orgs.session_orgs.get(&dropped.session_id));
-                guard
-                    .retained
-                    .record(owner.map(String::as_str), dropped.decided_at, now);
-            }
-        }
-    }
-    keep_within_budgets(&mut guard.audit);
 }
 
 pub(crate) fn bump_rule_counters(guard: &mut StoreData, org_id: &str, receipt: &DecisionReceipt) {
@@ -252,4 +361,114 @@ pub(crate) fn expire_pending_approvals(approvals: &mut [ApprovalRequest], now: T
         }
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
+
+    use super::*;
+
+    fn pair(n: usize, verdict: Verdict, mode: Option<Mode>) -> (ActionAttempt, DecisionReceipt) {
+        let attempt: ActionAttempt = serde_json::from_value(serde_json::json!({
+            "id": format!("att_{n}"),
+            "session_id": "sess_1",
+            "device_id": "dev_1",
+            "device_name": "laptop",
+            "agent_name": "claude-code",
+            "action_class": "file.read",
+            "control_point": "hook",
+            "target": format!("/tmp/{n}"),
+            "summary": "Read a file",
+            "timestamp": "2026-12-01T10:00:00Z",
+        }))
+        .expect("attempt");
+        let receipt = DecisionReceipt {
+            receipt_id: format!("rcp_{n}"),
+            attempt_id: attempt.id.clone(),
+            session_id: "sess_1".into(),
+            device_id: "dev_1".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::FileRead,
+            control_point: ControlPoint::Hook,
+            target: format!("/tmp/{n}"),
+            verdict,
+            would_be: None,
+            rule_id: None,
+            pack_id: None,
+            mode_applied: mode,
+            grant_id: None,
+            reason: "Test".into(),
+            next_step: String::new(),
+            receipt_digest: String::new(),
+            decided_at: Timestamp::now(),
+            key_id: None,
+            signature: None,
+            signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
+        };
+        (attempt, receipt)
+    }
+
+    #[test]
+    fn routine_decisions_never_push_a_blocked_or_watched_one_out_of_the_review_queue() {
+        let mut data = StoreData::default();
+        let mut push = |n: usize, verdict, mode| {
+            let (attempt, receipt) = pair(n, verdict, mode);
+            data.attempts.push(attempt);
+            data.receipts.push(receipt);
+        };
+        push(0, Verdict::Deny, Some(Mode::Block));
+        push(1, Verdict::Allow, Some(Mode::Watch));
+        for n in 2..(MAX_RETAINED_EVENTS + 40) {
+            push(n, Verdict::Allow, None);
+        }
+
+        trim_retained(&mut data);
+
+        let kept: Vec<&str> = data
+            .receipts
+            .iter()
+            .map(|r| r.receipt_id.as_str())
+            .collect();
+        assert!(kept.contains(&"rcp_0"), "the blocked decision stays");
+        assert!(kept.contains(&"rcp_1"), "the watched decision stays");
+        assert_eq!(data.receipts.len(), MAX_RETAINED_EVENTS);
+        assert!(
+            !kept.contains(&"rcp_2"),
+            "the oldest routine decision leaves first"
+        );
+        let attempts: Vec<&str> = data.attempts.iter().map(|a| a.id.as_str()).collect();
+        assert!(attempts.contains(&"att_0") && attempts.contains(&"att_1"));
+        assert_eq!(data.attempts.len(), MAX_RETAINED_EVENTS);
+    }
+
+    #[test]
+    fn emergency_ceiling_caps_review_item_flood_and_prefers_keeping_denies() {
+        let mut data = StoreData::default();
+        let total = EMERGENCY_RETAINED_RECEIPTS_MAX + 50;
+        for n in 0..total {
+            let (verdict, mode) = if n < 100 {
+                (Verdict::Allow, Some(Mode::Watch))
+            } else {
+                (Verdict::Deny, Some(Mode::Block))
+            };
+            let (attempt, receipt) = pair(n, verdict, mode);
+            data.attempts.push(attempt);
+            data.receipts.push(receipt);
+        }
+
+        trim_retained(&mut data);
+
+        assert_eq!(data.receipts.len(), EMERGENCY_RETAINED_RECEIPTS_MAX);
+        assert!(
+            data.receipts
+                .iter()
+                .filter(|r| r.verdict == Verdict::Deny)
+                .count()
+                == total - 100
+        );
+        assert_eq!(data.retained.unassigned.dropped_receipts, 50);
+    }
 }

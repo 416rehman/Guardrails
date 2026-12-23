@@ -19,13 +19,13 @@ use grdr_comply::{
 };
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{
-    ApprovalRequest, ApprovalState, AuditEntry, CodedError, FindingLifecycle,
+    ApprovalRequest, ApprovalState, AuditActorKind, AuditEntry, CodedError, FindingLifecycle,
     IntegrationHealthState,
 };
 
-use crate::store::StoreData;
 use crate::store::surfaces_comply_helpers::{clean_customer_basis, comply_to_coded};
 use crate::store::surfaces_types::{ComplianceGovernanceState, PendingCaptureChange};
+use crate::store::{AuditActor, StoreData};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ServerPrivacyDocsBundle {
@@ -392,10 +392,13 @@ pub(crate) fn activate_due_capture_and_audit(
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
             kind: "compliance.capture.activated".to_owned(),
-            actor: pending.actor,
+            actor: AuditActor::system().id,
+            actor_kind: AuditActorKind::System,
+            acting_as: None,
+            repeat_count: None,
             summary: format!(
-                "Activated scheduled capture increase to `{}` after advance notice",
-                pending.target_capture_level
+                "Activated scheduled capture increase to `{}` after advance notice, scheduled by {}",
+                pending.target_capture_level, pending.actor
             ),
             target: "compliance-capture".to_owned(),
             org_id: pending.organisation.or_else(|| Some(tenant_id.to_owned())),

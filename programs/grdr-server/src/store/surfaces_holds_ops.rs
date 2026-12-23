@@ -14,6 +14,7 @@ use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 use crate::auth::AuthContext;
 
 use super::super::AppState;
+use super::super::AuditActor;
 use super::super::surfaces_comply_helpers::{comply_to_coded, hold_lifecycle_str};
 use super::super::surfaces_comply_seed::ensure_compliance_seeded_for;
 use super::super::surfaces_exports::{OutboxMode, tenant_evidence_for_org};
@@ -164,7 +165,7 @@ impl AppState {
             &auth.tenant_id,
             now,
             "compliance.hold.released",
-            distinct_approvers.join(" + "),
+            AuditActor::person(distinct_approvers.join(" + ")),
             auth.with_confirm_note(format!(
                 "Released legal hold {} [quorum: {}]",
                 released.hold_id,
@@ -318,7 +319,7 @@ impl AppState {
             &auth.tenant_id,
             now,
             "compliance.hold.renewed",
-            distinct_approvers.join(" + "),
+            AuditActor::person(distinct_approvers.join(" + ")),
             auth.with_confirm_note(format!(
                 "Renewed legal hold {} until {} [quorum: {}]",
                 renewed.hold_id,
@@ -411,7 +412,7 @@ impl AppState {
                 tenant_id,
                 now,
                 "compliance.hold.review_overdue",
-                "system".to_owned(),
+                AuditActor::system(),
                 item.detail,
                 safe_hold_id,
             );

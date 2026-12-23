@@ -3,14 +3,12 @@
 
 //! Read-path support access queries and atomic first-read audit accounting (`design/21` sections 8 and 17).
 
-use grdr_model::AuditEntry;
 use grdr_proto::api::operator_support::ListSupportGrantsResponse;
 use jiff::Timestamp;
 
 use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 
-use super::AppState;
 use super::support_access::require_named_operator;
 use super::support_access_audit::LIVE_TOPIC;
 use super::support_access_ops::{OperatorCall, summary};
@@ -19,6 +17,7 @@ use super::support_access_store::{
     undo_counted_read,
 };
 use super::support_policy::{SupportAction, SupportTarget, authorize};
+use super::{AppState, AuditActor};
 
 /// Verified grant and timestamp held between pre-read authorisation and post-audit commit.
 pub(crate) struct PreparedSupportRead {
@@ -41,15 +40,16 @@ impl AppState {
             .iter()
             .filter(|record| record.kind.starts_with("support."))
             .take(self.limits.server.operator.max_audit_entries)
-            .map(|record| AuditEntry {
-                id: record.id.clone(),
-                org_id: None,
-                timestamp: record.recorded_at,
-                kind: record.kind.clone(),
-                actor: record.actor.clone(),
-                summary: record.summary.clone(),
-                target: record.target.clone(),
-                policy_change: None,
+            .map(|record| {
+                let mut entry = AuditActor::person(record.actor.clone()).entry(
+                    record.recorded_at,
+                    record.kind.clone(),
+                    record.target.clone(),
+                    record.summary.clone(),
+                    None,
+                );
+                entry.id = record.id.clone();
+                entry
             })
             .collect();
         Ok(ListSupportGrantsResponse {

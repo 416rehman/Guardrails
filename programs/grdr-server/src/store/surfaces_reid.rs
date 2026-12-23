@@ -17,11 +17,11 @@ use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
 use crate::auth::AuthContext;
 
-use super::super::AppState;
 use super::super::surfaces_comply_helpers::{comply_to_coded, reid_to_proto};
 use super::super::surfaces_comply_seed::ensure_compliance_seeded_for;
 use super::super::surfaces_exports::{OutboxMode, tenant_evidence_for_org};
 use super::super::surfaces_types::{DisclosureRecord, ReidLifecycle, ReidentificationRecord};
+use super::super::{AppState, AuditActor};
 use super::push_compliance_audit;
 
 impl AppState {
@@ -102,7 +102,7 @@ impl AppState {
             &auth.tenant_id,
             now,
             "privacy.reidentification.requested",
-            requester,
+            AuditActor::from_auth(auth)?,
             auth.with_confirm_note(format!(
                 "Requested two-approver re-identification for {pseudonym}"
             )),
@@ -267,7 +267,7 @@ impl AppState {
             &auth.tenant_id,
             now,
             "privacy.reidentification.approved",
-            audit_actor,
+            AuditActor::person(audit_actor),
             auth.with_confirm_note(format!(
                 "Approval {}/{required} recorded for {} [quorum: {}]",
                 updated_rec.approvers.len(),

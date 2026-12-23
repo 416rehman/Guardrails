@@ -9,12 +9,11 @@ use grdr_comply::{
     RetentionPreset, format_utc_quarter, required_quorum_count, schedule_capture_change,
     validate_works_council_quorum,
 };
+use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
-use grdr_model::{AuditEntry, CodedError};
 use grdr_proto::api::surfaces::RetentionStateSummary;
 
 use crate::auth::AuthContext;
-use crate::store::StoreData;
 use crate::store::surfaces_comply::ops::{
     capture_level_str, extend_pending_capture_for_works_council, parse_capture_level,
 };
@@ -22,6 +21,7 @@ use crate::store::surfaces_comply_helpers::{build_retention_summary, comply_to_c
 use crate::store::surfaces_types::{
     ComplianceGovernanceState, DisclosureRecord, PendingCaptureChange, PendingProfileDowngrade,
 };
+use crate::store::{AuditActor, StoreData};
 
 pub(crate) struct DowngradeProposal<'a> {
     pub(crate) tenant_id: &'a str,
@@ -121,18 +121,15 @@ pub(crate) fn stage_or_complete_downgrade(
     if staged_summary.is_some() {
         guard.audit.insert(
             0,
-            AuditEntry {
-                policy_change: None,
-                id: format!("aud_{}", Uuid::now_v7().simple()),
-                timestamp: input.now,
-                kind: "compliance.retention.downgrade_proposed".to_owned(),
-                actor: input.actor.to_owned(),
-                summary: input.auth.with_confirm_note(format!(
+            AuditActor::from_auth(input.auth)?.entry(
+                input.now,
+                "compliance.retention.downgrade_proposed".to_owned(),
+                "compliance-retention".to_owned(),
+                input.auth.with_confirm_note(format!(
                     "Proposed works-council privacy downgrade ({staged_count}/{required} co-approver quorum)"
                 )),
-                target: "compliance-retention".to_owned(),
-                org_id: Some(input.tenant_id.to_owned()),
-            },
+                Some(input.tenant_id.to_owned()),
+            ),
         );
     }
     Ok(staged_summary)

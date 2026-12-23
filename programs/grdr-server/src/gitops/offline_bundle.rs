@@ -18,17 +18,16 @@ use grdr_core::policy::{
 };
 use grdr_crypto::validate_public_key_b64;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_POLICY_DENIED};
-use grdr_model::{AuditEntry, CodedError, KeyPurpose, SigningKeypairExt as _, TrustedKeyInfo};
+use grdr_model::{CodedError, KeyPurpose, SigningKeypairExt as _, TrustedKeyInfo};
 use grdr_proto::common::ErrorClass;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::auth::AuthContext;
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::routes::rest::authz::{AssuranceRule, RestPolicy, authorize_rest};
-use crate::store::AppState;
 use crate::store::kv::Expect;
+use crate::store::{AppState, AuditActor};
 
 use super::api_error_json_response;
 use super::binding::{failed_precondition, invalid_arg};
@@ -122,6 +121,7 @@ impl GitopsStore {
         auth: &AuthContext,
     ) -> Result<ExportedPolicyBundle, ApiError> {
         refuse_agent(auth, "export")?;
+        let actor = AuditActor::from_auth(auth).map_err(ApiError::from_coded)?;
         let packs: Vec<_> = app_state
             .inner
             .read()
@@ -155,6 +155,7 @@ impl GitopsStore {
         record_bundle_audit(
             app_state,
             auth,
+            &actor,
             "policy.bundle.exported",
             format!("Exported organisation policy bundle revision {revision}"),
         )
@@ -180,6 +181,7 @@ impl GitopsStore {
         req: ImportPolicyBundleRequest,
     ) -> Result<ImportedPolicyBundle, ApiError> {
         refuse_agent(auth, "import")?;
+        let actor = AuditActor::from_auth(auth).map_err(ApiError::from_coded)?;
         self.ensure_unlocked().await?;
         if app_state.org_policy_signers.is_empty() {
             return Err(failed_precondition(
@@ -266,7 +268,7 @@ impl GitopsStore {
             "{audit_verb} organisation policy bundle {} revision {} as change {}",
             verified.manifest.organisation_id, verified.manifest.revision, change.id
         );
-        record_bundle_audit(app_state, auth, audit_kind, summary).await?;
+        record_bundle_audit(app_state, auth, &actor, audit_kind, summary).await?;
         Ok(ImportedPolicyBundle {
             change,
             organisation_id: verified.manifest.organisation_id,
@@ -431,20 +433,18 @@ fn refuse_agent(auth: &AuthContext, verb: &str) -> Result<(), ApiError> {
 async fn record_bundle_audit(
     app_state: &AppState,
     auth: &AuthContext,
+    actor: &AuditActor,
     kind: &str,
     summary: String,
 ) -> Result<(), ApiError> {
     app_state
-        .record_audit(AuditEntry {
-            id: format!("aud_{}", Uuid::now_v7().simple()),
-            timestamp: Timestamp::now(),
-            kind: kind.into(),
-            actor: auth.principal_id.clone(),
-            summary: auth.with_confirm_note(summary),
-            target: "policy-bundle".into(),
-            org_id: Some(auth.tenant_id.clone()),
-            policy_change: None,
-        })
+        .record_audit(actor.entry(
+            Timestamp::now(),
+            kind,
+            "policy-bundle",
+            auth.with_confirm_note(summary),
+            Some(auth.tenant_id.clone()),
+        ))
         .await
         .map_err(ApiError::from_coded)
 }

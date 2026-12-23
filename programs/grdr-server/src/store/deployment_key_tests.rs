@@ -304,7 +304,7 @@ async fn empty_actors_and_foreign_or_operator_realms_are_rejected() {
             .await
             .expect_err("blank create actor")
             .code,
-        grdr_model::error::CODE_INVALID_INPUT
+        grdr_model::error::CODE_UNAUTHORIZED
     );
     assert_eq!(
         state
@@ -312,15 +312,15 @@ async fn empty_actors_and_foreign_or_operator_realms_are_rejected() {
             .await
             .expect_err("blank revoke actor")
             .code,
-        grdr_model::error::CODE_INVALID_INPUT
+        grdr_model::error::CODE_UNAUTHORIZED
     );
     assert_eq!(
         state
-            .check_integration_readiness(DEFAULT_TENANT, "idp-entra", " ")
+            .check_integration_readiness(&blank_admin, "idp-entra")
             .await
             .expect_err("blank readiness actor")
             .code,
-        grdr_model::error::CODE_INVALID_INPUT
+        grdr_model::error::CODE_UNAUTHORIZED
     );
     assert_eq!(
         state
@@ -331,7 +331,6 @@ async fn empty_actors_and_foreign_or_operator_realms_are_rejected() {
                     approve: false,
                     scope: None,
                     note: None,
-                    actor: None,
                 },
                 "",
                 None,
@@ -346,18 +345,17 @@ async fn empty_actors_and_foreign_or_operator_realms_are_rejected() {
     assert_eq!(
         state
             .update_finding(
-                DEFAULT_TENANT,
                 "fnd-missing",
-                "\t",
                 grdr_model::UpdateFindingInput {
                     lifecycle: grdr_model::FindingLifecycle::Open,
                     note: None,
                 },
+                &blank_admin,
             )
             .await
             .expect_err("blank finding actor")
             .code,
-        grdr_model::error::CODE_INVALID_INPUT
+        grdr_model::error::CODE_UNAUTHORIZED
     );
 
     let operator = crate::auth::AuthContext {
@@ -383,7 +381,7 @@ async fn empty_actors_and_foreign_or_operator_realms_are_rejected() {
     );
     assert_eq!(
         state
-            .check_integration_readiness(crate::bff::OPERATOR_TENANT, "idp-entra", "opr_test")
+            .check_integration_readiness(&operator, "idp-entra")
             .await
             .expect_err("operator readiness denied")
             .code,
@@ -392,13 +390,12 @@ async fn empty_actors_and_foreign_or_operator_realms_are_rejected() {
     assert_eq!(
         state
             .update_finding(
-                crate::bff::OPERATOR_TENANT,
                 "fnd-missing",
-                "opr_test",
                 grdr_model::UpdateFindingInput {
                     lifecycle: grdr_model::FindingLifecycle::Open,
                     note: None,
                 },
+                &operator,
             )
             .await
             .expect_err("operator finding denied")
@@ -619,4 +616,52 @@ fn proto_create_deployment_key_response_redacts_debug() {
     };
     let formatted = format!("{resp:?}");
     assert!(!formatted.contains(secret));
+}
+
+#[tokio::test]
+async fn kill_switch_and_confirmed_audit_reject_operator_and_invalid_realms() {
+    let state = new_state();
+    let invalid_realms = [
+        AuthContext {
+            principal_id: "   ".into(),
+            tenant_id: crate::bff::OPERATOR_TENANT.into(),
+            plane: AuthPlane::Operator,
+            ..administrator("opr_test")
+        },
+        AuthContext {
+            principal_id: "   ".into(),
+            tenant_id: String::new(),
+            ..administrator("acc_empty_tenant")
+        },
+        AuthContext {
+            principal_id: "   ".into(),
+            tenant_id: "   ".into(),
+            ..administrator("acc_blank_tenant")
+        },
+    ];
+
+    for auth in &invalid_realms {
+        let kill_err = state
+            .set_kill_switch(
+                auth,
+                grdr_model::KillSwitchInput {
+                    action: grdr_model::KillAction::Freeze,
+                    scope: grdr_model::KillScope::Organisation,
+                    target_id: "*".into(),
+                    reason: "test".into(),
+                    duration_minutes: Some(5),
+                },
+            )
+            .await
+            .expect_err("invalid realm kill switch must fail before actor check");
+        assert_eq!(kill_err.code, CODE_DEVICE_FORBIDDEN);
+
+        let audit_err = state
+            .record_confirmed_action_audit(auth, "test.method", "note")
+            .await
+            .expect_err("invalid realm confirmed audit must fail before actor check");
+        assert_eq!(audit_err.code, CODE_DEVICE_FORBIDDEN);
+    }
+
+    assert!(state.inner.read().await.audit.is_empty());
 }

@@ -365,8 +365,8 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
     }
 
     let key = state
-        .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_test"),
             CreateDeploymentKeyRequest {
                 label: "laptops".into(),
                 wave: "w1".into(),

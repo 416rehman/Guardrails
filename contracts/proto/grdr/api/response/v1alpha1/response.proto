@@ -49,8 +49,8 @@ message DecideApprovalRequest {
   optional grdr.common.v1alpha1.GrantScope scope = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Optional rationale note stored on the decision and grant.
   optional string note = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY, (grdr.common.v1alpha1.sealable) = true];
-  // Optional actor attribution.
-  optional string actor = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
+  reserved 5;
+  reserved "actor";
 }
 
 // Response for DecideApproval.

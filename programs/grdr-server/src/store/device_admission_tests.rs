@@ -84,8 +84,8 @@ impl Fleet {
 
     async fn key(&self, org: &str, requires_approval: bool, max_uses: u32) -> String {
         self.state
-            .create_deployment_key(
-                org,
+            .create_deployment_key_as(
+                &crate::auth::AuthContext::test_console(org, "acc_test"),
                 CreateDeploymentKeyRequest {
                     label: "Wave".into(),
                     wave: String::new(),
@@ -764,8 +764,8 @@ async fn a_key_is_issued_only_in_the_default_organisation_until_packs_are_per_or
     for org in ["org-b", OPERATOR_TENANT] {
         let refused = fleet
             .state
-            .create_deployment_key(
-                org,
+            .create_deployment_key_as(
+                &crate::auth::AuthContext::test_console(org, "acc_test"),
                 CreateDeploymentKeyRequest {
                     label: "Wave".into(),
                     wave: String::new(),
@@ -1020,8 +1020,8 @@ async fn cross_tenant_and_operator_realm_fail_on_keys_connect_mdm_and_device_cre
     // Create default-org key and org-b key + device in org-b.
     let created_default = fleet
         .state
-        .create_deployment_key(
-            DEFAULT_TENANT,
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(DEFAULT_TENANT, "acc_test"),
             CreateDeploymentKeyRequest {
                 label: "Default Wave".into(),
                 wave: String::new(),
@@ -1071,7 +1071,10 @@ async fn cross_tenant_and_operator_realm_fail_on_keys_connect_mdm_and_device_cre
     assert!(
         fleet
             .state
-            .revoke_deployment_key(DEFAULT_TENANT, &key_org_b_id)
+            .revoke_deployment_key_as(
+                &crate::auth::AuthContext::test_console(DEFAULT_TENANT, "acc_test"),
+                &key_org_b_id
+            )
             .await
             .is_err()
     );
@@ -1152,7 +1155,10 @@ async fn cross_tenant_and_operator_realm_fail_on_keys_connect_mdm_and_device_cre
     assert!(
         fleet
             .state
-            .revoke_deployment_key(OPERATOR_TENANT, &created_default.key.id)
+            .revoke_deployment_key_as(
+                &crate::auth::AuthContext::test_console(OPERATOR_TENANT, "acc_test"),
+                &created_default.key.id
+            )
             .await
             .is_err()
     );
@@ -1538,6 +1544,46 @@ async fn revoked_or_reenrolment_allowed_pending_devices_leave_waiting_queue_and_
         .console("ApproveDeviceAdmission", json!({ "deviceId": device.id }))
         .await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_thousand_enrolments_under_one_key_are_all_retained_and_displace_nothing() {
+    let fleet = Fleet::new();
+    let token = fleet.key(DEFAULT_TENANT, false, 1_000).await;
+    fleet
+        .state
+        .record_audit(crate::store::AuditActor::person("acc_alice").entry(
+            jiff::Timestamp::now(),
+            "policy.rule.updated",
+            "rule-1",
+            "Changed a rule",
+            Some(DEFAULT_TENANT.to_owned()),
+        ))
+        .await
+        .expect("policy change recorded");
+
+    for i in 0..1_000 {
+        let device = TestEndpoint::named(&fleet.state, &format!("burst-{i}"));
+        let (status, _) = fleet.device_call(&device, Some(&token), false).await;
+        assert_eq!(status, StatusCode::OK, "enrolment {i}");
+    }
+
+    let audit = fleet.state.inner.read().await.audit.clone();
+    let enrolled: Vec<_> = audit
+        .iter()
+        .filter(|entry| entry.kind == "device.enrolled")
+        .collect();
+    assert_eq!(
+        enrolled.len(),
+        1_000,
+        "every security enrolment is retained"
+    );
+    assert!(enrolled.iter().all(|e| e.repeat_count.is_none()));
+    assert!(
+        audit
+            .iter()
+            .any(|entry| entry.kind == "policy.rule.updated")
+    );
 }
 
 fn inventory_agent(id: &str) -> grdr_model::DiscoveredAgent {

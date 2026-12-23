@@ -20,8 +20,8 @@ use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 use crate::device_auth::{EndpointRequest, audit_denial, require_device_admin_for};
 use crate::fleet_reply::{RequestBinding, sign_checkin_response};
 use crate::rpc::{run_rpc, run_rpc_ctx};
-use crate::store::AppState;
 use crate::store::device_credentials::{forbidden, invalid_proof};
+use crate::store::{AppState, AuditActor};
 
 fn parse_device_key(
     raw: grdr_proto::common::TrustedKeyInfo,
@@ -73,7 +73,7 @@ pub async fn rotate_device_key(
                 .audit_org_endpoint(
                     &org_id,
                     "device.key_rotated",
-                    &endpoint.proof.device_id,
+                    &AuditActor::device(&endpoint.proof.device_id),
                     &endpoint.proof.device_id,
                     "Device key rotated.",
                 )
@@ -100,7 +100,7 @@ pub async fn revoke_device(State(state): State<AppState>, request: Request<Body>
                 .audit_org_endpoint(
                     &auth.tenant_id,
                     "device.revoked",
-                    &auth.principal_id,
+                    &AuditActor::from_auth(&auth)?,
                     &req.device_id,
                     &auth.with_confirm_note("Device credential revoked."),
                 )
@@ -131,7 +131,7 @@ pub async fn allow_device_reenrolment(
                 .audit_org_endpoint(
                     &auth.tenant_id,
                     "device.reenrolment_allowed",
-                    &auth.principal_id,
+                    &AuditActor::from_auth(&auth)?,
                     &req.device_id,
                     &auth.with_confirm_note("Replacement device key authorized."),
                 )

@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_model::{
-    AuditEntry, PolicyAuditChange, PolicyAuditSource, PolicyPack, PolicyRule, pack_revision_digest,
-    same_signed_rule_content,
+    AuditActorKind, AuditEntry, PolicyAuditChange, PolicyAuditSource, PolicyPack, PolicyRule,
+    pack_revision_digest, same_signed_rule_content,
 };
 use jiff::Timestamp;
 use uuid::Uuid;
@@ -16,6 +16,7 @@ use crate::store::policy_ops::pack_revision_error;
 pub(crate) struct PolicyApplyAudit<'a> {
     pub org_id: Option<&'a str>,
     pub actor: &'a str,
+    pub actor_kind: AuditActorKind,
     pub approver: Option<&'a str>,
     pub source: PolicyAuditSource,
     pub source_ref: Option<&'a str>,
@@ -76,6 +77,9 @@ impl PolicyApplyAudit<'_> {
             timestamp: Timestamp::now(),
             kind: "policy.gitops.applied".into(),
             actor: self.actor.into(),
+            actor_kind: self.actor_kind,
+            acting_as: None,
+            repeat_count: None,
             summary: self.summary.into(),
             target: target.into(),
             org_id: self.org_id.map(str::to_owned),
@@ -95,6 +99,9 @@ impl PolicyApplyAudit<'_> {
             timestamp,
             kind: "policy.gitops.applied".into(),
             actor: self.actor.into(),
+            actor_kind: self.actor_kind,
+            acting_as: None,
+            repeat_count: None,
             summary: self.summary.into(),
             target: target.into(),
             org_id: self.org_id.map(str::to_owned),

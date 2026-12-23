@@ -19,12 +19,13 @@ use tokio::sync::Mutex;
 use url::{Host, Url};
 
 use crate::auth::AuthContext;
+use crate::store::AuditActor;
 
 use super::attestation::{self, HardwareTrustRoot};
 use super::enrol_commit::{audit_entry, audit_text};
 use super::enrol_rules::RuleSpec;
 use super::runtime::{
-    api_bad_request, api_denied, api_internal, api_not_found, auth_actor, console_caller,
+    api_bad_request, api_denied, api_internal, api_not_found, audit_actor, console_caller,
     update_tenant_persisted,
 };
 use super::types::{FedError, FederationState, TenantFederationState};
@@ -333,7 +334,7 @@ pub async fn register_trust_anchor(
         return Err(api_denied("cannot register trust for another organisation"));
     }
     let kind = req.kind;
-    let actor = auth_actor(auth.as_deref());
+    let actor = audit_actor(auth.as_deref())?;
     let now = Timestamp::now();
     let kid = if matches!(kind, TrustAnchorKind::WorkloadOidc) {
         if req.hardware_vendor.is_some() || req.certificate_pem.is_some() {
@@ -383,7 +384,7 @@ pub async fn register_trust_anchor(
                 tenant_id: &ctx.tenant_id,
                 prev_tenant,
                 kind: AUDIT_ANCHOR_REGISTERED,
-                actor,
+                actor: &actor,
                 target: &issuer,
                 summary: format!("Registered workload_oidc anchor `{}`", audit_text(&issuer)),
                 now,
@@ -408,7 +409,7 @@ pub async fn register_trust_anchor(
                 tenant_id: &ctx.tenant_id,
                 prev_tenant,
                 kind: AUDIT_ANCHOR_REGISTERED,
-                actor,
+                actor: &actor,
                 target: &id,
                 summary: format!(
                     "Registered hardware_ca root `{}` for `{}`",
@@ -436,7 +437,7 @@ pub async fn register_trust_anchor(
                 tenant_id: &ctx.tenant_id,
                 prev_tenant,
                 kind: AUDIT_ANCHOR_REGISTERED,
-                actor,
+                actor: &actor,
                 target: &kid,
                 summary: format!("Registered {kind:?} anchor `{}`", audit_text(&kid)),
                 now,
@@ -455,7 +456,7 @@ struct AnchorAudit<'a> {
     tenant_id: &'a str,
     prev_tenant: Option<TenantFederationState>,
     kind: &'a str,
-    actor: &'a str,
+    actor: &'a AuditActor,
     target: &'a str,
     summary: String,
     now: Timestamp,
@@ -640,7 +641,7 @@ pub async fn remove_trust_anchor(
     {
         return Err(api_denied("cannot remove trust for another organisation"));
     }
-    let actor = auth_actor(auth.as_deref());
+    let actor = audit_actor(auth.as_deref())?;
     let now = Timestamp::now();
     let mut store = st.app.inner.write().await;
     let mut rt = st.runtime.write().await;
@@ -714,7 +715,7 @@ pub async fn remove_trust_anchor(
                 tenant_id: &ctx.tenant_id,
                 prev_tenant,
                 kind: AUDIT_ANCHOR_REMOVED,
-                actor,
+                actor: &actor,
                 target: root_id,
                 summary,
                 now,
@@ -745,7 +746,7 @@ pub async fn remove_trust_anchor(
                 tenant_id: &ctx.tenant_id,
                 prev_tenant,
                 kind: AUDIT_ANCHOR_REMOVED,
-                actor,
+                actor: &actor,
                 target: issuer,
                 summary,
                 now,

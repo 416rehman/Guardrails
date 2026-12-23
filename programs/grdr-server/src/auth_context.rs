@@ -31,6 +31,21 @@ pub struct AuthContext {
 }
 
 impl AuthContext {
+    /// A signed-in console person with no roles, for tests that need a named principal.
+    #[cfg(test)]
+    pub(crate) fn test_console(tenant_id: &str, principal_id: &str) -> Self {
+        Self {
+            principal_id: principal_id.to_owned(),
+            tenant_id: tenant_id.to_owned(),
+            plane: AuthPlane::Console,
+            kind: PrincipalKind::Person,
+            roles: Vec::new(),
+            token_scopes: None,
+            sponsor: None,
+            confirmation: ConfirmAssertion::None,
+        }
+    }
+
     /// Whether a delegated access token carries an OAuth scope.
     pub fn has_token_scope(&self, scope: &str) -> bool {
         self.token_scopes
