@@ -63,5 +63,6 @@ Run any crate's tests with `cargo test -p <crate> --locked`. The crate map and t
 | --- | --- |
 | [`grdr-ports-testkit`](grdr-ports-testkit/) | In-memory back ends and shared tests for adapters |
 | [`grdr-conformance`](grdr-conformance/) | Cross-crate behaviour checks |
+| [`grdr-bench`](grdr-bench/) | Capacity benchmarks of the server: lake, bus and one cell |
 | [`grdr-schema-lint`](grdr-schema-lint/) | Checks the contract files |
 | [`grdr-interface-gen`](grdr-interface-gen/) | Generates text, token and route code from the interface files |

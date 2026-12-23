@@ -194,6 +194,13 @@ impl ApiError {
         )
     }
 
+    pub fn with_retry_after(mut self, secs: u64) -> Self {
+        self.0
+            .metadata
+            .insert("retry_after_secs".to_owned(), secs.max(1).to_string());
+        self
+    }
+
     pub fn invalid_argument(
         grdr_code: impl Into<String>,
         reason: impl Into<String>,
@@ -459,10 +466,14 @@ pub fn encode_connect_error(encoding: WireEncoding, request_id: &str, err: &ApiE
         resp.headers_mut().insert(header::CONTENT_TYPE, ct_val);
     }
     if err.code == ConnectCode::Unavailable {
-        resp.headers_mut().insert(
-            header::RETRY_AFTER,
-            HeaderValue::from(unavailable_retry_after_secs()),
-        );
+        let retry_after = err
+            .metadata
+            .get("retry_after_secs")
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|secs| *secs > 0)
+            .unwrap_or_else(unavailable_retry_after_secs);
+        resp.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
     }
     apply_common_headers(resp.headers_mut(), request_id, None);
     resp

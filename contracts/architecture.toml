@@ -71,7 +71,7 @@ schema = "grdr.architecture.v1"
   "grdr-wsl-guest",
   "grdr-wsl-plugin",
 ]
-tool = ["grdr-cabi-testkit", "grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
+tool = ["grdr-bench", "grdr-cabi-testkit", "grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
 
 [same_layer_edges]
 # Explicit allow-list of same-layer normal dependencies (RFC / ADR required to add edges).
@@ -127,6 +127,166 @@ os_adapters = [
   "grdr-sensor-macos",
   "grdr-sensor-windows",
 ]
+
+# Server targets (docs/design/20 section 1, ARCH-010). `grdr-server --target=<name>` runs one
+# target; `all` runs every target that is not `optional`, plus an optional one when it is
+# configured. `tier` picks the runtime of the `all` shape and the admission budget of
+# `[server.tier<N>]` in limits.toml. `listener` names the listener the target's `paths` are served
+# on; entries ending in `/` or `.` are prefix matches and all other entries are exact matches. A
+# request belongs to the target whose longest matching path wins. `tasks` are the background tasks
+# the target owns: a task runs only in a process that runs its target.
+#
+# Phased subset: this table covers the targets currently wired in `grdr-server`. Future targets
+# named in docs/design/20 section 1 (`gateway`, `content`, `detect`, `identity`, `keys`, `audit`,
+# `review`) remain deferred until their subsystems split out.
+[[server_target]]
+name = "decide"
+tier = 0
+listener = "api"
+paths = [
+  "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate",
+  "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
+]
+tasks = []
+
+[[server_target]]
+name = "approve"
+tier = 0
+listener = "api"
+paths = [
+  "/grdr.api.response.v1alpha1.ResponseService/ListApprovals",
+  "/grdr.api.response.v1alpha1.ResponseService/DecideApproval",
+  "/grdr.api.response.v1alpha1.ResponseService/GetKillSwitch",
+  "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
+]
+tasks = []
+
+[[server_target]]
+name = "ingest"
+tier = 1
+listener = "api"
+paths = ["/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch"]
+tasks = ["pollers"]
+
+[[server_target]]
+name = "control"
+tier = 1
+listener = "api"
+paths = [
+  "/grdr.api.inventory.v1alpha1.InventoryService/",
+  "/grdr.fleet.v1alpha1.",
+  "/grdr.api.policy.v1alpha1.",
+  "/grdr.api.connect.v1alpha1.",
+  "/grdr.api.response.v1alpha1.",
+  "/v1/enrolment/verify",
+]
+tasks = ["gitops_sweep"]
+
+[[server_target]]
+name = "store"
+tier = 1
+listener = "none"
+paths = []
+tasks = ["storage_schema_monitor"]
+
+[[server_target]]
+name = "notify"
+tier = 1
+listener = "none"
+paths = []
+tasks = ["outbox_delivery"]
+
+[[server_target]]
+name = "operator"
+tier = 1
+listener = "operator"
+paths = ["/"]
+tasks = ["operator_bootstrap", "operator_session_expiry", "operator_ceiling_sync", "operator_apply_reaper", "support_retention", "server_certificate_gate"]
+
+[[server_target]]
+name = "query"
+tier = 2
+listener = "api"
+paths = ["/grdr.api.activity.v1alpha1.", "/grdr.api.surfaces.v1alpha1."]
+tasks = []
+
+# Catch-all for Console/API routes, including all `/v1/` REST endpoints other than
+# `/v1/enrolment/verify`, which intentionally fall back to tier 2 until split by handler class.
+[[server_target]]
+name = "api"
+tier = 2
+listener = "api"
+paths = ["/"]
+tasks = ["console_session_expiry", "federation_prune"]
+
+[[server_target]]
+name = "router"
+tier = 1
+listener = "router"
+paths = ["/"]
+tasks = []
+optional = true
+
+# ARCH-014 `tier0-no-port` (docs/design/03 register, docs/design/20 section 1): no relational,
+# bus, lake, blob, network, egress or filesystem handle is reachable from a tier 0 request handler;
+# its writes go to the tier 1 outbox. `forbidden` lists identifiers by prefix. `modules` are source
+# prefixes whose non-test code may name none of them (a tier 0 target module goes here when it holds
+# handlers). Each `handler` covers one function (all matching `fn` declarations in `file`) and its
+# tier 0 `path`; a handler that still names a forbidden API carries the issue removing the coupling
+# in `tracked`, and the check fails once it is clean, so the list only shrinks.
+[tier0_no_port]
+forbidden = [
+  "AppState",
+  "grdr_ports",
+  "grdr_rel_",
+  "grdr_bus_",
+  "grdr_lake",
+  "grdr_blob",
+  "grdr_egress",
+  "reqwest",
+  "tokio::net",
+  "std::net",
+  "std::fs",
+  "tokio::fs",
+  "crate::store",
+]
+modules = []
+
+[[tier0_no_port.handler]]
+file = "programs/grdr-server/src/rpc/verdict.rs"
+name = "evaluate"
+path = "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate"
+tracked = "#1225"
+
+[[tier0_no_port.handler]]
+file = "programs/grdr-server/src/rpc/verdict.rs"
+name = "evaluate_browser"
+path = "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser"
+tracked = "#1225"
+
+[[tier0_no_port.handler]]
+file = "programs/grdr-server/src/rpc/response.rs"
+name = "decide_approval"
+path = "/grdr.api.response.v1alpha1.ResponseService/DecideApproval"
+tracked = "#1225"
+
+[[tier0_no_port.handler]]
+file = "programs/grdr-server/src/rpc/response.rs"
+name = "list_approvals"
+path = "/grdr.api.response.v1alpha1.ResponseService/ListApprovals"
+tracked = "#1225"
+
+[[tier0_no_port.handler]]
+file = "programs/grdr-server/src/rpc/response.rs"
+name = "get_kill_switch"
+path = "/grdr.api.response.v1alpha1.ResponseService/GetKillSwitch"
+tracked = "#1225"
+
+[[tier0_no_port.handler]]
+file = "programs/grdr-server/src/rpc/response.rs"
+name = "set_kill_switch"
+path = "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch"
+tracked = "#1225"
 
 [operator_no_content]
 # ARCH-026 operator-no-content (design 03, 20 section 16.2, D-70): the Operator Plane has no route
