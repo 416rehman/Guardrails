@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Merges origin/main into open PR branches whose only conflicts are generated files, rebuilds those
 // files from the merged sources and pushes the merge, so a stale generated file never needs an agent.
 import { execFileSync, spawnSync } from "node:child_process";
