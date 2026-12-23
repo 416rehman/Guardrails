@@ -51,8 +51,11 @@
       "name": "init",
       "kind": "top-level",
       "verbs": [],
-      "desc": "Initialize local agent protection profile and run discovery scan",
+      "desc": "Scan this machine, show what will change, and turn protection on for every agent found",
       "flags": [
+        "--yes",
+        "--profile",
+        "--command",
         "--json",
         "--plain",
         "--lang",
@@ -262,36 +265,6 @@
       "read_verbs": []
     },
     {
-      "name": "login",
-      "kind": "top-level",
-      "verbs": [],
-      "desc": "Authenticate console or CLI session against remote server",
-      "flags": [
-        "--json",
-        "--plain",
-        "--lang",
-        "--context"
-      ],
-      "agent_callable": false,
-      "effect": "mutate",
-      "read_verbs": []
-    },
-    {
-      "name": "logout",
-      "kind": "top-level",
-      "verbs": [],
-      "desc": "Clear active console or CLI authentication session",
-      "flags": [
-        "--json",
-        "--plain",
-        "--lang",
-        "--context"
-      ],
-      "agent_callable": false,
-      "effect": "mutate",
-      "read_verbs": []
-    },
-    {
       "name": "policy",
       "kind": "noun",
       "verbs": [
@@ -381,29 +354,6 @@
       "read_verbs": []
     },
     {
-      "name": "response",
-      "kind": "noun",
-      "verbs": [
-        "list",
-        "approve",
-        "deny",
-        "kill",
-        "release"
-      ],
-      "desc": "Inspect approvals, findings, and kill switches",
-      "flags": [
-        "--json",
-        "--plain",
-        "--lang",
-        "--context"
-      ],
-      "agent_callable": false,
-      "effect": "mutate",
-      "read_verbs": [
-        "list"
-      ]
-    },
-    {
       "name": "server",
       "kind": "noun",
       "verbs": [
@@ -414,26 +364,6 @@
         "egress"
       ],
       "desc": "Administer self-hosted Guardrails server lifecycle",
-      "flags": [
-        "--json",
-        "--plain",
-        "--lang",
-        "--context"
-      ],
-      "agent_callable": false,
-      "effect": "mutate",
-      "read_verbs": []
-    },
-    {
-      "name": "operator",
-      "kind": "noun",
-      "verbs": [
-        "config-export",
-        "config-apply",
-        "backup",
-        "restore-drill"
-      ],
-      "desc": "Execute operator plane runtime administration tasks",
       "flags": [
         "--json",
         "--plain",
@@ -481,36 +411,6 @@
         "status",
         "install"
       ]
-    },
-    {
-      "name": "install-hook",
-      "kind": "top-level",
-      "verbs": [],
-      "desc": "Install agent hooks",
-      "flags": [
-        "--json",
-        "--plain",
-        "--lang",
-        "--context"
-      ],
-      "agent_callable": true,
-      "effect": "read",
-      "read_verbs": []
-    },
-    {
-      "name": "uninstall-hook",
-      "kind": "top-level",
-      "verbs": [],
-      "desc": "Remove agent hooks and restore the agent configuration",
-      "flags": [
-        "--json",
-        "--plain",
-        "--lang",
-        "--context"
-      ],
-      "agent_callable": false,
-      "effect": "mutate",
-      "read_verbs": []
     },
     {
       "name": "audit",

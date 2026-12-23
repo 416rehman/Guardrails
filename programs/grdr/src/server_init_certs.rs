@@ -110,7 +110,7 @@ pub(super) fn validate_mounted_chain(
             .is_ok()
         {
             return Err(setup_failure(
-                "certificate must not also validate for the peer plane hostname (D-70)",
+                "certificate must not also validate for the peer plane hostname",
             ));
         }
     }
