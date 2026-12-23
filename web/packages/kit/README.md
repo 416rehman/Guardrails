@@ -15,6 +15,9 @@
 | `DeviceAssuranceDrawer` | How well a device is observed and contained (its Assurance level) |
 | `ViewStateFrame` | The loading, empty, partial, stale, unreachable and error states of a screen, with an optional retry action on error |
 | `WhyCardDrawer` | Why a Verdict was given |
+| `TraceViewer` | Sessions and the trace of the selected one, from a `TraceSource`; no router and no console code, so a host product can mount it ([guide](../../../docs/product/embed/host-trace-api.md)) |
+| `TraceSessionList` | One page of sessions with a filter and a pager, the list inside `TraceViewer` and the console Sessions page |
+| `TraceWaterfall` | A session's calls as spans on a time scale, with a turn selector and the Verdict of each |
 
 The parts are registered in [`contracts/interface/patterns.toml`](../../../contracts/interface/patterns.toml), which also names the states each part must handle. The registry also lists `scale-cohort-grid` and `causal-taint-edge`, which the kit does not provide yet, and `VerdictBadge` and `WhyCardDrawer` are not in the registry.
 

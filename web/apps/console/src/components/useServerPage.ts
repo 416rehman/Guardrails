@@ -1,7 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { PageInfo, PageQuery, PagedResult } from "@grdr/api";
 import { CONSOLE_SCOPE } from "../queries";
+
+export { quoteFilterValue as aipQuote } from "@grdr/kit";
 
 const EMPTY_PAGE_INFO: PageInfo = {
   next_page_token: "",
@@ -156,9 +161,4 @@ export function useServerPage<T>(
     setPageSize,
     refresh,
   };
-}
-
-export function aipQuote(value: string): string {
-  const escaped = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-  return `"${escaped}"`;
 }

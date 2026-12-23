@@ -10,7 +10,7 @@ import {
   type SessionSummary,
 } from "@grdr/api";
 import { CONSOLE_ROUTES, pluralize } from "@grdr/i18n";
-import { EntityLink, type EntityTarget } from "@grdr/kit";
+import { EntityLink, type EntityTarget, TraceWaterfall } from "@grdr/kit";
 import {
   Badge,
   Banner,
@@ -35,7 +35,6 @@ import {
   SessionTimelineView,
 } from "./SessionInspectorViews";
 import { SessionListPane } from "./SessionListPane";
-import { TraceWaterfall } from "./TraceWaterfall";
 
 export type SessionViewMode = (typeof CONSOLE_ROUTES)["activity.sessions"]["views"][number];
 

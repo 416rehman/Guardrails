@@ -4,7 +4,7 @@
 import { render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { GrdrThemeProvider } from "@grdr/ui";
-import { TraceWaterfall } from "../apps/console/src/pages/TraceWaterfall";
+import { TraceWaterfall } from "../packages/kit/src";
 import { normAttempt } from "../packages/api/src/normalize";
 
 it("distinguishes unverified steps from claimed and observed steps", () => {
@@ -54,8 +54,8 @@ it("shows a neutral no-receipt bar instead of an Allow fallback", () => {
       />
     </GrdrThemeProvider>,
   );
-  const fill = container.querySelector(".trace-bar-fill") as HTMLElement;
-  expect(fill.style.backgroundColor).toBe("var(--tone-neutral)");
-  expect(screen.getAllByText("No receipt").length).toBeGreaterThanOrEqual(2);
-  expect(container.querySelector(".trace-span-card")?.textContent).not.toContain("Allow");
+  const bar = container.querySelector("[role=progressbar]");
+  expect(bar?.closest("[data-variant]")?.getAttribute("data-variant")).toBe("neutral");
+  expect(screen.getAllByText("No receipt").length).toBeGreaterThanOrEqual(1);
+  expect(container.textContent).not.toContain("Allow");
 });

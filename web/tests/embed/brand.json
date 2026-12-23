@@ -1,0 +1,10 @@
+{
+  "schema": "grdr.brand.v1alpha1",
+  "tokens": {
+    "accent": "#0F766E",
+    "accent_dark": "#2DD4BF",
+    "surface_light": "#FAFAF7",
+    "surface_dark": "#101514",
+    "font_sans": "\"Inter\", system-ui, sans-serif"
+  }
+}

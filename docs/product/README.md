@@ -24,7 +24,7 @@ Documentation for people who use and run Guardrails. It is published on the docu
 | `how-to/` | Hook agents and MCP servers, and manage policy packs |
 | `concepts/` | How the product is built and what it trusts |
 | `operate/` | Server profiles, hosted cells, support bundles and verification |
-| `embed/` | The storage and messaging contracts for embedding |
+| `embed/` | The storage and messaging contracts for embedding, and reading traces from a host product |
 | `lifecycle/` | Releases and upgrades |
 | `reference/` | Generated reference pages: error codes, crate layers, support and stability |
 
