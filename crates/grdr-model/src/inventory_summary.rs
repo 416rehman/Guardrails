@@ -174,6 +174,12 @@ mod tests {
             device_id: "d".into(),
             device_name: "d".into(),
             user_id: None,
+            parent_id: None,
+            version: None,
+            source_marketplace: None,
+            enabled: None,
+            link_target: None,
+            scan_incomplete: false,
             detected_at: Timestamp::UNIX_EPOCH,
         }
     }
