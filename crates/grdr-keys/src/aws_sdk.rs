@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use aws_config::identity::IdentityCache;
 use aws_config::retry::RetryConfig;
 use aws_config::timeout::TimeoutConfig;
 use aws_config::{BehaviorVersion, ConfigLoader};
@@ -195,13 +196,16 @@ impl AwsKmsApi for AwsSdkKms {
     }
 }
 
-/// The SDK settings every client shares. The behaviour version is pinned so a dependency
-/// update never changes timeouts, retries or the identity cache under the Keys back end.
+/// The SDK settings every client shares. The behaviour version is pinned for the SDK's other
+/// defaults. The identity cache is chosen here because newer SDK releases default to a cache
+/// that keeps signing with expired credentials after a failed refresh, and a failed refresh
+/// must stay a credentials fault.
 fn sdk_defaults(region: String, timeouts: TimeoutConfig) -> ConfigLoader {
     aws_config::defaults(BehaviorVersion::v2026_12_14())
         .region(Region::new(region))
         .timeout_config(timeouts)
         .retry_config(RetryConfig::disabled())
+        .identity_cache(IdentityCache::lazy().build())
 }
 
 const MALFORMED: CloudFault = CloudFault::Transport(TransportFault::MalformedReply);
@@ -275,5 +279,6 @@ mod tests {
             config.retry_config().map(RetryConfig::max_attempts),
             Some(1)
         );
+        assert!(config.identity_cache().is_some());
     }
 }
