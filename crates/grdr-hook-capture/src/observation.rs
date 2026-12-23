@@ -165,6 +165,26 @@ impl HookObservation {
             .cloned()
     }
 
+    /// What the deciding hook sends for this event: the decision target and its action class.
+    /// Session events and events with no target are not decided (`GRDR-HOOK-0004`).
+    ///
+    /// # Errors
+    /// `HookCodecError::MissingTarget` when the event is not decided.
+    pub fn decided(&self) -> Result<(String, ActionClass), HookCodecError> {
+        let target = self
+            .decision_target()
+            .filter(|target| !target.trim().is_empty())
+            .ok_or(HookCodecError::MissingTarget)?;
+        let action_class = match self {
+            Self::ToolCall { action_class, .. } | Self::Other { action_class, .. } => *action_class,
+            Self::PromptSubmitted { .. } => ActionClass::LlmRequest,
+            Self::SessionStarted { .. } | Self::SessionEnded { .. } => {
+                return Err(HookCodecError::MissingTarget);
+            }
+        };
+        Ok((target, action_class))
+    }
+
     #[must_use]
     pub const fn dialect(&self) -> HookDialect {
         match self {

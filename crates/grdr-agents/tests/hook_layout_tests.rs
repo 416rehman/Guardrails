@@ -10,13 +10,27 @@ use std::path::PathBuf;
 use grdr_agents::{
     AgentCatalogue, BlockSignal, HookDialectTable, HookInstallLayout, HookInstallReport,
     HookInstallState, HookResponseFormat, HookTargetKind, InstallOutcome, MdmTemplateFormat,
-    dry_run_hook_diff, hook_status, install_hook_in_state_dir, parse_hook_stdin_with_dialect,
-    render_mdm_snippet, uninstall_hook_in_state_dir,
+    dry_run_hook_diff, hook_status, install_hook_in_state_dir, render_mdm_snippet,
+    uninstall_hook_in_state_dir,
 };
+use grdr_hook_capture::{AgentSelection, capture_hook};
 use grdr_model::ActionClass;
 use grdr_peer_os::OsLocalFs;
 
 const HOOK: &str = "grdr-hook";
+
+macro_rules! observe {
+    ($agent:expr, $payload:expr $(,)?) => {
+        capture_hook($payload.as_bytes(), AgentSelection::from_cli($agent)).unwrap()
+    };
+}
+
+macro_rules! decided {
+    ($agent:expr, $payload:expr $(,)?) => {{
+        let (target, class) = observe!($agent, $payload).decided().unwrap();
+        (class, target)
+    }};
+}
 
 struct Home {
     root: PathBuf,
@@ -216,64 +230,56 @@ fn windsurf_installs_every_pre_action_event_from_one_event_list() {
 
 #[test]
 fn windsurf_payloads_resolve_a_target_from_tool_info() {
-    let read = parse_hook_stdin_with_dialect(
+    let read = observe!(
         "windsurf",
         r#"{"agent_action_name":"pre_read_code","trajectory_id":"t-1","tool_info":{"file_path":"/home/u/.ssh/id_rsa"}}"#,
-        "devbox",
-    )
-    .unwrap();
-    assert_eq!(read.action_class, ActionClass::FileRead);
-    assert_eq!(read.target, "/home/u/.ssh/id_rsa");
-    assert_eq!(read.session_id, "t-1");
+    );
+    assert_eq!(
+        read.decided().unwrap(),
+        ("/home/u/.ssh/id_rsa".to_owned(), ActionClass::FileRead)
+    );
+    assert_eq!(read.session_id(), "t-1");
 
-    let write = parse_hook_stdin_with_dialect(
+    let (class, target) = decided!(
         "windsurf",
         r#"{"agent_action_name":"pre_write_code","tool_info":{"file_path":".claude/settings.json","edits":[]}}"#,
-        "devbox",
-    )
-    .unwrap();
-    assert_eq!(write.action_class, ActionClass::FileWrite);
-    assert_eq!(write.target, ".claude/settings.json");
+    );
+    assert_eq!(class, ActionClass::FileWrite);
+    assert_eq!(target, ".claude/settings.json");
 
-    let run = parse_hook_stdin_with_dialect(
+    let (class, target) = decided!(
         "windsurf",
         r#"{"agent_action_name":"pre_run_command","tool_info":{"command_line":"rm -rf /tmp/x","cwd":"/repo"}}"#,
-        "devbox",
-    )
-    .unwrap();
-    assert_eq!(run.action_class, ActionClass::Exec);
-    assert_eq!(run.target, "rm -rf /tmp/x");
+    );
+    assert_eq!(class, ActionClass::Exec);
+    assert_eq!(target, "rm -rf /tmp/x");
 
-    let mcp = parse_hook_stdin_with_dialect(
+    let (class, target) = decided!(
         "windsurf",
         r#"{"agent_action_name":"pre_mcp_tool_use","tool_info":{"mcp_server_name":"github","mcp_tool_name":"create_issue","mcp_tool_arguments":{"title":"x"}}}"#,
-        "devbox",
-    )
-    .unwrap();
-    assert_eq!(mcp.action_class, ActionClass::McpCall);
-    assert_eq!(mcp.target, "github create_issue");
+    );
+    assert_eq!(class, ActionClass::McpCall);
+    assert_eq!(target, "github create_issue");
 }
 
 #[test]
 fn cline_payloads_resolve_the_tool_and_its_nested_arguments() {
-    let exec = parse_hook_stdin_with_dialect(
+    let exec = observe!(
         "cline",
         r#"{"hookName":"PreToolUse","taskId":"task-7","preToolUse":{"toolName":"execute_command","parameters":{"command":"git push --force"}}}"#,
-        "devbox",
-    )
-    .unwrap();
-    assert_eq!(exec.action_class, ActionClass::Exec);
-    assert_eq!(exec.target, "git push --force");
-    assert_eq!(exec.session_id, "task-7");
+    );
+    assert_eq!(
+        exec.decided().unwrap(),
+        ("git push --force".to_owned(), ActionClass::Exec)
+    );
+    assert_eq!(exec.session_id(), "task-7");
 
-    let edit = parse_hook_stdin_with_dialect(
+    let (class, target) = decided!(
         "cline",
         r#"{"hookName":"PreToolUse","preToolUse":{"toolName":"replace_in_file","parameters":{"path":".cline/settings.json"}}}"#,
-        "devbox",
-    )
-    .unwrap();
-    assert_eq!(edit.action_class, ActionClass::FileWrite);
-    assert_eq!(edit.target, ".cline/settings.json");
+    );
+    assert_eq!(class, ActionClass::FileWrite);
+    assert_eq!(target, ".cline/settings.json");
 }
 
 #[test]

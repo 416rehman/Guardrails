@@ -942,6 +942,7 @@ dependencies = [
  "grdr-core",
  "grdr-crypto",
  "grdr-discover",
+ "grdr-hook-capture",
  "grdr-model",
  "grdr-peer-os",
  "grdr-ports",
@@ -950,7 +951,6 @@ dependencies = [
  "jiff 1.1.1",
  "serde",
  "serde_json",
- "uuid",
 ]
 
 [[package]]
@@ -1127,7 +1127,6 @@ name = "grdr-fuzz"
 version = "0.0.0"
 dependencies = [
  "axum",
- "grdr-agents",
  "grdr-conformance",
  "grdr-core",
  "grdr-fastpath",

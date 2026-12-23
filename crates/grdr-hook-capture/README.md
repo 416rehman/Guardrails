@@ -5,6 +5,7 @@ Capture-only AI coding agent hook payload parser, dialect detector, event classi
 ## Who uses it
 
 - Telemetry kit hook capture (`grdr-kit-hook`), which reads an agent hook call on stdin, forwards a typed observation to the local telemetry collector, and writes the agent's native `observe_response` without granting or denying permissions.
+- The hook canary in [`grdr-agents`](../grdr-agents/), which classifies its probe payload with `capture_hook` and `HookObservation::decided`, the same two calls the deciding hook makes.
 - The Guardrails deciding hook ([`grdr-hook`](../../programs/grdr-hook/)), which converts `HookObservation` into daemon decision frames, action classes, and dialect verdicts at its own boundary.
 
 ## What `capture_hook` returns
@@ -16,6 +17,8 @@ Capture-only AI coding agent hook payload parser, dialect detector, event classi
 - `PromptSubmitted`: event listed in `classification.prompt_events` (excluding `mcp__*` / MCP tool calls). The prompt text is in `prompt` only, beside its byte length and SHA-256 digest; `target`, `tool_name` and `command_line` hold the action fields the payload names besides the prompt, and `decision_target()` gives deciding adapters the text to decide on (the target, else the prompt, else the tool name).
 - `ToolCall`: pre- or post-phase tool call carrying tool name, target, command line, `prompt` (prompt text the payload carries beside the action; never part of `target`), working directory, payload SHA-256, and `grdr_model::ActionClass`. Only an event in the agent's `hook.events`, its `hook.default_event`, a tool event list (`exec_events`, `write_events`, `read_events`, `mcp_events`) or one of `post_event_prefixes` is a tool call, and one with no target is `GRDR-HOOK-0004`. An event the agent declares in `hook.all_events` is a tool call when the payload carries a target.
 - `Other`: any other well-formed named event (such as `PermissionRequest` or `ConfigChange`, or a turn-end `stop`), even when it carries `tool_name` and `tool_input`. It keeps `tool_name`, `target`, `command_line`, `prompt` and `action_class` so a deciding adapter can still send it for a verdict; telemetry reports no tool call for it.
+
+`decided()` gives what a deciding hook sends: the decision target and its `ActionClass`, or `GRDR-HOOK-0004` for a session event or an event with no target. `is_search_tool(name)` reports whether the catalogue lists a tool as a search or list tool.
 
 Every observation keeps raw unredacted content fields; P8 redaction and capture-level filtering run once downstream in [`grdr-model`](../grdr-model/). `observe_response(dialect)` returns the agent's catalogue `NativeResponse` (`stdout` body and `exit_code`) and never renders allow or deny.
 

@@ -60,10 +60,8 @@ pub fn scan_hook_json(
 }
 
 fn adapt_observation(observation: HookObservation) -> Result<ScannedHookInput, HookCodecError> {
-    let decided_target = observation
-        .decision_target()
-        .filter(|target| !target.trim().is_empty())
-        .ok_or(HookCodecError::MissingTarget)?;
+    let (decided_target, decided_class) = observation.decided()?;
+    let action_class = to_fast_action_class(decided_class);
     match observation {
         HookObservation::ToolCall {
             dialect,
@@ -75,7 +73,6 @@ fn adapt_observation(observation: HookObservation) -> Result<ScannedHookInput, H
             cwd,
             payload_sha256,
             raw_payload,
-            action_class,
             search_rules,
             search_hidden,
             ..
@@ -91,7 +88,7 @@ fn adapt_observation(observation: HookObservation) -> Result<ScannedHookInput, H
             raw_payload,
             search_rules,
             search_hidden,
-            action_class: to_fast_action_class(action_class),
+            action_class,
             control_point: phase_to_point(phase),
         }),
         HookObservation::PromptSubmitted {
@@ -116,7 +113,7 @@ fn adapt_observation(observation: HookObservation) -> Result<ScannedHookInput, H
             raw_payload,
             Vec::new(),
             false,
-            FastActionClass::LlmRequest,
+            action_class,
         ),
         HookObservation::Other {
             dialect,
@@ -127,7 +124,6 @@ fn adapt_observation(observation: HookObservation) -> Result<ScannedHookInput, H
             cwd,
             payload_sha256,
             raw_payload,
-            action_class,
             search_rules,
             search_hidden,
             ..
@@ -143,7 +139,7 @@ fn adapt_observation(observation: HookObservation) -> Result<ScannedHookInput, H
             raw_payload,
             search_rules,
             search_hidden,
-            to_fast_action_class(action_class),
+            action_class,
         ),
         HookObservation::SessionStarted { .. } | HookObservation::SessionEnded { .. } => {
             Err(HookCodecError::MissingTarget)

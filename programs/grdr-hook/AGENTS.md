@@ -32,4 +32,4 @@ Reads: none yet. Writes: none yet (first content #377). Logs: LogSafe only.
 `contracts/limits.toml` defines the shim's `endpoint.latency_ms.shim_hang_max` ceiling and its `endpoint.latency_ms.watchdog_margin`. The shim uses that margin between the provider cutoff, the watchdog, and the ceiling.
 
 ## Do not
-- Parse a hook payload here; `grdr-agents` does (ARCH-004).
+- Parse a hook payload here; `grdr-hook-capture` does, and the canary in `grdr-agents` calls the same code (ARCH-004).

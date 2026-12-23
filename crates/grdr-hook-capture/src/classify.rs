@@ -136,6 +136,14 @@ pub fn is_shell_tool(tool_name: &str) -> bool {
         || rules.exec_substrings.iter().any(|s| lower.contains(*s))
 }
 
+/// Whether the catalogue lists `tool_name` as a search or list tool.
+#[must_use]
+pub fn is_search_tool(tool_name: &str) -> bool {
+    let rules = DialectRegistry::embedded().classification;
+    let lower = tool_name.trim().to_ascii_lowercase();
+    !lower.is_empty() && rules.read_exact.iter().any(|k| *k == lower)
+}
+
 #[must_use]
 pub fn is_skill_tool(tool_name: &str) -> bool {
     let rules = DialectRegistry::embedded().classification;

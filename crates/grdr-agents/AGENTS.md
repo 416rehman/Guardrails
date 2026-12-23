@@ -6,7 +6,7 @@ stability: not applicable (internal crate)
 design: docs/design/03-system-architecture-and-modularity.md section 2; docs/design/07-control-points-and-hook-broker.md section 6; notes: none (internal crate)
 
 ## Purpose
-Per-agent installers, managed-source probes and structural dialect translators (design/03 section 2). Hook payloads are parsed here and never in `grdr-hook` (ARCH-004).
+Per-agent installers, managed-source probes and structural dialect translators (design/03 section 2). Hook payloads are parsed by `grdr-hook-capture` alone: `grdr-hook` and the canary (`probe_action_class`) both call it, so the canary proves what runs on a customer machine.
 
 ## Invariants
 - Dependency edges: Layers 0 to 2 only (`grdr-core`, `grdr-crypto`, `grdr-model`, `grdr-schema`). Same-layer edges in `architecture.toml`: none (`ARCH-002`).

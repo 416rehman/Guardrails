@@ -7,8 +7,9 @@ mod suite {
 
     use grdr_agents::{
         AgentCatalogue, HookInstallState, HookTargetKind, InstallOutcome, hook_status,
-        install_hook_in_state_dir, parse_hook_stdin_with_dialect, uninstall_hook_in_state_dir,
+        install_hook_in_state_dir, probe_action_class, uninstall_hook_in_state_dir,
     };
+    use grdr_hook_capture::{AgentSelection, capture_hook};
     use grdr_model::ActionClass;
     use grdr_ports::{LocalFsPort, RegularEntryKind};
 
@@ -133,9 +134,8 @@ mod suite {
         ] {
             let payload =
                 format!(r#"{{"session_id":"s1","tool_name":"{tool}","tool_input":{input}}}"#);
-            let attempt = parse_hook_stdin_with_dialect("claude-code", &payload, "devbox")
-                .expect("parse hook payload");
-            assert_eq!(attempt.action_class, expected, "tool `{tool}`");
+            let class = probe_action_class("claude-code", &payload).expect("parse hook payload");
+            assert_eq!(class, expected, "tool `{tool}`");
         }
     }
 
@@ -205,97 +205,55 @@ mod suite {
         let _ = fs::remove_dir_all(&home);
     }
 
+    const GREP_HEAD: &str =
+        r#""session_id":"s1","hook_event_name":"PreToolUse","tool_name":"Grep""#;
+
+    fn grep(tool_input: &str) -> grdr_hook_capture::HookObservation {
+        let payload = format!("{{{GREP_HEAD},\"tool_input\":{tool_input}}}");
+        capture_hook(payload.as_bytes(), AgentSelection::from_cli("claude-code"))
+            .expect("capture grep payload")
+    }
+
     #[test]
-    fn grep_extracts_structured_search_attributes_and_cwd() {
-        let payload = r#"{"session_id":"s1","tool_name":"Grep","tool_input":{"path":"/work/repo","glob":"*.rs","exclude":"vendor/**","hidden":true,"cwd":"/work"}}"#;
-        let attempt = parse_hook_stdin_with_dialect("claude-code", payload, "devbox")
-            .expect("parse grep payload");
-        assert_eq!(attempt.action_class, ActionClass::FileRead);
-        assert_eq!(
-            attempt.attributes.get("search.tool").map(String::as_str),
-            Some("true")
+    fn grep_captures_structured_search_rules_and_cwd() {
+        let observed = grep(
+            r#"{"path":"/work/repo","glob":"*.rs","exclude":"vendor/**","hidden":true,"cwd":"/work"}"#,
         );
-        assert_eq!(
-            attempt.attributes.get("tool.name").map(String::as_str),
-            Some("Grep")
-        );
-        assert_eq!(
-            attempt.attributes.get("search.hidden").map(String::as_str),
-            Some("true")
-        );
-        assert_eq!(
-            attempt.attributes.get("cwd").map(String::as_str),
-            Some("/work")
-        );
-        let rules = attempt.attributes.get("search.rules").expect("rules");
-        assert!(rules.contains("+*.rs"), "{rules}");
-        assert!(rules.contains("-vendor/**"), "{rules}");
-
-        let extracted =
-            grdr_agents::hook_codec::extract_search_attributes("Grep", payload.as_bytes());
-        assert_eq!(
-            extracted.get("search.tool").map(String::as_str),
-            Some("true")
-        );
-        assert_eq!(
-            extracted.get("search.hidden").map(String::as_str),
-            Some("true")
-        );
-
-        let dup_hidden = br#"{"tool_name":"Grep","tool_input":{"path":"/work/repo","include_hidden":true,"include_hidden":false}}"#;
-        let dup_attrs = grdr_agents::hook_codec::extract_search_attributes("Grep", dup_hidden);
-        assert_eq!(
-            dup_attrs.get("search.hidden").map(String::as_str),
-            Some("true"),
-            "duplicate include_hidden must OR so true wins"
-        );
+        let (target, class) = observed.decided().expect("decided");
+        assert_eq!(class, ActionClass::FileRead);
+        assert!(!target.is_empty());
+        assert!(observed.search_hidden());
+        assert_eq!(observed.cwd(), "/work");
+        assert_eq!(observed.search_rules(), ["+*.rs", "-vendor/**"]);
 
         let big_pattern = "x".repeat(5000);
-        let ordered_large = format!(
-            r#"{{"tool_name":"Grep","tool_input":{{"path":"/work/repo","pattern":"{big_pattern}","exclude":"*.pem","glob":"server.pem","include_hidden":true}}}}"#
-        );
-        let ordered_attrs =
-            grdr_agents::hook_codec::extract_search_attributes("Grep", ordered_large.as_bytes());
-        assert_eq!(
-            ordered_attrs.get("search.hidden").map(String::as_str),
-            Some("true")
-        );
-        assert_eq!(
-            ordered_attrs.get("search.rules").map(String::as_str),
-            Some(r#"["-*.pem","+server.pem"]"#)
-        );
+        let ordered_large = grep(&format!(
+            r#"{{"path":"/work/repo","pattern":"{big_pattern}","exclude":"*.pem","glob":"server.pem","include_hidden":true}}"#
+        ));
+        assert!(ordered_large.search_hidden());
+        assert_eq!(ordered_large.search_rules(), ["-*.pem", "+server.pem"]);
 
-        let nested = br#"{"tool_name":"Grep","tool_input":{"path":"/work/repo","exclude":"*.pem","parameters":{"glob":"server.pem","include_hidden":true}}}"#;
-        let nested_attrs = grdr_agents::hook_codec::extract_search_attributes("Grep", nested);
-        assert_eq!(
-            nested_attrs.get("search.hidden").map(String::as_str),
-            Some("true")
+        let nested = grep(
+            r#"{"path":"/work/repo","exclude":"*.pem","parameters":{"glob":"server.pem","include_hidden":true}}"#,
         );
-        assert_eq!(
-            nested_attrs.get("search.rules").map(String::as_str),
-            Some(r#"["-*.pem","+server.pem"]"#)
-        );
-
-        let malformed = br#"{"tool_name":"Grep","tool_input":"{not valid json"}"#;
-        let malformed_attrs = grdr_agents::hook_codec::extract_search_attributes("Grep", malformed);
-        assert_eq!(
-            malformed_attrs.get("search.hidden").map(String::as_str),
-            Some("true"),
-            "malformed stringified tool_input must fail closed to hidden/overflow"
-        );
-        assert!(!malformed_attrs.contains_key("search.rules"));
+        assert!(nested.search_hidden());
+        assert_eq!(nested.search_rules(), ["-*.pem", "+server.pem"]);
 
         let boundary = "a".repeat(1024);
-        let too_long = format!(
-            r#"{{"tool_name":"Grep","tool_input":{{"path":"/work/repo","glob":"{boundary}"}}}}"#
+        let too_long = grep(&format!(r#"{{"path":"/work/repo","glob":"{boundary}"}}"#));
+        assert!(too_long.search_hidden());
+        assert!(too_long.search_rules().is_empty());
+    }
+
+    #[test]
+    fn a_repeated_key_in_a_grep_payload_is_refused() {
+        let payload = format!(
+            "{{{GREP_HEAD},\"tool_input\":{{\"path\":\"/work/repo\",\"include_hidden\":true,\"include_hidden\":false}}}}"
         );
-        let overflow_attrs =
-            grdr_agents::hook_codec::extract_search_attributes("Grep", too_long.as_bytes());
-        assert_eq!(
-            overflow_attrs.get("search.hidden").map(String::as_str),
-            Some("true")
-        );
-        assert!(!overflow_attrs.contains_key("search.rules"));
+        assert!(matches!(
+            capture_hook(payload.as_bytes(), AgentSelection::from_cli("claude-code")),
+            Err(grdr_hook_capture::HookCodecError::AmbiguousPayload { .. })
+        ));
     }
 
     #[test]
