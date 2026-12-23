@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 
 use grdr_model::CodedError;
 
-use crate::config::{CODE_PG_WIRE, PostgresSslMode};
+use crate::config::{CODE_PG_UNREACHABLE, CODE_PG_WIRE, PostgresSslMode};
 use crate::scram::{ScramClientSession, verify_server_final};
 use crate::tls::{PgStream, PostgresTlsContext, wrap_tls_stream};
 pub use crate::wire_codec::{BackendWireMessage, PostgresWireState, TransactionStatus};
@@ -207,7 +207,7 @@ fn connect_tcp_with_timeout(endpoint: &str, timeout: Duration) -> Result<TcpStre
         .to_socket_addrs()
         .map_err(|e| {
             CodedError::new(
-                CODE_PG_WIRE,
+                CODE_PG_UNREACHABLE,
                 format!("Failed resolving PostgreSQL endpoint `{endpoint}`: {e}"),
                 "Verify PostgreSQL 18 DNS hostname and port.",
             )
@@ -215,7 +215,7 @@ fn connect_tcp_with_timeout(endpoint: &str, timeout: Duration) -> Result<TcpStre
         .collect();
     let Some(first_addr) = addrs.first().copied() else {
         return Err(CodedError::new(
-            CODE_PG_WIRE,
+            CODE_PG_UNREACHABLE,
             format!("PostgreSQL endpoint `{endpoint}` resolved to no addresses."),
             "Provide a valid PostgreSQL host:port endpoint.",
         ));
@@ -232,15 +232,49 @@ fn connect_tcp_with_timeout(endpoint: &str, timeout: Duration) -> Result<TcpStre
         }
     }
     connected.ok_or_else(|| {
+        let transient = last_err.as_ref().is_none_or(|err| {
+            matches!(
+                err.kind(),
+                std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::TimedOut
+                    | std::io::ErrorKind::NetworkUnreachable
+                    | std::io::ErrorKind::HostUnreachable
+                    | std::io::ErrorKind::AddrNotAvailable
+                    | std::io::ErrorKind::NotConnected
+                    | std::io::ErrorKind::WouldBlock
+                    | std::io::ErrorKind::Interrupted
+            )
+        });
+        let code = if transient {
+            CODE_PG_UNREACHABLE
+        } else {
+            CODE_PG_WIRE
+        };
         let reason = last_err
             .map(|e| e.to_string())
             .unwrap_or_else(|| format!("address {first_addr} unreachable"));
         CodedError::new(
-            CODE_PG_WIRE,
+            code,
             format!("Failed connecting to PostgreSQL endpoint `{endpoint}`: {reason}"),
             "Verify PostgreSQL 18 host, port, and network reachability.",
         )
     })
+}
+
+fn ssl_io_err(err: std::io::Error) -> CodedError {
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+    ) {
+        return CodedError::new(
+            CODE_PG_UNREACHABLE,
+            format!("Timed out waiting for PostgreSQL SSLRequest response: {err}"),
+            "Verify PostgreSQL 18 host, port, and network reachability.",
+        );
+    }
+    wire_io_err(err)
 }
 
 fn negotiate_ssl(
@@ -263,10 +297,10 @@ fn negotiate_ssl(
     })?;
 
     let mut tcp = tcp;
-    tcp.write_all(&encode_ssl_request()).map_err(wire_io_err)?;
-    tcp.flush().map_err(wire_io_err)?;
+    tcp.write_all(&encode_ssl_request()).map_err(ssl_io_err)?;
+    tcp.flush().map_err(ssl_io_err)?;
     let mut reply = [0u8; 1];
-    tcp.read_exact(&mut reply).map_err(wire_io_err)?;
+    tcp.read_exact(&mut reply).map_err(ssl_io_err)?;
     match reply[0] {
         b'S' => wrap_tls_stream(tcp, ctx),
         b'N' => {

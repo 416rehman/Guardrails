@@ -127,3 +127,78 @@ os_adapters = [
   "grdr-sensor-macos",
   "grdr-sensor-windows",
 ]
+
+[operator_no_content]
+# ARCH-026 operator-no-content (design 03, 20 section 16.2, D-70): the Operator Plane has no route
+# to tenant content. scripts/check-operator-no-content.mjs fails when a message reachable from an
+# operator descriptor carries a forbidden data class, or when an operator handler module names a
+# content read of the Events port or a content-key unwrap of the Keys port.
+descriptor_packages = ["grdr.operator."]
+forbidden_data_classes = ["DATA_CLASS_CONTENT"]
+handler_paths = [
+  "programs/grdr-server/src/rpc/operator*.rs",
+  "programs/grdr-server/src/rpc/support_access.rs",
+  "programs/grdr-server/src/store/operator_realm*.rs",
+  "programs/grdr-server/src/store/operator_ceiling.rs",
+  "programs/grdr-server/src/store/surfaces_operator*.rs",
+  "programs/grdr-server/src/store/support_access*.rs",
+  "programs/grdr-server/src/store/support_policy.rs",
+  "programs/grdr-server/src/store/runtime_snapshot*.rs",
+  "programs/grdr-server/src/store/init.rs",
+  "programs/grdr-server/src/bff/operator_policy.rs",
+  "programs/grdr-server/src/gitops/operator.rs",
+  "programs/grdr-server/src/startup_degraded.rs",
+]
+forbidden_symbols = [
+  "EventsPort",
+  "execute_query_ir",
+  "LakeQueryIr",
+  "KeyPort",
+  "root_unwrap",
+  "SecretBytes",
+]
+
+# The operator support views reuse the console's AuditEntry, whose policy_change.before/after
+# PolicyRule carries a content-class Cedar rule body. list_support_grants constructs entries with
+# policy_change: None (store/support_access_reads.rs), and list_organisation_audit_events clears
+# policy_change before returning entries (rpc/support_access.rs). Each exception is pinned to its
+# exact root, edge path, and leaf content field until these views use a content-free proto type.
+[[operator_no_content.allow]]
+root = "grdr.operator.v1alpha1.ListSupportGrantsResponse"
+via_path = [
+  "grdr.operator.v1alpha1.ListSupportGrantsResponse.activity",
+  "grdr.common.v1alpha1.AuditEntry.policy_change",
+  "grdr.common.v1alpha1.PolicyAuditChange.before",
+]
+field = "grdr.common.v1alpha1.PolicyRule.cedar"
+reason = "list_support_grants constructs AuditEntry with policy_change: None"
+
+[[operator_no_content.allow]]
+root = "grdr.operator.v1alpha1.ListSupportGrantsResponse"
+via_path = [
+  "grdr.operator.v1alpha1.ListSupportGrantsResponse.activity",
+  "grdr.common.v1alpha1.AuditEntry.policy_change",
+  "grdr.common.v1alpha1.PolicyAuditChange.after",
+]
+field = "grdr.common.v1alpha1.PolicyRule.cedar"
+reason = "list_support_grants constructs AuditEntry with policy_change: None"
+
+[[operator_no_content.allow]]
+root = "grdr.operator.v1alpha1.ListOrganisationAuditEventsResponse"
+via_path = [
+  "grdr.operator.v1alpha1.ListOrganisationAuditEventsResponse.entries",
+  "grdr.common.v1alpha1.AuditEntry.policy_change",
+  "grdr.common.v1alpha1.PolicyAuditChange.before",
+]
+field = "grdr.common.v1alpha1.PolicyRule.cedar"
+reason = "list_organisation_audit_events clears policy_change before returning entries"
+
+[[operator_no_content.allow]]
+root = "grdr.operator.v1alpha1.ListOrganisationAuditEventsResponse"
+via_path = [
+  "grdr.operator.v1alpha1.ListOrganisationAuditEventsResponse.entries",
+  "grdr.common.v1alpha1.AuditEntry.policy_change",
+  "grdr.common.v1alpha1.PolicyAuditChange.after",
+]
+field = "grdr.common.v1alpha1.PolicyRule.cedar"
+reason = "list_organisation_audit_events clears policy_change before returning entries"

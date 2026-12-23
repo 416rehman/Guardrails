@@ -68,6 +68,24 @@ verification = ["cargo test -p grdr-ipc-os"]
 
 [[entry]]
 crate = "grdr-ipc-os"
+file = "crates/grdr-ipc-os/src/unix_domain_connect.rs"
+symbol = "connect_unix_deadline"
+lines = "56-135"
+invariant = "sockaddr_un is zero-initialized and path bytes are checked strictly shorter than sun_path with no NUL byte; raw socket fd is wrapped immediately in OwnedFd with FD_CLOEXEC and non-blocking mode before connect."
+owner = "endpoint"
+verification = ["cargo test -p grdr-ipc-os"]
+
+[[entry]]
+crate = "grdr-ipc-os"
+file = "crates/grdr-ipc-os/src/unix_domain_connect.rs"
+symbol = "wait_connect_writable"
+lines = "137-204"
+invariant = "poll receives a single stack-pinned pollfd for the live socket fd; getsockopt(SO_ERROR) writes into a stack c_int with matching socklen_t."
+owner = "endpoint"
+verification = ["cargo test -p grdr-ipc-os"]
+
+[[entry]]
+crate = "grdr-ipc-os"
 file = "crates/grdr-ipc-os/src/windows_pipe.rs"
 symbol = "WindowsNamedPipeConnector::connect"
 lines = "220-287"
