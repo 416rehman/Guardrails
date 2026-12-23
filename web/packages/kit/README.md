@@ -15,8 +15,13 @@
 | `DeviceAssuranceDrawer` | How well a device is observed and contained (its Assurance level) |
 | `ViewStateFrame` | The loading, empty, partial, stale, unreachable and error states of a screen, with an optional retry action on error |
 | `WhyCardDrawer` | Why a Verdict was given |
+| `AppFrame`, `AreaNav`, `ObjectTabs`, `SettingsNav` | The shell with its rail of areas, the pages of an area, the tabs of an object and the grouped settings menu. Each destination is a link with `aria-current="page"`, never an ARIA tab |
+| `PageHeader`, `ObjectHeader` | The one H1 of a page, its purpose, its one primary action and, for an object, breadcrumbs, a status sentence and three to five facts |
+| `SidePanel`, `QueueLayout`, `FlowLayout`, `WorkspaceLayout` | A glance beside a list (a drawer on a narrow screen), list and detail side by side, a step-by-step column, and the full-width Activity panes |
+| `TimeRangePicker`, `ScopeSwitcher` | The window and the scope a page is looking at |
+| `OverviewTemplate`, `CollectionTemplate`, `QueueTemplate`, `ObjectTemplate`, `SettingsTemplate`, `WorkspaceTemplate`, `FlowTemplate` | The seven page layouts. Each draws one `ViewState` frame, one H1 and one primary action, and takes at most three `Section`s: a fourth fails `tsc` |
 
-The parts are registered in [`contracts/interface/patterns.toml`](../../../contracts/interface/patterns.toml), which also names the states each part must handle. The registry also lists `scale-cohort-grid` and `causal-taint-edge`, which the kit does not provide yet, and `VerdictBadge` and `WhyCardDrawer` are not in the registry.
+The parts are registered in [`contracts/interface/patterns.toml`](../../../contracts/interface/patterns.toml), which also names the states each part must handle. Every navigation part and template has one fixture per state under [`contracts/interface/patterns/`](../../../contracts/interface/patterns/), checked by `web/tests/page-templates.test.tsx`. The registry also lists `scale-cohort-grid` and `causal-taint-edge`, which the kit does not provide yet, and `VerdictBadge` and `WhyCardDrawer` are not in the registry.
 
 ## Use it
 

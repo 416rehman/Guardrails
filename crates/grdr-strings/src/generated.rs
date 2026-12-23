@@ -3248,6 +3248,9 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "kit.drawer.close" => Some("Close"),
         "kit.drawer.close_named" => Some("Close {$title}"),
         "kit.entity.open_label" => Some("Open {$kind}: {$label}"),
+        "kit.flow.progress" => Some(
+            ".input {$current :integer}\n.input {$total :integer}\n{{Step {$current} of {$total}}}",
+        ),
         "kit.locale.label" => Some("Language"),
         "kit.mode_control.aria_label" => Some("Rule enforcement mode"),
         "kit.mode_control.scope_boundary_only" => {
@@ -3256,6 +3259,11 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "kit.mode_control.scope_with_requests" => {
             Some("{$modeLabel} on {$boundaryDevicesText} and {$requestAgentsText}.")
         }
+        "kit.nav.area_pages" => Some("Pages in this area"),
+        "kit.nav.breadcrumbs" => Some("Breadcrumb"),
+        "kit.nav.main" => Some("Areas"),
+        "kit.nav.object_tabs" => Some("Sections of this item"),
+        "kit.nav.settings" => Some("Settings pages"),
         "kit.quoted.bidi_flagged" => Some("Contains hidden or directional control characters"),
         "kit.quoted.flag_badge" => Some(
             ".input {$count :number}\n.match $count\none {{{$count} hidden character shown}}\n* {{{$count} hidden characters shown}}",
@@ -3264,11 +3272,20 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "kit.quoted.show_full" => Some("Show full ({$count} characters)"),
         "kit.quoted.show_less" => Some("Show less"),
         "kit.quoted.untrusted" => Some("Untrusted agent input"),
+        "kit.view-state.could_not_look" => Some("Could not look"),
         "kit.view-state.empty" => Some("Nothing recorded yet"),
         "kit.view-state.error" => Some("Connection failed"),
+        "kit.view-state.lagging" => Some("Live updates are running behind"),
         "kit.view-state.loading" => Some("Loading"),
+        "kit.view-state.no_match" => Some("Nothing matches this view"),
+        "kit.view-state.not_configured" => Some("Not set up yet"),
+        "kit.view-state.partial" => Some("Showing part of the data"),
         "kit.view-state.read_only" => Some("Read-only view"),
+        "kit.view-state.requires_internet" => Some("This view needs an internet connection"),
+        "kit.view-state.requires_server" => Some("This view needs a server"),
         "kit.view-state.retry" => Some("Retry"),
+        "kit.view-state.stale" => Some("This data is out of date"),
+        "kit.view-state.unreachable" => Some("Cannot reach the source"),
         "kit.why.agent_told" => Some("What the agent was told (max 600 chars)"),
         "kit.why.default_desc" => {
             Some("Inspect exact policy match, quoted target, and agent notice")

@@ -11,3 +11,4 @@ export * from "./DeviceAssuranceDrawer";
 export * from "./ApprovalCard";
 export * from "./ViewStateFrame";
 export * from "./WhyCardDrawer";
+export * from "./layout";

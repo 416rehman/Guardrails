@@ -830,3 +830,97 @@ desc = "Default label of the button that asks a failed view to load again"
 max = 16
 risk = "normal"
 msg = "Retry"
+
+["kit.view-state.could_not_look"]
+desc = "Default heading when a view could not look, which is not the same as nothing found"
+max = 48
+risk = "normal"
+msg = "Could not look"
+
+["kit.view-state.no_match"]
+desc = "Default heading when a filter or search matches nothing"
+max = 48
+risk = "normal"
+msg = "Nothing matches this view"
+
+["kit.view-state.partial"]
+desc = "Default banner heading when only part of the data arrived"
+max = 48
+risk = "normal"
+msg = "Showing part of the data"
+
+["kit.view-state.stale"]
+desc = "Default banner heading when the data on screen is out of date"
+max = 48
+risk = "normal"
+msg = "This data is out of date"
+
+["kit.view-state.lagging"]
+desc = "Default banner heading when live updates are running behind"
+max = 48
+risk = "normal"
+msg = "Live updates are running behind"
+
+["kit.view-state.unreachable"]
+desc = "Default heading when the source cannot be reached"
+max = 48
+risk = "normal"
+msg = "Cannot reach the source"
+
+["kit.view-state.requires_server"]
+desc = "Default heading of a view that needs a Guardrails server, shown on a device without one"
+max = 48
+risk = "normal"
+msg = "This view needs a server"
+
+["kit.view-state.requires_internet"]
+desc = "Default heading of a view that needs an internet connection"
+max = 48
+risk = "normal"
+msg = "This view needs an internet connection"
+
+["kit.view-state.not_configured"]
+desc = "Default heading of a view whose feature has not been set up"
+max = 48
+risk = "normal"
+msg = "Not set up yet"
+
+["kit.nav.main"]
+desc = "Accessible name of the navigation landmark that lists the areas"
+max = 32
+risk = "normal"
+msg = "Areas"
+
+["kit.nav.breadcrumbs"]
+desc = "Accessible name of the breadcrumb trail"
+max = 32
+risk = "normal"
+msg = "Breadcrumb"
+
+["kit.nav.area_pages"]
+desc = "Accessible name of the navigation landmark that lists the pages of one area"
+max = 32
+risk = "normal"
+msg = "Pages in this area"
+
+["kit.nav.object_tabs"]
+desc = "Accessible name of the navigation landmark that lists the tabs of one item"
+max = 32
+risk = "normal"
+msg = "Sections of this item"
+
+["kit.nav.settings"]
+desc = "Accessible name of the navigation landmark that lists the settings pages"
+max = 32
+risk = "normal"
+msg = "Settings pages"
+
+["kit.flow.progress"]
+desc = "Progress sentence above a multi-step flow; current is the step being done, total is the number of steps"
+max = 32
+risk = "normal"
+msg = '''
+.input {$current :integer}
+.input {$total :integer}
+{{Step {$current} of {$total}}}
+'''

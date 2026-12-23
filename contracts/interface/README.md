@@ -24,6 +24,7 @@ Contributors who change wording, add a screen or add a language. Customers can r
 | `shortcuts.toml`, `notifications.toml` | Keyboard shortcuts and notification templates |
 | `cli.toml` | The command-line grammar and exit codes |
 | `patterns.toml` | The reusable interface parts (mode control, approval card, view-state frame and others) with their states |
+| `patterns/<id>/fixtures/<state>.json` | One fixture per state of each navigation part and page template; `web/tests/page-templates.test.tsx` checks that each state a pattern lists has one |
 | `generated/` | Output written by [`grdr-interface-gen`](../../crates/grdr-interface-gen/). Do not edit by hand |
 
 ## Use it

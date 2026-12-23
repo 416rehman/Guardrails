@@ -1,0 +1,6 @@
+{
+  "pattern": "queue-template",
+  "state": {
+    "kind": "loading"
+  }
+}

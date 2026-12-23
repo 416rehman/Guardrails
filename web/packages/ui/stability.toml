@@ -1,0 +1,64 @@
+# Stability of every Astryx component that `@grdr/ui` wraps, at the pinned version
+# (design/27 sections 3.5 and 11, WEB-82). `web/tests/astryx-stability.test.tsx` checks this
+# file against the installed package, so a bump that adds an experimental surface fails.
+
+pinned_version = "0.7.17"
+
+# Where Astryx marks an experimental surface: `@experimental` in a component's typings, or an
+# "Experimental APIs" entry of its changelog. Only the listed props are experimental; the
+# component itself is stable.
+
+[[component]]
+name = "AppShell"
+stable = true
+
+[[component]]
+name = "SideNav"
+stable = true
+
+[[component]]
+name = "MobileNav"
+stable = true
+
+[[component]]
+name = "TabList"
+stable = true
+note = "TabMenu ships in the same entry and is stable"
+
+[[component]]
+name = "TopNav"
+stable = true
+
+[[component]]
+name = "Breadcrumbs"
+stable = true
+
+[[component]]
+name = "Drawer"
+stable = true
+experimental_props = ["experimental.isFullWidthOnMobile"]
+note = "The console never passes the experimental prop"
+
+[[component]]
+name = "BottomSheet"
+stable = true
+
+[[component]]
+name = "Resizable"
+stable = true
+
+[[component]]
+name = "MetadataList"
+stable = true
+
+[[component]]
+name = "Selector"
+stable = true
+
+[[component]]
+name = "Toolbar"
+stable = true
+
+[[component]]
+name = "Layout"
+stable = true

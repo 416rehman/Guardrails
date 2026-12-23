@@ -5,3 +5,5 @@ export * from "./primitives";
 export * from "./charts";
 export * from "./fleet-hex-map";
 export * from "./flow-graph";
+export * from "./navigation";
+export * from "./tile-grid";
