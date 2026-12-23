@@ -7,19 +7,21 @@
 use grdr_crypto::{EcdsaCurve, validate_ecdsa_public_key};
 
 #[cfg(any(target_os = "macos", test))]
-use crate::device_keystore::{DeviceKeyBackendKind, DeviceKeyError};
+use crate::device_keystore::{
+    DeviceKeyBackendKind, DeviceKeyError, PRECONDITION_KEYCHAIN_ENTITLEMENT,
+};
 
 #[cfg(any(target_os = "macos", test))]
 const ERR_SEC_UNIMPLEMENTED: i32 = -4;
 #[cfg(any(target_os = "macos", test))]
 const ERR_SEC_NOT_AVAILABLE: i32 = -25291;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(test)]
 const ERR_SEC_AUTH_FAILED: i32 = -25293;
 #[cfg(target_os = "macos")]
 const ERR_SEC_DUPLICATE_ITEM: i32 = -25299;
 #[cfg(target_os = "macos")]
 const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(test)]
 const ERR_SEC_INTERACTION_NOT_ALLOWED: i32 = -25308;
 #[cfg(any(target_os = "macos", test))]
 const ERR_SEC_MISSING_ENTITLEMENT: i32 = -34018;
@@ -80,20 +82,28 @@ pub(crate) fn classify_duplicate_lookup_result<T>(found: Option<T>) -> Result<T,
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn classify_sec_code(code: i32, op: &str) -> DeviceKeyError {
     match code {
-        ERR_SEC_MISSING_ENTITLEMENT
-        | ERR_SEC_NOT_AVAILABLE
-        | ERR_SEC_UNIMPLEMENTED
-        | ERR_SEC_AUTH_FAILED
-        | ERR_SEC_INTERACTION_NOT_ALLOWED => DeviceKeyError::PreconditionUnmet {
+        ERR_SEC_MISSING_ENTITLEMENT => DeviceKeyError::PreconditionUnmet {
             backend: DeviceKeyBackendKind::MacOsSecureEnclave,
-            precondition: "signed_binary_and_keychain_entitlement_with_secure_enclave".into(),
-            detail: format!("{op} unavailable without entitlement/enclave (OSStatus {code})"),
+            precondition: PRECONDITION_KEYCHAIN_ENTITLEMENT.into(),
+            detail: format!("{op} unavailable without the keychain entitlement (OSStatus {code})"),
         },
+        ERR_SEC_NOT_AVAILABLE | ERR_SEC_UNIMPLEMENTED => DeviceKeyError::PreconditionUnmet {
+            backend: DeviceKeyBackendKind::MacOsSecureEnclave,
+            precondition: "secure_enclave_keychain_access".into(),
+            detail: format!("{op} unavailable without the enclave (OSStatus {code})"),
+        },
+        // Locked keychain or transient auth failure (-25293) is retried: the enclave is still there.
         _ => DeviceKeyError::Unavailable {
             backend: DeviceKeyBackendKind::MacOsSecureEnclave,
             detail: format!("{op} failed (OSStatus {code})"),
         },
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn classify_cf_sec_code(code: isize, op: &str) -> DeviceKeyError {
+    let status = i32::try_from(code).unwrap_or(-1);
+    classify_sec_code(status, op)
 }
 
 #[cfg(target_os = "macos")]
@@ -113,9 +123,12 @@ mod darwin {
     use security_framework_sys::item::{kSecAttrTokenID, kSecAttrTokenIDSecureEnclave};
 
     use super::{
-        ECDSA_P256_SEC1_LEN, ERR_SEC_DUPLICATE_ITEM, ERR_SEC_ITEM_NOT_FOUND,
+        ECDSA_P256_SEC1_LEN, ERR_SEC_DUPLICATE_ITEM, ERR_SEC_ITEM_NOT_FOUND, classify_cf_sec_code,
         classify_duplicate_lookup_result, classify_sec_code, classify_token_id_match,
         validate_sec1_p256_bytes,
+    };
+    use crate::device_key_macos_access::{
+        missing_access_group, own_keychain_access_group, with_access_group,
     };
     use crate::device_keystore::{
         DeviceKeyAlgorithm, DeviceKeyBackendKind, DeviceKeyDescriptor, DeviceKeyError,
@@ -124,22 +137,46 @@ mod darwin {
         verify_device_signature,
     };
 
-    pub struct MacOsSecureEnclaveStore;
+    /// Secure Enclave keys in the program's own keychain access group.
+    pub struct MacOsSecureEnclaveStore {
+        access_group: Option<String>,
+    }
+
+    const MAX_DELETE_PASSES: usize = 16;
 
     struct ProbeKeyGuard(Option<SecKey>);
 
     impl Drop for ProbeKeyGuard {
         fn drop(&mut self) {
-            if let Some(key) = self.0.take() {
-                let _ = key.delete();
+            if let Some(key) = self.0.take()
+                && let Err(err) = key.delete()
+            {
+                eprintln!(
+                    "grdr-os-keystore: failed to delete Secure Enclave probe key (OSStatus {})",
+                    err.code()
+                );
             }
+        }
+    }
+
+    impl Default for MacOsSecureEnclaveStore {
+        fn default() -> Self {
+            Self::new()
         }
     }
 
     impl MacOsSecureEnclaveStore {
         #[must_use]
-        pub const fn new() -> Self {
-            Self
+        pub fn new() -> Self {
+            Self {
+                access_group: own_keychain_access_group(),
+            }
+        }
+
+        fn access_group(&self) -> Result<&str, DeviceKeyError> {
+            self.access_group
+                .as_deref()
+                .ok_or_else(missing_access_group)
         }
     }
 
@@ -157,13 +194,14 @@ mod darwin {
         }
 
         fn probe_availability(&self) -> Result<(), DeviceKeyError> {
+            let bundle_id = macos_bundle_id()?;
             let nonce = grdr_crypto::random_bytes_16()?;
             let hex = grdr_crypto::encode_lower_hex(&nonce);
             let probe_label = format!(
-                "ai.guardrails.device-key.probe.v1.{}.{hex}",
+                "{bundle_id}.device-key.probe.v1.{}.{hex}",
                 std::process::id()
             );
-            let created = open_or_create_se_key(&probe_label)?;
+            let created = open_or_create_se_key(&probe_label, self.access_group()?)?;
             let _guard = ProbeKeyGuard(Some(created));
             Ok(())
         }
@@ -174,18 +212,21 @@ mod darwin {
             scope: KeyFileScope,
         ) -> Result<DeviceKeyDescriptor, DeviceKeyError> {
             let key_tag = keychain_label(label, scope)?;
-            let priv_key = open_or_create_se_key(&key_tag)?;
-            let pub_bytes = extract_sec1_public_key(&priv_key)?;
-            Ok(DeviceKeyDescriptor {
-                key_id: compute_device_key_id(&pub_bytes),
-                custody_tier: KeyCustodyTier::SecureEnclave,
-                backend: DeviceKeyBackendKind::MacOsSecureEnclave,
-                algorithm: DeviceKeyAlgorithm::EcdsaP256,
-                key_protection: KeyCustodyTier::SecureEnclave
-                    .status_protection_label()
-                    .to_string(),
-                public_key_b64: B64.encode(pub_bytes),
-            })
+            let priv_key = open_or_create_se_key(&key_tag, self.access_group()?)?;
+            describe_se_key(&priv_key)
+        }
+
+        fn load_existing_key(
+            &self,
+            label: &str,
+            scope: KeyFileScope,
+        ) -> Result<Option<DeviceKeyDescriptor>, DeviceKeyError> {
+            let key_tag = keychain_label(label, scope)?;
+            let Some(found) = find_private_key(&key_tag, self.access_group()?)? else {
+                return Ok(None);
+            };
+            validate_enclave_seckey(&found)?;
+            describe_se_key(&found).map(Some)
         }
 
         fn sign(
@@ -196,13 +237,11 @@ mod darwin {
             message: &[u8],
         ) -> Result<Vec<u8>, DeviceKeyError> {
             let key_tag = keychain_label(label, scope)?;
-            let priv_key = open_existing_se_key(&key_tag)?;
+            let priv_key = open_existing_se_key(&key_tag, self.access_group()?)?;
             let payload = domain_separated_device_message(domain, message);
             let der_sig = priv_key
                 .create_signature(Algorithm::ECDSASignatureMessageX962SHA256, &payload)
-                .map_err(|err| DeviceKeyError::StoreFailed {
-                    detail: format!("Secure Enclave signing failed: {err}"),
-                })?;
+                .map_err(|err| classify_cf_sec_code(err.code(), "SecKeyCreateSignature"))?;
             let fixed = der_ecdsa_sig_to_fixed_rs(&der_sig)?;
             Ok(fixed.to_vec())
         }
@@ -220,21 +259,56 @@ mod darwin {
 
         fn delete_key(&self, label: &str, scope: KeyFileScope) -> Result<(), DeviceKeyError> {
             let key_tag = keychain_label(label, scope)?;
-            if let Some(key) = find_private_key(&key_tag)? {
-                key.delete()
-                    .map_err(|err| classify_sec_code(err.code(), "SecItemDelete"))?;
+            let group = self.access_group()?;
+            for _ in 0..MAX_DELETE_PASSES {
+                let Some(key) = find_private_key(&key_tag, group)? else {
+                    return Ok(());
+                };
+                match key.delete() {
+                    Ok(()) => {}
+                    Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => {}
+                    Err(err) => return Err(classify_sec_code(err.code(), "SecItemDelete")),
+                }
+            }
+            if find_private_key(&key_tag, group)?.is_some() {
+                return Err(DeviceKeyError::StoreFailed {
+                    detail: "Secure Enclave key item remained after repeated deletions".into(),
+                });
             }
             Ok(())
         }
     }
 
+    fn describe_se_key(priv_key: &SecKey) -> Result<DeviceKeyDescriptor, DeviceKeyError> {
+        let pub_bytes = extract_sec1_public_key(priv_key)?;
+        Ok(DeviceKeyDescriptor {
+            key_id: compute_device_key_id(&pub_bytes),
+            custody_tier: KeyCustodyTier::SecureEnclave,
+            backend: DeviceKeyBackendKind::MacOsSecureEnclave,
+            algorithm: DeviceKeyAlgorithm::EcdsaP256,
+            key_protection: KeyCustodyTier::SecureEnclave
+                .status_protection_label()
+                .to_string(),
+            public_key_b64: B64.encode(pub_bytes),
+        })
+    }
+
     fn keychain_label(label: &str, scope: KeyFileScope) -> Result<String, DeviceKeyError> {
+        let bundle_id = macos_bundle_id()?;
         let valid = validate_key_label(label)?;
         Ok(format!(
-            "ai.guardrails.device-key.v1.{}.{}",
+            "{bundle_id}.device-key.v1.{}.{}",
             scope_tag(scope),
             short_label_digest(valid)
         ))
+    }
+
+    fn macos_bundle_id() -> Result<&'static str, DeviceKeyError> {
+        grdr_schema::brand::embedded()
+            .map(|brand| brand.os_identity.macos_bundle_id.as_str())
+            .map_err(|err| DeviceKeyError::StoreFailed {
+                detail: format!("read brand manifest: {err}"),
+            })
     }
 
     fn validate_enclave_seckey(key: &SecKey) -> Result<(), DeviceKeyError> {
@@ -266,16 +340,17 @@ mod darwin {
         (found, expected)
     }
 
-    fn open_existing_se_key(key_tag: &str) -> Result<SecKey, DeviceKeyError> {
-        let found = find_private_key(key_tag)?.ok_or_else(|| DeviceKeyError::StoreFailed {
-            detail: "Secure Enclave key missing for signing; initialize custody first".into(),
-        })?;
+    fn open_existing_se_key(key_tag: &str, group: &str) -> Result<SecKey, DeviceKeyError> {
+        let found =
+            find_private_key(key_tag, group)?.ok_or_else(|| DeviceKeyError::StoreFailed {
+                detail: "Secure Enclave key missing for signing; initialize custody first".into(),
+            })?;
         validate_enclave_seckey(&found)?;
         Ok(found)
     }
 
-    fn open_or_create_se_key(key_tag: &str) -> Result<SecKey, DeviceKeyError> {
-        if let Some(found) = find_private_key(key_tag)? {
+    fn open_or_create_se_key(key_tag: &str, group: &str) -> Result<SecKey, DeviceKeyError> {
+        if let Some(found) = find_private_key(key_tag, group)? {
             validate_enclave_seckey(&found)?;
             return Ok(found);
         }
@@ -293,7 +368,15 @@ mod darwin {
             .set_location(Location::DataProtectionKeychain)
             .set_access_control(acl);
 
-        match SecKey::new(&opts) {
+        #[allow(
+            deprecated,
+            reason = "GenerateKeyOptions cannot set kSecAttrAccessGroup, so the dictionary is passed"
+        )]
+        let generated = SecKey::generate(with_access_group(
+            &opts.to_dictionary(),
+            &CFString::new(group),
+        ));
+        match generated {
             Ok(key) => {
                 validate_enclave_seckey(&key)?;
                 Ok(key)
@@ -301,7 +384,8 @@ mod darwin {
             Err(err) => {
                 let code = i32::try_from(err.code()).unwrap_or(-1);
                 if code == ERR_SEC_DUPLICATE_ITEM {
-                    let found = classify_duplicate_lookup_result(find_private_key(key_tag)?)?;
+                    let found =
+                        classify_duplicate_lookup_result(find_private_key(key_tag, group)?)?;
                     validate_enclave_seckey(&found)?;
                     return Ok(found);
                 }
@@ -310,10 +394,11 @@ mod darwin {
         }
     }
 
-    fn find_private_key(key_tag: &str) -> Result<Option<SecKey>, DeviceKeyError> {
+    fn find_private_key(key_tag: &str, group: &str) -> Result<Option<SecKey>, DeviceKeyError> {
         let mut search = ItemSearchOptions::new();
         search
             .class(ItemClass::key())
+            .access_group(group)
             .key_class(KeyClass::private())
             .ignore_legacy_keychains()
             .label(key_tag)
@@ -375,11 +460,11 @@ mod tests {
         ));
         assert!(matches!(
             classify_sec_code(ERR_SEC_AUTH_FAILED, "SecKeyCreateRandomKey"),
-            DeviceKeyError::PreconditionUnmet { .. }
+            DeviceKeyError::Unavailable { .. }
         ));
         assert!(matches!(
             classify_sec_code(ERR_SEC_INTERACTION_NOT_ALLOWED, "SecKeyCreateRandomKey"),
-            DeviceKeyError::PreconditionUnmet { .. }
+            DeviceKeyError::Unavailable { .. }
         ));
         assert!(matches!(
             classify_sec_code(-50, "SecItemCopyMatching"),
@@ -418,5 +503,73 @@ mod tests {
         ));
         let valid = TestApproverKey::generate_ecdsa().unwrap();
         assert!(validate_sec1_p256_bytes(&valid.public_key()).is_ok());
+    }
+
+    #[test]
+    fn macos_sign_preserves_sec_error_classification() {
+        assert_eq!(ERR_SEC_INTERACTION_NOT_ALLOWED, -25308);
+        let locked = classify_cf_sec_code(
+            isize::try_from(ERR_SEC_INTERACTION_NOT_ALLOWED).unwrap(),
+            "SecKeyCreateSignature",
+        );
+        assert!(matches!(
+            locked,
+            DeviceKeyError::Unavailable {
+                backend: DeviceKeyBackendKind::MacOsSecureEnclave,
+                ref detail,
+            } if detail.contains("SecKeyCreateSignature") && detail.contains("-25308")
+        ));
+
+        assert!(matches!(
+            classify_cf_sec_code(-50, "SecKeyCreateSignature"),
+            DeviceKeyError::Unavailable {
+                backend: DeviceKeyBackendKind::MacOsSecureEnclave,
+                ..
+            }
+        ));
+        assert!(matches!(
+            classify_cf_sec_code(isize::MAX, "SecKeyCreateSignature"),
+            DeviceKeyError::Unavailable {
+                backend: DeviceKeyBackendKind::MacOsSecureEnclave,
+                ..
+            }
+        ));
+        for code in [
+            ERR_SEC_MISSING_ENTITLEMENT,
+            ERR_SEC_NOT_AVAILABLE,
+            ERR_SEC_UNIMPLEMENTED,
+        ] {
+            assert!(matches!(
+                classify_cf_sec_code(isize::try_from(code).unwrap(), "SecKeyCreateSignature"),
+                DeviceKeyError::PreconditionUnmet {
+                    backend: DeviceKeyBackendKind::MacOsSecureEnclave,
+                    ..
+                }
+            ));
+        }
+        assert!(matches!(
+            classify_cf_sec_code(
+                isize::try_from(ERR_SEC_AUTH_FAILED).unwrap(),
+                "SecKeyCreateSignature"
+            ),
+            DeviceKeyError::Unavailable {
+                backend: DeviceKeyBackendKind::MacOsSecureEnclave,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn only_a_missing_entitlement_proves_the_keychain_holds_no_key() {
+        for (code, may_hold) in [
+            (ERR_SEC_MISSING_ENTITLEMENT, false),
+            (ERR_SEC_NOT_AVAILABLE, true),
+            (ERR_SEC_UNIMPLEMENTED, true),
+            (ERR_SEC_AUTH_FAILED, true),
+            (ERR_SEC_INTERACTION_NOT_ALLOWED, true),
+        ] {
+            let error = classify_sec_code(code, "SecKeyCreateRandomKey");
+            assert_eq!(error.store_may_hold_key(), may_hold, "OSStatus {code}");
+        }
     }
 }

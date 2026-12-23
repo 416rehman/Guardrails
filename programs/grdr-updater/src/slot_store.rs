@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use grdr_crypto::{Sha256Hasher, SigningKeypair, verify_bytes};
+use grdr_crypto::Sha256Hasher;
 use grdr_update::UpdateSlot;
 use grdr_update::mirror::is_safe_relative_path;
 use serde::{Deserialize, Serialize};
@@ -15,10 +15,11 @@ use serde::{Deserialize, Serialize};
 use crate::confine::confine_path_under_root;
 use crate::error::UpdaterError;
 use crate::fs_safe::{
-    atomic_write_bytes, atomic_write_mode_bytes, ensure_ancestors_not_symlink, ensure_safe_dir,
-    is_symlink_or_reparse, open_verified_regular_file, path_exists_nofollow, read_bounded_bytes,
-    reject_parent_traversal, sync_parent_dir,
+    atomic_write_mode_bytes, ensure_ancestors_not_symlink, ensure_safe_dir, is_symlink_or_reparse,
+    open_verified_regular_file, path_exists_nofollow, read_bounded_bytes, reject_parent_traversal,
+    sync_parent_dir,
 };
+use crate::journal_signer::JournalSigner;
 use crate::slot_journal::{SlotSnapshot, validate_sha256_hex};
 
 pub const SLOTS_DIR: &str = "slots";
@@ -34,17 +35,6 @@ const MAX_POINTER_BYTES: u64 = 16_384;
 
 struct HasherSink<'a>(&'a mut Sha256Hasher);
 
-impl std::io::Write for HasherSink<'_> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.update(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct ActiveSlotPointerPayload {
     active_slot: UpdateSlot,
@@ -59,6 +49,17 @@ struct SignedActiveSlotPointer {
     payload: ActiveSlotPointerPayload,
     key_id: String,
     signature_b64: String,
+}
+
+impl std::io::Write for HasherSink<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[must_use]
@@ -217,18 +218,17 @@ pub fn materialize_slot_files(
     Ok(slot_dir)
 }
 
-pub fn persist_active_slot_pointer(
-    state_root: &Path,
-    signer: &SigningKeypair,
+/// The signed pointer file contents, built without touching the pointer file.
+pub fn sign_active_slot_pointer(
+    signer: &JournalSigner,
     active: &SlotSnapshot,
     entry_rel_path: &str,
-) -> Result<(), UpdaterError> {
+) -> Result<Vec<u8>, UpdaterError> {
     if !is_safe_relative_path(entry_rel_path) {
         return Err(UpdaterError::PathUnsafe {
             detail: format!("unsafe active pointer entry path `{entry_rel_path}`"),
         });
     }
-    ensure_safe_dir(&state_root.join(SLOTS_DIR))?;
     let payload = ActiveSlotPointerPayload {
         active_slot: active.slot,
         version: active.version.clone(),
@@ -239,7 +239,7 @@ pub fn persist_active_slot_pointer(
     let canonical = serde_json::to_vec(&payload).map_err(|e| UpdaterError::Io {
         detail: format!("serialize active slot pointer: {e}"),
     })?;
-    let sig_b64 = signer.sign_bytes(ACTIVE_POINTER_DOMAIN, &canonical);
+    let sig_b64 = signer.sign_bytes(ACTIVE_POINTER_DOMAIN, &canonical)?;
     let envelope = SignedActiveSlotPointer {
         payload,
         key_id: signer.key_id().to_owned(),
@@ -248,12 +248,12 @@ pub fn persist_active_slot_pointer(
     let encoded = serde_json::to_vec_pretty(&envelope).map_err(|e| UpdaterError::Io {
         detail: format!("encode active slot pointer: {e}"),
     })?;
-    atomic_write_bytes(&state_root.join(ACTIVE_SLOT_POINTER_FILE), &encoded)
+    Ok(encoded)
 }
 
 pub fn verify_active_slot_pointer(
     state_root: &Path,
-    signer: &SigningKeypair,
+    signer: &JournalSigner,
     expected: &SlotSnapshot,
 ) -> Result<(), UpdaterError> {
     let pointer_path = state_root.join(ACTIVE_SLOT_POINTER_FILE);
@@ -276,16 +276,11 @@ pub fn verify_active_slot_pointer(
     let canonical = serde_json::to_vec(&env.payload).map_err(|e| UpdaterError::Io {
         detail: format!("canonicalize active slot pointer: {e}"),
     })?;
-    let pub_b64 = signer.public_key_b64();
-    verify_bytes(
-        &pub_b64,
-        ACTIVE_POINTER_DOMAIN,
-        &canonical,
-        &env.signature_b64,
-    )
-    .map_err(|e| UpdaterError::JournalUntrusted {
-        detail: format!("active slot pointer signature verification failed: {e}"),
-    })?;
+    if !signer.verifies(ACTIVE_POINTER_DOMAIN, &canonical, &env.signature_b64) {
+        return Err(UpdaterError::JournalUntrusted {
+            detail: "active slot pointer signature verification failed".into(),
+        });
+    }
     validate_sha256_hex(&env.payload.sha256)?;
     if env.payload.active_slot != expected.slot
         || env.payload.version != expected.version

@@ -222,3 +222,21 @@ fn format_rule_target_pattern(rule: &PolicyRule) -> String {
         parts.join(", ")
     }
 }
+
+/// Projects `updater_journal_key` and `updater_journal_key_error` for status payloads.
+pub(crate) fn project_updater_journal_key(
+    guard: &DaemonData,
+) -> (Option<serde_json::Value>, Option<&str>) {
+    let custody = guard.updater_journal_key_custody.map(|tier| {
+        serde_json::json!({
+            "custody_tier": tier.as_str(),
+            "key_protection": tier.status_protection_label(),
+        })
+    });
+    let err = if custody.is_none() {
+        guard.updater_journal_key_error.as_deref()
+    } else {
+        None
+    };
+    (custody, err)
+}

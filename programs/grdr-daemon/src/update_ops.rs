@@ -207,6 +207,7 @@ fn query_updater_snapshot_raw(
             payload: Vec::new(),
         })
         .map_err(|e| e.to_string())?;
+    crate::runtime_loops::record_updater_custody_from_frame(state, &frame);
     decode_updater_snapshot_from_frame(&frame)
 }
 
