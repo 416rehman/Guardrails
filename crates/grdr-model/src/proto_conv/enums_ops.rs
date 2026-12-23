@@ -57,10 +57,6 @@ pub fn finding_severity_to_proto(val: FindingSeverity) -> i32 {
     }
 }
 
-pub fn proto_to_finding_severity(val: i32) -> FindingSeverity {
-    proto_to_finding_severity_strict(val).unwrap_or(FindingSeverity::Low)
-}
-
 pub fn proto_to_finding_severity_strict(val: i32) -> Option<FindingSeverity> {
     match pb::FindingSeverity::try_from(val).ok()? {
         pb::FindingSeverity::Low => Some(FindingSeverity::Low),

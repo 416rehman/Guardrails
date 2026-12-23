@@ -13,9 +13,10 @@ import {
 const LIST_FINDINGS_ROUTE = "**/grdr.api.response.v1alpha1.ResponseService/ListFindings*";
 const PRIVATE_DETAIL = "bpf attach denied for /sys/fs/bpf/private-detail";
 
-// Shaped as coverage_finding in programs/grdr-daemon/src/sensor_health.rs records it.
+// A coverage_finding from programs/grdr-daemon/src/sensor_health.rs as ListFindings returns it
+// (grdr.finding.v1alpha1.Finding JSON).
 const daemonCoverageGap = {
-  id: "find-sensor-linux-ebpf-e2e",
+  findingId: "fnd_sensor_linux_ebpf_e2e",
   sessionId: "",
   deviceId: "dev-e2e-sensor",
   deviceName: "build-runner-7",
@@ -25,7 +26,7 @@ const daemonCoverageGap = {
   lifecycle: "FINDING_LIFECYCLE_OPEN",
   title: "sensor-unavailable",
   summary: `ring_buffer_not_attached:${PRIVATE_DETAIL}`,
-  target: "linux-ebpf",
+  target: { classification: "sensor", value: "linux-ebpf" },
   detectedAt: new Date().toISOString(),
 };
 
