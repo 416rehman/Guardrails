@@ -1,0 +1,10 @@
+# expect: is not a kind of entities.toml
+# target: actions
+[[action]]
+id = "x.nope"
+title = "actions.filter.focus.title"
+icon = "action.filter"
+area = "console"
+subject = { kind = "widget", cardinality = "one" }
+effect = { kind = "client", verb = "toggle-theme" }
+placements = ["row"]

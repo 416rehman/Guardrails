@@ -1,0 +1,8 @@
+# expect: does not declare
+# target: actions
+[[action]]
+id = "x.nope"
+title = "actions.filter.focus.title"
+icon = "action.filter"
+area = "console"
+effect = { kind = "navigate", route = "nowhere" }

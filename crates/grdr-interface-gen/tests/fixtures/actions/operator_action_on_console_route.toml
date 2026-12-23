@@ -1,0 +1,8 @@
+# expect: never cross
+# target: actions
+[[action]]
+id = "x.go"
+title = "actions.filter.focus.title"
+icon = "action.filter"
+area = "operator"
+effect = { kind = "navigate", route = "respond" }

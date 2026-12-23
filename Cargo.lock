@@ -3988,6 +3988,7 @@ dependencies = [
  "grdr-fastpath",
  "grdr-model",
  "grdr-peer-os",
+ "grdr-proto",
  "grdr-schema",
  "serde",
  "serde_json",
