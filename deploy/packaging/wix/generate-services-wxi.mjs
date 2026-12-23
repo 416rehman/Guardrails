@@ -179,9 +179,23 @@ function permissionExForDir(serviceName, accountKind, sidType, access) {
       ReadExtendedAttributes: "yes",
       ReadPermission: "yes",
       Synchronize: "yes",
+      Traverse: "yes",
     });
   }
   throw new Error(`unsupported dir ACL \`${access}\` for \`${serviceName}\``);
+}
+
+function installDirReadExecuteAce(principalAttrs) {
+  return xmlElement("util:PermissionEx", {
+    ...principalAttrs,
+    Read: "yes",
+    GenericExecute: "yes",
+    ReadAttributes: "yes",
+    ReadExtendedAttributes: "yes",
+    ReadPermission: "yes",
+    Synchronize: "yes",
+    Traverse: "yes",
+  });
 }
 
 function serviceAcesFor(serviceName, daemonServiceName, dacl) {
@@ -319,10 +333,12 @@ export function generateIncludes(brandPath, servicesPath, outDir, platform) {
     wixDefine("WindowsAmsiStateRegistryKey", windowsAmsiStateRegistryKey),
     wixDefine("WindowsTrayRunName", windowsTrayRunName),
   ];
+  const coreInstallDirAces = [];
   const coreDataDirAces = [];
   const coreStateDirAces = [];
   const filesAndBodies = new Map([
     ["grdr-services.wxi", defines],
+    ["core-installdir-aces.wxi", coreInstallDirAces],
     ["core-datadir-aces.wxi", coreDataDirAces],
     ["core-statedir-aces.wxi", coreStateDirAces],
   ]);
@@ -388,7 +404,15 @@ export function generateIncludes(brandPath, servicesPath, outDir, platform) {
       role + "-service-aces.wxi",
       serviceAcesFor(serviceName, daemonServiceName, svc.service_dacl ?? {})
     );
+    if (accountKind === "virtual_service" || sidType !== "none") {
+      coreInstallDirAces.push(
+        installDirReadExecuteAce({ Domain: "NT SERVICE", User: serviceName })
+      );
+    }
   }
+  coreInstallDirAces.push(
+    installDirReadExecuteAce({ User: "ALL APPLICATION PACKAGES" })
+  );
 
   mkdirSync(outDir, { recursive: true });
   const written = [];

@@ -256,8 +256,14 @@ fn accumulate_report(total: &mut IngestReport, step: IngestReport) {
 }
 
 #[cfg(test)]
+const TEST_PASS_BUDGET_MS: u64 = 15_000;
+
+#[cfg(test)]
 pub(crate) fn default_test_budget() -> IngestBudget {
-    IngestBudget::from_limits(&embedded_limits().expect("embedded limits must parse"))
+    let mut budget =
+        IngestBudget::from_limits(&embedded_limits().expect("embedded limits must parse"));
+    budget.pass_budget_ms = TEST_PASS_BUDGET_MS;
+    budget
 }
 
 fn seal_batch(

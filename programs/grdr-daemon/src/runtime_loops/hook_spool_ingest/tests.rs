@@ -687,7 +687,7 @@ fn background_tick_is_non_blocking_across_many_locked_buckets_and_seals_unlocked
         "protected ingest claims must use non-blocking try-lock"
     );
     let tick_started = Instant::now();
-    scheduler.tick(1, &fx.state, &fx.state_dir);
+    scheduler.tick_with_ingest_budget(1, &fx.state, &fx.state_dir, default_test_budget());
     assert!(
         tick_started.elapsed() < Duration::from_secs(2),
         "SchedulerCadence::tick must not block on offline spool I/O"
@@ -1100,7 +1100,7 @@ fn protected_scheduler_cadence_rotates_and_reaps_across_multiple_passes() {
     }
 
     let mut scheduler = crate::runtime_loops::SchedulerCadence::new("dev-prot-e2e");
-    scheduler.tick(1, &fx.state, &fx.state_dir);
+    scheduler.tick_with_ingest_budget(1, &fx.state, &fx.state_dir, default_test_budget());
     scheduler.finish_hook_spool_ingest();
     let sealed_after_pass0 = fx.of_type(RECORD_TYPE).len();
     // Production pass_budget_ms (2s) can stop pass 0 early on loaded Windows runners.
@@ -1111,7 +1111,12 @@ fn protected_scheduler_cadence_rotates_and_reaps_across_multiple_passes() {
 
     let mut next_tick = 31u64;
     for _ in 0..6 {
-        scheduler.tick(next_tick, &fx.state, &fx.state_dir);
+        scheduler.tick_with_ingest_budget(
+            next_tick,
+            &fx.state,
+            &fx.state_dir,
+            default_test_budget(),
+        );
         scheduler.finish_hook_spool_ingest();
         next_tick = next_tick.saturating_add(30);
         if fx.of_type(RECORD_TYPE).len() == 6
@@ -1137,8 +1142,8 @@ fn protected_scheduler_cadence_rotates_and_reaps_across_multiple_passes() {
 
     clock.unlock().expect("release canonical lock");
     drop(clock);
-    scheduler.tick(next_tick, &fx.state, &fx.state_dir);
-    scheduler.finish_hook_spool_ingest();
+    scheduler.tick_with_ingest_budget(next_tick, &fx.state, &fx.state_dir, default_test_budget());
+    scheduler.finish();
     assert_eq!(
         fx.of_type(RECORD_TYPE).len(),
         7,

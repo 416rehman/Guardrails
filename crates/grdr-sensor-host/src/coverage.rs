@@ -10,10 +10,23 @@ pub use grdr_schema::health::SensorReasonCode;
 use grdr_schema::health::{HealthCode, SENSOR_REDUCED, SENSOR_UNAVAILABLE};
 use serde::Serialize;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SensorReason {
     pub code: SensorReasonCode,
     pub detail: String,
+}
+
+/// Status carries `baseline` beside the code, so a reader decides from the field and never from
+/// the code's name.
+impl Serialize for SensorReason {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        let mut out = serializer.serialize_struct("SensorReason", 3)?;
+        out.serialize_field("code", &self.code)?;
+        out.serialize_field("detail", &self.detail)?;
+        out.serialize_field("baseline", &is_baseline_gap(self.code))?;
+        out.end()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -30,6 +43,46 @@ pub struct SensorReport {
     pub coverage: SensorCoverage,
 }
 
+/// Whether this gap is expected on a healthy machine without the optional tier-1 sensor
+/// path, so `grdr doctor` reports it as an advisory instead of a failure. Every code is
+/// classified here, so adding one is a compile error until it is.
+#[must_use]
+pub const fn is_baseline_gap(code: SensorReasonCode) -> bool {
+    match code {
+        SensorReasonCode::RingBufferNotAttached
+        | SensorReasonCode::ProcfsPollOnly
+        | SensorReasonCode::EndpointSecurityNotAttached
+        | SensorReasonCode::EtwSessionDegraded => true,
+        SensorReasonCode::AdoptedListenerPathMismatch
+        | SensorReasonCode::BpfLsmInactive
+        | SensorReasonCode::CriListingFailed
+        | SensorReasonCode::DispatchFailed
+        | SensorReasonCode::DnsFrontFailed
+        | SensorReasonCode::EndpointSecurityAbiMismatch
+        | SensorReasonCode::EndpointSecurityDegraded
+        | SensorReasonCode::EtwProvidersFailed
+        | SensorReasonCode::EtwSessionNotRunning
+        | SensorReasonCode::EtwStartFailed
+        | SensorReasonCode::FanotifyFailed
+        | SensorReasonCode::FanotifyPidsUnmapped
+        | SensorReasonCode::KernelObjectFailed
+        | SensorReasonCode::KernelProgramsSkipped
+        | SensorReasonCode::LimitsUnavailable
+        | SensorReasonCode::NotStartedObserveMode
+        | SensorReasonCode::PollFailed
+        | SensorReasonCode::RingBufferDrops
+        | SensorReasonCode::SeccheckDrops
+        | SensorReasonCode::SeccheckFrontFailed
+        | SensorReasonCode::SeccheckUnattributed
+        | SensorReasonCode::SeccheckUnconnected
+        | SensorReasonCode::SelfProtectionUnavailable
+        | SensorReasonCode::SessionCgroupMarkFailed
+        | SensorReasonCode::WslGuestEventsDropped
+        | SensorReasonCode::WslGuestMissing
+        | SensorReasonCode::WslGuestRefused
+        | SensorReasonCode::WslHostStartFailed => false,
+    }
+}
 impl SensorReason {
     #[must_use]
     pub fn new(code: SensorReasonCode) -> Self {
@@ -185,5 +238,23 @@ mod tests {
         );
         assert!(!first.same_condition(&gap("kernel-events", SensorReasonCode::DispatchFailed)));
         assert!(!first.same_condition(&reduced("kernel-events", SensorReasonCode::PollFailed)));
+    }
+
+    #[test]
+    fn status_marks_baseline_gaps_by_field() {
+        let reason = SensorReason::new(SensorReasonCode::PollFailed);
+        let json = serde_json::to_value(&reason).expect("serialize");
+        assert_eq!(json["baseline"], false);
+        assert!(!is_baseline_gap(SensorReasonCode::DispatchFailed));
+        assert!(is_baseline_gap(SensorReasonCode::RingBufferNotAttached));
+        assert!(is_baseline_gap(SensorReasonCode::ProcfsPollOnly));
+        assert!(is_baseline_gap(
+            SensorReasonCode::EndpointSecurityNotAttached
+        ));
+        assert!(!is_baseline_gap(
+            SensorReasonCode::EndpointSecurityAbiMismatch
+        ));
+        assert!(!is_baseline_gap(SensorReasonCode::EndpointSecurityDegraded));
+        assert!(is_baseline_gap(SensorReasonCode::EtwSessionDegraded));
     }
 }
