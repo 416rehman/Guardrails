@@ -3091,17 +3091,10 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
     }
 
     let console_app = routes::build_console_router_with_security(state.clone(), None, sec);
-    let (pack_id, device_id) = {
-        let guard = state.inner.read().await;
-        (
-            guard.packs_for("org-default")[0].id.clone(),
-            guard.devices[0].id.clone(),
-        )
-    };
+    let device_id = state.inner.read().await.devices[0].id.clone();
 
     let create_watch_rule = |tok: &str, marker: &str, mode: ProtoMode| {
         let app = console_app.clone();
-        let pack_id = pack_id.clone();
         let tok = tok.to_owned();
         let marker = marker.to_owned();
         async move {
@@ -3111,7 +3104,7 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
                 &tok,
                 true,
                 &CreateRuleRequest {
-                    pack_id: Some(pack_id),
+                    pack_id: None,
                     title: format!("Review auth test {marker}"),
                     description: format!("Matches {marker}"),
                     mode: mode as i32,

@@ -60,3 +60,5 @@ UpdateSupportAccessSettings
 ApproveServerCertificateSwitch
 Cancel
 Wait
+GetEffectivePolicy
+SetLayerRule

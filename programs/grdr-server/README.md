@@ -14,6 +14,23 @@ one against its pack default and `SetRuleTunable` changes it for the organisatio
 device. A locked value cannot be loosened by a layer below it. Bounds come from
 `[detect.tuning]` in `contracts/limits.toml`.
 
+## Policy layers
+
+Policy is built from layers: the packs themselves, then the provider, the organisation, a group
+and a device. `SetLayerRule` sets a rule's mode at one layer and marks it `default` (a lower
+layer may change it) or `locked` (a lower layer may only make it stricter). A setting that
+widens a locked one above it is dropped, returned to the caller and recorded in the audit log as
+`policy.layer-violation`; if a lock is added later over a setting already stored, the same record
+appears and the stricter setting applies. `GetEffectivePolicy` shows every rule's effective
+mode, its lock, the layer that set it and a hash of the effective packs, for the organisation, a
+group or a device. Each device receives the packs resolved for its own groups at check-in.
+
+Customer rules live in customer packs owned by a layer (`customer.org`, `customer.group.<id>`,
+`customer.device.<id>`); a group's pack only reaches the devices in that group. Every other
+pack is managed and read-only: change one rule's mode with a layer setting instead of editing
+the pack, so a pack update never overwrites a customer setting. Group membership comes from
+the tenancy model; a group must have at least one device before it can hold settings.
+
 ## Policy rule history
 
 Open **Rule history** on a rule in Protect to see its changes and the signed-in

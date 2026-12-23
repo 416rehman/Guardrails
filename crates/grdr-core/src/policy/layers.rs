@@ -49,107 +49,176 @@ pub struct MergedPolicyLayers {
     pub effective_hash: String,
 }
 
+/// One layer entry dropped because it widened a locked ancestor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedLayerEntry {
+    pub layer_index: usize,
+    pub layer: LayerKind,
+    pub rule_id: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportedLayerMerge {
+    pub merged: MergedPolicyLayers,
+    pub dropped: Vec<DroppedLayerEntry>,
+}
+
+/// Merges layers and fails on the first entry that widens a locked ancestor.
 pub fn merge_policy_layers(layers: &[PolicyLayerSpec]) -> Result<MergedPolicyLayers, PolicyError> {
-    let mut ordered: Vec<&PolicyLayerSpec> = layers.iter().collect();
-    ordered.sort_by_key(|spec| spec.layer);
+    let reported = merge_policy_layers_reporting(layers)?;
+    match reported.dropped.into_iter().next() {
+        Some(first) => Err(PolicyError::LayerViolation {
+            layer: layer_kind_label(first.layer).into(),
+            rule_id: first.rule_id,
+            detail: first.detail,
+        }),
+        None => Ok(reported.merged),
+    }
+}
+
+/// Merges layers top-down. An entry that widens a locked ancestor is dropped and listed in
+/// `dropped` (`policy.layer-violation`); the ancestor's setting stays in force.
+pub fn merge_policy_layers_reporting(
+    layers: &[PolicyLayerSpec],
+) -> Result<ReportedLayerMerge, PolicyError> {
+    let mut ordered: Vec<(usize, &PolicyLayerSpec)> = layers.iter().enumerate().collect();
+    ordered.sort_by_key(|(_, spec)| spec.layer);
 
     let mut resolved: BTreeMap<String, EffectiveLayerRule> = BTreeMap::new();
+    let mut dropped = Vec::new();
 
-    for spec in ordered {
-        let layer_name = layer_kind_label(spec.layer);
+    for (layer_index, spec) in ordered {
         for entry in &spec.entries {
-            if entry.timelock_seconds == Some(0) {
-                return Err(PolicyError::LayerViolation {
-                    layer: layer_name.into(),
+            check_timelock(spec.layer, entry)?;
+            let merged = merge_entry(spec.layer, resolved.get(&entry.rule_id), entry);
+            match merged {
+                Ok(rule) => {
+                    resolved.insert(entry.rule_id.clone(), rule);
+                }
+                Err(detail) => dropped.push(DroppedLayerEntry {
+                    layer_index,
+                    layer: spec.layer,
                     rule_id: entry.rule_id.clone(),
-                    detail: "disclosed timelock must be greater than zero seconds".into(),
-                });
-            }
-            if entry.timelock_seconds.is_some()
-                && (spec.layer != LayerKind::User || is_essentials_rule_id(&entry.rule_id))
-            {
-                return Err(PolicyError::LayerViolation {
-                    layer: layer_name.into(),
-                    rule_id: entry.rule_id.clone(),
-                    detail: "disclosed timelock is allowed only on user-local custom rules".into(),
-                });
-            }
-
-            if let Some(parent) = resolved.get(&entry.rule_id).cloned() {
-                let parent_setting = LayerModeSetting {
-                    mode: parent.mode,
-                    lock: parent.lock,
-                };
-                let child_setting = LayerModeSetting {
-                    mode: entry.mode,
-                    lock: entry.lock,
-                };
-                let (merged_mode, mode_polarity) =
-                    resolve_layer_setting(parent_setting, child_setting).ok_or_else(|| {
-                        PolicyError::LayerViolation {
-                            layer: layer_name.into(),
-                            rule_id: entry.rule_id.clone(),
-                            detail: format!(
-                                "policy.layer-violation: cannot weaken locked mode {:?} to {:?}",
-                                parent.mode, entry.mode
-                            ),
-                        }
-                    })?;
-
-                let protect_polarity = check_glob_list_containment(
-                    layer_name,
-                    &entry.rule_id,
-                    false,
-                    parent.lock == LayerLock::Locked,
-                    &parent.protect_list,
-                    &entry.protect_list,
-                )?;
-                let allow_polarity = check_glob_list_containment(
-                    layer_name,
-                    &entry.rule_id,
-                    true,
-                    parent.lock == LayerLock::Locked,
-                    &parent.allow_list,
-                    &entry.allow_list,
-                )?;
-
-                let combined_polarity =
-                    combine_polarity([mode_polarity, protect_polarity, allow_polarity]);
-                resolved.insert(
-                    entry.rule_id.clone(),
-                    EffectiveLayerRule {
-                        rule_id: entry.rule_id.clone(),
-                        source_layer: spec.layer,
-                        mode: merged_mode.mode,
-                        lock: merged_mode.lock,
-                        protect_list: entry.protect_list.clone(),
-                        allow_list: entry.allow_list.clone(),
-                        user_timelock_seconds: entry.timelock_seconds,
-                        polarity_vs_parent: combined_polarity,
-                    },
-                );
-            } else {
-                resolved.insert(
-                    entry.rule_id.clone(),
-                    EffectiveLayerRule {
-                        rule_id: entry.rule_id.clone(),
-                        source_layer: spec.layer,
-                        mode: entry.mode,
-                        lock: entry.lock,
-                        protect_list: entry.protect_list.clone(),
-                        allow_list: entry.allow_list.clone(),
-                        user_timelock_seconds: entry.timelock_seconds,
-                        polarity_vs_parent: ChangePolarity::Unchanged,
-                    },
-                );
+                    detail,
+                }),
             }
         }
     }
 
     let effective_hash = compute_effective_layers_hash(&resolved);
-    Ok(MergedPolicyLayers {
-        rules: resolved,
-        effective_hash,
+    Ok(ReportedLayerMerge {
+        merged: MergedPolicyLayers {
+            rules: resolved,
+            effective_hash,
+        },
+        dropped,
+    })
+}
+
+fn check_timelock(layer: LayerKind, entry: &LayerRuleEntry) -> Result<(), PolicyError> {
+    let layer_name = layer_kind_label(layer);
+    if entry.timelock_seconds == Some(0) {
+        return Err(PolicyError::LayerViolation {
+            layer: layer_name.into(),
+            rule_id: entry.rule_id.clone(),
+            detail: "disclosed timelock must be greater than zero seconds".into(),
+        });
+    }
+    if entry.timelock_seconds.is_some()
+        && (layer != LayerKind::User || is_essentials_rule_id(&entry.rule_id))
+    {
+        return Err(PolicyError::LayerViolation {
+            layer: layer_name.into(),
+            rule_id: entry.rule_id.clone(),
+            detail: "disclosed timelock is allowed only on user-local custom rules".into(),
+        });
+    }
+    Ok(())
+}
+
+/// Applies one entry over its parent setting; `Err` carries the violation detail.
+fn merge_entry(
+    layer: LayerKind,
+    parent: Option<&EffectiveLayerRule>,
+    entry: &LayerRuleEntry,
+) -> Result<EffectiveLayerRule, String> {
+    let layer_name = layer_kind_label(layer);
+    let Some(parent) = parent else {
+        return Ok(EffectiveLayerRule {
+            rule_id: entry.rule_id.clone(),
+            source_layer: layer,
+            mode: entry.mode,
+            lock: entry.lock,
+            protect_list: entry.protect_list.clone(),
+            allow_list: entry.allow_list.clone(),
+            user_timelock_seconds: entry.timelock_seconds,
+            polarity_vs_parent: ChangePolarity::Unchanged,
+        });
+    };
+    let parent_setting = LayerModeSetting {
+        mode: parent.mode,
+        lock: parent.lock,
+    };
+    let child_setting = LayerModeSetting {
+        mode: entry.mode,
+        lock: entry.lock,
+    };
+    let (merged_mode, mode_polarity) = resolve_layer_setting(parent_setting, child_setting)
+        .ok_or_else(|| {
+            format!(
+                "policy.layer-violation: cannot weaken locked mode {:?} to {:?}",
+                parent.mode, entry.mode
+            )
+        })?;
+    let locked = parent.lock == LayerLock::Locked;
+    let protect_polarity = list_polarity(
+        layer_name,
+        entry,
+        false,
+        locked,
+        &parent.protect_list,
+        &entry.protect_list,
+    )?;
+    let allow_polarity = list_polarity(
+        layer_name,
+        entry,
+        true,
+        locked,
+        &parent.allow_list,
+        &entry.allow_list,
+    )?;
+    Ok(EffectiveLayerRule {
+        rule_id: entry.rule_id.clone(),
+        source_layer: layer,
+        mode: merged_mode.mode,
+        lock: merged_mode.lock,
+        protect_list: entry.protect_list.clone(),
+        allow_list: entry.allow_list.clone(),
+        user_timelock_seconds: entry.timelock_seconds,
+        polarity_vs_parent: combine_polarity([mode_polarity, protect_polarity, allow_polarity]),
+    })
+}
+
+fn list_polarity(
+    layer_name: &str,
+    entry: &LayerRuleEntry,
+    is_allow_list: bool,
+    locked: bool,
+    parent: &BTreeSet<String>,
+    child: &BTreeSet<String>,
+) -> Result<ChangePolarity, String> {
+    check_glob_list_containment(
+        layer_name,
+        &entry.rule_id,
+        is_allow_list,
+        locked,
+        parent,
+        child,
+    )
+    .map_err(|err| match err {
+        PolicyError::LayerViolation { detail, .. } => detail,
+        other => other.to_string(),
     })
 }
 

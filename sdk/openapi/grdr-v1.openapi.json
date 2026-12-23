@@ -3616,6 +3616,22 @@
       "mcpExposed": false
     },
     {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "GetEffectivePolicy",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/GetEffectivePolicy",
+      "permission": "policy.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "SetLayerRule",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/SetLayerRule",
+      "permission": "policy.draft.write",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
       "service": "grdr.api.tenancy.v1alpha1.UserService",
       "method": "ListUsers",
       "connectPath": "/grdr.api.tenancy.v1alpha1.UserService/ListUsers",

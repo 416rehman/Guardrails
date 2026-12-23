@@ -439,3 +439,97 @@ pub struct SetRuleTunableResponse {
     #[prost(message, optional, tag = "1")]
     pub tunable: Option<RuleTunableView>,
 }
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EffectiveRuleView {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "rule_id")]
+    pub rule_id: String,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "pack_id")]
+    pub pack_id: String,
+    #[prost(enumeration = "crate::common::Mode", tag = "3")]
+    #[serde(with = "mode_serde")]
+    pub mode: i32,
+    #[prost(bool, tag = "4")]
+    pub locked: bool,
+    #[prost(string, tag = "5")]
+    #[serde(alias = "source_layer")]
+    pub source_layer: String,
+    #[prost(string, optional, tag = "6")]
+    #[serde(alias = "source_scope_id")]
+    pub source_scope_id: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LayerViolationView {
+    #[prost(string, tag = "1")]
+    pub layer: String,
+    #[prost(string, optional, tag = "2")]
+    #[serde(alias = "scope_id")]
+    pub scope_id: Option<String>,
+    #[prost(string, tag = "3")]
+    #[serde(alias = "rule_id")]
+    pub rule_id: String,
+    #[prost(enumeration = "crate::common::Mode", tag = "4")]
+    #[serde(with = "mode_serde", alias = "attempted_mode")]
+    pub attempted_mode: i32,
+    #[prost(string, tag = "5")]
+    pub detail: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GetEffectivePolicyRequest {
+    #[prost(string, optional, tag = "1")]
+    #[serde(alias = "group_id")]
+    pub group_id: Option<String>,
+    #[prost(string, optional, tag = "2")]
+    #[serde(alias = "device_id")]
+    pub device_id: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GetEffectivePolicyResponse {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "effective_hash")]
+    pub effective_hash: String,
+    #[prost(message, repeated, tag = "2")]
+    pub rules: Vec<EffectiveRuleView>,
+    #[prost(message, repeated, tag = "3")]
+    pub violations: Vec<LayerViolationView>,
+    #[prost(message, optional, tag = "4")]
+    pub revision: Option<RevisionMeta>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SetLayerRuleRequest {
+    #[prost(string, tag = "1")]
+    pub layer: String,
+    #[prost(string, optional, tag = "2")]
+    #[serde(alias = "scope_id")]
+    pub scope_id: Option<String>,
+    #[prost(string, tag = "3")]
+    #[serde(alias = "rule_id")]
+    pub rule_id: String,
+    #[prost(enumeration = "crate::common::Mode", tag = "4")]
+    #[serde(with = "mode_serde")]
+    pub mode: i32,
+    #[prost(bool, tag = "5")]
+    pub locked: bool,
+    #[prost(bool, optional, tag = "6")]
+    pub reset: Option<bool>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SetLayerRuleResponse {
+    #[prost(message, optional, tag = "1")]
+    pub rule: Option<EffectiveRuleView>,
+    #[prost(message, optional, tag = "2")]
+    pub violation: Option<LayerViolationView>,
+}

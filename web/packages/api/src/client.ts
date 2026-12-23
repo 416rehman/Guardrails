@@ -13,6 +13,7 @@ import {
   type StepUpProofHeaders,
 } from "./connect";
 import { roleApi } from "./client-roles";
+import { layerApi } from "./client-layers";
 import { suppressionApi } from "./client-suppressions";
 import { surfaceApi } from "./client-surfaces";
 import { supportApi } from "./client-support";
@@ -573,6 +574,7 @@ export const api = {
     ),
   ...surfaceApi,
   ...suppressionApi,
+  ...layerApi,
   ...admissionApi,
   ...inventoryApi,
   ...testerApi,

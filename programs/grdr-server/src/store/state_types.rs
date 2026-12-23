@@ -93,6 +93,8 @@ pub struct StoreData {
     #[serde(default)]
     pub packs_by_org: BTreeMap<String, Vec<PolicyPack>>,
     #[serde(default)]
+    pub layers_by_org: BTreeMap<String, Vec<grdr_model::LayerSettings>>,
+    #[serde(default)]
     pub rule_hits_by_org: BTreeMap<String, BTreeMap<String, RuleHitCounters>>,
     #[serde(default)]
     pub otlp_config: OtlpFanoutConfig,
@@ -368,6 +370,7 @@ impl Default for StoreData {
             integrations: Vec::new(),
             integrations_by_org: BTreeMap::new(),
             packs_by_org: BTreeMap::new(),
+            layers_by_org: BTreeMap::new(),
             rule_hits_by_org: BTreeMap::new(),
             otlp_config: OtlpFanoutConfig::default(),
             browser_policies: Vec::new(),

@@ -19,6 +19,7 @@ pub(crate) use connect_installers::InstallerCatalog;
 mod connect_mdm;
 pub(crate) mod connect_mdm_scripts;
 mod connector_ingest;
+pub(crate) mod customer_packs;
 mod decision_state;
 mod dry_run;
 #[cfg(test)]
@@ -58,6 +59,9 @@ mod org_intel_verify;
 mod overview;
 mod persistence;
 mod policy_audit;
+pub(crate) mod policy_layers;
+#[cfg(test)]
+mod policy_layers_tests;
 pub(crate) mod policy_ops;
 pub mod profile;
 mod query_ir;

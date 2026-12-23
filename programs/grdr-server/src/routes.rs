@@ -208,6 +208,15 @@ pub(crate) fn try_build_console_router_with_federation(
                 .route_layer(middleware::from_fn(gitops::enforce_gitops_lock_middleware)),
         )
         .route(
+            "/grdr.api.policy.v1alpha1.PolicyService/GetEffectivePolicy",
+            get(rpc::layers::get_effective_policy).post(rpc::layers::get_effective_policy),
+        )
+        .route(
+            "/grdr.api.policy.v1alpha1.PolicyService/SetLayerRule",
+            post(rpc::layers::set_layer_rule)
+                .route_layer(middleware::from_fn(gitops::enforce_gitops_lock_middleware)),
+        )
+        .route(
             "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices",
             get(rpc::inventory::list_devices).post(rpc::inventory::list_devices),
         )
