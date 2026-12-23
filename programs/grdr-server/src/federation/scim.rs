@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthContext;
 
-use super::runtime::{OrphanOutcome, auth_actor, update_tenant_persisted};
+use super::runtime::{OrphanOutcome, audit_actor, update_tenant_persisted};
 use super::scim_deprovision::{
     UserLifecycle, cascade_sponsor_deprovision, record_user_lifecycle, revoke_planned,
 };
@@ -107,7 +107,7 @@ pub async fn create_scim_user(
     st.append_audit(
         &ctx.tenant_id,
         "scim.user.provisioned",
-        auth_actor(auth.as_deref()),
+        &audit_actor(auth.as_deref())?,
         format!("Provisioned SCIM user `{id}`"),
         id,
     )

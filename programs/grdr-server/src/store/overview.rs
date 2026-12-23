@@ -18,6 +18,7 @@ use grdr_ports::SingleCtx;
 use super::export_download::{audit_jsonl, export_redaction, ocsf_events};
 use super::setup_progress::{OrgSetupInputs, organisation_steps};
 use super::{AppState, OutboxMode, surfaces_exports::tenant_evidence};
+use crate::audit_export::{ExportPage, ExportWindow};
 
 fn coverage_tile(devices: &[Device], coverage: &FleetCoverageSummary) -> InsightTile {
     if devices.is_empty() {
@@ -237,7 +238,8 @@ impl AppState {
         &self,
         tenant: &SingleCtx,
         tenant_id: &str,
-    ) -> Result<String, CodedError> {
+        window: &ExportWindow,
+    ) -> Result<ExportPage, CodedError> {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
         let owned = tenant_evidence(&guard, tenant, local);
@@ -245,6 +247,6 @@ impl AppState {
         let states = session::replay_session_states(&owned.attempts, &owned.receipts);
         let incidents = detect::correlate_incidents(&owned.findings, &states);
         let redaction = export_redaction(&guard, tenant_id);
-        audit_jsonl(&owned, &incidents, &audit, tenant_id, redaction)
+        audit_jsonl(&owned, &incidents, &audit, tenant_id, redaction, window)
     }
 }

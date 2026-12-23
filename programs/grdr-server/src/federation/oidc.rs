@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::auth::AuthContext;
 
 use super::runtime::{
-    api_bad_request, api_denied, api_internal, api_not_found, auth_actor, console_caller,
+    api_bad_request, api_denied, api_internal, api_not_found, audit_actor, console_caller,
     random_token_hex,
 };
 use super::types::{
@@ -276,7 +276,7 @@ pub async fn post_device_authorize(
     st.append_audit(
         &ctx.tenant_id,
         "identity.device_login.bound",
-        auth_actor(auth.as_deref()),
+        &audit_actor(auth.as_deref())?,
         format!("Bound device login to pseudonymous IdP subject `{org_pseud}`"),
         org_pseud.clone(),
     )

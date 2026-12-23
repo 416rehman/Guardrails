@@ -145,6 +145,14 @@ pub(crate) async fn create(
         created_at: now,
         expires_at: expiry(now, lifetime)?,
     };
+    let entry = audit_entry(
+        auth,
+        &AccountChange::Created {
+            account: &account,
+            added_permissions: &added,
+        },
+        now,
+    )?;
     state.kv.put(
         TOKEN_INDEX,
         &minted.sha256,
@@ -154,14 +162,6 @@ pub(crate) async fn create(
             id: account.id.clone(),
         },
     )?;
-    let entry = audit_entry(
-        auth,
-        &AccountChange::Created {
-            account: &account,
-            added_permissions: &added,
-        },
-        now,
-    );
     let version = match commit(
         state,
         tenant,
@@ -219,7 +219,7 @@ pub(crate) async fn update(
             added_permissions: &added,
         },
         token::now(&state.kv),
-    );
+    )?;
     let version = commit(
         state,
         tenant,
@@ -270,6 +270,15 @@ pub(crate) async fn rotate_token(
         expires_at: expiry(now, lifetime)?,
         ..before.value.clone()
     };
+    let entry = audit_entry(
+        auth,
+        &AccountChange::TokenRotated {
+            before: &before.value,
+            after: &account,
+            authorised_permissions: &authorised,
+        },
+        now,
+    )?;
     state.kv.put(
         TOKEN_INDEX,
         &sha256,
@@ -279,15 +288,6 @@ pub(crate) async fn rotate_token(
             id: id.to_owned(),
         },
     )?;
-    let entry = audit_entry(
-        auth,
-        &AccountChange::TokenRotated {
-            before: &before.value,
-            after: &account,
-            authorised_permissions: &authorised,
-        },
-        now,
-    );
     let version = match commit(
         state,
         tenant,
@@ -326,7 +326,7 @@ pub(crate) async fn delete(state: &AppState, auth: &AuthContext, id: &str) -> Re
         auth,
         &AccountChange::Deleted(&before.value),
         token::now(&state.kv),
-    );
+    )?;
     commit(
         state,
         tenant,

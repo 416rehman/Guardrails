@@ -5,17 +5,17 @@ use axum::Json;
 use axum::extract::{Extension, State};
 use grdr_identity::attest::BootKeyCertificate;
 use grdr_model::enrolment::DeviceAdmission;
-use grdr_model::{AuditEntry, DeploymentKey, Device, InstallProfile};
+use grdr_model::{DeploymentKey, Device, InstallProfile};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::auth::AuthContext;
 use crate::device_auth::require_device_administrator;
 use crate::store::device_credentials::initial_admission;
 
 use super::runtime::{
-    api_bad_request, api_conflict, api_denied, api_internal, api_not_found, console_caller,
+    api_bad_request, api_conflict, api_denied, api_internal, api_not_found, audit_actor,
+    console_caller,
 };
 use super::types::{
     EnrolledDeviceRecord, EnrolmentOrigin, FedError, FederationState, KeyProtectionGrade,
@@ -56,6 +56,7 @@ pub async fn admit_deployment_key(
     st.ensure_healthy()?;
     let ctx = console_caller(auth.as_deref())?;
     require_device_administrator(ctx).map_err(|err| api_denied(&err.message))?;
+    let actor = audit_actor(Some(ctx))?;
     st.app.fleet_signer().map_err(fleet_key_error)?;
     if req.device_id.trim().is_empty()
         || req.device_id.trim() != req.device_id
@@ -208,19 +209,16 @@ pub async fn admit_deployment_key(
         }
         return Err(err);
     }
-    let entry = AuditEntry {
-        id: format!("aud-{}", Uuid::now_v7().simple()),
-        kind: "connect.enrol.deployment_key".into(),
-        actor: ctx.principal_id.clone(),
-        summary: format!(
+    let entry = actor.entry(
+        now,
+        "connect.enrol.deployment_key",
+        dev.device_id.clone(),
+        format!(
             "Enrolled device `{}` via deployment key (profile={:?}, state={:?})",
             dev.device_id, dev.profile, dev.state
         ),
-        target: dev.device_id.clone(),
-        timestamp: now,
-        org_id: Some(ctx.tenant_id.clone()),
-        policy_change: None,
-    };
+        Some(ctx.tenant_id.clone()),
+    );
     if let Err(err) = st.app.append_endpoint_audit(&mut store_guard, &[entry]) {
         let mut rb_errors = Vec::new();
         rt.tenant_mut(&ctx.tenant_id)

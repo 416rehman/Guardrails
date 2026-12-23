@@ -526,7 +526,13 @@ idempotency_entries_per_tenant = 10000
 policy_changes_per_tenant = 1000
 managed_resources_per_collection = 10000
 mcp_proposals_per_tenant = 1000
-audit_ring_total_entries = 5000
+# Audit history is kept by age and the organisation retention setting, never by volume. These
+# bound only routine entries: per subject (device, enrolment credential or reporting source) a
+# window records this many entries and counts the rest on the window's first entry.
+audit_subject_window_secs = 3600
+audit_routine_per_subject = 1
+audit_subject_windows_max = 100000
+audit_retention_sweep_secs = 3600
 
 # Calls one principal of one organisation may make to the methods of each rate class per
 # server.rest.rate_limit_window_secs, and all calls of one organisation together (design/23

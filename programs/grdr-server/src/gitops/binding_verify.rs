@@ -257,6 +257,7 @@ pub async fn apply_packs_to_store(
         } => PolicyApplyAudit {
             org_id: Some(org_id),
             actor,
+            actor_kind: grdr_model::AuditActorKind::Person,
             approver: *approver,
             source: *source,
             source_ref: *source_ref,
@@ -272,6 +273,7 @@ pub async fn apply_packs_to_store(
         } => PolicyApplyAudit {
             org_id: None,
             actor: OPERATOR_GITOPS_ACTOR,
+            actor_kind: grdr_model::AuditActorKind::ServiceAccount,
             approver: None,
             source: *source,
             source_ref: *source_ref,
@@ -322,7 +324,9 @@ pub async fn apply_packs_to_store(
     let previous_findings = drift.then(|| store.findings.clone());
     let prev_rule_hits = store.rule_hits_by_org.clone();
     store.audit.splice(..0, entries);
-    crate::store::device_audit::keep_within_budgets(&mut store.audit);
+    app_state
+        .audit_expiry(&store, jiff::Timestamp::now())
+        .retain(&mut store.audit);
     if let Some(finding) = &maybe_finding {
         store.findings.insert(0, finding.clone());
     }

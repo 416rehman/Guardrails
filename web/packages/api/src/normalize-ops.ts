@@ -44,6 +44,7 @@ import { normConfigOptionsList } from "./normalize-surfaces";
 import type {
   ApprovalRequest,
   ApprovalState,
+  AuditActorKind,
   AuditEntry,
   Finding,
   FindingLifecycle,
@@ -313,6 +314,19 @@ function normRuleSnapshot(value: unknown): PolicyRuleSnapshot {
   return { ...normRule(raw), cedar: optStr(raw.cedar) };
 }
 
+const AUDIT_ACTOR_KINDS: readonly AuditActorKind[] = [
+  "person",
+  "service_account",
+  "agent_session",
+  "device",
+  "anonymous",
+  "system",
+];
+
+function auditActorKind(value: string): AuditActorKind {
+  return AUDIT_ACTOR_KINDS.find((kind) => kind === value) ?? "system";
+}
+
 export function normAudit(raw: RawRecord): AuditEntry {
   const change = rec(raw.policyChange ?? raw.policy_change);
   const changeId = str(change.changeId ?? change.change_id);
@@ -321,8 +335,14 @@ export function normAudit(raw: RawRecord): AuditEntry {
     timestamp: str(raw.timestamp),
     kind: str(raw.kind),
     actor: str(raw.actor),
+    actor_kind: auditActorKind(str(raw.actorKind ?? raw.actor_kind)),
+    ...(optStr(raw.actingAs ?? raw.acting_as) && {
+      acting_as: str(raw.actingAs ?? raw.acting_as),
+    }),
+    repeat_count: Math.max(1, num(raw.repeatCount ?? raw.repeat_count)),
     summary: str(raw.summary),
     target: str(raw.target),
+    target_kind: str(raw.targetKind ?? raw.target_kind),
     ...(changeId && {
       policy_change: {
         change_id: changeId,

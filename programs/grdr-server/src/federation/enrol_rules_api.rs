@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthContext;
 use crate::routes::gitops::GitopsStore;
+use crate::store::AuditActor;
 
 use super::attestation::{self, HardwareTrustRoot};
 use super::enrol_commit::{audit_entry, audit_text};
@@ -19,7 +20,7 @@ use super::enrol_rules::{
     CreateEnrolmentRuleRequest, EnrolmentRule, RuleBounds, rules_by_recency, validate_rule,
 };
 use super::runtime::{
-    api_denied, api_internal, api_not_found, auth_actor, console_caller, update_tenant_persisted,
+    api_denied, api_internal, api_not_found, audit_actor, console_caller, update_tenant_persisted,
 };
 use super::scim_wire::WireView;
 use super::types::{FedError, FederationRuntime, FederationState};
@@ -164,13 +165,17 @@ pub async fn create_enrolment_rule(
     let ctx = console_caller(auth.as_deref())?;
     require_human_console(ctx)?;
     let now = Timestamp::now();
-    let actor = auth_actor(auth.as_deref());
+    let actor = audit_actor(auth.as_deref())?;
     let mut store = st.app.inner.write().await;
     let mut rt = st.runtime.write().await;
     let tenant_existed = rt.tenants.contains_key(&ctx.tenant_id);
     let bounds = RuleBounds::from_runtime(&rt);
-    let rule =
-        EnrolmentRule::from_request(req, format!("enr_{}", Uuid::now_v7().simple()), actor, now);
+    let rule = EnrolmentRule::from_request(
+        req,
+        format!("enr_{}", Uuid::now_v7().simple()),
+        &actor.id,
+        now,
+    );
     update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
         validate_rule(tenant, &rule, &bounds)?;
         tenant.enrolment_rules.insert(rule.id.clone(), rule.clone());
@@ -181,7 +186,7 @@ pub async fn create_enrolment_rule(
         &mut store,
         AUDIT_CREATED,
         &ctx.tenant_id,
-        actor,
+        &actor,
         &rule,
         now,
     ) {
@@ -212,7 +217,7 @@ pub async fn delete_enrolment_rule(
     st.ensure_healthy()?;
     let ctx = console_caller(auth.as_deref())?;
     require_human_console(ctx)?;
-    let actor = auth_actor(auth.as_deref());
+    let actor = audit_actor(auth.as_deref())?;
     let now = Timestamp::now();
     let mut store = st.app.inner.write().await;
     let mut rt = st.runtime.write().await;
@@ -227,7 +232,7 @@ pub async fn delete_enrolment_rule(
         &mut store,
         AUDIT_DELETED,
         &ctx.tenant_id,
-        actor,
+        &actor,
         &removed,
         now,
     ) {
@@ -253,7 +258,7 @@ fn append_rule_audit(
     store: &mut crate::store::StoreData,
     kind: &str,
     tenant_id: &str,
-    actor: &str,
+    actor: &AuditActor,
     rule: &EnrolmentRule,
     now: Timestamp,
 ) -> Result<(), FedError> {

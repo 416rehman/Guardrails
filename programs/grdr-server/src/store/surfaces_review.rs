@@ -14,7 +14,7 @@ use crate::auth::AuthContext;
 
 use super::surfaces_exports::OutboxMode;
 use super::surfaces_types::{ReviewDecisionOverride, ReviewDecisionState};
-use super::{AppState, is_baseline_rule, resolve_rule_author};
+use super::{AppState, AuditActor, is_baseline_rule, resolve_rule_author};
 
 #[path = "surfaces_review_clusters.rs"]
 mod clusters;
@@ -232,7 +232,7 @@ impl AppState {
         }
 
         let now = Timestamp::now();
-        let actor = auth.principal_id.clone();
+        let audit_actor = AuditActor::from_auth(auth)?;
         let raw_note = req.note.as_deref().map(str::trim).unwrap_or("");
         let note = sanitize_inert_text(if raw_note.is_empty() {
             &decision_norm
@@ -258,7 +258,10 @@ impl AppState {
                 id: format!("aud_rev_{}", sha256_prefix(&format!("{cluster_id}:{now}"))),
                 timestamp: now,
                 kind: format!("review.{decision_norm}"),
-                actor,
+                actor: audit_actor.id,
+                actor_kind: audit_actor.kind,
+                acting_as: audit_actor.acting_as,
+                repeat_count: None,
                 summary: auth.with_confirm_note(format!(
                     "Review cluster `{}` ({}) marked {}",
                     existing.rule_title, existing.observable_digest, decision_norm

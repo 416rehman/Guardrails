@@ -1576,7 +1576,6 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
                 decision: "dismiss".into(),
                 target_mode: None,
                 note: Some("Reviewed".into()),
-                actor: None,
             },
             &auth_5,
         )
@@ -1587,7 +1586,6 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
             UpdatePrivacyConfigInput {
                 identity_mode: Some(IdentityMode::Pseudonymous),
                 user_risk_scoring: Some(false),
-                actor: Some("rev-5@other.example".into()),
             },
             &auth_5,
         )
@@ -1710,7 +1708,6 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
             UpdatePrivacyConfigInput {
                 identity_mode: Some(IdentityMode::Pseudonymous),
                 user_risk_scoring: Some(false),
-                actor: Some("admin@default.example".into()),
             },
             &default_auth,
         )

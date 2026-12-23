@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::auth::AuthContext;
 
 use super::runtime::{
-    OrphanOutcome, SponsorMatch, auth_actor, orphan_sponsor_instances_matching,
+    OrphanOutcome, SponsorMatch, audit_actor, orphan_sponsor_instances_matching,
     push_bounded_ssf_event,
 };
 use super::scim_protocol::ScimError;
@@ -134,7 +134,7 @@ pub(crate) async fn record_user_lifecycle(
     st.append_audit(
         tenant_id,
         lifecycle.audit_kind(),
-        auth_actor(auth),
+        &audit_actor(auth)?,
         format!(
             "SCIM user `{user_id}` {}, orphaned {orphaned} instances",
             lifecycle.past_tense()

@@ -60,7 +60,6 @@ async fn approve_once(state: &AppState, approval_id: &str) {
                 approve: true,
                 scope: Some(GrantScope::Once),
                 note: None,
-                actor: None,
             },
             "tester",
             Some(ApprovalProofMeta {

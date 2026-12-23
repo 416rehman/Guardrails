@@ -5,15 +5,14 @@
 //! clear that lets an address be tried again.
 
 use grdr_integrations::suppression::normalise_address;
+use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
-use grdr_model::{AuditEntry, CodedError};
 use grdr_ports::OrgId;
 use jiff::Timestamp;
-use uuid::Uuid;
 
-use super::AppState;
 use super::outbox::OutboxWorker;
 use super::outbox::suppression::SuppressedAddress;
+use super::{AppState, AuditActor};
 use crate::auth::AuthContext;
 
 const AUDIT_KIND_CLEARED: &str = "integration.suppression.cleared";
@@ -42,6 +41,7 @@ impl AppState {
                 "Provide a valid email address.",
             ));
         }
+        let actor = AuditActor::from_auth(auth)?;
         let org = OrgId::new(&auth.tenant_id)?;
         let address = normalise_address(address);
         let worker = OutboxWorker::for_app_state(self)?;
@@ -54,19 +54,16 @@ impl AppState {
                     "Refresh the suppression list.",
                 )
             })?;
-        let entry = AuditEntry {
-            id: format!("aud-{}", Uuid::now_v7().simple()),
-            kind: AUDIT_KIND_CLEARED.into(),
-            actor: auth.principal_id.clone(),
-            summary: auth.with_confirm_note(format!(
+        let entry = actor.entry(
+            Timestamp::now(),
+            AUDIT_KIND_CLEARED,
+            address,
+            auth.with_confirm_note(format!(
                 "Cleared {} from the suppression list",
                 deleted.reason.as_str()
             )),
-            target: address,
-            org_id: Some(org.as_str().to_owned()),
-            timestamp: Timestamp::now(),
-            policy_change: None,
-        };
+            Some(org.as_str().to_owned()),
+        );
         let audit_res = {
             let mut guard = self.inner.write().await;
             self.append_endpoint_audit(&mut guard, &[entry])

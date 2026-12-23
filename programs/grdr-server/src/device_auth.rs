@@ -29,8 +29,8 @@ use crate::connect_error::{ApiError, ConnectCode, WireEncoding, encode_connect_e
 use crate::fleet_key::{is_missing_fleet_key, public_fleet_key_error};
 use crate::routes::gitops::GitopsStore;
 use crate::routes::rest::rate_limit::{TrafficClass, rate_limited_response};
-use crate::store::AppState;
 use crate::store::device_credentials::{forbidden, invalid_proof};
+use crate::store::{AppState, AuditActor};
 
 pub(crate) const REST_INGEST_PATH: &str = "/v1/ingest";
 
@@ -332,7 +332,7 @@ pub(crate) async fn require_device_proof(
             };
             let (error, sign_binding) = match state
                 .app
-                .audit_endpoint(kind, "unauthenticated", "", &error.code)
+                .audit_endpoint(kind, &AuditActor::unauthenticated(), "", &error.code)
                 .await
             {
                 Ok(()) => (error, checkin_binding),
@@ -585,7 +585,7 @@ pub(crate) async fn audit_denial<T>(
                 .audit_org_endpoint(
                     &org_id,
                     kind,
-                    "device",
+                    &AuditActor::device(&endpoint.proof.device_id),
                     &endpoint.proof.device_id,
                     &error.code,
                 )
