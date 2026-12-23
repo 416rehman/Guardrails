@@ -4,6 +4,11 @@
 //! `grdr init` sets up every agent it finds in one confirmed step, and changes nothing before the
 //! person confirms. Each test runs the real CLI against a temporary home.
 
+#![allow(
+    clippy::panic_in_result_fn,
+    reason = "assertions are how integration tests fail"
+)]
+
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::path::{Path, PathBuf};

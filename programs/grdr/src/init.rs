@@ -14,7 +14,7 @@ use grdr_peer_os::OsLocalFs;
 use serde::Serialize;
 
 use crate::ProfileArg;
-use crate::check::{active_default_profile, wire_to_install_profile};
+use crate::check::active_default_profile;
 use crate::cli_contract::{CliErrorDetail, emit_json_error, emit_json_success};
 use crate::cli_inspect::OutputFlags;
 use crate::cli_term::{ExitStatusCode, TermKit};
