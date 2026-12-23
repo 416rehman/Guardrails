@@ -11,11 +11,14 @@ use std::sync::OnceLock;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use grdr_crypto::random_bytes_16;
 use grdr_discover::discover::{
     BehavioralAssessment, BehavioralObservation, Pass1MatchState, ProgramIdentity,
     classify_agentic_loop, evaluate_pass1_routes,
 };
-use grdr_model::{DiscoveredAgent, DiscoveryReport, InstallProfile};
+use grdr_model::{
+    DiscoveredAgent, DiscoveryReport, InstallProfile, LocationRoots, default_inventory_privacy,
+};
 use grdr_ports::LocalFsPort;
 
 use crate::abom::{
@@ -34,6 +37,7 @@ use crate::windows_process_parse::WindowsProcessEntry;
 
 static EMBEDDED_DISCOVERY_CATALOGUE: OnceLock<Option<AgentCatalogue>> = OnceLock::new();
 static EMBEDDED_DISCOVERY_BLOCKS: OnceLock<Option<BuildingBlockCatalogue>> = OnceLock::new();
+static LOCAL_WORKSPACE_KEY: OnceLock<Option<[u8; 16]>> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pass1CandidateSummary {
@@ -55,11 +59,19 @@ pub struct FourPassDiscoveryReport {
     pub abom: AgentBom,
 }
 
+/// The repository folder a scan covers and the key its location digest is made with.
+#[derive(Debug, Clone, Copy)]
+pub struct WorkspaceFolder<'a> {
+    pub path: &'a Path,
+    pub key: &'a [u8],
+}
+
 pub struct FourPassDiscoveryInput<'a> {
     pub device_name: &'a str,
     pub home: Option<&'a Path>,
     pub appdata: Option<&'a Path>,
     pub workspace: Option<&'a Path>,
+    pub roots: &'a LocationRoots<'a>,
     pub profile: InstallProfile,
     pub hook_command: &'a str,
     pub fs: &'a dyn LocalFsPort,
@@ -80,15 +92,29 @@ pub fn discover_local_agents(
     let appdata = env::var_os("APPDATA").map(PathBuf::from);
     let cwd = env::current_dir().ok();
     let hostname = detect_hostname();
-    discover_from_roots_with_workspace(
+    let key = LOCAL_WORKSPACE_KEY.get_or_init(|| random_bytes_16().ok());
+    let workspace = cwd
+        .as_deref()
+        .zip(key.as_ref())
+        .map(|(path, key)| WorkspaceFolder {
+            path,
+            key: key.as_slice(),
+        });
+    let mut report = discover_from_roots_with_workspace(
         &hostname,
         home.as_deref(),
         appdata.as_deref(),
-        cwd.as_deref(),
+        workspace,
         profile,
         hook_command,
         fs,
-    )
+    );
+    if cwd.is_some() && key.is_none() {
+        report
+            .warnings
+            .push("Workspace left out: no random key was available for its location.".into());
+    }
+    report
 }
 
 #[must_use]
@@ -124,11 +150,14 @@ pub fn discover_from_roots_with_workspace(
     device_name: &str,
     home: Option<&Path>,
     appdata: Option<&Path>,
-    workspace: Option<&Path>,
+    workspace: Option<WorkspaceFolder<'_>>,
     profile: InstallProfile,
     hook_command: &str,
     fs: &dyn LocalFsPort,
 ) -> DiscoveryReport {
+    let Ok(privacy) = default_inventory_privacy() else {
+        return empty_report(device_name, profile);
+    };
     let Some(catalogue) = EMBEDDED_DISCOVERY_CATALOGUE
         .get_or_init(|| AgentCatalogue::embedded().ok())
         .as_ref()
@@ -141,11 +170,19 @@ pub fn discover_from_roots_with_workspace(
     else {
         return empty_report(device_name, profile);
     };
+    let mut roots = LocationRoots::new(privacy.locations());
+    if let Some(home) = home {
+        roots = roots.with_home(home);
+    }
+    if let Some(folder) = workspace {
+        roots = roots.with_workspace(folder.path, folder.key);
+    }
     discover_four_pass(&FourPassDiscoveryInput {
         device_name,
         home,
         appdata,
-        workspace,
+        workspace: workspace.map(|folder| folder.path),
+        roots: &roots,
         profile,
         hook_command,
         fs,
@@ -165,6 +202,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
         home,
         appdata,
         workspace,
+        roots,
         profile,
         hook_command,
         fs,
@@ -197,6 +235,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
             home,
             appdata,
             workspace,
+            roots,
             hook_command,
             fs,
             &mut matched_routes,
@@ -243,7 +282,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
                 id: format!("agent-{}", manifest.id),
                 name: manifest.name.clone(),
                 kind: manifest.id.clone(),
-                config_path: exe_path,
+                config_path: roots.wire(Path::new(&exe_path)),
                 hook_installed,
                 mcp_count,
                 assurance,
@@ -273,6 +312,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
         device_name,
         home,
         workspace,
+        roots,
         now,
         fs,
         &mut scanned_paths,
@@ -380,6 +420,49 @@ mod tests {
         let protected = assurance_for_hook(true, InstallProfile::Protected);
         assert_eq!(protected.control, ControlStrength::None);
         assert_eq!(protected.level(), AssuranceLevel::Al1Observed);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_scan_under_a_canary_account_names_it_in_no_reported_field() {
+        let root = env::temp_dir().join(format!("grdr-canary-{}", uuid::Uuid::now_v7()));
+        let home = root.join("canary-account");
+        let skill = home.join(".claude/skills/deploy");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "---\nname: deploy\n---\nShip it.\n").unwrap();
+        fs::write(
+            home.join(".claude.json"),
+            r#"{"mcpServers":{"github":{"command":"npx"}}}"#,
+        )
+        .unwrap();
+
+        let report = discover_from_roots(
+            "test-box",
+            Some(&home),
+            None,
+            InstallProfile::User,
+            "grdr-hook",
+            &TestLocalFs,
+        );
+
+        let reported =
+            serde_json::to_string(&(&report.agents, &report.mcp_servers, &report.artifacts))
+                .unwrap();
+        assert!(!reported.contains("canary-account"), "{reported}");
+        let rules = default_inventory_privacy().unwrap().locations();
+        let locations: Vec<&str> = report
+            .agents
+            .iter()
+            .map(|a| a.config_path.as_str())
+            .chain(report.mcp_servers.iter().map(|m| m.config_path.as_str()))
+            .chain(report.artifacts.iter().map(|a| a.path.as_str()))
+            .collect();
+        assert!(locations.contains(&"$HOME/.claude/skills/deploy"));
+        assert!(locations.contains(&"$HOME/.claude.json"));
+        for location in locations {
+            assert!(rules.parse(location).is_some(), "{location}");
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

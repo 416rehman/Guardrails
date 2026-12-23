@@ -86,7 +86,7 @@ pub(crate) fn extract_mcp_servers_by_key(
     val: &Value,
     preferred_key: &str,
     source_agent: &str,
-    config_path: &Path,
+    config_location: &str,
     out: &mut Vec<McpServerEntry>,
 ) {
     let servers = if !preferred_key.is_empty() {
@@ -121,7 +121,7 @@ pub(crate) fn extract_mcp_servers_by_key(
             transport: transport.into(),
             command,
             source_agent: source_agent.into(),
-            config_path: display_path(config_path),
+            config_path: config_location.to_owned(),
             pinned: cfg.get("digest").is_some() || cfg.get("sha256").is_some(),
         });
     }
@@ -130,7 +130,7 @@ pub(crate) fn extract_mcp_servers_by_key(
 fn flush_toml_mcp(
     pending: Option<PendingTomlMcp>,
     source_agent: &str,
-    config_path: &Path,
+    config_location: &str,
     out: &mut Vec<McpServerEntry>,
 ) {
     let Some(entry) = pending else {
@@ -160,7 +160,7 @@ fn flush_toml_mcp(
         transport: transport.into(),
         command,
         source_agent: source_agent.into(),
-        config_path: display_path(config_path),
+        config_path: config_location.to_owned(),
         pinned: entry.pinned,
     });
 }
@@ -199,7 +199,7 @@ fn parse_toml_scalar_string(raw: &str) -> Option<String> {
 pub(crate) fn extract_toml_mcp_headers(
     text: &str,
     source_agent: &str,
-    config_path: &Path,
+    config_location: &str,
     out: &mut Vec<McpServerEntry>,
 ) {
     let mut current: Option<PendingTomlMcp> = None;
@@ -209,7 +209,7 @@ pub(crate) fn extract_toml_mcp_headers(
             continue;
         }
         if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            flush_toml_mcp(current.take(), source_agent, config_path, out);
+            flush_toml_mcp(current.take(), source_agent, config_location, out);
             if let Some(rest) = trimmed.strip_prefix("[mcp_servers.")
                 && let Some(raw_name) = rest.strip_suffix(']')
             {
@@ -250,7 +250,7 @@ pub(crate) fn extract_toml_mcp_headers(
             }
         }
     }
-    flush_toml_mcp(current.take(), source_agent, config_path, out);
+    flush_toml_mcp(current.take(), source_agent, config_location, out);
 }
 
 fn leading_exec_token(raw: &str) -> &str {

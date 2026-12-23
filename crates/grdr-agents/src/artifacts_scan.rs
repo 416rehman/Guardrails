@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use grdr_crypto::{Sha256Hasher, encode_lower_hex};
 use jiff::Timestamp;
 
-use grdr_model::{ArtifactEntry, ArtifactKind, ArtifactRiskFlag, ArtifactScope, slugify_id};
+use grdr_model::{
+    ArtifactEntry, ArtifactKind, ArtifactRiskFlag, ArtifactScope, LocationRoots, slugify_id,
+};
 use grdr_ports::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
 
 use crate::parse::display_path;
@@ -46,6 +48,7 @@ pub(crate) struct ArtifactRouteSpec {
 pub(crate) fn scan_route_set(
     base_root: &Path,
     routes: &[ArtifactRouteSpec],
+    roots: &LocationRoots<'_>,
     device_name: &str,
     now: Timestamp,
     fs: &dyn LocalFsPort,
@@ -76,6 +79,7 @@ pub(crate) fn scan_route_set(
                         &name,
                         &target,
                         std::slice::from_ref(&target),
+                        roots,
                         device_name,
                         now,
                         fs,
@@ -86,10 +90,10 @@ pub(crate) fn scan_route_set(
                 }
             }
             RouteScanMode::SkillDirs | RouteScanMode::PluginDirs => {
-                scan_dir_children(spec, &target, device_name, now, fs, warnings, out);
+                scan_dir_children(spec, &target, roots, device_name, now, fs, warnings, out);
             }
             RouteScanMode::MarkdownFiles | RouteScanMode::CursorRuleFiles => {
-                scan_markdown_children(spec, &target, device_name, now, fs, warnings, out);
+                scan_markdown_children(spec, &target, roots, device_name, now, fs, warnings, out);
             }
         }
     }
@@ -99,6 +103,7 @@ pub(crate) fn scan_route_set(
 fn scan_dir_children(
     spec: &ArtifactRouteSpec,
     target: &Path,
+    roots: &LocationRoots<'_>,
     device_name: &str,
     now: Timestamp,
     fs: &dyn LocalFsPort,
@@ -135,6 +140,7 @@ fn scan_dir_children(
             &dir_name,
             &child_path,
             &files,
+            roots,
             device_name,
             now,
             fs,
@@ -149,6 +155,7 @@ fn scan_dir_children(
 fn scan_markdown_children(
     spec: &ArtifactRouteSpec,
     target: &Path,
+    roots: &LocationRoots<'_>,
     device_name: &str,
     now: Timestamp,
     fs: &dyn LocalFsPort,
@@ -187,6 +194,7 @@ fn scan_markdown_children(
             &name,
             &child_path,
             std::slice::from_ref(&child_path),
+            roots,
             device_name,
             now,
             fs,
@@ -227,6 +235,7 @@ fn build_artifact_entry(
     name: &str,
     root_path: &Path,
     files: &[PathBuf],
+    roots: &LocationRoots<'_>,
     device_name: &str,
     now: Timestamp,
     fs: &dyn LocalFsPort,
@@ -348,7 +357,7 @@ fn build_artifact_entry(
         kind_other: None,
         scope: spec.scope,
         source_agent: spec.source_agent.to_string(),
-        path: display_path(root_path),
+        path: roots.wire(root_path),
         content_digest: digest_hex,
         file_count,
         total_bytes,

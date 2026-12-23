@@ -9,7 +9,10 @@ use std::collections::VecDeque;
 use std::net::IpAddr;
 
 use grdr_crypto::sha256_hex;
-use grdr_model::{DeviceCheckinRequest, TrustedKeyInfo};
+use grdr_model::{
+    DeviceCheckinRequest, InventoryPrivacy, TrustedKeyInfo, WithheldField,
+    default_inventory_privacy,
+};
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::UplinkEventFrame;
 use serde::Deserialize;
@@ -27,24 +30,6 @@ use crate::watermark::WatermarkTracker;
 
 const MAX_REPLAY_DIGESTS: usize = 1_024;
 const DEFAULT_MAX_RESPONSE_BYTES: usize = 1_048_576;
-
-const P8_FORBIDDEN_MARKERS: [&str; 15] = [
-    "/users/",
-    "/home/",
-    "\\users\\",
-    ":\\users\\",
-    ":/users/",
-    "%userprofile%",
-    "sk-",
-    "ghp_",
-    "gho_",
-    "ghs_",
-    "glpat-",
-    "akia",
-    "xoxb-",
-    "bearer ",
-    "password=",
-];
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct CheckInDirective {
@@ -119,57 +104,58 @@ struct SignedFlushAckBody {
     lane: Option<String>,
 }
 
-pub(crate) fn validate_checkin_p8(req: &DeviceCheckinRequest) -> Result<(), UplinkError> {
-    if req.user_id.is_some() || req.user_display.is_some() {
-        return Err(UplinkError::AckUnverified {
-            reason: "P8 privacy violation: user_id/user_display must remain None".to_string(),
-        });
+/// Takes out of a check-in every field the privacy list forbids and returns the request as it may
+/// be sent, with what was left out. A hostname that holds a path or a secret cannot be left out
+/// and the check-in refuses it.
+pub(crate) fn screen_checkin_json(
+    request_json: &[u8],
+) -> Result<(Vec<u8>, Vec<WithheldField>), UplinkError> {
+    let req: DeviceCheckinRequest =
+        serde_json::from_slice(request_json).map_err(|e| UplinkError::InvalidEndpoint {
+            detail: format!("invalid checkin request JSON: {e}"),
+        })?;
+    let privacy = inventory_privacy()?;
+    ensure_hostname_is_plain(privacy, &req.hostname)?;
+    let screened = privacy.screen_checkin(req);
+    let bytes =
+        serde_json::to_vec(&screened.request).map_err(|e| UplinkError::InvalidEndpoint {
+            detail: format!("check-in request could not be written: {e}"),
+        })?;
+    Ok((bytes, screened.withheld))
+}
+
+/// Refuses a check-in that already carries a field the privacy list forbids. It covers a request
+/// the uplink did not screen itself, because its reply was fetched before this check.
+pub(crate) fn ensure_checkin_is_clean(req: &DeviceCheckinRequest) -> Result<(), UplinkError> {
+    let privacy = inventory_privacy()?;
+    ensure_hostname_is_plain(privacy, &req.hostname)?;
+    let screened = privacy.screen_checkin(req.clone());
+    if screened.withheld.is_empty() {
+        return Ok(());
     }
-    if contains_p8_pii_or_secret(&req.hostname)
-        || req.hostname.contains('\\')
-        || req.hostname.contains('/')
-    {
+    let fields: Vec<&str> = screened.withheld.iter().map(|w| w.field.as_str()).collect();
+    Err(UplinkError::AckUnverified {
+        reason: format!(
+            "P8 privacy violation in device checkin: {}",
+            fields.join(", ")
+        ),
+    })
+}
+
+fn inventory_privacy() -> Result<&'static InventoryPrivacy<'static>, UplinkError> {
+    default_inventory_privacy().map_err(|e| UplinkError::PrivacyUnavailable {
+        detail: e.to_string(),
+    })
+}
+
+fn ensure_hostname_is_plain(
+    privacy: &InventoryPrivacy<'_>,
+    hostname: &str,
+) -> Result<(), UplinkError> {
+    if hostname.contains(['/', '\\']) || privacy.text_violation(hostname).is_some() {
         return Err(UplinkError::AckUnverified {
             reason: "P8 privacy violation in device checkin hostname".to_string(),
         });
-    }
-    for artifact in &req.artifacts {
-        if artifact.user_id.is_some()
-            || artifact
-                .kind_other
-                .as_deref()
-                .is_some_and(contains_p8_pii_or_secret)
-            || contains_p8_pii_or_secret(&artifact.path)
-            || contains_p8_pii_or_secret(&artifact.name)
-            || contains_p8_pii_or_secret(&artifact.device_name)
-        {
-            return Err(UplinkError::AckUnverified {
-                reason: "P8 privacy violation in device checkin artifact entry".to_string(),
-            });
-        }
-    }
-    for agent in &req.agents {
-        if agent
-            .sponsor
-            .as_deref()
-            .is_some_and(contains_p8_pii_or_secret)
-            || contains_p8_pii_or_secret(&agent.config_path)
-            || contains_p8_pii_or_secret(&agent.name)
-        {
-            return Err(UplinkError::AckUnverified {
-                reason: "P8 privacy violation in device checkin agent entry".to_string(),
-            });
-        }
-    }
-    for mcp in &req.mcp_servers {
-        if contains_p8_pii_or_secret(&mcp.command)
-            || contains_p8_pii_or_secret(&mcp.config_path)
-            || contains_p8_pii_or_secret(&mcp.name)
-        {
-            return Err(UplinkError::AckUnverified {
-                reason: "P8 privacy violation in device checkin mcp entry".to_string(),
-            });
-        }
     }
     Ok(())
 }
@@ -293,7 +279,7 @@ pub(crate) fn prevalidate_checkin_directive(
                 reason: "check_in request device_id mismatch".to_string(),
             });
         }
-        validate_checkin_p8(&req)?;
+        ensure_checkin_is_clean(&req)?;
     }
     Ok(())
 }
@@ -476,10 +462,6 @@ fn is_valid_sha256_hex(raw: &str) -> bool {
     raw.len() == 64 && raw.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn contains_p8_pii_or_secret(raw: &str) -> bool {
-    if raw.chars().any(char::is_control) {
-        return true;
-    }
-    let lower = raw.to_ascii_lowercase();
-    P8_FORBIDDEN_MARKERS.iter().any(|pat| lower.contains(pat)) || lower.contains("api_key=")
-}
+#[cfg(test)]
+#[path = "worker_verify_tests.rs"]
+mod tests;

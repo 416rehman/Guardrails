@@ -77,6 +77,9 @@ impl AppState {
         if let Err(err) = self.forget_device_tls_pins(id) {
             tracing::warn!(code = %err.code, message = %err.message, "Could not drop a revoked device's server certificate report");
         }
+        if let Err(err) = self.forget_device_withheld(id) {
+            tracing::warn!(code = %err.code, message = %err.message, "Could not drop a revoked device's record of left-out inventory fields");
+        }
         Ok(())
     }
 

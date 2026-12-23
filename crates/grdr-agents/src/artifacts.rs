@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 
 use jiff::Timestamp;
 
-use grdr_model::{ArtifactEntry, ArtifactKind, ArtifactScope};
+use grdr_model::{ArtifactEntry, ArtifactKind, ArtifactScope, LocationRoots};
 use grdr_ports::{LocalFsPort, validate_safe_rel_path};
 
 use crate::artifacts_scan::{ArtifactRouteSpec, RouteScanMode, scan_route_set};
@@ -150,6 +150,7 @@ pub fn scan_artifacts_for_roots(
     device_name: &str,
     home: Option<&Path>,
     workspace: Option<&Path>,
+    roots: &LocationRoots<'_>,
     now: Timestamp,
     fs: &dyn LocalFsPort,
     scanned_paths: &mut Vec<String>,
@@ -166,6 +167,7 @@ pub fn scan_artifacts_for_roots(
         device_name,
         home,
         workspace,
+        roots,
         now,
         fs,
         scanned_paths,
@@ -179,6 +181,7 @@ pub fn scan_artifacts_for_roots_with_catalogue(
     device_name: &str,
     home: Option<&Path>,
     workspace: Option<&Path>,
+    roots: &LocationRoots<'_>,
     now: Timestamp,
     fs: &dyn LocalFsPort,
     scanned_paths: &mut Vec<String>,
@@ -190,6 +193,7 @@ pub fn scan_artifacts_for_roots_with_catalogue(
         scan_route_set(
             root,
             &home_routes,
+            roots,
             device_name,
             now,
             fs,
@@ -202,6 +206,7 @@ pub fn scan_artifacts_for_roots_with_catalogue(
         scan_route_set(
             ws,
             &ws_routes,
+            roots,
             device_name,
             now,
             fs,
@@ -219,8 +224,10 @@ pub fn scan_artifacts_for_roots_with_catalogue(
 mod tests {
     use super::*;
     use crate::test_fs::TestLocalFs;
-    use grdr_model::ArtifactRiskFlag;
+    use grdr_model::{ArtifactRiskFlag, default_inventory_privacy};
     use std::{env, fs};
+
+    const TEST_KEY: &[u8] = b"artifact-scan-test-key-0123456789";
 
     #[test]
     fn scans_skills_rules_and_flags_risks_with_merkle_drift() {
@@ -248,6 +255,10 @@ mod tests {
         .unwrap();
         fs::write(commands_dir.join("ship.md"), "Ship release cleanly.\n").unwrap();
 
+        let rules = default_inventory_privacy().unwrap().locations();
+        let roots = LocationRoots::new(rules)
+            .with_home(&home)
+            .with_workspace(&ws, TEST_KEY);
         let mut scanned = Vec::new();
         let mut warnings = Vec::new();
         let now = Timestamp::now();
@@ -255,6 +266,7 @@ mod tests {
             "dev-box",
             Some(&home),
             Some(&ws),
+            &roots,
             now,
             &TestLocalFs,
             &mut scanned,
@@ -272,6 +284,7 @@ mod tests {
                 .contains(&ArtifactRiskFlag::RequestsBroadTools)
         );
         assert_eq!(skill.file_count, 2);
+        assert_eq!(skill.path, "$HOME/.claude/skills/deploy-helper");
 
         let cursor_rule = first
             .iter()
@@ -293,12 +306,23 @@ mod tests {
                 .any(|a| a.kind == ArtifactKind::Rule && a.name == "AGENTS.md")
         );
 
+        let command = first
+            .iter()
+            .find(|a| a.kind == ArtifactKind::Command && a.name == "ship")
+            .unwrap();
+        assert!(command.path.starts_with("$WORKSPACE/"));
+        assert!(command.path.ends_with("/.claude/commands/ship.md"));
+        for entry in &first {
+            assert!(rules.parse(&entry.path).is_some(), "{}", entry.path);
+        }
+
         let initial_digest = skill.content_digest.clone();
         fs::write(skill_dir.join("run.sh"), "#!/bin/sh\necho changed\n").unwrap();
         let second = scan_artifacts_for_roots(
             "dev-box",
             Some(&home),
             Some(&ws),
+            &roots,
             now,
             &TestLocalFs,
             &mut scanned,

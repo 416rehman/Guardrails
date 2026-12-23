@@ -19,7 +19,8 @@ use crate::worker_http::{
 };
 use crate::worker_pool::WorkerHttpPool;
 use crate::worker_verify::{
-    CheckInDirective, prevalidate_checkin_directive, verify_egress_and_directive,
+    CheckInDirective, prevalidate_checkin_directive, screen_checkin_json,
+    verify_egress_and_directive,
 };
 use crate::worker_wire::{anchor_to_trusted_keys, extract_body_sig_b64, merge_directive_pins};
 
@@ -93,6 +94,17 @@ fn run_checkin_directive(
 
     let has_prefetched_response =
         !directive.response_payload.is_empty() || !directive.signature.trim().is_empty();
+    if !has_prefetched_response && !directive.request_json.is_empty() {
+        match screen_checkin_json(&directive.request_json) {
+            Ok((screened_json, withheld)) => {
+                if !withheld.is_empty() {
+                    tracing::warn!(?withheld, "left fields out of the check-in inventory");
+                }
+                directive.request_json = screened_json;
+            }
+            Err(err) => return CheckinStep::failed(err),
+        }
+    }
     if has_prefetched_response {
         let res = verify_prefetched_checkin(
             pool,

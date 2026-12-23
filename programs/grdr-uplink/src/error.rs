@@ -100,6 +100,11 @@ pub enum UplinkError {
         "[GRDR-UPLINK-0017] fleet endpoint could not authenticate the request (HTTP 401); check the device clock if this repeats"
     )]
     Unauthenticated,
+
+    /// The list that tells a private report from a safe one could not be read, so no inventory
+    /// is sent.
+    #[error("[GRDR-UPLINK-0018] inventory privacy list unavailable: {detail}")]
+    PrivacyUnavailable { detail: String },
 }
 
 impl UplinkError {
@@ -154,6 +159,7 @@ impl UplinkError {
             Self::PinnedKeyRefused { .. } => "GRDR-UPLINK-0015",
             Self::Refused { .. } => "GRDR-UPLINK-0016",
             Self::Unauthenticated => "GRDR-UPLINK-0017",
+            Self::PrivacyUnavailable { .. } => "GRDR-UPLINK-0018",
         }
     }
 
@@ -183,7 +189,8 @@ impl UplinkError {
             | Self::HerdSimAssertion { .. }
             | Self::PinnedKeyRefused { .. }
             | Self::Refused { .. }
-            | Self::Unauthenticated => None,
+            | Self::Unauthenticated
+            | Self::PrivacyUnavailable { .. } => None,
         }
     }
 }

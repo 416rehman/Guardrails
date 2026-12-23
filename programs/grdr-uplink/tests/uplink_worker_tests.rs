@@ -665,18 +665,19 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         .into());
     }
 
+    let token_tail = "A1b2C3d4".repeat(5);
     for bad_kind_other in [
-        "/home/alice/skill",
-        "sk-secret12345",
-        "ghp_secret12345",
-        "bad\nkind",
+        "/home/alice/skill".to_string(),
+        format!("sk-proj-{token_tail}"),
+        format!("ghp_{token_tail}"),
+        "bad\nkind".to_string(),
     ] {
         let mut bad_other_req = p8_req.clone();
         if let Some(first) = bad_other_req.artifacts.first_mut() {
             first.user_id = None;
-            first.path = "skills/custom/tool.md".to_string();
+            first.path = "$HOME/skills/custom/tool.md".to_string();
             first.kind = ArtifactKind::Other;
-            first.kind_other = Some(bad_kind_other.to_string());
+            first.kind_other = Some(bad_kind_other.clone());
         }
         let bad_other_ev = st.handle_command(
             &UplinkCommandFrame {
@@ -694,10 +695,9 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
             },
             &clock,
         );
-        if !bad_other_ev
-            .degraded_reason
-            .contains("P8 privacy violation in device checkin artifact entry")
-        {
+        if !bad_other_ev.degraded_reason.contains(
+            "P8 privacy violation in device checkin: grdr.common.v1alpha1.ArtifactEntry.kind_other",
+        ) {
             return Err(format!(
                 "P8 secret/PII/control char in artifact.kind_other `{bad_kind_other}` must fail: {bad_other_ev:?}"
             )
@@ -705,11 +705,11 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    // Valid ArtifactKind::Other + safe kind_other must pass validate_checkin_p8 and check_in verification.
+    // Valid ArtifactKind::Other + safe kind_other must pass the check-in privacy check and check_in verification.
     let mut ok_other_req = p8_req.clone();
     if let Some(first) = ok_other_req.artifacts.first_mut() {
         first.user_id = None;
-        first.path = "skills/custom/tool.md".to_string();
+        first.path = "$HOME/skills/custom/tool.md".to_string();
         first.kind = ArtifactKind::Other;
         first.kind_other = Some("mcp-prompt".to_string());
     }

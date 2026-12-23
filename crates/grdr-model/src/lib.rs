@@ -28,7 +28,10 @@ mod eval_rules;
 mod huffman;
 pub mod identity;
 pub mod install_profile;
+pub mod inventory_privacy;
+pub mod inventory_screen;
 pub mod key_purpose;
+pub mod location;
 pub mod log_safe;
 pub mod policy;
 mod policy_audit;
@@ -47,6 +50,10 @@ mod yaml_scalar;
 
 #[cfg(test)]
 mod capture_filter_tests;
+#[cfg(test)]
+mod inventory_privacy_tests;
+#[cfg(test)]
+mod location_tests;
 #[cfg(test)]
 mod secret_markers_tests;
 
@@ -67,7 +74,12 @@ pub use domain::*;
 pub use error::*;
 pub use identity::*;
 pub use install_profile::UnknownInstallProfile;
+pub use inventory_privacy::{
+    CODE_INVENTORY_PRIVACY, InventoryPrivacy, InventoryPrivacyError, default_inventory_privacy,
+};
+pub use inventory_screen::{ScreenedCheckin, WithheldField, WithheldReason};
 pub use key_purpose::*;
+pub use location::{Location, LocationRoots, LocationRules};
 pub use log_safe::*;
 pub use policy::*;
 pub use query_catalog::*;

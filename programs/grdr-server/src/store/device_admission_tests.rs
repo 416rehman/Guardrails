@@ -1453,3 +1453,115 @@ async fn revoked_or_reenrolment_allowed_pending_devices_leave_waiting_queue_and_
         .await;
     assert_eq!(status, StatusCode::OK);
 }
+
+fn private_artifact(name: &str, path: &str) -> grdr_model::ArtifactEntry {
+    grdr_model::ArtifactEntry {
+        id: format!("art_skl_usr_{name}"),
+        name: name.into(),
+        kind: grdr_model::ArtifactKind::Skill,
+        kind_other: None,
+        scope: grdr_model::ArtifactScope::User,
+        source_agent: "Claude Code".into(),
+        path: path.into(),
+        content_digest: "0".repeat(64),
+        file_count: 1,
+        total_bytes: 10,
+        usage_count: 0,
+        pinned: false,
+        risk_flags: Vec::new(),
+        device_id: "dev".into(),
+        device_name: "laptop-7".into(),
+        user_id: None,
+        detected_at: jiff::Timestamp::now(),
+    }
+}
+
+async fn audit_count(fleet: &Fleet, kind: &str, device: &TestEndpoint) -> usize {
+    fleet
+        .state
+        .inner
+        .read()
+        .await
+        .audit
+        .iter()
+        .filter(|entry| entry.kind == kind && entry.target == device.id)
+        .count()
+}
+
+#[tokio::test]
+async fn a_check_in_with_an_absolute_home_path_is_stored_without_that_field_and_audited_once() {
+    let fleet = Fleet::new();
+    let token = fleet.key(DEFAULT_TENANT, false, 5).await;
+    let device = TestEndpoint::named(&fleet.state, "canary-device");
+    let mut report = device_report(&device);
+    report.artifacts = vec![
+        private_artifact("deploy", r"C:/Users/canary-account/.claude/skills/deploy"),
+        private_artifact("review", "$HOME/.claude/skills/review"),
+    ];
+    report.artifacts[1].user_id = Some("canary-account".into());
+    report.mcp_servers = vec![grdr_model::McpServerEntry {
+        name: "github".into(),
+        transport: "stdio".into(),
+        command: "npx".into(),
+        source_agent: "Claude Code".into(),
+        config_path: "/home/canary-account/.claude.json".into(),
+        pinned: false,
+    }];
+
+    let reply = fleet
+        .state
+        .checkin_device(
+            &device.endpoint_request_with_token(&fleet.state, &token),
+            report.clone(),
+            jiff::Timestamp::now(),
+        )
+        .await
+        .expect("a bad field does not refuse the check-in");
+
+    assert_eq!(reply.device.artifacts.len(), 2);
+    assert_eq!(reply.device.artifacts[0].path, "");
+    assert_eq!(
+        reply.device.artifacts[1].path,
+        "$HOME/.claude/skills/review"
+    );
+    assert_eq!(reply.device.artifacts[1].user_id, None);
+    assert_eq!(reply.device.mcp_servers[0].config_path, "");
+    for method in ["ListDevices", "ListArtifacts", "ListMcpServers"] {
+        let (status, body) = fleet.console(method, json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{method}: {body}");
+        assert!(
+            !body.to_string().contains("canary-account"),
+            "{method}: {body}"
+        );
+    }
+    assert_eq!(
+        audit_count(&fleet, "device.inventory_withheld", &device).await,
+        1
+    );
+
+    let routine = device.endpoint_request(&fleet.state, CHECKIN_PATH, b"{}");
+    fleet
+        .state
+        .checkin_device(&routine, report.clone(), jiff::Timestamp::now())
+        .await
+        .expect("routine check-in");
+    assert_eq!(
+        audit_count(&fleet, "device.inventory_withheld", &device).await,
+        1,
+        "the same left-out fields are not audited twice"
+    );
+
+    report.artifacts[0].path = "$HOME/.claude/skills/deploy".into();
+    report.artifacts[1].user_id = None;
+    report.mcp_servers[0].config_path = "$HOME/.claude.json".into();
+    fleet
+        .state
+        .checkin_device(&routine, report, jiff::Timestamp::now())
+        .await
+        .expect("clean check-in");
+    assert_eq!(
+        audit_count(&fleet, "device.inventory_withheld", &device).await,
+        2,
+        "the change back to a full report is audited"
+    );
+}

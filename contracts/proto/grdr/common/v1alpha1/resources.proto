@@ -55,7 +55,7 @@ message McpServerEntry {
   string command = 3 [(data_class) = DATA_CLASS_CONTENT, (content_kind) = CONTENT_KIND_ARGUMENT, (sealable) = true];
   // Agent harness that declared this MCP server.
   string source_agent = 4 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
-  // Host configuration file path.
+  // Location of the configuration file: a root token ($HOME, $WORKSPACE, $MANAGED or $SYSTEM) and a path under it, never an absolute path.
   string config_path = 5 [(data_class) = DATA_CLASS_CONTENT, (content_kind) = CONTENT_KIND_ARGUMENT, (sealable) = true];
   // True when pinned to an approved digest or manifest.
   bool pinned = 6 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
@@ -70,7 +70,7 @@ message DiscoveredAgent {
   string name = 2 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true, (sortable) = true];
   // Agent harness family kind.
   string kind = 3 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
-  // Host configuration file path.
+  // Location of the configuration file: a root token ($HOME, $WORKSPACE, $MANAGED or $SYSTEM) and a path under it, never an absolute path.
   string config_path = 4 [(data_class) = DATA_CLASS_CONTENT, (content_kind) = CONTENT_KIND_ARGUMENT, (sealable) = true];
   // True when Guardrails interception hooks are installed.
   bool hook_installed = 5 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
@@ -99,7 +99,7 @@ message ArtifactEntry {
   ArtifactScope scope = 4 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
   // Originating agent harness.
   string source_agent = 5 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
-  // Host path of the artifact manifest or file.
+  // Location of the artifact manifest or file: a root token ($HOME, $WORKSPACE, $MANAGED or $SYSTEM) and a path under it, never an absolute path.
   string path = 6 [(data_class) = DATA_CLASS_CONTENT, (content_kind) = CONTENT_KIND_ARGUMENT, (sealable) = true];
   // SHA-256 content digest.
   string content_digest = 7 [(data_class) = DATA_CLASS_STRUCTURAL];

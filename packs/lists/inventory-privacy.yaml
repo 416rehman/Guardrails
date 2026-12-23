@@ -1,0 +1,46 @@
+format: grdr.inventory-privacy.v1
+pack_id: grdr.lists.inventory-privacy
+# How an inventory item says where it lives without saying whose machine it is. A location is
+# a root token followed by a path relative to that root. A workspace location carries a keyed
+# digest of the repository folder between the token and the path.
+location:
+  tokens:
+    user_home: "$HOME"
+    workspace: "$WORKSPACE"
+    managed: "$MANAGED"
+    system: "$SYSTEM"
+  workspace_digest_chars: 16
+  max_relative_chars: 400
+  # First folder of a system location, matched without case. Nothing else counts as a system
+  # path, so a folder named after a person is never reported.
+  system_prefixes:
+    - "program files"
+    - "program files (x86)"
+    - "programdata"
+    - "windows"
+    - "applications"
+    - "library"
+    - "system"
+    - "usr"
+    - "opt"
+    - "bin"
+    - "sbin"
+    - "etc"
+    - "snap"
+# A label that holds one of these is a path into a person's folder. The marker is matched
+# without case, and a backslash counts as a slash.
+home_folder_markers:
+  - "/users/"
+  - "/home/"
+  - "%userprofile%"
+# Report fields, by their message field path, that hold a location. A location is checked for
+# secret material. Every other text field is also checked for the markers above.
+location_fields:
+  - "grdr.common.v1alpha1.ArtifactEntry.path"
+  - "grdr.common.v1alpha1.McpServerEntry.config_path"
+  - "grdr.common.v1alpha1.DiscoveredAgent.config_path"
+# Report fields that name a person. A machine reports none of them.
+person_fields:
+  - "grdr.common.v1alpha1.ArtifactEntry.user_id"
+  - "grdr.api.inventory.v1alpha1.DeviceCheckinRequest.user_id"
+  - "grdr.api.inventory.v1alpha1.DeviceCheckinRequest.user_display"

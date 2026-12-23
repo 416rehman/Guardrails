@@ -21,7 +21,9 @@ use grdr_discover::discover::{
     BehaviorVerdict, BehavioralObservation, ExecutionEnvironmentSignal, IdentityHints,
     Pass1MatchState, ProgramIdentity,
 };
-use grdr_model::{AssuranceLevel, ControlStrength, InstallProfile};
+use grdr_model::{
+    AssuranceLevel, ControlStrength, InstallProfile, LocationRoots, default_inventory_privacy,
+};
 use grdr_ports::{LocalFsPort, RegularEntryKind};
 
 struct TestFs;
@@ -333,11 +335,15 @@ hook:
         allowed_hosts: Default::default(),
         approved_artifacts: Default::default(),
     }];
+    let roots = LocationRoots::new(default_inventory_privacy().unwrap().locations())
+        .with_home(&home)
+        .with_workspace(&ws, b"p14-catalogue-test-key-0123456789");
     let four_pass = discover_four_pass(&FourPassDiscoveryInput {
         device_name: "dev-win",
         home: Some(&home),
         appdata: None,
         workspace: Some(&ws),
+        roots: &roots,
         profile: InstallProfile::Protected,
         hook_command: "grdr-hook",
         fs: &TestFs,
@@ -396,6 +402,7 @@ hook:
         "dev-win",
         Some(&home),
         Some(&ws),
+        &roots,
         Timestamp::now(),
         &TestFs,
         &mut scanned,

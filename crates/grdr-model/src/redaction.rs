@@ -125,7 +125,7 @@ fn contains_secret_material(text: &str, pack: &SecretMarkerPack) -> bool {
         .any(|k| compact_lower.contains(k.as_str()))
 }
 
-fn is_bidi_or_invisible(c: char) -> bool {
+pub(crate) fn is_bidi_or_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'

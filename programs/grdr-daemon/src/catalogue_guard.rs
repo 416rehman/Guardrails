@@ -12,13 +12,11 @@ use std::sync::OnceLock;
 
 use grdr_model::{
     AssuranceLevel, AssuranceRecord, ControlStrength, DiscoveredAgent, DiscoveryReport,
-    InstallProfile, OnFailure, TamperGrade, Visibility,
+    InstallProfile, LocationRoots, OnFailure, TamperGrade, Visibility, default_inventory_privacy,
 };
 #[cfg(target_os = "linux")]
 use grdr_sensor_linux::catalogue::{HarnessCatalogue, HarnessMatchKind, HarnessMatchRule};
 use jiff::Timestamp;
-
-use crate::p8_scrub::scrub_p8_text;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_catalogue.rs"));
 
@@ -193,11 +191,27 @@ pub(crate) fn discover_installed_agents(
     now: Timestamp,
 ) -> DiscoveryReport {
     let home = home_dir_opt();
-    let appdata = env_path_opt("APPDATA");
-    let localappdata = env_path_opt("LOCALAPPDATA");
     let path_dirs = collect_path_dirs();
     let mut scanned_paths = Vec::new();
     let mut agents = Vec::new();
+    let Ok(privacy) = default_inventory_privacy() else {
+        return discovery_report(
+            hostname,
+            profile,
+            now,
+            DiscoveryFindings {
+                warnings: vec![
+                    "The inventory privacy list could not be read, so nothing is reported."
+                        .to_owned(),
+                ],
+                ..DiscoveryFindings::default()
+            },
+        );
+    };
+    let mut roots = LocationRoots::new(privacy.locations());
+    if let Some(home_dir) = &home {
+        roots = roots.with_home(home_dir);
+    }
 
     for spec in catalogue_specs() {
         let mut binary_path = find_matching_binary(spec, &path_dirs);
@@ -207,13 +221,8 @@ pub(crate) fn discover_installed_agents(
             for rel in spec.state_dirs.iter().chain(spec.config_paths.iter()) {
                 let candidate = resolve_rel_home_path(home_dir, rel);
                 if scanned_paths.len() < 128 {
-                    let s = relativize_discovery_path(
-                        &candidate,
-                        home.as_deref(),
-                        appdata.as_deref(),
-                        localappdata.as_deref(),
-                    );
-                    if !scanned_paths.contains(&s) {
+                    let s = roots.wire(&candidate);
+                    if !s.is_empty() && !scanned_paths.contains(&s) {
                         scanned_paths.push(s);
                     }
                 }
@@ -228,25 +237,9 @@ pub(crate) fn discover_installed_agents(
         }
         let resolved_bin = binary_path
             .take()
-            .map(|p| {
-                relativize_discovery_path(
-                    &p,
-                    home.as_deref(),
-                    appdata.as_deref(),
-                    localappdata.as_deref(),
-                )
-            })
+            .map(|p| roots.wire(&p))
             .unwrap_or_default();
-        let resolved_cfg = config_found
-            .map(|p| {
-                relativize_discovery_path(
-                    &p,
-                    home.as_deref(),
-                    appdata.as_deref(),
-                    localappdata.as_deref(),
-                )
-            })
-            .unwrap_or(resolved_bin);
+        let resolved_cfg = config_found.map(|p| roots.wire(&p)).unwrap_or(resolved_bin);
 
         agents.push(DiscoveredAgent {
             id: spec.id.clone(),
@@ -267,46 +260,43 @@ pub(crate) fn discover_installed_agents(
         });
     }
 
+    discovery_report(
+        hostname,
+        profile,
+        now,
+        DiscoveryFindings {
+            agents,
+            scanned_paths,
+            warnings: Vec::new(),
+        },
+    )
+}
+
+#[derive(Default)]
+struct DiscoveryFindings {
+    agents: Vec<DiscoveredAgent>,
+    scanned_paths: Vec<String>,
+    warnings: Vec<String>,
+}
+
+fn discovery_report(
+    hostname: &str,
+    profile: InstallProfile,
+    now: Timestamp,
+    findings: DiscoveryFindings,
+) -> DiscoveryReport {
     DiscoveryReport {
         device_name: hostname.to_owned(),
         os: std::env::consts::OS.to_owned(),
         arch: std::env::consts::ARCH.to_owned(),
         install_profile: profile,
-        agents,
+        agents: findings.agents,
         mcp_servers: Vec::new(),
         artifacts: Vec::new(),
-        scanned_paths,
-        warnings: Vec::new(),
+        scanned_paths: findings.scanned_paths,
+        warnings: findings.warnings,
         scanned_at: now,
     }
-}
-
-pub(crate) fn relativize_discovery_path(
-    path: &Path,
-    home: Option<&Path>,
-    appdata: Option<&Path>,
-    localappdata: Option<&Path>,
-) -> String {
-    if let Some(base) = localappdata
-        && let Ok(rel) = path.strip_prefix(base)
-    {
-        return scrub_p8_text(&format!("$LOCALAPPDATA/{}", normalize_slash(rel)));
-    }
-    if let Some(base) = appdata
-        && let Ok(rel) = path.strip_prefix(base)
-    {
-        return scrub_p8_text(&format!("$APPDATA/{}", normalize_slash(rel)));
-    }
-    if let Some(base) = home
-        && let Ok(rel) = path.strip_prefix(base)
-    {
-        return scrub_p8_text(&format!("~/{}", normalize_slash(rel)));
-    }
-    scrub_p8_text(&path.display().to_string())
-}
-
-fn normalize_slash(rel: &Path) -> String {
-    rel.display().to_string().replace('\\', "/")
 }
 
 fn load_embedded_specs() -> Vec<CatalogueAgentSpec> {
@@ -515,19 +505,19 @@ routes:
         ));
         assert!(!matches_agent_cmdline_lower("/usr/bin/cargo test"));
 
-        let home = Path::new("/home/alice");
-        let appdata = Path::new("/home/alice/.config");
-        let cfg = Path::new("/home/alice/.claude/settings.json");
-        let rel = relativize_discovery_path(cfg, Some(home), Some(appdata), None);
-        assert_eq!(rel, "~/.claude/settings.json");
-        assert!(!rel.contains("alice"));
-
         let report =
             discover_installed_agents("workstation-1", InstallProfile::User, Timestamp::UNIX_EPOCH);
+        let rules = default_inventory_privacy()
+            .expect("shipped list")
+            .locations();
         for p in &report.scanned_paths {
+            assert!(rules.parse(p).is_some(), "not a location: {p}");
+        }
+        for agent in &report.agents {
             assert!(
-                !p.contains("/Users/") && !p.contains("\\Users\\") && !p.contains("/home/"),
-                "leaked username path: {p}"
+                agent.config_path.is_empty() || rules.parse(&agent.config_path).is_some(),
+                "not a location: {}",
+                agent.config_path
             );
         }
     }

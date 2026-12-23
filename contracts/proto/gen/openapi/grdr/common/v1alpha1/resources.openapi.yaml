@@ -272,7 +272,7 @@ components:
         path:
           type: string
           title: path
-          description: Host path of the artifact manifest or file.
+          description: 'Location of the artifact manifest or file: a root token ($HOME, $WORKSPACE, $MANAGED or $SYSTEM) and a path under it, never an absolute path.'
         contentDigest:
           type: string
           title: content_digest
@@ -684,7 +684,7 @@ components:
         configPath:
           type: string
           title: config_path
-          description: Host configuration file path.
+          description: 'Location of the configuration file: a root token ($HOME, $WORKSPACE, $MANAGED or $SYSTEM) and a path under it, never an absolute path.'
         hookInstalled:
           type: boolean
           title: hook_installed
@@ -1055,7 +1055,7 @@ components:
         configPath:
           type: string
           title: config_path
-          description: Host configuration file path.
+          description: 'Location of the configuration file: a root token ($HOME, $WORKSPACE, $MANAGED or $SYSTEM) and a path under it, never an absolute path.'
         pinned:
           type: boolean
           title: pinned

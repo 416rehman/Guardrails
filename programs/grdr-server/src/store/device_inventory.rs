@@ -5,8 +5,8 @@ use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{
     ArtifactEntry, AuditEntry, CheckinRefusal, CodedError, Device, DeviceCheckinRequest,
-    DeviceCheckinResponse, Grant, IdentityMode, KillSwitchState, SignatureStatus, verify_grant,
-    verify_pack,
+    DeviceCheckinResponse, Grant, IdentityMode, KillSwitchState, SignatureStatus,
+    default_inventory_privacy, verify_grant, verify_pack,
 };
 use jiff::Timestamp;
 use uuid::Uuid;
@@ -84,6 +84,17 @@ impl AppState {
             ));
         }
 
+        let privacy = default_inventory_privacy().map_err(|e| {
+            CodedError::new(
+                e.code(),
+                e.to_string(),
+                "Install a server build with a valid inventory privacy list.",
+            )
+        })?;
+        let screened = privacy.screen_checkin(req);
+        let req = screened.request;
+        let withheld = screened.withheld;
+        let withheld_change = self.withheld_change(&endpoint.proof.device_id, &withheld)?;
         let last_refusal = req.last_refusal.map(|refusal| CheckinRefusal {
             refused_at: refusal.refused_at.min(now),
             ..refusal
@@ -181,6 +192,18 @@ impl AppState {
                     policy_change: None,
                 });
             }
+            if let Some(change) = &withheld_change {
+                audit.push(AuditEntry {
+                    id: format!("aud_{}", Uuid::now_v7().simple()),
+                    timestamp: now,
+                    kind: "device.inventory_withheld".into(),
+                    actor: device.id.clone(),
+                    summary: change.summary.clone(),
+                    target: device.id.clone(),
+                    org_id: Some(device_org.clone()),
+                    policy_change: None,
+                });
+            }
             if endpoint.enrol_token.is_some() || previous.is_none() {
                 audit.insert(
                     0,
@@ -259,6 +282,11 @@ impl AppState {
         };
 
         drop(guard);
+        if withheld_change.is_some()
+            && let Err(err) = self.remember_withheld(&device.id, &withheld)
+        {
+            tracing::warn!(code = %err.code, message = %err.message, "Could not store which inventory fields a device left out");
+        }
         if let Err(err) = self.record_device_tls_pins(&device.id, server_tls.as_ref()) {
             tracing::warn!(code = %err.code, message = %err.message, "Could not store the server certificate keys a device accepts");
         }

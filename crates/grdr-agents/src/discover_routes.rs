@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use grdr_discover::discover::{IdentityHints, ProgramIdentity};
 use grdr_model::{
-    AssuranceRecord, ControlStrength, DiscoveryReport, InstallProfile, McpServerEntry, OnFailure,
-    TamperGrade, Visibility,
+    AssuranceRecord, ControlStrength, DiscoveryReport, InstallProfile, LocationRoots,
+    McpServerEntry, OnFailure, TamperGrade, Visibility,
 };
 use grdr_ports::{LocalFsPort, validate_safe_rel_path};
 
@@ -25,6 +25,12 @@ use crate::windows_process_parse::{WindowsProcessEntry, executable_basename};
 
 const MAX_CONFIG_READ_BYTES: u64 = 1_048_576;
 
+/// A config file on this machine and the location it is reported under.
+struct ConfigFile<'a> {
+    path: &'a Path,
+    location: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ContainmentTier {
@@ -36,12 +42,22 @@ pub enum ContainmentTier {
     MandatoryKernelFailClosed,
 }
 
+impl<'a> ConfigFile<'a> {
+    fn new(path: &'a Path, roots: &LocationRoots<'_>) -> Self {
+        Self {
+            path,
+            location: roots.wire(path),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_manifest_filesystem_routes(
     manifest: &AgentManifest,
     home: Option<&Path>,
     appdata: Option<&Path>,
     workspace: Option<&Path>,
+    roots: &LocationRoots<'_>,
     hook_command: &str,
     fs: &dyn LocalFsPort,
     matched_routes: &mut Vec<String>,
@@ -76,7 +92,7 @@ pub(crate) fn scan_manifest_filesystem_routes(
             *primary_path = Some(path.clone());
             inspect_config_file(
                 manifest,
-                &path,
+                &ConfigFile::new(&path, roots),
                 hook_command,
                 fs,
                 hook_installed,
@@ -96,7 +112,7 @@ pub(crate) fn scan_manifest_filesystem_routes(
                 matched_routes.push(format!("mcp:{rel}"));
                 inspect_config_file(
                     manifest,
-                    &path,
+                    &ConfigFile::new(&path, roots),
                     hook_command,
                     fs,
                     hook_installed,
@@ -168,17 +184,18 @@ fn resolve_template_path(
 
 fn inspect_config_file(
     manifest: &AgentManifest,
-    path: &Path,
+    file: &ConfigFile<'_>,
     hook_command: &str,
     fs: &dyn LocalFsPort,
     hook_installed: &mut bool,
     mcp_servers: &mut Vec<McpServerEntry>,
     warnings: &mut Vec<String>,
 ) {
+    let ConfigFile { path, location } = file;
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
     if ext.eq_ignore_ascii_case("toml") {
         if let Ok(raw) = fs.read_bounded_regular_string(path, MAX_CONFIG_READ_BYTES) {
-            extract_toml_mcp_headers(&raw, &manifest.name, path, mcp_servers);
+            extract_toml_mcp_headers(&raw, &manifest.name, location, mcp_servers);
         }
         return;
     }
@@ -192,7 +209,7 @@ fn inspect_config_file(
                     &val,
                     &manifest.routes.mcp_config_key,
                     &manifest.name,
-                    path,
+                    location,
                     mcp_servers,
                 );
             }

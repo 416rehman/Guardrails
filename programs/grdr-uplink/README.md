@@ -24,6 +24,7 @@ cargo run -p grdr-uplink -- herd-sim --devices 1000000 --cells 100 --duration-se
 - Runs without elevated privileges and talks only to the server address it is given.
 - Signs requests with HTTP message signatures (RFC 9421), spreads reconnect times with jitter and back-off, and keeps separate lanes for different kinds of traffic.
 - Uses an allow-list and pinned server keys.
+- Screens every inventory report before it sends it with the same privacy list the server uses ([`packs/lists/inventory-privacy.yaml`](../../packs/lists/inventory-privacy.yaml)). A field that holds an absolute path, a secret or a person's identity is left out and logged by name and count, and the rest of the report goes. A hostname that holds a path or a secret refuses the check-in.
 
 ## Managed endpoint setup
 
