@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_bench::profile::{Plan, ProfileName};
-use grdr_bench::report::{REPORT_SCHEMA, Report, Samples, Suite};
+use grdr_bench::report::{Metric, REPORT_SCHEMA, Report, Samples, Suite, Unit};
 use grdr_bench::workload::{Rng, batch_sizes};
 use grdr_bench::{bus, lake};
 
@@ -22,10 +22,23 @@ fn counts(report: &Report) -> Vec<(&'static str, f64)> {
 }
 
 fn within_budget(report: &Report) {
+    assert_nothing_over(report, |_| true);
+}
+
+/// The lake budgets of the design describe an optimised build; `cargo test` runs an unoptimised
+/// one several times slower, so latency budgets are enforced by `grdr-bench s02 --check` and
+/// only the counted budgets are enforced here.
+fn within_counted_budgets(report: &Report) {
+    assert_nothing_over(report, |metric| {
+        !matches!(metric.unit, Unit::Milliseconds | Unit::Seconds)
+    });
+}
+
+fn assert_nothing_over(report: &Report, enforced: impl Fn(&Metric) -> bool) {
     let over: Vec<_> = report
         .metrics
         .iter()
-        .filter(|metric| !metric.within_budget)
+        .filter(|metric| enforced(metric) && !metric.within_budget)
         .map(|metric| (metric.name, metric.value, metric.budget))
         .collect();
     assert!(over.is_empty(), "over budget: {over:?}");
@@ -67,7 +80,7 @@ fn bench_percentiles_use_the_nearest_rank() {
 }
 
 #[test]
-fn bench_s02_lake_smoke_reports_every_measure_within_budget() {
+fn bench_s02_lake_smoke_reports_every_measure_within_counted_budgets() {
     let plan = smoke_plan!();
     let report = lake::run(&plan).expect("the lake benchmark runs");
     assert_eq!(report.schema, REPORT_SCHEMA);
@@ -90,7 +103,7 @@ fn bench_s02_lake_smoke_reports_every_measure_within_budget() {
             u32::try_from(plan.events_total()).expect("small")
         ))
     );
-    within_budget(&report);
+    within_counted_budgets(&report);
 }
 
 #[test]
