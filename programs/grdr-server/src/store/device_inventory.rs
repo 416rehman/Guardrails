@@ -192,6 +192,16 @@ impl AppState {
             .get(&device_id)
             .cloned()
             .unwrap_or_else(|| enrolment.org_id.clone());
+        let layered_packs = if admitted {
+            match self.device_packs(&guard, &device_org, &device_id) {
+                Ok(packs) => packs,
+                Err(err) => {
+                    return Err(self.undo_checkin(&device_id, rollback.as_ref(), left_from, err));
+                }
+            }
+        } else {
+            Vec::new()
+        };
         let (packs, grants, kill_switch) = {
             let code_before = previous
                 .as_ref()
@@ -309,12 +319,9 @@ impl AppState {
                 guard.devices.push(device.clone());
             }
             (
-                guard
-                    .packs_for(&device_org)
-                    .iter()
-                    .filter(|_| admitted)
+                layered_packs
+                    .into_iter()
                     .filter(|pack| verify_pack(pack, &trusted_keys) == SignatureStatus::Verified)
-                    .cloned()
                     .collect(),
                 guard
                     .grants

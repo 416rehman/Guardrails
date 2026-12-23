@@ -12,6 +12,7 @@ mod execute;
 pub mod inventory;
 pub(crate) mod inventory_checkin;
 pub(crate) mod inventory_fleet;
+pub mod layers;
 pub mod operations;
 pub mod operator;
 pub mod operator_audit;

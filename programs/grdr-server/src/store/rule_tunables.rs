@@ -184,7 +184,7 @@ impl AppState {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
         if input.layer == LayerKind::Provider {
-            require_provider_tunable_writer(self, auth)?;
+            require_provider_layer_writer(self, auth)?;
         }
         if input.layer == LayerKind::User {
             return Err(DetectError::InvalidTunable(
@@ -376,7 +376,10 @@ fn require_tunable_writer(state: &AppState, auth: &AuthContext) -> Result<(), Co
     Ok(())
 }
 
-fn require_provider_tunable_writer(state: &AppState, auth: &AuthContext) -> Result<(), CodedError> {
+pub(super) fn require_provider_layer_writer(
+    state: &AppState,
+    auth: &AuthContext,
+) -> Result<(), CodedError> {
     let has_builtin_provider_role = grdr_schema::access::catalogue().is_ok_and(|cat| {
         auth.roles.iter().any(|role_id| {
             cat.role(role_id).is_some_and(|role| {
@@ -398,8 +401,8 @@ fn require_provider_tunable_writer(state: &AppState, auth: &AuthContext) -> Resu
     {
         return Err(CodedError::new(
             CODE_UNAUTHORIZED,
-            "Changing provider-layer rule tunables requires a built-in provider policy role.",
-            "Authenticate as a provider policy technician or set the override at the org layer.",
+            "Changing provider-layer settings requires a built-in provider policy role.",
+            "Authenticate as a provider policy technician or set it at the org layer.",
         ));
     }
     Ok(())

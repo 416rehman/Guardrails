@@ -40,10 +40,11 @@ use grdr_proto::api::overview::{
     IssueLiveTicketRequest, ListKeysRequest,
 };
 use grdr_proto::api::policy::{
-    CreateRuleRequest, DeleteOrgIntelPackRequest, DeleteRuleRequest, ListBrowserPoliciesRequest,
-    ListOrgIntelPacksRequest, ListPacksRequest, ListRuleTunablesRequest,
-    RegisterOrgIntelKeyRequest, ReplayRuleRequest, UpdateBrowserPolicyRequest,
-    UpdateRuleModeRequest, UpdateRuleRequest, UpsertOrgIntelPackRequest,
+    CreateRuleRequest, DeleteOrgIntelPackRequest, DeleteRuleRequest, GetEffectivePolicyRequest,
+    ListBrowserPoliciesRequest, ListOrgIntelPacksRequest, ListPacksRequest,
+    ListRuleTunablesRequest, RegisterOrgIntelKeyRequest, ReplayRuleRequest,
+    UpdateBrowserPolicyRequest, UpdateRuleModeRequest, UpdateRuleRequest,
+    UpsertOrgIntelPackRequest,
 };
 use grdr_proto::api::response::{
     DecideApprovalRequest, GetKillSwitchRequest, ListApprovalsRequest, ListAuditEventsRequest,
@@ -238,6 +239,7 @@ impl_non_typed_confirm_target!(
     ListAuditEventsRequest,
     ListSuppressionsRequest,
     ListRuleTunablesRequest,
+    GetEffectivePolicyRequest,
     // Surfaces
     grdr_proto::api::surfaces::ExplainReceiptRequest,
     ListReviewQueueRequest,

@@ -226,8 +226,10 @@ async fn reviewed_publication_and_decision_survive_restart_with_original_signatu
         .await
         .unwrap();
     let published = checkin(&app, &endpoint).await.packs;
-    let pack = published.first().unwrap();
-    assert!(pack.rules.contains(&rule));
+    let pack = published
+        .iter()
+        .find(|pack| pack.rules.contains(&rule))
+        .unwrap();
     assert_eq!(
         verify_pack(pack, &state.trusted_keys()),
         SignatureStatus::Verified
@@ -243,10 +245,10 @@ async fn reviewed_publication_and_decision_survive_restart_with_original_signatu
     let restored = dir.open();
     let app = crate::routes::build_router(restored.clone(), None);
     let reply = checkin(&app, &endpoint).await;
-    assert_eq!(reply.packs.len(), 1);
-    assert_eq!(reply.packs.first().unwrap().signature, pack.signature);
+    let restored_pack = reply.packs.iter().find(|p| p.id == pack.id).unwrap();
+    assert_eq!(restored_pack.signature, pack.signature);
     assert_eq!(
-        verify_pack(reply.packs.first().unwrap(), &reply.trusted_keys),
+        verify_pack(restored_pack, &reply.trusted_keys),
         SignatureStatus::Verified
     );
     let data = restored.inner.read().await;
@@ -863,7 +865,7 @@ async fn org_packs_mut_custom_rule_write_persist_store_and_restart_preserves_ver
     let state = dir.open();
 
     let mut custom_pack = essentials_pack();
-    custom_pack.id = "pack-org-alpha-custom".into();
+    custom_pack.id = "customer.org".into();
     custom_pack.name = "Org Alpha Custom".into();
     custom_pack.rules.retain(|rule| !rule.locked);
     {
@@ -875,7 +877,7 @@ async fn org_packs_mut_custom_rule_write_persist_store_and_restart_preserves_ver
         .create_rule(
             super::policy_ops::PolicyWriter::for_test_org("org-alpha", "alice"),
             CreateRuleInput {
-                pack_id: Some("pack-org-alpha-custom".into()),
+                pack_id: Some("customer.org".into()),
                 title: "Custom Rule On Secondary Pack".into(),
                 description: "Verify baseline stays verified across persist_store".into(),
                 mode: Mode::Watch,
@@ -922,7 +924,7 @@ async fn org_packs_mut_custom_rule_write_persist_store_and_restart_preserves_ver
         verify_pack(&org_packs[0], &reopened.trusted_keys()),
         SignatureStatus::Verified
     );
-    assert_eq!(org_packs[1].id, "pack-org-alpha-custom");
+    assert_eq!(org_packs[1].id, "customer.org");
     assert!(org_packs[1].rules.iter().any(|r| r.id == created.id));
     assert_eq!(
         verify_pack(&org_packs[1], &reopened.trusted_keys()),

@@ -20,6 +20,7 @@ mod entities;
 mod entities_mcp;
 mod essentials_cedar;
 mod floor_lowering;
+mod layer_stack;
 mod layers;
 mod lint;
 mod lint_scan;
@@ -76,9 +77,11 @@ use grdr_model::{
     DecisionReceipt, Grant, InstallProfile, KillSwitchState, Mode, PolicyPack, Verdict,
 };
 use jiff::Timestamp;
+pub use layer_stack::{LayerStack, compile_layer_stack};
 pub use layers::{
-    EffectiveLayerRule, LayerRuleEntry, MergedPolicyLayers, PolicyLayerSpec,
-    check_glob_list_containment, merge_policy_layers, resolve_layer_setting,
+    DroppedLayerEntry, EffectiveLayerRule, LayerRuleEntry, MergedPolicyLayers, PolicyLayerSpec,
+    ReportedLayerMerge, check_glob_list_containment, merge_policy_layers,
+    merge_policy_layers_reporting, resolve_layer_setting,
 };
 pub(crate) use lint::body_has_unless_clause as body_has_unless_clause_for_compile;
 pub(crate) use lint::extract_policy_actions as extract_policy_actions_for_compile;

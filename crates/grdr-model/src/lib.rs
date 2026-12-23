@@ -74,6 +74,8 @@ mod policy_audit;
 #[cfg(feature = "runtime")]
 mod policy_floor;
 #[cfg(feature = "runtime")]
+pub mod policy_layers;
+#[cfg(feature = "runtime")]
 pub mod proto_conv;
 #[cfg(feature = "runtime")]
 pub mod query_catalog;
@@ -153,6 +155,8 @@ pub use org_intel::*;
 pub use policy::*;
 #[cfg(feature = "runtime")]
 pub use policy_floor::FloorPattern;
+#[cfg(feature = "runtime")]
+pub use policy_layers::*;
 #[cfg(feature = "runtime")]
 pub use query_catalog::*;
 #[cfg(feature = "runtime")]

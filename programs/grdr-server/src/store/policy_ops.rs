@@ -4,13 +4,16 @@
 use grdr_core::policy;
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND};
 use grdr_model::{
-    ApprovalGrade, CodedError, CreateRuleInput, Mode, PolicyAuditSource, PolicyRule, ReplaySummary,
-    UpdateRuleInput, UpdateRuleModeInput, slugify_id,
+    ApprovalGrade, CodedError, CreateRuleInput, LayerScope, Mode, PolicyAuditSource, PolicyRule,
+    ReplaySummary, UpdateRuleInput, UpdateRuleModeInput, slugify_id,
 };
 
 use crate::auth::AuthContext;
 
 use super::AppState;
+use super::customer_packs::{
+    customer_pack, ensure_customer_pack, managed_declared_reads, pack_read_only,
+};
 pub(crate) use super::policy_audit::pack_revision_error;
 pub(super) use super::policy_audit::sign_policy_pack;
 use super::policy_audit::{RuleChangeEvent, rule_pack};
@@ -88,10 +91,14 @@ impl AppState {
             ));
         }
 
-        let pack_id = input
-            .pack_id
-            .filter(|id| !id.trim().is_empty())
-            .unwrap_or_else(|| "pack-essentials-slice0".into());
+        let pack_id = match input.pack_id.filter(|id| !id.trim().is_empty()) {
+            Some(id) => id,
+            None => LayerScope::organisation()
+                .customer_pack_id()
+                .ok_or_else(pack_revision_error)?,
+        };
+        let owner =
+            LayerScope::owning_customer_pack(&pack_id).ok_or_else(|| pack_read_only(&pack_id))?;
 
         let mut rule = PolicyRule {
             id: format!("custom.{}", slugify_id(&input.title, 48, "node")),
@@ -124,16 +131,8 @@ impl AppState {
         let tenant_id = writer.tenant_id.to_owned();
         {
             let mut guard = self.inner.write().await;
-            let packs = guard.packs_for(&tenant_id);
-            let Some(slot) = packs.iter().position(|p| p.id == pack_id) else {
-                return Err(CodedError::new(
-                    CODE_NOT_FOUND,
-                    format!("Policy pack `{pack_id}` was not found."),
-                    "Select an existing policy pack.",
-                ));
-            };
-            let mut pack = packs.get(slot).cloned().ok_or_else(pack_revision_error)?;
-            if packs
+            if guard
+                .packs_for(&tenant_id)
                 .iter()
                 .flat_map(|pack| &pack.rules)
                 .any(|saved| saved.id == rule.id)
@@ -144,8 +143,31 @@ impl AppState {
                     "Choose a different rule title.",
                 ));
             }
+            let existing = guard
+                .packs_for(&tenant_id)
+                .iter()
+                .position(|p| p.id == pack_id);
+            let created = existing.is_none();
+            let slot = match existing {
+                Some(slot) => slot,
+                None => {
+                    if !guard.scope_is_known(&tenant_id, &owner) {
+                        return Err(CodedError::new(
+                            CODE_NOT_FOUND,
+                            format!("Policy pack `{pack_id}` was not found."),
+                            "Create rules in the organisation pack, or in a group that has devices.",
+                        ));
+                    }
+                    let packs = guard.org_packs_mut(&tenant_id);
+                    let reads = managed_declared_reads(packs);
+                    packs.push(customer_pack(&pack_id, &owner, reads));
+                    packs.len().saturating_sub(1)
+                }
+            };
+            let packs = guard.packs_for(&tenant_id);
+            let mut pack = packs.get(slot).cloned().ok_or_else(pack_revision_error)?;
             pack.rules.push(rule.clone());
-            self.publish_rule_change(
+            let published = self.publish_rule_change(
                 &mut guard,
                 slot,
                 pack,
@@ -160,7 +182,11 @@ impl AppState {
                     before: None,
                     after: Some(rule.clone()),
                 },
-            )?;
+            );
+            if published.is_err() && created {
+                guard.org_packs_mut(&tenant_id).retain(|p| p.id != pack_id);
+            }
+            published?;
         }
 
         self.emit_live(
@@ -180,6 +206,16 @@ impl AppState {
         input: UpdateRuleModeInput,
     ) -> Result<PolicyRule, CodedError> {
         let tenant_id = writer.tenant_id.to_owned();
+        let managed = {
+            let guard = self.inner.read().await;
+            let (_, pack) = rule_pack(&guard, &tenant_id, rule_id)?;
+            LayerScope::owning_customer_pack(&pack.id).is_none()
+        };
+        if managed {
+            return self
+                .set_managed_rule_mode(writer, rule_id, input.mode)
+                .await;
+        }
         let updated = {
             let mut guard = self.inner.write().await;
             let (slot, mut pack) = rule_pack(&guard, &tenant_id, rule_id)?;
@@ -259,6 +295,7 @@ impl AppState {
         let updated = {
             let mut guard = self.inner.write().await;
             let (slot, mut pack) = rule_pack(&guard, &tenant_id, rule_id)?;
+            ensure_customer_pack(&pack)?;
             let rule = pack
                 .rules
                 .iter_mut()
@@ -347,6 +384,7 @@ impl AppState {
         let removed = {
             let mut guard = self.inner.write().await;
             let (slot, mut pack) = rule_pack(&guard, &tenant_id, rule_id)?;
+            ensure_customer_pack(&pack)?;
             let position = pack
                 .rules
                 .iter()

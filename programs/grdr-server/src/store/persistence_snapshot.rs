@@ -87,6 +87,9 @@ impl EmbeddedStorage {
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, KV_KEY_RULE_HITS)? {
             data.rule_hits_by_org = v;
         }
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "layers_by_org")? {
+            data.layers_by_org = v;
+        }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "browser_policies")? {
             data.browser_policies = v;
         }
@@ -207,6 +210,12 @@ impl EmbeddedStorage {
             &self.org_ctx,
             KV_KEY_RULE_HITS,
             &data.rule_hits_by_org,
+        )?;
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
+            "layers_by_org",
+            &data.layers_by_org,
         )?;
         put_kv_json(
             &self.relational,

@@ -847,7 +847,6 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
 
     // 3. Valid /v1/rules/{id}:replay and :mode before GitOps lock.
     let rule_body = serde_json::to_vec(&json!({
-        "pack_id": "pack-essentials-slice0",
         "title": "REST test watch rule",
         "description": "Created in REST test",
         "mode": 2,

@@ -403,6 +403,86 @@ message SetRuleTunableResponse {
   reserved 900 to 999;
 }
 
+// One rule's effective setting and the layer that set it.
+message EffectiveRuleView {
+  // Policy rule identifier.
+  string rule_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Pack that holds the rule.
+  string pack_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Effective enforcement mode after every layer applies.
+  grdr.common.v1alpha1.Mode mode = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // True when lower layers may only make the mode stricter.
+  bool locked = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Layer that set the mode: pack, provider, org, group or device.
+  string source_layer = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Group or device identifier when source_layer is group or device.
+  optional string source_scope_id = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// A layer setting dropped because it widened a locked setting above it (policy.layer-violation).
+message LayerViolationView {
+  // Layer that held the dropped setting (provider, org, group or device).
+  string layer = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Group or device identifier when layer is group or device.
+  optional string scope_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Policy rule identifier.
+  string rule_id = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Mode the dropped setting asked for.
+  grdr.common.v1alpha1.Mode attempted_mode = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Why the setting was dropped.
+  string detail = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Request for GetEffectivePolicy.
+message GetEffectivePolicyRequest {
+  // Optional device group identifier to resolve the policy as that group sees it.
+  optional string group_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Optional device identifier to resolve the policy that device enforces.
+  optional string device_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for GetEffectivePolicy.
+message GetEffectivePolicyResponse {
+  // Hash of the effective packs; equal hashes mean equal enforced policy.
+  string effective_hash = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Every rule with its effective mode, lock and the layer that set it.
+  repeated EffectiveRuleView rules = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Settings dropped for widening a locked setting above them.
+  repeated LayerViolationView violations = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Revision and ETag metadata.
+  grdr.common.v1alpha1.RevisionMeta revision = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for SetLayerRule.
+message SetLayerRuleRequest {
+  // Policy layer to set (provider, org, group, device).
+  string layer = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Scope identifier when layer is group or device.
+  optional string scope_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Policy rule identifier.
+  string rule_id = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Mode this layer sets for the rule; ignored when reset is true.
+  grdr.common.v1alpha1.Mode mode = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // When true, lower layers may only make the mode stricter.
+  bool locked = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // When true, removes this layer's setting and restores the inherited one.
+  optional bool reset = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for SetLayerRule: exactly one of rule and violation is set.
+message SetLayerRuleResponse {
+  // Effective setting of the rule in the layer's view after the change.
+  optional EffectiveRuleView rule = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Set when the setting widened a locked one above it and was dropped.
+  optional LayerViolationView violation = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
 // Policy packs, rule editing, mode promotion replay, and browser DLP policies.
 service PolicyService {
   // Lists all policy packs and rules. Never exposed to governed agent MCP callers.
@@ -529,6 +609,25 @@ service PolicyService {
 
   // Sets or resets a typed rule tunable override at a policy layer.
   rpc SetRuleTunable(SetRuleTunableRequest) returns (SetRuleTunableResponse) {
+    option (grdr.common.v1alpha1.permission) = "policy.draft.write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Resolves every rule's effective mode, lock and source layer for the organisation, a group or a device.
+  rpc GetEffectivePolicy(GetEffectivePolicyRequest) returns (GetEffectivePolicyResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.permission) = "policy.read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Sets or resets one layer's mode and lock for a rule.
+  rpc SetLayerRule(SetLayerRuleRequest) returns (SetLayerRuleResponse) {
     option (grdr.common.v1alpha1.permission) = "policy.draft.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;

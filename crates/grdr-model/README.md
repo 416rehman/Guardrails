@@ -10,6 +10,7 @@ Everyone who writes Rust in this repository, and anyone embedding the decision e
 
 - The vocabulary as types: `Mode` (`Off`, `Watch`, `Ask`, `Block`), `Verdict` (`Allow`, `Modify`, `StepUp`, `Defer`, `Deny`), `ActionClass`, `AssuranceLevel`, `GrantScope`, `KillSwitchState`, finding classes and severities.
 - `ActionAttempt` (the request to judge) and `DecisionReceipt` (the signed answer), plus policy packs and rules.
+- Layer settings documents (`policy_layers`): the per-scope rule modes, each `default` or `locked`, that sit above the packs.
 - API shapes for devices, sessions, findings, rules and approvals, and a conversion layer to the wire messages in [`grdr-proto`](../grdr-proto/).
 - A small query model for hunting through events (`query_ir`, `query_catalog`).
 - Activity reads (`activity`): one engine that answers every `ActivityService` read over an `ActivitySource`, so the server (`SnapshotSource`) and the local console (the recorder source in [`grdr-store-local`](../grdr-store-local/)) return the same rows and Coverage. It refuses person and content fields before reading anything, samples Allow rows only (Block, Ask, Watch hits and Finding-linked events are always exact), suppresses small person-linked groups on raw counts together with their complement, hides people when the organisation is pseudonymous, and builds the `target_template` pattern column. `read_encoded` runs a method over protobuf bytes for the daemon's local API. Its numbers are the `[activity]` section of `contracts/limits.toml`.

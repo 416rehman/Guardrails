@@ -121,6 +121,110 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.policy.v1alpha1.DeleteRuleResponse'
+  /grdr.api.policy.v1alpha1.PolicyService/GetEffectivePolicy:
+    get:
+      tags:
+        - grdr.api.policy.v1alpha1.PolicyService
+      summary: GetEffectivePolicy
+      description: Resolves every rule's effective mode, lock and source layer for the organisation, a group or a device.
+      operationId: grdr.api.policy.v1alpha1.PolicyService.GetEffectivePolicy.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.GetEffectivePolicyRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.GetEffectivePolicyResponse'
+    post:
+      tags:
+        - grdr.api.policy.v1alpha1.PolicyService
+      summary: GetEffectivePolicy
+      description: Resolves every rule's effective mode, lock and source layer for the organisation, a group or a device.
+      operationId: grdr.api.policy.v1alpha1.PolicyService.GetEffectivePolicy
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.policy.v1alpha1.GetEffectivePolicyRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.GetEffectivePolicyResponse'
   /grdr.api.policy.v1alpha1.PolicyService/ListBrowserPolicies:
     get:
       tags:
@@ -680,6 +784,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ReplayRuleResponse'
+  /grdr.api.policy.v1alpha1.PolicyService/SetLayerRule:
+    post:
+      tags:
+        - grdr.api.policy.v1alpha1.PolicyService
+      summary: SetLayerRule
+      description: Sets or resets one layer's mode and lock for a rule.
+      operationId: grdr.api.policy.v1alpha1.PolicyService.SetLayerRule
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.policy.v1alpha1.SetLayerRuleRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.SetLayerRuleResponse'
   /grdr.api.policy.v1alpha1.PolicyService/SetRuleTunable:
     post:
       tags:
@@ -1106,6 +1249,110 @@ components:
       title: DeleteRuleResponse
       additionalProperties: false
       description: Response for DeleteRule.
+    grdr.api.policy.v1alpha1.EffectiveRuleView:
+      type: object
+      properties:
+        ruleId:
+          type: string
+          title: rule_id
+          description: Policy rule identifier.
+        packId:
+          type: string
+          title: pack_id
+          description: Pack that holds the rule.
+        mode:
+          title: mode
+          description: Effective enforcement mode after every layer applies.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+        locked:
+          type: boolean
+          title: locked
+          description: True when lower layers may only make the mode stricter.
+        sourceLayer:
+          type: string
+          title: source_layer
+          description: 'Layer that set the mode: pack, provider, org, group or device.'
+        sourceScopeId:
+          type:
+            - string
+            - "null"
+          title: source_scope_id
+          description: Group or device identifier when source_layer is group or device.
+      title: EffectiveRuleView
+      additionalProperties: false
+      description: One rule's effective setting and the layer that set it.
+    grdr.api.policy.v1alpha1.GetEffectivePolicyRequest:
+      type: object
+      properties:
+        groupId:
+          type:
+            - string
+            - "null"
+          title: group_id
+          description: Optional device group identifier to resolve the policy as that group sees it.
+        deviceId:
+          type:
+            - string
+            - "null"
+          title: device_id
+          description: Optional device identifier to resolve the policy that device enforces.
+      title: GetEffectivePolicyRequest
+      additionalProperties: false
+      description: Request for GetEffectivePolicy.
+    grdr.api.policy.v1alpha1.GetEffectivePolicyResponse:
+      type: object
+      properties:
+        effectiveHash:
+          type: string
+          title: effective_hash
+          description: Hash of the effective packs; equal hashes mean equal enforced policy.
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.policy.v1alpha1.EffectiveRuleView'
+          title: rules
+          description: Every rule with its effective mode, lock and the layer that set it.
+        violations:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.policy.v1alpha1.LayerViolationView'
+          title: violations
+          description: Settings dropped for widening a locked setting above them.
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: GetEffectivePolicyResponse
+      additionalProperties: false
+      description: Response for GetEffectivePolicy.
+    grdr.api.policy.v1alpha1.LayerViolationView:
+      type: object
+      properties:
+        layer:
+          type: string
+          title: layer
+          description: Layer that held the dropped setting (provider, org, group or device).
+        scopeId:
+          type:
+            - string
+            - "null"
+          title: scope_id
+          description: Group or device identifier when layer is group or device.
+        ruleId:
+          type: string
+          title: rule_id
+          description: Policy rule identifier.
+        attemptedMode:
+          title: attempted_mode
+          description: Mode the dropped setting asked for.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+        detail:
+          type: string
+          title: detail
+          description: Why the setting was dropped.
+      title: LayerViolationView
+      additionalProperties: false
+      description: A layer setting dropped because it widened a locked setting above it (policy.layer-violation).
     grdr.api.policy.v1alpha1.ListBrowserPoliciesRequest:
       type: object
       title: ListBrowserPoliciesRequest
@@ -1436,6 +1683,58 @@ components:
       title: RuleTunableView
       additionalProperties: false
       description: Effective rule tunable together with its pack default, bounds, layer source, and lock state.
+    grdr.api.policy.v1alpha1.SetLayerRuleRequest:
+      type: object
+      properties:
+        layer:
+          type: string
+          title: layer
+          description: Policy layer to set (provider, org, group, device).
+        scopeId:
+          type:
+            - string
+            - "null"
+          title: scope_id
+          description: Scope identifier when layer is group or device.
+        ruleId:
+          type: string
+          title: rule_id
+          description: Policy rule identifier.
+        mode:
+          title: mode
+          description: Mode this layer sets for the rule; ignored when reset is true.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+        locked:
+          type: boolean
+          title: locked
+          description: When true, lower layers may only make the mode stricter.
+        reset:
+          type:
+            - boolean
+            - "null"
+          title: reset
+          description: When true, removes this layer's setting and restores the inherited one.
+      title: SetLayerRuleRequest
+      additionalProperties: false
+      description: Request for SetLayerRule.
+    grdr.api.policy.v1alpha1.SetLayerRuleResponse:
+      type: object
+      properties:
+        rule:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.api.policy.v1alpha1.EffectiveRuleView'
+            - type: "null"
+          title: rule
+          description: Effective setting of the rule in the layer's view after the change.
+        violation:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.api.policy.v1alpha1.LayerViolationView'
+            - type: "null"
+          title: violation
+          description: Set when the setting widened a locked one above it and was dropped.
+      title: SetLayerRuleResponse
+      additionalProperties: false
+      description: 'Response for SetLayerRule: exactly one of rule and violation is set.'
     grdr.api.policy.v1alpha1.SetRuleTunableRequest:
       type: object
       properties:

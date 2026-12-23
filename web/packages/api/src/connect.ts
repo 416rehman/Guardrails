@@ -66,6 +66,8 @@ export const CONNECT_PATHS = {
   deleteSuppression: "/grdr.api.response.v1alpha1.ResponseService/DeleteSuppression",
   listRuleTunables: "/grdr.api.policy.v1alpha1.PolicyService/ListRuleTunables",
   setRuleTunable: "/grdr.api.policy.v1alpha1.PolicyService/SetRuleTunable",
+  getEffectivePolicy: "/grdr.api.policy.v1alpha1.PolicyService/GetEffectivePolicy",
+  setLayerRule: "/grdr.api.policy.v1alpha1.PolicyService/SetLayerRule",
   issueLiveTicket: "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket",
   explainReceipt: "/grdr.api.surfaces.v1alpha1.SurfaceService/ExplainReceipt",
   listReviewQueue: "/grdr.api.surfaces.v1alpha1.SurfaceService/ListReviewQueue",

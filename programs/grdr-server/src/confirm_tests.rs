@@ -657,7 +657,6 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
     let alice_auth = format!("Bearer {ADMIN_TOK}");
 
     let rule_bytes = serde_json::to_vec(&json!({
-        "pack_id": "pack-essentials-slice0",
         "title": "Target rule",
         "description": "To be deleted via typed confirm",
         "mode": 1,

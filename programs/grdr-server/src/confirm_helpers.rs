@@ -3,7 +3,7 @@
 
 //! Confirmation requirement lookup and canonical JSON encoding for confirmation digests.
 
-use grdr_proto::api::policy::SetRuleTunableRequest;
+use grdr_proto::api::policy::{SetLayerRuleRequest, SetRuleTunableRequest};
 use grdr_proto::api::response::{
     CreateSuppressionRequest, DeleteSuppressionRequest, RenewSuppressionRequest,
 };
@@ -96,6 +96,28 @@ impl ConfirmRequestTarget for DeleteSuppressionRequest {
         format!(
             "Remove suppression {} so matching findings fire again",
             self.suppression_id
+        )
+    }
+}
+
+impl ConfirmRequestTarget for SetLayerRuleRequest {
+    fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
+        let scope = self
+            .scope_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("all");
+        let action = if self.reset.unwrap_or(false) {
+            "reset to inherited"
+        } else if self.locked {
+            "set (locked)"
+        } else {
+            "set (default)"
+        };
+        format!(
+            "Rule {} at layer {} (scope: {}): {}",
+            self.rule_id, self.layer, scope, action
         )
     }
 }

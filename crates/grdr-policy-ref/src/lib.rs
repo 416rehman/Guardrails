@@ -10,6 +10,7 @@ mod cedar_stub;
 pub mod derive;
 pub mod eval;
 mod eval_match;
+pub mod layers_ref;
 mod list_yaml;
 mod normalize;
 pub mod schedule;
@@ -26,6 +27,7 @@ pub use eval::{
     RefSessionState, ReferenceDecision, evaluate_ref, evaluate_ref_mut, evaluate_ref_with_session,
 };
 pub use grdr_model::{ChangePolarity, LayerLock, LayerModeSetting, Mode};
+pub use layers_ref::{RefBaseRule, RefLayerOutcome, RefResolvedRule, ref_resolve_layers};
 pub use list_yaml::RefSignalLists;
 pub use schedule::{RefScheduleContext, RefWindow, RefWindowSpec, ref_schedule_context};
 
