@@ -4457,7 +4457,7 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         package: "grdr.api.inventory.v1alpha1",
         message: "DeviceCheckinRequest",
         field: "containment_acks",
-        number: 17,
+        number: 18,
         data_class: DataClass::Structural,
         content_kind: None,
         commitment_class: CommitmentClass::Structural,

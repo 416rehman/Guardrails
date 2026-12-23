@@ -4064,7 +4064,7 @@
       "package": "grdr.api.inventory.v1alpha1",
       "message": "DeviceCheckinRequest",
       "field": "containment_acks",
-      "number": 17,
+      "number": 18,
       "data_class": "structural",
       "content_kind": null,
       "commitment_class": "structural",
