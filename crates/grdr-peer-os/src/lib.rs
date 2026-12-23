@@ -98,6 +98,7 @@ pub use decision::{
     ProcessHold, ProcessKey, ServiceProcessCheck, TrustBasis, UnixPeerCreds, VerifiedPeer,
     WindowsPipePeer, evaluate_peer_auth,
 };
+pub use hook_spool_claim::verify_open_lock_file_linked;
 pub use local_fs::OsLocalFs;
 pub use parent_chain::{ChainEnd, MAX_PARENT_CHAIN_DEPTH, ParentChain, collect_parent_chain};
 pub use path_check::{

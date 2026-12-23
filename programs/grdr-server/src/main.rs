@@ -8,29 +8,18 @@ compile_error!(
 
 use std::process::ExitCode;
 
-use clap::{CommandFactory as _, FromArgMatches as _};
 use grdr_server::Args;
-use grdr_server::server_run::{ServerLaunchArgs, run_server};
+use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let brand = grdr_schema::brand::embedded().map_or(grdr_strings::BRAND_NAME, |b| {
-        b.identity.product_name.as_str()
-    });
-    let matches = Args::command()
-        .about(format!(
-            "{brand} API server and isolated Operator Plane host"
-        ))
-        .get_matches();
-    let args = match Args::from_arg_matches(&matches) {
-        Ok(args) => args,
-        Err(err) => err.exit(),
-    };
-    run_server(
-        ServerLaunchArgs::from(args),
-        &format!("{brand} Console and isolated Operator Plane listeners ready"),
-    )
-    .await
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("grdr_server=info,tower_http=info")),
+        )
+        .init();
+    grdr_server::run_server(Args::parse_branded()).await
 }
 
 #[cfg(test)]

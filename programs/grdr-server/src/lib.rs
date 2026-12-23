@@ -16,6 +16,7 @@ mod auth_principals;
 mod bff;
 mod boot_config;
 mod chat;
+mod compose;
 mod confirm;
 mod confirm_helpers;
 mod confirm_targets;
@@ -61,12 +62,12 @@ mod operator_migrate_tests;
 mod policy_audit_tests;
 mod pollers;
 mod principals;
+mod router;
 mod routes;
 mod rpc;
 #[cfg(test)]
 mod rpc_contract_tests;
 mod server_args;
-pub mod server_run;
 mod shutdown;
 mod startup;
 mod startup_degraded;
@@ -76,6 +77,7 @@ mod store;
 mod surfaces_operator_preflight_tests;
 #[cfg(test)]
 mod surfaces_tests;
+mod targets;
 mod tls_identity;
 mod tls_listener;
 mod tls_rotation;
@@ -90,6 +92,10 @@ mod wire_headers;
 pub use crate::auth::SecretToken;
 pub use crate::boot_config::BootFlags;
 pub use crate::server_args::Args;
+
+pub async fn run_server(args: Args) -> std::process::ExitCode {
+    compose::run(args).await
+}
 
 pub const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
 pub const CODE_BOOT_TRANSPORT: &str = "GRDR-BOOT-0001";

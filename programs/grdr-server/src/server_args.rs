@@ -7,7 +7,8 @@ use clap::Parser;
 
 use crate::auth::SecretToken;
 use crate::boot_config::BootFlags;
-use crate::server_run::ServerLaunchArgs;
+use crate::router::RouterFlags;
+use crate::targets::TargetChoice;
 
 #[derive(Parser)]
 #[command(name = "grdr-server")]
@@ -15,6 +16,15 @@ use crate::server_run::ServerLaunchArgs;
 pub struct Args {
     #[command(flatten)]
     pub boot: BootFlags,
+
+    /// The target this process runs: `all`, or one of the targets declared in
+    /// `contracts/architecture.toml` (decide, approve, ingest, control, store, notify, operator,
+    /// query, api, router).
+    #[arg(long, env = "GRDR_TARGET", default_value = "all", value_parser = TargetChoice::parse)]
+    pub(crate) target: TargetChoice,
+
+    #[command(flatten)]
+    pub(crate) router: RouterFlags,
 
     /// Optional runtime limits contract for federation.
     #[arg(long, env = "GRDR_FEDERATION_LIMITS_FILE")]
@@ -91,29 +101,14 @@ pub struct Args {
     pub max_body_bytes: Option<usize>,
 }
 
-impl From<Args> for ServerLaunchArgs {
-    fn from(args: Args) -> Self {
-        Self {
-            boot: args.boot,
-            federation_limits_file: args.federation_limits_file,
-            postgres_dsn: args.postgres_dsn,
-            operator_postgres_dsn: args.operator_postgres_dsn,
-            postgres_migration_dsn_stdin: args.postgres_migration_dsn_stdin,
-            apply_outbox_config: args.apply_outbox_config,
-            provision_outbox_secret: args.provision_outbox_secret,
-            memory: args.memory,
-            browser_auth_file: args.browser_auth_file,
-            ephemeral_outbox: args.ephemeral_outbox,
-            #[cfg(feature = "demo-seed")]
-            demo_seed: args.demo_seed,
-            api_token: args.api_token,
-            operator_token: args.operator_token,
-            console_url: args.console_url,
-            enroll_token: args.enroll_token,
-            operator_cors_origins: args.operator_cors_origins,
-            trusted_proxies: args.trusted_proxies,
-            trusted_org_signers: args.trusted_org_signers,
-            max_body_bytes: args.max_body_bytes,
-        }
+impl Args {
+    pub fn parse_branded() -> Self {
+        let brand = grdr_schema::brand::embedded().map_or(grdr_strings::BRAND_NAME, |b| {
+            b.identity.product_name.as_str()
+        });
+        let about = format!("{brand} API server and isolated Operator Plane host");
+        let cmd = <Self as clap::CommandFactory>::command().about(about);
+        let matches = cmd.get_matches();
+        <Self as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|err| err.exit())
     }
 }
