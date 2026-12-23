@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 import { createFileRoute, notFound } from "@tanstack/react-router";
+import { useMemo } from "react";
 import { useFumadocsLoader } from "fumadocs-core/source/client";
 import { DocsLayout } from "fumadocs-ui/layouts/docs";
 import { HomeLayout } from "fumadocs-ui/layouts/home";
@@ -84,8 +85,6 @@ export const Route = createFileRoute("/$")({
   component: DocsSplatRoute,
 });
 
-const mdxComponents = buildDocsMdxComponents();
-
 function DocsSplatRoute() {
   const data = Route.useLoaderData();
   const slugs = data.kind === "doc" ? data.slugs : [];
@@ -131,7 +130,11 @@ function DocsArticleView({
 }) {
   const { tree } = useFumadocsLoader({ tree: serializedTree });
   const page = source.getPage(slugs, locale);
-  if (!page) {
+  const mdxComponents = useMemo(
+    () => (page ? buildDocsMdxComponents((href) => source.resolveHref(href, page)) : undefined),
+    [page],
+  );
+  if (!page || !mdxComponents) {
     return null;
   }
 

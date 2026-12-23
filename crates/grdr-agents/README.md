@@ -41,4 +41,4 @@ LLM clients that don't follow model tool requests.
 - [`packs/catalogue`](../../packs/catalogue/): the agent list.
 - [`packs/artifact-inspection`](../../packs/README.md#artifact-inspection): the rules that flag a risky skill, rule or plugin.
 - [`grdr`](../../programs/grdr/): the command line that calls this crate.
-- [Adding an agent manifest](../../docs/extending/adding-an-agent-manifest.md): the walkthrough.
+- [Adding an agent manifest](../../resources/docs/content/extending/adding-an-agent-manifest.md): the walkthrough.

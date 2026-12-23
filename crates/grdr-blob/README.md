@@ -18,7 +18,7 @@ The server, which stores the event lake and backups through it. Operators choose
 cargo test -p grdr-blob --locked
 ```
 
-To run a server on S3, see [Server profiles](../../docs/product/operate/server-profiles.md) and the `grdr server preflight` command in [`programs/grdr`](../../programs/grdr/).
+To run a server on S3, see [Server profiles](../../resources/docs/content/guides/server-profiles.md) and the `grdr server preflight` command in [`programs/grdr`](../../programs/grdr/).
 
 ## Related
 

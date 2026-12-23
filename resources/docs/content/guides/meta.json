@@ -1,0 +1,9 @@
+{
+  "title": "Operate and upgrade",
+  "description": "Run a server, collect diagnostics and move between releases.",
+  "pages": [
+    "server-profiles",
+    "support-bundles-and-verify",
+    "releases-and-upgrades"
+  ]
+}

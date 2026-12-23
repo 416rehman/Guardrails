@@ -117,7 +117,7 @@ async function main() {
   const buildRes = spawnSync(
     process.execPath,
     [viteBin, "build", "--config", resolve(docsRoot, "vite.config.ts")],
-    { cwd: docsRoot, env, stdio: "inherit" },
+    { cwd: docsRoot, env: { ...env, NODE_ENV: "production" }, stdio: "inherit" },
   );
   if (buildRes.status !== 0) {
     process.exit(buildRes.status ?? 1);

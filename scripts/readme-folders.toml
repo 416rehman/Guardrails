@@ -36,7 +36,6 @@ folders = [
   "web/apps/*",
   "web/packages",
   "web/packages/*",
-  "website",
 ]
 
 # The signed packs reject extra files. Their documentation lives in the pack index.

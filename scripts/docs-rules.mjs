@@ -349,7 +349,7 @@ export function listFilesWithExtensions(dir, extensions, { excludeGenerated = fa
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       if (!recursive) continue;
-      if (entry.name === "node_modules" || entry.name === "build" || entry.name === ".docusaurus") continue;
+      if (entry.name === "node_modules") continue;
       if (excludeGenerated && entry.name === "_generated") continue;
       listFilesWithExtensions(full, extensions, { excludeGenerated, recursive }, out);
     } else if (entry.isFile() && extensions.some((ext) => entry.name.endsWith(ext))) {

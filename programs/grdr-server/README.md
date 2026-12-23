@@ -99,7 +99,7 @@ Use absolute paths for files and directories read by a service. Run `grdr server
 
 Terminate external edge TLS at a reverse proxy or load balancer only on private/loopback hops; native TLS 1.3 listeners reject external Keys backends (`kms` / `pkcs11`) in this build, which accepts the `local` Keys backend.
 
-A cluster keeps its lake in `storage.object_store.dir` or in the S3-compatible bucket named by `storage.object_store.endpoint`, `bucket`, `region`, `prefix`, `path_style` and `credentials_file` (see [Keep the lake in a bucket](../../docs/product/operate/server-profiles.md#keep-the-lake-in-a-bucket)); the two are alternatives. The server refuses to start on a bucket that fails the data-plane probe, and preflight runs the same probe with `--check-object-store-data`.
+A cluster keeps its lake in `storage.object_store.dir` or in the S3-compatible bucket named by `storage.object_store.endpoint`, `bucket`, `region`, `prefix`, `path_style` and `credentials_file` (see [Keep the lake in a bucket](../../resources/docs/content/guides/server-profiles.md#keep-the-lake-in-a-bucket)); the two are alternatives. The server refuses to start on a bucket that fails the data-plane probe, and preflight runs the same probe with `--check-object-store-data`.
 
 The server also accepts `--memory`, `--operator-cors-origins` and `--max-body-bytes` (`GRDR_MAX_BODY_BYTES`, the largest request body either API listener reads; `server.rest.max_body_bytes` in [`contracts/limits.toml`](../../contracts/limits.toml) when unset; a value below `server.rest.min_body_bytes` stops the server at startup).
 
@@ -154,8 +154,8 @@ The defaults for device authorisation, signing-key cache lifetime, workload issu
 
 - Serves the typed API that the Console calls (overview, inventory, verdicts, policy, sessions, response, tenancy and surfaces) and a separate Operator API on its own port.
 - Serves Activity reads (`ActivityService`: search, histograms, facets, comparisons, patterns, session summaries, tail) with Coverage on every answer, and saved views (`SavedViewService`). Reads per organisation are bounded by `[activity] concurrent_reads_per_org` and tail polls per person by `tail_min_interval_ms`; captured content (`target`, `reason`) is never returned without a content grant. Reads of events and sessions are audited as `audit.access`. Coverage reports the stretch the in-process store no longer holds as a retention gap. Saved views need `session.saved_view.write`.
-- Storage profiles: `embedded` (SQLite and local files), `ha` (PostgreSQL 18 and an object store) and `distributed` (PostgreSQL, NATS JetStream (a message-queue system) and an object store). See [Server profiles](../../docs/product/operate/server-profiles.md).
-- On Embedded servers, sends subscribed Findings, Ask escalations, decisions, and audit records through the local outbox. See [Configure an integration destination](../../docs/extending/adding-an-integration-destination.md).
+- Storage profiles: `embedded` (SQLite and local files), `ha` (PostgreSQL 18 and an object store) and `distributed` (PostgreSQL, NATS JetStream (a message-queue system) and an object store). See [Server profiles](../../resources/docs/content/guides/server-profiles.md).
+- On Embedded servers, sends subscribed Findings, Ask escalations, decisions, and audit records through the local outbox. See [Configure an integration destination](../../resources/docs/content/extending/adding-an-integration-destination.md).
 - Identity federation endpoints: OpenID Connect (OIDC) signing keys, OAuth 2.0 token exchange, SCIM v2 (the standard for provisioning users and agents from an identity provider) and Shared Signals events. SCIM serves users, groups and agents with `filter` lookups (`eq`, `co`, `sw`, `pr`, joined by `and`), `PUT`, `PATCH` and `DELETE`, and `/ServiceProviderConfig`, `/ResourceTypes` and `/Schemas` discovery that Okta and Microsoft Entra ID read, and reports every failure in the SCIM error schema. The one definition behind discovery, filters and routes is [`contracts/scim/schema.json`](../../contracts/scim/schema.json).
 - Registers endpoint keys using expiring, usage-limited deployment keys. Check-ins and uploads prove possession of the registered device key.
 - Publishes reviewed policy packs to endpoints and signs decision receipts when it creates them. On startup, the server checks stored signatures, sets aside records it cannot verify, and reports a Finding. Policy edits that weaken protections go through a PolicyChange approval.
@@ -303,7 +303,7 @@ deliveries. The health response includes the `grdr-outbox-mode` header.
 Delivery sink kinds are manifests, not code: `webhook_ed25519`, `webhook_hmac`, `splunk_hec`, the OTLP, Elastic, Chronicle and Sentinel kinds, syslog, object storage, chat and mail ship with the server, and
 `GRDR_OUTBOX_SINK_MANIFESTS_FILE` adds more without a release. Each HTTP destination chooses how it authenticates (`bearer`, `api_key`, `basic`, `header` or
 `oauth2_client_credentials`) with a secret reference in its `sink_kind.auth` block. See
-[Configure an integration destination](../../docs/extending/adding-an-integration-destination.md).
+[Configure an integration destination](../../resources/docs/content/extending/adding-an-integration-destination.md).
 
 For a Splunk Enterprise HEC token with indexer acknowledgement enabled, set `use_ack` to
 `true` in the destination's `splunk_hec` settings. Delivery stays pending until the indexer

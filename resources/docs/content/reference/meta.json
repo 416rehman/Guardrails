@@ -1,5 +1,8 @@
 {
-  "title": "Command reference",
-  "description": "Reference pages for Guardrails CLI commands.",
-  "pages": ["restore"]
+  "title": "Reference",
+  "description": "Command reference and generated lists of error codes, crate layers and supported surfaces.",
+  "pages": [
+    "restore",
+    "..._generated"
+  ]
 }

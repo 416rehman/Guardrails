@@ -295,7 +295,7 @@ P6's two-adapter limit counts per profile here, and per operating system for end
 ```text
 error[GRDR-CFG-0007]: bus adapter `nats` is not part of profile `ha`.
   Profiles are tested as a whole: embedded, ha, distributed. Use `server.profile = "distributed"`,
-  or build a distribution that includes a contrib adapter (docs/product/how-to/write-a-storage-adapter.md).
+  or build a distribution that includes a contrib adapter (resources/docs/content/how-to/write-a-storage-adapter.md).
 ```
 
 Endpoint ports are chosen by operating system and capability probe: `SensorBackend`, `Actuator`, `SandboxBackend`, `KeyStore`, `UpdateTrust` (the TUF client), `Clock`, `Entropy`, `Meter`, `JudgeBackend` (the trait, D-29), and `SecretStore` (for the credential broker, D-27). Telemetry kit deployments compose the observe-only OS sensors through `grdr-sensor-host` configured by `SensorHostConfig` (26, `ADR-0058`).
@@ -487,7 +487,7 @@ These are the mechanisms P14 asks for: each capability is one of them plus conte
 
 **Add an integration.** (1) Pick the family: export sink, ingest dialect or response target. (2) Write the manifest: field mapping, limits and the configuration keys the operator must supply. The destination is configuration, never pack data (P7). (3) Add golden input and output files and run `grdr content test`. (4) If a manifest cannot express it, propose a server-side WebAssembly component (requires the integrations host); do not add code to the core.
 
-**Add a storage adapter.** (1) Implement the port's adapter trait (`grdr_ports::adapter`) and `Fixture` behind a `testkit` feature in a contrib crate (`docs/product/how-to/write-a-storage-adapter.md`). (2) Run `grdr-ports-testkit`: semantics, crash points, tenant-context enforcement, differential runs against the reference adapter. (3) Add it to a `dist.toml` (with `not_applicable` limited to optional faults) and run its conformance suite in its own cargo invocation via the distribution build. (4) Name a maintainer. It is Tier 2 and never part of a named profile.
+**Add a storage adapter.** (1) Implement the port's adapter trait (`grdr_ports::adapter`) and `Fixture` behind a `testkit` feature in a contrib crate (`resources/docs/content/how-to/write-a-storage-adapter.md`). (2) Run `grdr-ports-testkit`: semantics, crash points, tenant-context enforcement, differential runs against the reference adapter. (3) Add it to a `dist.toml` (with `not_applicable` limited to optional faults) and run its conformance suite in its own cargo invocation via the distribution build. (4) Name a maintainer. It is Tier 2 and never part of a named profile.
 
 ## Security and privacy
 

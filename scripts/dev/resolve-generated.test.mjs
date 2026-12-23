@@ -6,7 +6,7 @@ import { classifyConflicts } from "./resolve-generated.mjs";
 
 test("generated-only conflicts are owned by their generators", () => {
   const out = classifyConflicts([
-    "docs/product/reference/_generated/error-codes.md",
+    "resources/docs/content/reference/_generated/error-codes.md",
     "crates/grdr-proto/descriptors/proto.binpb",
   ]);
   assert.deepEqual(out.generators.sort(), ["docs", "proto"]);
@@ -14,7 +14,7 @@ test("generated-only conflicts are owned by their generators", () => {
 });
 
 test("a source conflict is reported as unowned", () => {
-  const out = classifyConflicts(["docs/product/reference/_generated/error-codes.md", "crates/grdr-core/src/lib.rs"]);
+  const out = classifyConflicts(["resources/docs/content/reference/_generated/error-codes.md", "crates/grdr-core/src/lib.rs"]);
   assert.deepEqual(out.generators, ["docs"]);
   assert.deepEqual(out.unowned, ["crates/grdr-core/src/lib.rs"]);
 });

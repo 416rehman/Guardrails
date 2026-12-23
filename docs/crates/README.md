@@ -11,4 +11,4 @@ Every crate under `crates/` declares `[package.metadata.grdr]` (`layer`, `privil
 | `4` | `grdr`, `grdr-acp`, `grdr-approve`, `grdr-daemon`, `grdr-engine`, `grdr-hook`, `grdr-infer`, `grdr-interface-gen`, `grdr-mcp`, `grdr-proxy`, `grdr-run`, `grdr-server`, `grdr-tray`, `grdr-updater`, `grdr-uplink` | Endpoint supervisor, CLI, split Console/Operator server host, hook shim, MCP proxy, approval prompt, tray indicator, and updater binaries. |
 | `tool` | `grdr-conformance`, `grdr-policy-ref`, `grdr-schema-lint` | Workspace conformance runner, policy reference generator, and Cedar schema validation tools. |
 
-See [Workspace Crate Layers](../product/reference/_generated/crate-layers.md) for the live contract index generated from `contracts/architecture.toml`.
+See [Workspace Crate Layers](../../resources/docs/content/reference/_generated/crate-layers.md) for the live contract index generated from `contracts/architecture.toml`.

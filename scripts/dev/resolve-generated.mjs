@@ -19,7 +19,7 @@ const PR_FIELDS = "number,state,isDraft,headRefName,headRefOid,isCrossRepository
 export const GENERATORS = [
   {
     name: "docs",
-    prefixes: ["docs/product/reference/_generated/"],
+    prefixes: ["resources/docs/content/reference/_generated/"],
     rebuild: (wt) => run("node", ["scripts/check-docs-gen.mjs", "--write"], wt),
   },
   {

@@ -137,9 +137,7 @@
     "recursive_dirs": [
       { "dir": "security/advisories", "extensions": [".toml", ".md"] },
       { "dir": "docs/product", "extensions": [".md"] },
-      { "dir": "docs/runbooks", "extensions": [".md"] },
-      { "dir": "docs/extending", "extensions": [".md"] },
-      { "dir": "docs/training", "extensions": [".md"] },
+      { "dir": "resources/docs/content", "extensions": [".md"] },
       { "dir": "docs/crates", "extensions": [".md"] },
       { "dir": "docs/community", "extensions": [".md"] },
       { "dir": "docs/ops", "extensions": [".md"] },

@@ -54,4 +54,4 @@ terraform -chdir=deploy/terraform/modules/server init -backend=false && terrafor
 ## Related
 
 - [`../helm/grdr-server`](../helm/grdr-server/): the chart they install.
-- [Server profiles](../../docs/product/operate/server-profiles.md).
+- [Server profiles](../../resources/docs/content/guides/server-profiles.md).

@@ -26,7 +26,7 @@ Check a policy against the schema:
 cargo run -p grdr-schema-lint -- check
 ```
 
-To write a rule, see [Adding a rule or pack](../../docs/extending/adding-a-rule-or-pack.md).
+To write a rule, see [Adding a rule or pack](../../resources/docs/content/extending/adding-a-rule-or-pack.md).
 
 ## Status
 

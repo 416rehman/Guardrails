@@ -57,7 +57,7 @@ Options: `--profile user|protected`, `--data-dir`, `--state-dir`, `--decide-endp
 
 ## Sensor coverage
 
-When the built-in sensor sees less than it should, `Status` lists each sensor below full coverage with its condition (`sensor-reduced` or `sensor-unavailable`) and a reason code such as `ring_buffer_not_attached`, and the daemon records a `coverage_gap` Finding once per condition. Both codes are registered in [`schema/health.toml`](../../schema/health.toml). The detail is scrubbed of local paths and never shown by `grdr status`. See [Restore sensor coverage](../../docs/runbooks/sensor-coverage.md).
+When the built-in sensor sees less than it should, `Status` lists each sensor below full coverage with its condition (`sensor-reduced` or `sensor-unavailable`) and a reason code such as `ring_buffer_not_attached`, and the daemon records a `coverage_gap` Finding once per condition. Both codes are registered in [`schema/health.toml`](../../schema/health.toml). The detail is scrubbed of local paths and never shown by `grdr status`. See [Restore sensor coverage](../../resources/docs/content/runbooks/sensor-coverage.md).
 
 ## Connect a separate sensor
 

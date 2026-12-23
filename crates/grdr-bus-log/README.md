@@ -23,4 +23,4 @@ It is one process on one machine. For several server replicas use the PostgreSQL
 ## Related
 
 - [`grdr-ports-testkit`](../grdr-ports-testkit/): the shared bus tests it passes.
-- [Server profiles](../../docs/product/operate/server-profiles.md): which profile uses which bus.
+- [Server profiles](../../resources/docs/content/guides/server-profiles.md): which profile uses which bus.

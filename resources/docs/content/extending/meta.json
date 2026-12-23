@@ -1,0 +1,11 @@
+{
+  "title": "Extending",
+  "description": "Add agent manifests, rule packs, port adapters and delivery destinations.",
+  "pages": [
+    "adding-an-agent-manifest",
+    "adding-a-rule-or-pack",
+    "adding-a-port-adapter",
+    "adding-an-integration-destination",
+    "port-contracts"
+  ]
+}

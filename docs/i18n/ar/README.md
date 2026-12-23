@@ -7,11 +7,13 @@ stability: alpha
 
 # Localization Guide: Arabic (`ar`, RTL)
 
-This directory stores RTL localization documentation and verification rules alongside the mirrored Arabic (`ar`, `direction: rtl`) interface strings under `website/i18n/ar/`.
+This directory stores RTL localization documentation and verification rules alongside the Arabic (`ar`, `direction: rtl`) files of the documentation site in `resources/docs`.
 
 ## Layout & Script Requirements
 
-- `website/docusaurus.config.ts` declares `ar` with `direction: 'rtl'` alongside default `en` (`ltr`).
-- Custom styles in `website/src/css/custom.css` apply CSS logical properties (such as `.markdown blockquote` `border-inline-start`, `padding-inline-start`, `margin-inline-start`, and centered `margin-inline: auto` containers) while scoping `[dir="rtl"] pre` and `[dir="rtl"] code` to `direction: ltr` with `unicode-bidi: isolate` so shell commands and JSON receipts stay readable.
-- `website/i18n/ar/code.json`, `docusaurus-theme-classic/navbar.json`, `docusaurus-theme-classic/footer.json`, and `docusaurus-plugin-content-docs/current.json` translate all landing page, search, navigation bar, footer, and sidebar category labels using consistent Guardrails terminology.
+- `contracts/interface/strings/locales.toml` declares `ar` with `direction = "rtl"` alongside the default `en-US` (`ltr`); `resources/docs` reads it and keeps no locale list of its own.
+- Site chrome (navigation, search, theme and version switchers, fallback notice, home page) is translated in `contracts/interface/strings/tr/ar/messages.mf2.toml` under the `docs.*` language tokens.
+- Section titles and descriptions are in `resources/docs/content/<section>/meta.ar.json`; the section order is in `resources/docs/content/meta.ar.json`.
+- A page is translated by adding `<page>.ar.mdx` (or `<page>.ar.md`) beside the English page. A page with no Arabic file shows the English page with the `docs.fallback.notice` banner.
+- Layout uses CSS logical properties only, and code blocks keep `dir="ltr"` so shell commands and JSON receipts stay readable (`resources/AGENTS.md`).
 - Localized UI labels synchronize with `web/packages/i18n/` terminology (`Mode`, `Verdict`, `Assurance level`, `Grant`, `Receipt`, `Finding`, `Incident`).
