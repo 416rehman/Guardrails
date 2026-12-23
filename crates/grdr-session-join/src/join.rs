@@ -4,19 +4,10 @@
 //! K1-K6 correlation join, tie-breaking, provenance evidence grades 0..4,
 //! actor classification, and late attribution supersession (`docs/design/06`).
 
-use grdr_model::{ActorKind, ApprovalGrade};
+pub use grdr_discover::attribution::EvidenceGrade;
+use grdr_model::ActorKind;
 use grdr_schema::limits::EndpointSessionJoinLimits;
 use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EvidenceGrade {
-    Grade0 = 0,
-    Grade1 = 1,
-    Grade2 = 2,
-    Grade3 = 3,
-    Grade4 = 4,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -172,35 +163,6 @@ pub struct AttributionRecord {
     pub actor_kind: SessionActorKind,
     pub superseded_previous: Option<String>,
     pub attribution_late: bool,
-}
-
-impl EvidenceGrade {
-    #[must_use]
-    pub const fn as_u8(self) -> u8 {
-        self as u8
-    }
-
-    #[must_use]
-    pub const fn from_u8(value: u8) -> Option<Self> {
-        match value {
-            0 => Some(Self::Grade0),
-            1 => Some(Self::Grade1),
-            2 => Some(Self::Grade2),
-            3 => Some(Self::Grade3),
-            4 => Some(Self::Grade4),
-            _ => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn to_approval_grade(self) -> ApprovalGrade {
-        match self {
-            Self::Grade0 => ApprovalGrade::G0,
-            Self::Grade1 => ApprovalGrade::G1,
-            Self::Grade2 => ApprovalGrade::G2,
-            Self::Grade3 | Self::Grade4 => ApprovalGrade::G3,
-        }
-    }
 }
 
 impl From<SessionActorKind> for ActorKind {

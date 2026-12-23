@@ -10,12 +10,13 @@ use std::fmt;
 use serde::Deserializer as _;
 use serde::de::{self, DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 
-use grdr_discover::yaml::YamlValue;
 use grdr_model::CodedError;
 
-use crate::catalogue::{HookFormat, HookInstallLayout, ObserveResponse};
+use crate::catalogue::{
+    BlockSignal, HookFormat, HookInstallLayout, HookResponseFormat, ObserveResponse,
+};
 use crate::catalogue_parse::{cat_err, clean_str_list, opt_clean_str};
-use crate::hook_dialects::{BlockSignal, HookResponseFormat};
+use crate::yaml::YamlValue;
 
 pub const FORBIDDEN_OBSERVE_TOKENS: [&str; 8] = [
     "allow",

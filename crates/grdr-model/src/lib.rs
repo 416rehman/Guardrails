@@ -84,6 +84,7 @@ pub mod query_catalog;
 pub mod query_ir;
 #[cfg(feature = "runtime")]
 pub mod redaction;
+pub mod rel_path;
 #[cfg(feature = "runtime")]
 pub mod secret_markers;
 #[cfg(feature = "runtime")]
@@ -167,6 +168,7 @@ pub use redaction::{
     RedactionPolicy, export_field_max_chars, redact_untrusted_text, redact_untrusted_text_with,
     redact_with_loaded_markers, strip_control_and_bidi, withheld_classes_for_capture_level,
 };
+pub use rel_path::validate_safe_rel_path;
 #[cfg(feature = "runtime")]
 pub use secret_markers::{
     CODE_SECRET_MARKERS, SecretMarkerError, SecretMarkerPack, SecretSpans, default_secret_markers,

@@ -14,7 +14,7 @@ use grdr_agents::derived_lists::{
     AGENT_CONTROL_LIST_PATH, AgentControlPaths, L0_AGENT_IMAGES_PATH, agent_control_paths,
     l0_agent_images, render_agent_control_list, render_l0_agent_images,
 };
-use grdr_agents::{AgentCatalogue, AgentSupportTier};
+use grdr_agents::{AgentCatalogue, AgentSupportTier, load_agent_catalogue_from_dir};
 use grdr_core::detect::l0::{L0Target, compile_l0_target_with_vars};
 use grdr_core::detect::sigma::parse_sigma_rule;
 use grdr_peer_os::OsLocalFs;
@@ -60,7 +60,7 @@ pub fn render_catalogue_artifacts(
     repo_root: &Path,
     bundle: &InterfaceBundle,
 ) -> Result<Vec<GeneratedArtifact>, GenError> {
-    let catalogue = AgentCatalogue::load_from_dir(&repo_root.join(CATALOGUE_REL), &OsLocalFs)
+    let catalogue = load_agent_catalogue_from_dir(&repo_root.join(CATALOGUE_REL), &OsLocalFs)
         .map_err(|e| catalogue_err(CATALOGUE_REL, &e))?;
     let control = agent_control_paths(&catalogue).map_err(|e| catalogue_err(CATALOGUE_REL, &e))?;
     let needles = floor_needles(&control);

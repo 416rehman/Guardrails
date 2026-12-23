@@ -5,12 +5,11 @@
 
 use std::collections::BTreeMap;
 
-use grdr_discover::yaml::YamlValue;
-use grdr_model::CodedError;
+use grdr_model::{CodedError, validate_safe_rel_path};
 
 use crate::catalogue::{ManagedArtifactRoutes, PluginLayoutSpec};
 use crate::catalogue_parse::{cat_err, clean_str_list, opt_clean_str, req_str};
-use crate::fs_safe;
+use crate::yaml::YamlValue;
 
 const CODE_CATALOGUE: &str = "GRDR-AGENTS-0004";
 
@@ -126,7 +125,7 @@ fn opt_rel_field(
 }
 
 fn validate_rel_field(rel: &str, id: &str, field: &str) -> Result<(), CodedError> {
-    fs_safe::validate_safe_rel_path(rel, false, false, false)
+    validate_safe_rel_path(rel, false, false, false)
         .map_err(|e| cat_err(CODE_CATALOGUE, format!("agent `{id}` {field}: {e}")))
 }
 

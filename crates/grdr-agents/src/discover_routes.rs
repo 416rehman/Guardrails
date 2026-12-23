@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use grdr_discover::discover::{IdentityHints, ProgramIdentity};
+use grdr_discover::route_probe::{
+    discovery_max_config_bytes, display_path, resolve_route_template_path,
+};
 use grdr_model::{
     AssuranceRecord, ControlStrength, DiscoveryReport, InstallProfile, McpServerEntry, OnFailure,
     TamperGrade, Visibility,
@@ -20,14 +22,12 @@ use grdr_ports::{LocalFsPort, validate_safe_rel_path};
 use crate::catalogue::{AgentManifest, HookInstallLayout};
 use crate::install_layout;
 use crate::parse::{
-    display_path, extract_mcp_servers_by_key, extract_toml_mcp_headers, json_contains_hook_command,
-    read_json, redact_display_path,
+    extract_mcp_servers_by_key, extract_toml_mcp_headers, json_contains_hook_command, read_json,
+    redact_display_path,
 };
 use crate::parse_yaml_mcp::extract_yaml_mcp_servers;
 use crate::resolved_set::{ResolvedSet, resolved_path};
 use crate::windows_process_parse::{WindowsProcessEntry, executable_basename};
-
-const MAX_CONFIG_READ_BYTES: u64 = 1_048_576;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -71,7 +71,7 @@ pub(crate) fn scan_manifest_filesystem_routes(
     }
 
     for rel in &manifest.routes.config_paths {
-        let Some(path) = resolve_template_path(home, appdata, workspace, rel) else {
+        let Some((path, _)) = resolve_route_template_path(home, appdata, workspace, rel) else {
             continue;
         };
         scanned_paths.push(display_path(&path));
@@ -91,7 +91,7 @@ pub(crate) fn scan_manifest_filesystem_routes(
     }
 
     for rel in &manifest.routes.mcp_config_paths {
-        let Some(path) = resolve_template_path(home, appdata, workspace, rel) else {
+        let Some((path, _)) = resolve_route_template_path(home, appdata, workspace, rel) else {
             continue;
         };
         if !manifest.routes.config_paths.contains(rel) {
@@ -134,14 +134,18 @@ pub(crate) fn scan_manifest_filesystem_routes(
             }
         } else if fs.is_regular_file_nofollow(&hook_cfg) {
             matched_routes.push(format!("hook:{}", manifest.hook.config_rel));
-            if let Ok(val) = read_json(&hook_cfg, fs)
-                && json_contains_hook_command(&val, &manifest.hook.root_key, hook_command)
-            {
-                *hook_installed = true;
+            if let Ok(val) = read_json(&hook_cfg, fs) {
+                match json_contains_hook_command(&val, &manifest.hook.root_key, hook_command) {
+                    Ok(true) => *hook_installed = true,
+                    Ok(false) => {}
+                    Err(err) => warnings.push(err),
+                }
             }
         }
     }
 }
+
+pub(crate) use grdr_discover::catalogue::build_program_identity;
 
 fn is_valid_mcp_server(server: &McpServerEntry, max_field_len: usize) -> bool {
     !server.name.is_empty()
@@ -179,45 +183,6 @@ pub(crate) fn absorb_mcp_servers(
         .len()
 }
 
-pub(crate) fn build_program_identity(manifest: &AgentManifest, exe_path: &str) -> ProgramIdentity {
-    let pkg_name = manifest
-        .routes
-        .npm
-        .first()
-        .or_else(|| manifest.routes.pypi.first());
-    let ecosystem = if !manifest.routes.npm.is_empty() {
-        Some("npm".to_owned())
-    } else if !manifest.routes.pypi.is_empty() {
-        Some("pypi".to_owned())
-    } else {
-        None
-    };
-    ProgramIdentity::from_hints(&IdentityHints {
-        ecosystem,
-        package_name: pkg_name.cloned(),
-        executable_path: exe_path.to_owned(),
-        ..IdentityHints::default()
-    })
-}
-
-fn resolve_template_path(
-    home: Option<&Path>,
-    appdata: Option<&Path>,
-    workspace: Option<&Path>,
-    rel: &str,
-) -> Option<PathBuf> {
-    if validate_safe_rel_path(rel, true, true, false).is_err() {
-        return None;
-    }
-    if let Some(ws_rel) = rel.strip_prefix("$WORKSPACE/") {
-        return workspace.map(|ws| ws.join(ws_rel));
-    }
-    if let Some(app_rel) = rel.strip_prefix("$APPDATA/") {
-        return appdata.map(|app| app.join(app_rel));
-    }
-    home.map(|h| h.join(rel))
-}
-
 fn inspect_config_file(
     manifest: &AgentManifest,
     path: &Path,
@@ -229,26 +194,34 @@ fn inspect_config_file(
 ) {
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
     if ext.eq_ignore_ascii_case("toml") {
-        if let Ok(raw) = fs.read_bounded_regular_string(path, MAX_CONFIG_READ_BYTES) {
-            extract_toml_mcp_headers(&raw, &manifest.name, path, mcp_servers);
+        match discovery_max_config_bytes() {
+            Ok(max_bytes) => {
+                if let Ok(raw) = fs.read_bounded_regular_string(path, max_bytes) {
+                    extract_toml_mcp_headers(&raw, &manifest.name, path, mcp_servers);
+                }
+            }
+            Err(err) => warnings.push(err.to_string()),
         }
         return;
     }
     if ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml") {
         let safe_path = redact_display_path(&display_path(path));
-        match fs.read_bounded_regular_string(path, MAX_CONFIG_READ_BYTES) {
-            Ok(raw) => {
-                if let Err(err) = extract_yaml_mcp_servers(
-                    &raw,
-                    &manifest.routes.mcp_config_key,
-                    &manifest.name,
-                    path,
-                    mcp_servers,
-                ) {
-                    warnings.push(format!("Could not parse {safe_path} ({err})"));
+        match discovery_max_config_bytes() {
+            Ok(max_bytes) => match fs.read_bounded_regular_string(path, max_bytes) {
+                Ok(raw) => {
+                    if let Err(err) = extract_yaml_mcp_servers(
+                        &raw,
+                        &manifest.routes.mcp_config_key,
+                        &manifest.name,
+                        path,
+                        mcp_servers,
+                    ) {
+                        warnings.push(format!("Could not parse {safe_path} ({err})"));
+                    }
                 }
-            }
-            Err(_) => warnings.push(format!("Could not read {safe_path} (read error)")),
+                Err(_) => warnings.push(format!("Could not read {safe_path} (read error)")),
+            },
+            Err(err) => warnings.push(err.to_string()),
         }
         return;
     }
@@ -256,8 +229,10 @@ fn inspect_config_file(
         let safe_path = redact_display_path(&display_path(path));
         match read_json(path, fs) {
             Ok(val) => {
-                if json_contains_hook_command(&val, &manifest.hook.root_key, hook_command) {
-                    *hook_installed = true;
+                match json_contains_hook_command(&val, &manifest.hook.root_key, hook_command) {
+                    Ok(true) => *hook_installed = true,
+                    Ok(false) => {}
+                    Err(err) => warnings.push(err),
                 }
                 extract_mcp_servers_by_key(
                     &val,

@@ -20,6 +20,7 @@ pub(crate) const MCP_KEYS: &[&str] = &[
     "sse_chunk_idle_timeout_s",
     "http_request_timeout_s",
     "diagnostic_max_chars",
+    "config_file_max_bytes",
 ];
 
 pub const MAX_MCP_FRAME_CEILING_BYTES: usize = 268_435_456;
@@ -51,6 +52,8 @@ pub struct EndpointMcpLimits {
     pub http_request_timeout_s: u64,
     /// Maximum characters retained in sanitized MCP relay diagnostic strings.
     pub diagnostic_max_chars: usize,
+    /// Largest agent config file read by discovery scans and hook installation, in bytes.
+    pub config_file_max_bytes: u64,
 }
 
 pub(crate) fn parse_mcp(sections: &SectionMap<'_>) -> Result<EndpointMcpLimits, LimitsError> {
@@ -66,6 +69,7 @@ pub(crate) fn parse_mcp(sections: &SectionMap<'_>) -> Result<EndpointMcpLimits, 
         sse_chunk_idle_timeout_s: req_u64(sections, s, "sse_chunk_idle_timeout_s")?,
         http_request_timeout_s: req_u64(sections, s, "http_request_timeout_s")?,
         diagnostic_max_chars: req_usize(sections, s, "diagnostic_max_chars")?,
+        config_file_max_bytes: req_u64(sections, s, "config_file_max_bytes")?,
     })
 }
 
@@ -121,6 +125,11 @@ pub(crate) fn validate_mcp(limits: &EndpointMcpLimits) -> Result<(), LimitsError
         || limits.diagnostic_max_chars > MAX_MCP_DIAGNOSTIC_CHARS_CEILING
     {
         return Err(bad("diagnostic_max_chars", "must be in 1..=4096"));
+    }
+    if limits.config_file_max_bytes == 0
+        || limits.config_file_max_bytes > MAX_MCP_FRAME_CEILING_BYTES as u64
+    {
+        return Err(bad("config_file_max_bytes", "must be in 1..=268435456"));
     }
     Ok(())
 }

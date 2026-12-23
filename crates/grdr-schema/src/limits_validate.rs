@@ -34,6 +34,7 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     crate::limits_filter::validate_filter_limits(&cfg.filter)?;
     crate::limits_model::validate_model(&cfg.model)?;
     crate::limits_docs::validate_docs(&cfg.docs)?;
+    crate::limits_kit::validate_kit(&cfg.kit)?;
     crate::limits_workspace_baseline::validate_workspace_baseline(&cfg.workspace_baseline)?;
     crate::limits_release_tuf::validate_release_tuf(&cfg.release_tuf)?;
     Ok(())

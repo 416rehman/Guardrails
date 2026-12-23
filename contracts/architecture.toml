@@ -31,6 +31,7 @@ schema = "grdr.architecture.v1"
   "grdr-ipc-os",
   "grdr-jobs",
   "grdr-keys",
+  "grdr-kit",
   "grdr-lake",
   "grdr-os-clock",
   "grdr-os-keystore",
@@ -126,6 +127,34 @@ os_adapters = [
   "grdr-sensor-linux",
   "grdr-sensor-macos",
   "grdr-sensor-windows",
+]
+
+[kit]
+# Output-only telemetry kit closure boundary (ADR-0058, docs/design/26 section 2).
+roots = ["grdr-kit"]
+forbidden = [
+  "cedar-policy",
+  "cedar-policy-core",
+  "grdr-daemon",
+  "grdr-server",
+  "grdr-uplink",
+  "grdr-store-local",
+  "grdr-rel-*",
+  "grdr-lake",
+  "grdr-bus-*",
+  "grdr-saas",
+  "grdr-jobs",
+  "grdr-integrations",
+  "grdr-broker",
+  "grdr-sandbox-engine",
+  "grdr-core",
+  "grdr-agents",
+  "grdr-peer-os",
+  "grdr-os-clock",
+  "grdr-os-service",
+  "grdr-ipc-os",
+  "grdr-export",
+  "grdr-update",
 ]
 
 # Server targets (docs/design/20 section 1, ARCH-010). `grdr-server --target=<name>` runs one

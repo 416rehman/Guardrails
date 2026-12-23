@@ -42,6 +42,8 @@ enum AgentRemovalReason {
   AGENT_REMOVAL_REASON_IDLE_TIMEOUT = 4 [(grdr.common.v1alpha1.wire_name) = "idle_timeout"];
   // Telemetry kit shutdown closed tracking for remaining active instances.
   AGENT_REMOVAL_REASON_KIT_STOPPED = 5 [(grdr.common.v1alpha1.wire_name) = "kit_stopped"];
+  // Program identity changed in place, so this instance is replaced by a new one and the agent is still present.
+  AGENT_REMOVAL_REASON_SUPERSEDED = 6 [(grdr.common.v1alpha1.wire_name) = "superseded"];
 }
 
 // Reason a new agent execution session began (closed enum).

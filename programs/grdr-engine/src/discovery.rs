@@ -10,9 +10,9 @@ use std::collections::BTreeMap;
 use grdr_agents::snapshot_fs::SnapshotLocalFs;
 use grdr_agents::windows_process_parse::WindowsProcessEntry;
 use grdr_agents::{
-    AgentCatalogue, AgentDeclaration, BehavioralObservation, BuildingBlockCatalogue, DiffState,
-    DriftKind, FourPassDiscoveryInput, InspectionPack, ObservedProcessFacts, discover_four_pass,
-    parse_grdr_agent_toml,
+    AgentCatalogue, AgentDeclaration, BehavioralObservation, BuildingBlockCatalogue,
+    CatalogueRoutePlanning, DiffState, DriftKind, FourPassDiscoveryInput, InspectionPack,
+    ObservedProcessFacts, discover_four_pass, parse_grdr_agent_toml,
 };
 use grdr_model::discovery_probe::{
     AgentDrift, CataloguePackSource, CataloguePacksReport, CataloguePacksSync, DiscoveryRequest,
