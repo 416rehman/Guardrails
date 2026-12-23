@@ -329,6 +329,7 @@ pub(super) fn build_app(
             stale_if_error_s: router.route_stale_if_error_secs,
         },
         max_body_bytes: router.request_max_bytes,
+        max_json_depth: rest.json_max_depth,
     }))
 }
 

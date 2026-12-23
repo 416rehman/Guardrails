@@ -24,7 +24,9 @@ use super::fanout::{FanOut, Gathered};
 use super::route::RouteSigner;
 use super::{CODE_ROUTER_UNAVAILABLE, CODE_ROUTER_UNKNOWN};
 use crate::auth::{SecretToken, bearer_token, constant_time_eq};
-use crate::connect_codec::{decode_connect_request, encode_connect_response, extract_request_id};
+use crate::connect_codec::{
+    decode_connect_prost_request, encode_connect_prost_response, extract_request_id,
+};
 use crate::connect_error::{
     ApiError, ApiErrorInner, CODE_API_BAD_REQUEST, ConnectCode, encode_connect_error,
 };
@@ -63,6 +65,7 @@ pub(crate) struct RouterState {
     pub(crate) provider_routes_max: usize,
     pub(crate) caching: Caching,
     pub(crate) max_body_bytes: usize,
+    pub(crate) max_json_depth: usize,
 }
 
 /// The `Cache-Control` of an answer a CDN or any cache in front of the router may hold.
@@ -306,19 +309,21 @@ where
             return refuse(&parts, &request_id, too_large());
         }
     };
-    let (encoding, message) = match decode_connect_request::<Req>(
+    let (encoding, message) = match decode_connect_prost_request::<Req>(
         desc,
         &parts.method,
         &parts.headers,
         &parts.uri,
         &bytes,
+        state.max_json_depth,
+        state.max_body_bytes,
     ) {
         Ok(decoded) => decoded,
         Err(err) => return refuse(&parts, &request_id, err),
     };
     match handle(message).await {
         Ok(outcome) => {
-            let mut response = encode_connect_response(
+            let mut response = encode_connect_prost_response(
                 encoding,
                 &parts.method,
                 &parts.headers,
