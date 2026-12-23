@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+// Identity provider connections: the directory that creates and removes an organisation's users
+// signs in to SCIM with a credential of its own (design/21 section 6, D-55).
+syntax = "proto3";
+
+package grdr.api.tenancy.v1alpha1;
+
+import "grdr/common/v1alpha1/options.proto";
+import "grdr/common/v1alpha1/types.proto";
+
+// An identity provider connection: one directory's access to one organisation.
+message IdentityProvider {
+  // Connection id, such as `idp_0193...`; minted by the server.
+  string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // What the connection is for, such as the name of the directory.
+  string name = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // The kind of connection: `scim`.
+  string kind = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // `active` while the connection's credential works, `revoked` once it does not.
+  string state = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // The start of the current credential, enough to tell credentials apart; never the credential.
+  string credential_preview = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time the current credential stops working; empty when it does not expire.
+  string credential_expires_at = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time the previous credential stops working after a rotation; empty when none does.
+  string previous_credential_expires_at = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Principal that created the connection.
+  string created_by = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // RFC 3339 time the connection was created.
+  string created_at = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time the directory last signed in with the connection; empty when it never has.
+  string last_used_at = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for ListIdentityProviders.
+message ListIdentityProvidersRequest {
+  reserved 900 to 999;
+}
+
+// Response for ListIdentityProviders.
+message ListIdentityProvidersResponse {
+  // The organisation's connections, ordered by id.
+  repeated IdentityProvider providers = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // Revision and ETag metadata.
+  grdr.common.v1alpha1.RevisionMeta revision = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Path under the server's address that a directory is pointed at, such as `/scim/v2`.
+  string scim_base_path = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for CreateIdentityProvider.
+message CreateIdentityProviderRequest {
+  // What the connection is for.
+  string name = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // The kind of connection: `scim`.
+  string kind = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Days the first credential lives; 0 asks for a credential that does not expire.
+  uint32 credential_ttl_days = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for CreateIdentityProvider.
+message CreateIdentityProviderResponse {
+  // The stored connection.
+  IdentityProvider provider = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // One-time plaintext credential, shown only here; the server keeps a digest.
+  string plaintext_credential = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY, (grdr.common.v1alpha1.sealable) = true];
+  reserved 900 to 999;
+}
+
+// Request for RotateIdentityProviderCredential.
+message RotateIdentityProviderCredentialRequest {
+  // Connection id.
+  string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // Days the new credential lives; 0 asks for a credential that does not expire.
+  uint32 credential_ttl_days = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for RotateIdentityProviderCredential.
+message RotateIdentityProviderCredentialResponse {
+  // The stored connection, now holding the new credential and the previous one's end time.
+  IdentityProvider provider = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // One-time plaintext credential, shown only here.
+  string plaintext_credential = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY, (grdr.common.v1alpha1.sealable) = true];
+  reserved 900 to 999;
+}
+
+// Request for RevokeIdentityProvider.
+message RevokeIdentityProviderRequest {
+  // Connection id.
+  string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  reserved 900 to 999;
+}
+
+// Response for RevokeIdentityProvider.
+message RevokeIdentityProviderResponse {
+  // The stored connection, now revoked.
+  IdentityProvider provider = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  reserved 900 to 999;
+}
+
+// Request for DeleteIdentityProvider.
+message DeleteIdentityProviderRequest {
+  // Connection id; it must already be revoked.
+  string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  reserved 900 to 999;
+}
+
+// Response for DeleteIdentityProvider.
+message DeleteIdentityProviderResponse {
+  reserved 900 to 999;
+}
+
+// Identity provider connections of the organisation: each directory's own way in to SCIM.
+service IdentityProviderService {
+  // Lists the organisation's connections with their last use.
+  rpc ListIdentityProviders(ListIdentityProvidersRequest) returns (ListIdentityProvidersResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.permission) = "idp.read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Creates a connection and returns its provisioning credential once.
+  rpc CreateIdentityProvider(CreateIdentityProviderRequest) returns (CreateIdentityProviderResponse) {
+    option (grdr.common.v1alpha1.permission) = "idp.manage";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.no_store) = true;
+  }
+
+  // Issues a connection a new credential and returns it once; the previous one keeps working for the overlap.
+  rpc RotateIdentityProviderCredential(RotateIdentityProviderCredentialRequest) returns (RotateIdentityProviderCredentialResponse) {
+    option (grdr.common.v1alpha1.permission) = "idp.manage";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.no_store) = true;
+  }
+
+  // Ends a connection's credentials at once; the record stays so its history can be read.
+  rpc RevokeIdentityProvider(RevokeIdentityProviderRequest) returns (RevokeIdentityProviderResponse) {
+    option (grdr.common.v1alpha1.permission) = "idp.manage";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+  }
+
+  // Removes a revoked connection's record.
+  rpc DeleteIdentityProvider(DeleteIdentityProviderRequest) returns (DeleteIdentityProviderResponse) {
+    option (grdr.common.v1alpha1.permission) = "idp.manage";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+  }
+}

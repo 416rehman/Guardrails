@@ -418,6 +418,15 @@ pub(crate) fn try_build_console_router_with_federation(
             crate::federation::scim_error_envelope_middleware,
         ));
 
+    let fed_provisioning = crate::federation::try_provisioning_routes(fed_state.clone())?
+        .route_layer(middleware::from_fn_with_state(
+            auth_state.clone(),
+            crate::federation::require_provisioning_auth,
+        ))
+        .layer(middleware::from_fn(
+            crate::federation::scim_error_envelope_middleware,
+        ));
+
     let browser_routes = Router::new()
         .merge(public_routes)
         .merge(console_routes)
@@ -441,6 +450,7 @@ pub(crate) fn try_build_console_router_with_federation(
             fed_state.clone(),
         ))
         .merge(fed_protected)
+        .merge(fed_provisioning)
         .layer(Extension(fed_state))
         .layer(Extension(gitops_store))
         .layer(Extension(idempotency_cache))

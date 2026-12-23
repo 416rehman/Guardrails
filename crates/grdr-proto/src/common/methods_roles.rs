@@ -12,6 +12,7 @@ use super::types::{AuditClass, ConfirmClass, RateClass};
 
 const ROLE_SVC: &str = "grdr.api.tenancy.v1alpha1.RoleService";
 const SERVICE_ACCOUNT_SVC: &str = "grdr.api.tenancy.v1alpha1.ServiceAccountService";
+const IDENTITY_PROVIDER_SVC: &str = "grdr.api.tenancy.v1alpha1.IdentityProviderService";
 
 const fn read_rpc(
     service: &'static str,
@@ -120,6 +121,45 @@ pub const SERVICE_ACCOUNT_METHODS: &[MethodDescriptor] = &[
     ),
 ];
 
+pub const IDENTITY_PROVIDER_METHODS: &[MethodDescriptor] = &[
+    read_rpc(
+        IDENTITY_PROVIDER_SVC,
+        "ListIdentityProviders",
+        "/grdr.api.tenancy.v1alpha1.IdentityProviderService/ListIdentityProviders",
+        "idp.read",
+    ),
+    MethodDescriptor {
+        no_store: true,
+        ..critical_rpc(
+            IDENTITY_PROVIDER_SVC,
+            "CreateIdentityProvider",
+            "/grdr.api.tenancy.v1alpha1.IdentityProviderService/CreateIdentityProvider",
+            "idp.manage",
+        )
+    },
+    MethodDescriptor {
+        no_store: true,
+        ..critical_rpc(
+            IDENTITY_PROVIDER_SVC,
+            "RotateIdentityProviderCredential",
+            "/grdr.api.tenancy.v1alpha1.IdentityProviderService/RotateIdentityProviderCredential",
+            "idp.manage",
+        )
+    },
+    critical_rpc(
+        IDENTITY_PROVIDER_SVC,
+        "RevokeIdentityProvider",
+        "/grdr.api.tenancy.v1alpha1.IdentityProviderService/RevokeIdentityProvider",
+        "idp.manage",
+    ),
+    critical_rpc(
+        IDENTITY_PROVIDER_SVC,
+        "DeleteIdentityProvider",
+        "/grdr.api.tenancy.v1alpha1.IdentityProviderService/DeleteIdentityProvider",
+        "idp.manage",
+    ),
+];
+
 /// Every RPC method the server serves, across the method tables.
 pub fn served_methods() -> impl Iterator<Item = &'static MethodDescriptor> {
     ALL_METHODS
@@ -130,6 +170,7 @@ pub fn served_methods() -> impl Iterator<Item = &'static MethodDescriptor> {
         .chain(ACTIVITY_METHODS.iter())
         .chain(ROLE_METHODS.iter())
         .chain(SERVICE_ACCOUNT_METHODS.iter())
+        .chain(IDENTITY_PROVIDER_METHODS.iter())
         .chain(OPERATIONS_METHODS.iter())
         .chain(SUPPORT_ACCESS_METHODS.iter())
 }

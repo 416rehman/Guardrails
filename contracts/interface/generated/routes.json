@@ -1704,6 +1704,23 @@
     "renderers": []
   },
   {
+    "id": "settings.identity_providers",
+    "realm": "console",
+    "kind": "settings-page",
+    "path": "/settings/identity-providers",
+    "title_token": "route.settings.identity_providers",
+    "purpose_token": "route.settings.identity_providers.purpose",
+    "icon_key": null,
+    "scopes": [
+      "organisation"
+    ],
+    "requires": "server",
+    "permission": "idp.manage",
+    "renderers": [
+      "web"
+    ]
+  },
+  {
     "id": "settings.branding",
     "realm": "console",
     "kind": "settings-page",

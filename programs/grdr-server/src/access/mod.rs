@@ -6,17 +6,17 @@
 //! (D-55). Built-in roles come from the catalogue in this build; custom roles are read from the
 //! organisation's store only when the caller holds one.
 
-mod audited_store;
+pub(crate) mod audited_store;
 mod bindings;
 mod cache;
 mod cedar;
 pub(crate) mod custom_roles;
 mod denial;
 pub(crate) mod perm;
-mod refusal;
+pub(crate) mod refusal;
 mod role_guard;
 mod service_account_guard;
-mod service_account_token;
+pub(crate) mod service_account_token;
 pub(crate) mod service_accounts;
 
 #[cfg(test)]

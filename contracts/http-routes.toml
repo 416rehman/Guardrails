@@ -22,8 +22,8 @@
 #      RPC in `contracts/proto/` instead; see docs/design/23 section 1 and ADR-0058 section 6).
 #   2. Add a `[[route]]` block with unique `id`, `path`, uppercase `methods`, `listener`
 #      (`api` | `operator` | `management`), `plane` (`console` | `operator` | `both`),
-#      `auth` (`public` | `console_session` | `bearer` | `client_auth` | `vendor_signature` |
-#      `device_proof`), optional `condition`, `reason`, `standard` (required for `standard`),
+#      `auth` (`public` | `console_session` | `bearer` | `provisioning` | `client_auth` |
+#      `vendor_signature` | `device_proof`), optional `condition`, `reason`, `standard` (required for `standard`),
 #      `owner` (module name), optional `openapi` (`scim` | `oauth-oidc`), and `handler`.
 #   3. Register the handler in `<owner>::binding_for(id)` and, if `openapi` is set, update the
 #      matching document under `contracts/openapi/`.
@@ -181,7 +181,7 @@ path = "/scim/v2/ServiceProviderConfig"
 methods = ["GET"]
 listener = "api"
 plane = "console"
-auth = "bearer"
+auth = "provisioning"
 reason = "standard"
 standard = "RFC 7644 section 4"
 owner = "federation"
@@ -194,7 +194,7 @@ path = "/scim/v2/ResourceTypes"
 methods = ["GET"]
 listener = "api"
 plane = "console"
-auth = "bearer"
+auth = "provisioning"
 reason = "standard"
 standard = "RFC 7644 section 4"
 owner = "federation"
@@ -207,7 +207,7 @@ path = "/scim/v2/ResourceTypes/{id}"
 methods = ["GET"]
 listener = "api"
 plane = "console"
-auth = "bearer"
+auth = "provisioning"
 reason = "standard"
 standard = "RFC 7644 section 4"
 owner = "federation"
@@ -220,7 +220,7 @@ path = "/scim/v2/Schemas"
 methods = ["GET"]
 listener = "api"
 plane = "console"
-auth = "bearer"
+auth = "provisioning"
 reason = "standard"
 standard = "RFC 7644 section 4"
 owner = "federation"
@@ -233,7 +233,7 @@ path = "/scim/v2/Schemas/{id}"
 methods = ["GET"]
 listener = "api"
 plane = "console"
-auth = "bearer"
+auth = "provisioning"
 reason = "standard"
 standard = "RFC 7644 section 4"
 owner = "federation"
@@ -246,7 +246,7 @@ path = "/scim/v2/Users"
 methods = ["GET", "POST"]
 listener = "api"
 plane = "console"
-auth = "bearer"
+auth = "provisioning"
 reason = "standard"
 standard = "RFC 7643 section 4.1; RFC 7644 section 3.2, section 3.3; RFC 9865"
 owner = "federation"
@@ -259,7 +259,7 @@ path = "/scim/v2/Users/{id}"
 methods = ["GET", "PUT", "PATCH", "DELETE"]
 listener = "api"
 plane = "console"
-auth = "bearer"
+auth = "provisioning"
 reason = "standard"
 standard = "RFC 7644 section 3.2, section 3.5.1, section 3.5.2, section 3.6"
 owner = "federation"
@@ -272,7 +272,7 @@ path = "/scim/v2/Groups"
 methods = ["GET", "POST"]
 listener = "api"
 plane = "console"
-auth = "bearer"
+auth = "provisioning"
 reason = "standard"
 standard = "RFC 7643 section 4.2; RFC 7644 section 3.2, section 3.3; RFC 9865"
 owner = "federation"
@@ -285,7 +285,7 @@ path = "/scim/v2/Groups/{id}"
 methods = ["GET", "PUT", "PATCH", "DELETE"]
 listener = "api"
 plane = "console"
-auth = "bearer"
+auth = "provisioning"
 reason = "standard"
 standard = "RFC 7644 section 3.2, section 3.5.1, section 3.5.2, section 3.6"
 owner = "federation"
@@ -298,7 +298,7 @@ path = "/scim/v2/Agents"
 methods = ["GET"]
 listener = "api"
 plane = "console"
-auth = "bearer"
+auth = "provisioning"
 reason = "standard"
 standard = "RFC 7643 section 3.3; RFC 7644 section 3.2; RFC 9865"
 owner = "federation"

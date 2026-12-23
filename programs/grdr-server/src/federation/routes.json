@@ -25,32 +25,32 @@
     {
       "method": "get",
       "path": "/scim/v2/ServiceProviderConfig",
-      "permission": "idp.read"
+      "permission": "idp.manage"
     },
     {
       "method": "get",
       "path": "/scim/v2/ResourceTypes",
-      "permission": "idp.read"
+      "permission": "idp.manage"
     },
     {
       "method": "get",
       "path": "/scim/v2/ResourceTypes/{id}",
-      "permission": "idp.read"
+      "permission": "idp.manage"
     },
     {
       "method": "get",
       "path": "/scim/v2/Schemas",
-      "permission": "idp.read"
+      "permission": "idp.manage"
     },
     {
       "method": "get",
       "path": "/scim/v2/Schemas/{id}",
-      "permission": "idp.read"
+      "permission": "idp.manage"
     },
     {
       "method": "get",
       "path": "/scim/v2/Users",
-      "permission": "idp.read"
+      "permission": "idp.manage"
     },
     {
       "method": "post",
@@ -60,7 +60,7 @@
     {
       "method": "get",
       "path": "/scim/v2/Users/{id}",
-      "permission": "idp.read"
+      "permission": "idp.manage"
     },
     {
       "method": "put",
@@ -80,7 +80,7 @@
     {
       "method": "get",
       "path": "/scim/v2/Groups",
-      "permission": "idp.read"
+      "permission": "idp.manage"
     },
     {
       "method": "post",
@@ -90,7 +90,7 @@
     {
       "method": "get",
       "path": "/scim/v2/Groups/{id}",
-      "permission": "idp.read"
+      "permission": "idp.manage"
     },
     {
       "method": "put",
@@ -110,7 +110,7 @@
     {
       "method": "get",
       "path": "/scim/v2/Agents",
-      "permission": "idp.read"
+      "permission": "idp.manage"
     },
     {
       "method": "get",

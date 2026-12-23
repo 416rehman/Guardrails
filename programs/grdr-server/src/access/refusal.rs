@@ -32,11 +32,11 @@ fn refusal(
     })
 }
 
-pub(super) fn invalid(reason: &str, message: String, fix: &str) -> ApiError {
+pub(crate) fn invalid(reason: &str, message: String, fix: &str) -> ApiError {
     ApiError::invalid_argument(CODE_API_BAD_REQUEST, reason, message, fix)
 }
 
-pub(super) fn conflict(reason: &str, message: String, fix: &str) -> ApiError {
+pub(crate) fn conflict(reason: &str, message: String, fix: &str) -> ApiError {
     refusal(
         ConnectCode::FailedPrecondition,
         CODE_CONFLICT,
@@ -47,7 +47,7 @@ pub(super) fn conflict(reason: &str, message: String, fix: &str) -> ApiError {
     )
 }
 
-pub(super) fn not_found(reason: &str, message: String, fix: &str) -> ApiError {
+pub(crate) fn not_found(reason: &str, message: String, fix: &str) -> ApiError {
     refusal(
         ConnectCode::NotFound,
         CODE_NOT_FOUND,
@@ -58,7 +58,7 @@ pub(super) fn not_found(reason: &str, message: String, fix: &str) -> ApiError {
     )
 }
 
-pub(super) fn denied(reason: &str, message: String, fix: &str) -> ApiError {
+pub(crate) fn denied(reason: &str, message: String, fix: &str) -> ApiError {
     refusal(
         ConnectCode::PermissionDenied,
         CODE_POLICY_DENIED,
@@ -69,7 +69,7 @@ pub(super) fn denied(reason: &str, message: String, fix: &str) -> ApiError {
     )
 }
 
-pub(super) fn internal(reason: &str, message: String, fix: &str) -> ApiError {
+pub(crate) fn internal(reason: &str, message: String, fix: &str) -> ApiError {
     refusal(
         ConnectCode::Internal,
         CODE_API_INTERNAL,

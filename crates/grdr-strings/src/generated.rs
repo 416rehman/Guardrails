@@ -3124,6 +3124,60 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "console.first-run.install_profile" => Some("Protection install profile"),
         "console.first-run.install_profile_protected" => Some("Protected boundary"),
         "console.first-run.install_profile_user" => Some("User mode (requests only)"),
+        "console.identity_providers.action_cancel" => Some("Cancel"),
+        "console.identity_providers.action_delete" => Some("Delete"),
+        "console.identity_providers.action_revoke" => Some("Revoke"),
+        "console.identity_providers.action_rotate" => Some("Rotate credential"),
+        "console.identity_providers.action_rotate_confirm" => Some("Rotate"),
+        "console.identity_providers.copied" => Some("Copied"),
+        "console.identity_providers.copy" => Some("Copy"),
+        "console.identity_providers.create" => Some("Add connection"),
+        "console.identity_providers.credential_preview" => Some("Credential {$preview}"),
+        "console.identity_providers.delete_body" => {
+            Some("The revoked connection is removed from this list.")
+        }
+        "console.identity_providers.delete_title" => Some("Delete {$name}?"),
+        "console.identity_providers.empty_body" => Some(
+            "Add a connection, then paste its address and credential into your directory's SCIM settings.",
+        ),
+        "console.identity_providers.empty_title" => Some("No identity providers connected"),
+        "console.identity_providers.expires" => Some("Expires {$when}"),
+        "console.identity_providers.form_heading" => Some("Add a connection"),
+        "console.identity_providers.heading" => Some("Identity providers"),
+        "console.identity_providers.kind_scim" => Some("SCIM provisioning"),
+        "console.identity_providers.last_used" => Some("Last used {$when}"),
+        "console.identity_providers.lifetime_hint" => {
+            Some("Use 0 for a credential that does not expire.")
+        }
+        "console.identity_providers.lifetime_label" => Some("Credential lifetime in days"),
+        "console.identity_providers.load_failed" => Some("Identity providers could not be loaded"),
+        "console.identity_providers.loading" => Some("Loading identity providers"),
+        "console.identity_providers.name_default" => Some("Directory"),
+        "console.identity_providers.name_label" => Some("Connection name"),
+        "console.identity_providers.never_used" => Some("Never used"),
+        "console.identity_providers.no_expiry" => Some("Does not expire"),
+        "console.identity_providers.overlap" => Some("Previous credential works until {$when}"),
+        "console.identity_providers.purpose" => Some(
+            "Let your directory create and remove users. Each connection has its own credential, limited to managing users and groups in this organisation.",
+        ),
+        "console.identity_providers.reveal_address" => Some("Address"),
+        "console.identity_providers.reveal_body" => Some(
+            "It is shown only once. Paste it, with the address below, into your directory's SCIM settings.",
+        ),
+        "console.identity_providers.reveal_created_title" => Some("Copy this credential now"),
+        "console.identity_providers.reveal_credential" => Some("Credential"),
+        "console.identity_providers.reveal_done" => Some("I have saved it"),
+        "console.identity_providers.reveal_rotated_title" => Some("New credential issued"),
+        "console.identity_providers.revoke_body" => Some(
+            "Its credentials stop working at once and the directory can no longer manage users. No other connection or person is affected.",
+        ),
+        "console.identity_providers.revoke_title" => Some("Revoke {$name}?"),
+        "console.identity_providers.rotate_body" => Some(
+            "A new credential is issued. The current one keeps working for a short overlap so you can update your directory. No other connection or person is affected.",
+        ),
+        "console.identity_providers.rotate_title" => Some("Rotate the credential for {$name}?"),
+        "console.identity_providers.state_active" => Some("Active"),
+        "console.identity_providers.state_revoked" => Some("Revoked"),
         "console.notification.digest" => Some("Compliance digest"),
         "console.policy.history_after" => Some("After"),
         "console.policy.history_approver" => Some("Approved by {$value}"),
@@ -4351,6 +4405,10 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "route.settings.general" => Some("General"),
         "route.settings.general.purpose" => {
             Some("What is our organisation called, and where is its data kept?")
+        }
+        "route.settings.identity_providers" => Some("Identity providers"),
+        "route.settings.identity_providers.purpose" => {
+            Some("Which directories may create and remove our users?")
         }
         "route.settings.keys" => Some("Keys & roster"),
         "route.settings.keys.purpose" => Some("Which keys protect our data, and who may approve?"),

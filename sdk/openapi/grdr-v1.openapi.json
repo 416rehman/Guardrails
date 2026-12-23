@@ -4112,6 +4112,46 @@
       "mcpExposed": false
     },
     {
+      "service": "grdr.api.tenancy.v1alpha1.IdentityProviderService",
+      "method": "ListIdentityProviders",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.IdentityProviderService/ListIdentityProviders",
+      "permission": "idp.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.IdentityProviderService",
+      "method": "CreateIdentityProvider",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.IdentityProviderService/CreateIdentityProvider",
+      "permission": "idp.manage",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.IdentityProviderService",
+      "method": "RotateIdentityProviderCredential",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.IdentityProviderService/RotateIdentityProviderCredential",
+      "permission": "idp.manage",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.IdentityProviderService",
+      "method": "RevokeIdentityProvider",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.IdentityProviderService/RevokeIdentityProvider",
+      "permission": "idp.manage",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.IdentityProviderService",
+      "method": "DeleteIdentityProvider",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.IdentityProviderService/DeleteIdentityProvider",
+      "permission": "idp.manage",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
       "service": "grdr.api.operations.v1alpha1.OperationsService",
       "method": "GetOperation",
       "connectPath": "/grdr.api.operations.v1alpha1.OperationsService/GetOperation",
@@ -4192,7 +4232,7 @@
       "mcpExposed": false
     }
   ],
-  "x-grdr-descriptor-files": 49,
+  "x-grdr-descriptor-files": 50,
   "components": {
     "securitySchemes": {
       "bearerAuth": {

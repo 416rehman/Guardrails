@@ -4,6 +4,7 @@
 pub mod activity;
 pub mod activity_lens;
 pub mod activity_reads;
+pub mod identity_provider;
 pub mod inventory;
 pub mod inventory_connect;
 pub mod operations;

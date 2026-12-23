@@ -32,6 +32,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::federation::FederationState;
+use crate::federation::idp_connection::issue_credential_for_test;
 use crate::federation::ledger::TokenUseLedger;
 use crate::federation::mcp_access::ResourceTokenError;
 use crate::federation::types::FedError;
@@ -1355,11 +1356,13 @@ async fn token_exchange_validates_actor_token_instance_sponsor_and_spiffe() {
     register("agi_actor_ok", "usr_alice").await;
     register("agi_actor_retire", "usr_alice").await;
     register("agi_actor_race", "usr_alice").await;
+    let credential = issue_credential_for_test(&h.fed.app, "org-default").await;
+    let scim = Some(credential.as_str());
     let (scim_add, actor_user) = send_json(
         &h.app,
         "POST",
         "/scim/v2/Users",
-        CONSOLE,
+        scim,
         &[],
         Some(serde_json::json!({
             "externalId": "usr_actor_scim",
@@ -1466,7 +1469,7 @@ async fn token_exchange_validates_actor_token_instance_sponsor_and_spiffe() {
     assert_eq!(ex_ret_st, StatusCode::FORBIDDEN);
 
     // Orphaned actor instance after SCIM sponsor deletion is refused.
-    let (scim_del_st, _) = send_json(&h.app, "DELETE", &actor_user_path, CONSOLE, &[], None).await;
+    let (scim_del_st, _) = send_json(&h.app, "DELETE", &actor_user_path, scim, &[], None).await;
     assert_eq!(scim_del_st, StatusCode::NO_CONTENT);
     let (ex_scim_st, _) = send_json(
         &h.app,

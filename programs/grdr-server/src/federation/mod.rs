@@ -17,6 +17,8 @@ mod enrol_rules_api;
 mod enrol_rules_tests;
 mod enrol_validate;
 mod id_jag;
+pub(crate) mod idp_connection;
+pub(crate) mod idp_credential;
 mod instances;
 mod instances_ops;
 mod issuance;
@@ -33,6 +35,7 @@ mod oauth_token;
 mod oidc;
 mod oidc_authzen;
 mod persist;
+mod provisioning_auth;
 mod route_permissions;
 mod runtime;
 mod scim;
@@ -66,6 +69,7 @@ use crate::http_routes::{
 #[cfg(test)]
 pub(crate) use mcp_access::TEST_SPONSOR;
 pub use persist::load_limits;
+pub use provisioning_auth::require_provisioning_auth;
 pub use scim_protocol::scim_error_envelope_middleware;
 pub use types::FederationState;
 
@@ -182,8 +186,24 @@ pub fn device_enrolment_routes(state: FederationState) -> Router<()> {
         .with_state(state)
 }
 
-pub fn try_protected_routes(state: FederationState) -> Result<Router<()>, RouteTableError> {
+/// The SCIM routes: reached only with the provisioning credential of an identity provider
+/// connection, and only for the permission its scope names.
+pub fn try_provisioning_routes(state: FederationState) -> Result<Router<()>, RouteTableError> {
     grdr_schema::scim::scim_contract().map_err(|err| RouteTableError::new(err.to_string()))?;
+    Ok(mount_owner_routes(
+        OwnerModule::Federation,
+        ListenerKind::Api,
+        RoutePlane::Console,
+        |spec| spec.auth == RouteAuth::Provisioning,
+        binding_for,
+    )?
+    .route_layer(axum::middleware::from_fn(
+        route_permissions::require_route_scope,
+    ))
+    .with_state(state))
+}
+
+pub fn try_protected_routes(state: FederationState) -> Result<Router<()>, RouteTableError> {
     let router = mount_owner_routes(
         OwnerModule::Federation,
         ListenerKind::Api,

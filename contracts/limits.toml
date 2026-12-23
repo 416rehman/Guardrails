@@ -315,6 +315,15 @@ service_accounts_max = 500
 service_account_name_max_chars = 80
 service_account_token_default_days = 30
 service_account_token_max_days = 90
+# Identity provider connections one organisation may hold, the longest name one carries, in
+# characters, how many days a provisioning credential may live, how long the previous credential
+# keeps working after a rotation, and how often a connection's last use is written
+# (design/21 section 6).
+identity_providers_max = 50
+identity_provider_name_max_chars = 80
+identity_provider_credential_max_days = 365
+identity_provider_rotation_overlap_secs = 86400
+identity_provider_last_used_secs = 60
 
 [server.preflight]
 backup_max_age_hours = 24

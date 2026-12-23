@@ -90,6 +90,11 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "service_account_name_max_chars",
             "service_account_token_default_days",
             "service_account_token_max_days",
+            "identity_providers_max",
+            "identity_provider_name_max_chars",
+            "identity_provider_credential_max_days",
+            "identity_provider_rotation_overlap_secs",
+            "identity_provider_last_used_secs",
         ],
     ),
     (

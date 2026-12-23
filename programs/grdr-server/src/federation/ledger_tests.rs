@@ -20,6 +20,7 @@ use tokio::sync::Barrier;
 use uuid::Uuid;
 
 use crate::federation::FederationState;
+use crate::federation::idp_connection::issue_credential_for_test;
 use crate::federation::ledger::{TOKEN_USE_PRUNE_LEASE, TokenUseLedger};
 use crate::federation::ledger_revocation::{AccessTokenCheck, TokenBinding};
 use crate::federation::mcp_access::ResourceTokenError;
@@ -118,12 +119,12 @@ pub(super) async fn setup_tenant_fixtures(
     idp_ring: &TokenKeyRing,
     ssf_ring: &TokenKeyRing,
 ) {
-    let tok = Some("console-secret");
+    let credential = issue_credential_for_test(&fed.app, "org-default").await;
     let (st_scim, _) = send_json(
         app,
         "POST",
         "/scim/v2/Users",
-        tok,
+        Some(credential.as_str()),
         &[],
         Some(serde_json::json!({
             "externalId": "usr_alice",
@@ -138,7 +139,7 @@ pub(super) async fn setup_tenant_fixtures(
         app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "local_agi_id": "agi_rep_1",
@@ -157,7 +158,7 @@ pub(super) async fn setup_tenant_fixtures(
         app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "kind": "idp_jag",
@@ -172,7 +173,7 @@ pub(super) async fn setup_tenant_fixtures(
         app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "kind": "ssf_transmitter",
@@ -327,7 +328,7 @@ async fn cross_replica_one_time_tokens_revocations_restart_and_pruning() {
         &app_a,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RevokeLease",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({ "scope": "instance", "target_id": "agi_rep_1" })),
     )
@@ -761,11 +762,12 @@ async fn single_federation_state_per_server_wiring_and_no_prod_from_app() {
         fed_for_router,
     );
 
+    let credential = issue_credential_for_test(&fed.app, "org-default").await;
     let (status, _) = send_json(
         &app,
         "POST",
         "/scim/v2/Users",
-        Some("console-secret"),
+        Some(credential.as_str()),
         &[],
         Some(serde_json::json!({
             "externalId": "usr_single_1",

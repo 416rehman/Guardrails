@@ -15,7 +15,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
-use crate::auth::AuthContext;
+use crate::auth::{AuthContext, PrincipalKind};
 
 use super::runtime::{api_denied, require_console_permission};
 use super::types::FederationState;
@@ -76,6 +76,19 @@ fn declared_methods(path: &str) -> Option<String> {
     (!methods.is_empty()).then(|| methods.join(", "))
 }
 
+/// The permission a request's route needs, or the refusal when `routes.json` names none.
+fn required_permission(
+    matched: Option<&MatchedPath>,
+    request: &Request<Body>,
+) -> Result<&'static str, Response> {
+    let path = matched.map(MatchedPath::as_str);
+    let permission = path.and_then(|p| permission_for(request.method().as_str(), p));
+    permission.ok_or_else(|| match path.and_then(declared_methods) {
+        Some(allow) => (StatusCode::METHOD_NOT_ALLOWED, [(ALLOW, allow)]).into_response(),
+        None => api_denied("this route names no permission, so it is refused").into_response(),
+    })
+}
+
 /// Runs a federation route only for a console caller whose roles grant the route's permission.
 pub(super) async fn require_route_permission(
     State(st): State<FederationState>,
@@ -83,17 +96,36 @@ pub(super) async fn require_route_permission(
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    let path = matched.as_ref().map(MatchedPath::as_str);
-    let permission = path.and_then(|p| permission_for(request.method().as_str(), p));
-    let Some(permission) = permission else {
-        return match path.and_then(declared_methods) {
-            Some(allow) => (StatusCode::METHOD_NOT_ALLOWED, [(ALLOW, allow)]).into_response(),
-            None => api_denied("this route names no permission, so it is refused").into_response(),
-        };
+    let permission = match required_permission(matched.as_ref(), &request) {
+        Ok(permission) => permission,
+        Err(refusal) => return refusal,
     };
     let auth = request.extensions().get::<AuthContext>();
     if let Err(err) = require_console_permission(&st.app, auth, permission) {
         return err.into_response();
+    }
+    next.run(request).await
+}
+
+/// Runs a federation route only for a provisioning credential whose scope names the route's
+/// permission. A credential holds no role, so nothing but its scope can grant.
+pub(super) async fn require_route_scope(
+    matched: Option<MatchedPath>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let permission = match required_permission(matched.as_ref(), &request) {
+        Ok(permission) => permission,
+        Err(refusal) => return refusal,
+    };
+    let in_scope = request
+        .extensions()
+        .get::<AuthContext>()
+        .is_some_and(|auth| {
+            auth.kind == PrincipalKind::IdentityProvider && auth.has_token_scope(permission)
+        });
+    if !in_scope {
+        return api_denied("this credential's scope does not include this route").into_response();
     }
     next.run(request).await
 }
@@ -128,7 +160,7 @@ mod tests {
     }
 
     /// Every declared route refuses a console caller whose roles grant nothing, before the handler
-    /// reads the request.
+    /// reads the request; the SCIM routes refuse every console caller.
     #[tokio::test]
     async fn every_route_refuses_a_caller_without_its_permission() {
         use axum::http::StatusCode;
@@ -162,13 +194,12 @@ mod tests {
                 .body(Body::from("{}"))
                 .unwrap();
             let status = app.clone().oneshot(request).await.unwrap().status();
-            assert_eq!(
-                status,
-                StatusCode::FORBIDDEN,
-                "{} {}",
-                route.method,
-                route.path
-            );
+            let expected = if route.path.starts_with("/scim/") {
+                StatusCode::UNAUTHORIZED
+            } else {
+                StatusCode::FORBIDDEN
+            };
+            assert_eq!(status, expected, "{} {}", route.method, route.path);
         }
     }
 }

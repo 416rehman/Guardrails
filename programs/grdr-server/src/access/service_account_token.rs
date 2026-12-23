@@ -34,15 +34,15 @@ pub(super) struct TokenOwner {
 }
 
 /// A token as minted: the secret to hand over once, and what is stored of it.
-pub(super) struct MintedToken {
+pub(crate) struct MintedToken {
     pub secret: Zeroizing<String>,
     pub sha256: String,
     pub preview: String,
 }
 
-/// What every token starts with: the brand's wire namespace and the kind of secret, so a secret
-/// scanner can tell whose it is.
-fn token_prefix() -> Result<String, ApiError> {
+/// What every token of `kind` starts with: the brand's wire namespace and the kind of secret, so a
+/// secret scanner can tell whose it is.
+pub(crate) fn prefix_for(kind: &str) -> Result<String, ApiError> {
     let manifest = grdr_schema::brand::embedded().map_err(|e| {
         refusal::internal(
             "BRAND_UNAVAILABLE",
@@ -50,11 +50,16 @@ fn token_prefix() -> Result<String, ApiError> {
             "Check the server log and restart.",
         )
     })?;
-    Ok(format!("{}_{TOKEN_KIND}", manifest.identity.namespace))
+    Ok(format!("{}_{kind}", manifest.identity.namespace))
 }
 
 pub(super) fn mint() -> Result<MintedToken, ApiError> {
-    let prefix = token_prefix()?;
+    mint_for(TOKEN_KIND)
+}
+
+/// A fresh 256-bit secret of `kind`, with its digest and preview.
+pub(crate) fn mint_for(kind: &str) -> Result<MintedToken, ApiError> {
+    let prefix = prefix_for(kind)?;
     let mut random = Zeroizing::new([0_u8; SECRET_KEY_LEN]);
     fill_random(random.as_mut()).map_err(|e| {
         refusal::internal(
@@ -77,7 +82,7 @@ pub(super) fn token_owner(kv: &DurableKv, sha256: &str) -> Result<Option<TokenOw
     Ok(kv.get::<TokenOwner>(TOKEN_INDEX, sha256)?.map(|v| v.value))
 }
 
-pub(super) fn now(kv: &DurableKv) -> Timestamp {
+pub(crate) fn now(kv: &DurableKv) -> Timestamp {
     kv.trusted_clock()
         .ok()
         .flatten()
@@ -92,7 +97,7 @@ pub(crate) fn authenticate(
     token: &str,
     headers: &HeaderMap,
 ) -> Option<AuthContext> {
-    if !token.starts_with(&token_prefix().ok()?) {
+    if !token.starts_with(&prefix_for(TOKEN_KIND).ok()?) {
         return None;
     }
     let sha256 = sha256_hex(token.as_bytes());

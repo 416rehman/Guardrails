@@ -34,6 +34,7 @@ import { ProviderWorkbenchPage } from "./pages/ProviderWorkbenchPage";
 import { RespondPage, type RespondPageId } from "./pages/RespondPage";
 import { ReviewQueuePage } from "./pages/ReviewQueuePage";
 import { SessionsPage, isSessionViewMode } from "./pages/SessionsPage";
+import { IdentityProvidersPage } from "./pages/IdentityProvidersPage";
 import { SettingsPrivacyPage } from "./pages/SettingsPrivacyPage";
 import { TesterPage } from "./pages/TesterPage";
 import { UsersPage } from "./pages/UsersPage";
@@ -299,6 +300,7 @@ const routeComponents: Record<ConsoleWebScreenId, RouteComponent> = {
   "inventory.users": UsersRouteView,
   "inventory.devices.add": () => <InventoryRouteView page="inventory.devices.add" />,
   "coverage.overview": CoverageRouteView,
+  "settings.identity_providers": IdentityProvidersPage,
   "settings.privacy": SettingsRouteView,
   "settings.frameworks": ComplianceRouteView,
   workbench: ProviderRouteView,

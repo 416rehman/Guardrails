@@ -819,6 +819,246 @@ max = 40
 risk = "normal"
 msg = "User mode (requests only)"
 
+["console.identity_providers.heading"]
+desc = "Identity providers page heading"
+max = 32
+risk = "normal"
+msg = "Identity providers"
+
+["console.identity_providers.purpose"]
+desc = "Identity providers page description under the heading"
+max = 160
+risk = "normal"
+msg = "Let your directory create and remove users. Each connection has its own credential, limited to managing users and groups in this organisation."
+
+["console.identity_providers.kind_scim"]
+desc = "Identity provider connection kind: SCIM provisioning"
+max = 24
+risk = "normal"
+msg = "SCIM provisioning"
+
+["console.identity_providers.state_active"]
+desc = "Identity provider connection state: its credential works"
+max = 16
+risk = "normal"
+msg = "Active"
+
+["console.identity_providers.state_revoked"]
+desc = "Identity provider connection state: its credentials were ended"
+max = 16
+risk = "normal"
+msg = "Revoked"
+
+["console.identity_providers.credential_preview"]
+desc = "Identity provider row: the start of the current credential, which tells credentials apart; preview is the start of the credential"
+max = 48
+risk = "normal"
+msg = "Credential {$preview}"
+
+["console.identity_providers.expires"]
+desc = "Identity provider row: when the current credential stops working; when is a date and time"
+max = 40
+risk = "normal"
+msg = "Expires {$when}"
+
+["console.identity_providers.no_expiry"]
+desc = "Identity provider row: the current credential has no end date"
+max = 24
+risk = "normal"
+msg = "Does not expire"
+
+["console.identity_providers.overlap"]
+desc = "Identity provider row after a rotation: when the previous credential stops working; when is a date and time"
+max = 72
+risk = "normal"
+msg = "Previous credential works until {$when}"
+
+["console.identity_providers.last_used"]
+desc = "Identity provider row: when the directory last signed in; when is a date and time"
+max = 40
+risk = "normal"
+msg = "Last used {$when}"
+
+["console.identity_providers.never_used"]
+desc = "Identity provider row: the directory has not signed in yet"
+max = 24
+risk = "normal"
+msg = "Never used"
+
+["console.identity_providers.action_rotate"]
+desc = "Identity provider row button: issue a new credential"
+max = 24
+risk = "normal"
+msg = "Rotate credential"
+
+["console.identity_providers.action_revoke"]
+desc = "Identity provider row button and dialog confirm: end the connection credentials"
+max = 16
+risk = "normal"
+msg = "Revoke"
+
+["console.identity_providers.action_delete"]
+desc = "Identity provider row button and dialog confirm: remove a revoked connection"
+max = 16
+risk = "normal"
+msg = "Delete"
+
+["console.identity_providers.action_cancel"]
+desc = "Identity provider dialog button: leave without changing anything"
+max = 16
+risk = "normal"
+msg = "Cancel"
+
+["console.identity_providers.empty_title"]
+desc = "Identity providers empty state title: no connection exists yet"
+max = 48
+risk = "normal"
+msg = "No identity providers connected"
+
+["console.identity_providers.empty_body"]
+desc = "Identity providers empty state: what to do next"
+max = 120
+risk = "normal"
+msg = "Add a connection, then paste its address and credential into your directory's SCIM settings."
+
+["console.identity_providers.loading"]
+desc = "Identity providers page while the list loads"
+max = 40
+risk = "normal"
+msg = "Loading identity providers"
+
+["console.identity_providers.load_failed"]
+desc = "Identity providers page when the list could not be read"
+max = 56
+risk = "normal"
+msg = "Identity providers could not be loaded"
+
+["console.identity_providers.form_heading"]
+desc = "Identity providers form heading: add a connection"
+max = 32
+risk = "normal"
+msg = "Add a connection"
+
+["console.identity_providers.name_label"]
+desc = "Identity providers form field label: what the connection is called"
+max = 32
+risk = "normal"
+msg = "Connection name"
+
+["console.identity_providers.name_default"]
+desc = "Identity providers form: the suggested connection name"
+max = 24
+risk = "normal"
+msg = "Directory"
+
+["console.identity_providers.lifetime_label"]
+desc = "Identity providers form field label: days the first credential lives"
+max = 40
+risk = "normal"
+msg = "Credential lifetime in days"
+
+["console.identity_providers.lifetime_hint"]
+desc = "Identity providers form hint under the lifetime field"
+max = 64
+risk = "normal"
+msg = "Use 0 for a credential that does not expire."
+
+["console.identity_providers.create"]
+desc = "Identity providers form button: create the connection"
+max = 24
+risk = "normal"
+msg = "Add connection"
+
+["console.identity_providers.reveal_created_title"]
+desc = "Dialog title after a connection is created: the credential is shown once"
+max = 40
+risk = "normal"
+msg = "Copy this credential now"
+
+["console.identity_providers.reveal_rotated_title"]
+desc = "Dialog title after a credential is rotated: the new credential is shown once"
+max = 40
+risk = "normal"
+msg = "New credential issued"
+
+["console.identity_providers.reveal_body"]
+desc = "Dialog text under the title: the credential is shown once and where it goes"
+max = 120
+risk = "normal"
+msg = "It is shown only once. Paste it, with the address below, into your directory's SCIM settings."
+
+["console.identity_providers.reveal_address"]
+desc = "Dialog field label: the address a directory is pointed at"
+max = 16
+risk = "normal"
+msg = "Address"
+
+["console.identity_providers.reveal_credential"]
+desc = "Dialog field label: the provisioning credential"
+max = 16
+risk = "normal"
+msg = "Credential"
+
+["console.identity_providers.copy"]
+desc = "Dialog button: copy a value to the clipboard"
+max = 16
+risk = "normal"
+msg = "Copy"
+
+["console.identity_providers.copied"]
+desc = "Dialog status after a value was copied to the clipboard"
+max = 16
+risk = "normal"
+msg = "Copied"
+
+["console.identity_providers.reveal_done"]
+desc = "Dialog button: the credential has been saved elsewhere"
+max = 24
+risk = "normal"
+msg = "I have saved it"
+
+["console.identity_providers.rotate_title"]
+desc = "Rotate dialog title; name is the connection name"
+max = 64
+risk = "normal"
+msg = "Rotate the credential for {$name}?"
+
+["console.identity_providers.rotate_body"]
+desc = "Rotate dialog text: what happens to the current credential and who is affected"
+max = 200
+risk = "normal"
+msg = "A new credential is issued. The current one keeps working for a short overlap so you can update your directory. No other connection or person is affected."
+
+["console.identity_providers.action_rotate_confirm"]
+desc = "Rotate dialog confirm button"
+max = 16
+risk = "normal"
+msg = "Rotate"
+
+["console.identity_providers.revoke_title"]
+desc = "Revoke dialog title; name is the connection name"
+max = 48
+risk = "normal"
+msg = "Revoke {$name}?"
+
+["console.identity_providers.revoke_body"]
+desc = "Revoke dialog text: the credentials end at once and who is affected"
+max = 160
+risk = "normal"
+msg = "Its credentials stop working at once and the directory can no longer manage users. No other connection or person is affected."
+
+["console.identity_providers.delete_title"]
+desc = "Delete dialog title; name is the connection name"
+max = 48
+risk = "normal"
+msg = "Delete {$name}?"
+
+["console.identity_providers.delete_body"]
+desc = "Delete dialog text: the revoked connection leaves the list"
+max = 80
+risk = "normal"
+msg = "The revoked connection is removed from this list."
+
 ["kit.view-state.loading"]
 desc = "Default label of a view that is waiting for its data"
 max = 16

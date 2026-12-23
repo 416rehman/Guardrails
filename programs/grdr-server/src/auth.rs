@@ -489,12 +489,12 @@ pub async fn require_dedicated_operator_auth(
     )
 }
 
-fn unauthorized_response(request_id: &str, message: &str, next_step: &str) -> Response {
+pub(crate) fn unauthorized_response(request_id: &str, message: &str, next_step: &str) -> Response {
     let err = ApiError::unauthenticated(message, next_step);
     encode_connect_error(WireEncoding::Json, request_id, &err)
 }
 
-fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     let (scheme, token) =
         single_header(headers, header::AUTHORIZATION.as_str())?.split_once(' ')?;
     let token = token.trim_start_matches(' ');

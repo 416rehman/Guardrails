@@ -566,7 +566,6 @@ async fn all_conditions_enabled_coverage_and_realm_isolation() {
     for (method, path) in [
         (HttpMethod::Post, "/oauth2/device_authorize"),
         (HttpMethod::Get, "/oauth2/status-list"),
-        (HttpMethod::Get, "/scim/v2/Users"),
     ] {
         assert_eq!(
             send_probe(&console_router, method, path).await,
@@ -585,6 +584,28 @@ async fn all_conditions_enabled_coverage_and_realm_isolation() {
             StatusCode::NOT_FOUND
         );
     }
+    for token in [
+        "test-console-token",
+        "no-roles-token",
+        "test-operator-token",
+    ] {
+        assert_eq!(
+            send_authed_probe(
+                &console_router,
+                HttpMethod::Get,
+                "/scim/v2/Users",
+                token,
+                &[]
+            )
+            .await,
+            StatusCode::UNAUTHORIZED,
+            "SCIM accepts only a provisioning credential"
+        );
+    }
+    assert_eq!(
+        send_probe(&console_router, HttpMethod::Get, "/scim/v2/Users").await,
+        StatusCode::UNAUTHORIZED
+    );
     assert_eq!(
         send_authed_probe(
             &console_router,

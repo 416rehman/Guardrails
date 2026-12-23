@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
 use crate::federation::FederationState;
+use crate::federation::idp_connection::issue_credential_for_test;
 use crate::federation::runtime::test_limits;
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
@@ -380,7 +381,7 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "local_agi_id": "agi_alice_1",
@@ -541,7 +542,7 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "kind": "idp_jag",
@@ -612,7 +613,7 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "local_agi_id": "agi_disc_1",
@@ -631,7 +632,7 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
             &app,
             "POST",
             "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
-            tok,
+            Some("console-secret"),
             &[],
             Some(serde_json::json!({
                 "kind": "idp_jag",
@@ -857,7 +858,7 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({"local_agi_id": "agi_disc_2", "org_id": "org-default"})),
     )
@@ -1123,7 +1124,9 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         .with_placed_fleet_key();
     let issuer = FederationState::TEST_PUBLIC_URL.to_owned();
     let app = routes::build_router_with_security(state.clone(), None, test_security_config());
-    let tok = Some("console-secret");
+    let credential = issue_credential_for_test(&state, crate::auth::DEFAULT_TENANT).await;
+    let tok = Some(credential.as_str());
+    let acme_credential = issue_credential_for_test(&state, "org-acme").await;
 
     let (st_unauth, _) = send_json(&app, "GET", "/scim/v2/Users", None, &[], None).await;
     assert_eq!(st_unauth, StatusCode::UNAUTHORIZED);
@@ -1165,7 +1168,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "GET",
         &format!("/scim/v2/Users/{u1_id}"),
-        Some("acme-admin"),
+        Some(acme_credential.as_str()),
         &[],
         None,
     )
@@ -1179,7 +1182,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "GET",
         &format!("/scim/v2/Users/{u1_id}"),
-        Some("ordinary-caller"),
+        tok,
         &[],
         None,
     )
@@ -1215,7 +1218,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "deployment_key_id": user_dev_key.key.id,
@@ -1252,7 +1255,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "local_agi_id": "agi_cross",
@@ -1267,7 +1270,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "local_agi_id": "agi_worker_1",
@@ -1280,15 +1283,8 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
     assert_eq!(st_inst, StatusCode::OK);
     assert_eq!(inst["instance"]["lifecycle"], "active");
 
-    let (st_agents_al2, agents_al2) = send_json(
-        &app,
-        "GET",
-        "/scim/v2/Agents",
-        Some("ordinary-caller"),
-        &[],
-        None,
-    )
-    .await;
+    let (st_agents_al2, agents_al2) =
+        send_json(&app, "GET", "/scim/v2/Agents", tok, &[], None).await;
     assert_eq!(st_agents_al2, StatusCode::OK);
     assert_eq!(
         agents_al2["Resources"][0]["urn:ietf:params:scim:schemas:extension:agent:2.0:Agent"]["assurance_level"],
@@ -1311,7 +1307,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "POST",
         "/oauth2/device_authorize",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "user_code": uc_rev,
@@ -1345,7 +1341,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RevokeLease",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({"scope": "instance", "target_id": "agi_worker_1"})),
     )
@@ -1381,7 +1377,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "POST",
         "/oauth2/transaction-token",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "subject_token": revoked_jwt,
@@ -1410,15 +1406,8 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
     assert_eq!(deprov["id"], u1_id);
     assert_eq!(deprov["active"], false);
 
-    let (st_agents_al0, agents_al0) = send_json(
-        &app,
-        "GET",
-        "/scim/v2/Agents",
-        Some("ordinary-caller"),
-        &[],
-        None,
-    )
-    .await;
+    let (st_agents_al0, agents_al0) =
+        send_json(&app, "GET", "/scim/v2/Agents", tok, &[], None).await;
     assert_eq!(st_agents_al0, StatusCode::OK);
     assert_eq!(
         agents_al0["Resources"][0]["urn:ietf:params:scim:schemas:extension:agent:2.0:Agent"]["assurance_level"],
@@ -1440,7 +1429,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "POST",
         "/ssf/poll",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({"maxEvents": 5, "returnImmediately": true})),
     )
@@ -1448,7 +1437,15 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
     assert_eq!(st_poll, StatusCode::OK);
     assert!(!poll["sets"].as_object().expect("sets").is_empty());
 
-    let (st_sl, sl) = send_json(&app, "GET", "/oauth2/status-list", tok, &[], None).await;
+    let (st_sl, sl) = send_json(
+        &app,
+        "GET",
+        "/oauth2/status-list",
+        Some("console-secret"),
+        &[],
+        None,
+    )
+    .await;
     assert_eq!(st_sl, StatusCode::OK);
     assert_eq!(sl["bits"], 1);
 
@@ -1474,7 +1471,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "POST",
         "/ssf/events",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({"events": {}})),
     )
@@ -1485,7 +1482,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "POST",
         "/ssf/events",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({"set": signed_set})),
     )
@@ -1496,7 +1493,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "kind": "ssf_transmitter",
@@ -1511,7 +1508,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "POST",
         "/ssf/events",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({"set": signed_set})),
     )
@@ -1522,7 +1519,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "POST",
         "/ssf/events",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({"set": signed_set})),
     )
@@ -1539,7 +1536,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "POST",
         "/ssf/events",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({"set": stale_set_jwt})),
     )
@@ -1550,7 +1547,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "agi_id": "agi_worker_1",
@@ -1585,7 +1582,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",
-        tok,
+        Some("console-secret"),
         &wrong_refs,
         Some(accept_body.clone()),
     )
@@ -1632,7 +1629,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RecordOutwardReceipt",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "agi_id": "agi_worker_1",
@@ -1663,7 +1660,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RetireInstance",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({"agi_id": "agi_worker_1"})),
     )
@@ -1674,7 +1671,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/ReportRetiredSeen",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({"agi_id": "agi_worker_1", "session_id": "ses_ghost"})),
     )
@@ -1686,7 +1683,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "local_agi_id": "agi_worker_1",
@@ -1731,7 +1728,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         &app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "deployment_key_id": user_key.key.id,
@@ -1751,7 +1748,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         &app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "deployment_key_id": user_key.key.id,
@@ -1768,7 +1765,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         &app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "deployment_key_id": user_key.key.id,
@@ -1800,7 +1797,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         &app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "deployment_key_id": prot_key.key.id,
@@ -1819,7 +1816,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         &app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "deployment_key_id": prot_key.key.id,
@@ -1845,7 +1842,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "kind": "workload_oidc",
@@ -1877,7 +1874,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         &app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/ValidateMdmArtifact",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "vendor": "jamf",
@@ -1891,7 +1888,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         &app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/ValidateMdmArtifact",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "vendor": "jamf",
@@ -1905,7 +1902,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         &app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/ValidateMdmArtifact",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "vendor": "fleet",
@@ -1923,7 +1920,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         &app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/ValidateMdmArtifact",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "vendor": "fleet",
@@ -1937,7 +1934,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         &app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/ValidateMdmArtifact",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "vendor": "fleet",
@@ -1951,7 +1948,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         &app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/ValidateMdmArtifact",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "vendor": "fleet",
@@ -1965,7 +1962,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         &app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/ValidateMdmArtifact",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "vendor": "fleet",
@@ -1979,7 +1976,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         &app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/ValidateMdmArtifact",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "vendor": "fleet",
@@ -1993,7 +1990,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         &app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/CheckGoldenImagePrepare",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "os": "win11",
@@ -2190,7 +2187,6 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
         test_security_config(),
         fed.clone(),
     );
-    let tok = Some("console-secret");
 
     let key = state
         .create_deployment_key(
@@ -2213,7 +2209,7 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
         &app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "deployment_key_id": key.key.id,
@@ -2234,7 +2230,7 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
         &app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "deployment_key_id": key.key.id,
@@ -2275,7 +2271,7 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
         &app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "deployment_key_id": key.key.id,
@@ -2456,7 +2452,7 @@ async fn id_jag_and_device_code_bind_registered_sponsor_before_restart() {
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
-        tok,
+        Some("console-secret"),
         &[],
         Some(serde_json::json!({
             "kind": "idp_jag",
@@ -2472,7 +2468,7 @@ async fn id_jag_and_device_code_bind_registered_sponsor_before_restart() {
             &app,
             "POST",
             "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
-            tok,
+            Some("console-secret"),
             &[],
             Some(serde_json::json!({
                 "local_agi_id": agi_id,
@@ -2668,6 +2664,7 @@ async fn transfer_sponsor_accept_refuses_step_up_proofs_without_server_nonce() {
     sec.step_up_public_keys
         .insert("usr_alice".into(), step_kp.public_key_b64());
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let credential = issue_credential_for_test(&state, crate::auth::DEFAULT_TENANT).await;
     let app = routes::build_router_with_security(state, None, sec);
 
     // Seed sponsor and agent instance in org-default before testing accept confirmation.
@@ -2675,7 +2672,7 @@ async fn transfer_sponsor_accept_refuses_step_up_proofs_without_server_nonce() {
         &app,
         "POST",
         "/scim/v2/Users",
-        Some("console-secret"),
+        Some(credential.as_str()),
         &[],
         Some(serde_json::json!({
             "externalId": "usr_sponsor_seed",
@@ -2795,11 +2792,12 @@ async fn federation_multi_org_audit_entries_never_leak_to_default_tenant() {
         fed.clone(),
     );
 
+    let acme_credential = issue_credential_for_test(&state, "org-acme").await;
     let (st_scim, _) = send_json(
         &app,
         "POST",
         "/scim/v2/Users",
-        Some("acme-admin"),
+        Some(acme_credential.as_str()),
         &[],
         Some(serde_json::json!({
             "externalId": "usr_acme_scim_1",

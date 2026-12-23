@@ -18,6 +18,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::federation::FederationState;
+use crate::federation::idp_connection::issue_credential_for_test;
 use crate::federation::ledger::TokenUseLedger;
 use crate::federation::ledger_revocation::{RevokedTarget, RevokedTargetKind};
 use crate::federation::mcp_access::ResourceTokenError;
@@ -847,11 +848,12 @@ async fn a_revoked_sponsor_or_instance_cannot_mint_fresh_tokens_on_another_repli
     assert_eq!(auth_st, StatusCode::OK);
 
     // Provision and SCIM-delete usr_carol on replica A (replica B still sees agi_rep_3 Active).
+    let credential = issue_credential_for_test(&revoking.fed.app, "org-default").await;
     let (scim_add, carol) = send_json(
         &revoking.app,
         "POST",
         "/scim/v2/Users",
-        Some("console-secret"),
+        Some(credential.as_str()),
         &[],
         Some(serde_json::json!({
             "externalId": "usr_carol",
@@ -866,7 +868,7 @@ async fn a_revoked_sponsor_or_instance_cannot_mint_fresh_tokens_on_another_repli
         &revoking.app,
         "DELETE",
         &carol_path,
-        Some("console-secret"),
+        Some(credential.as_str()),
         &[],
         None,
     )

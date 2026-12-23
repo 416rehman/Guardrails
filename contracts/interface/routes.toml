@@ -1548,13 +1548,28 @@ requires = "server"
 permission = "idp.manage"
 
 [[route]]
+id = "settings.identity_providers"
+parent = "settings"
+kind = "settings-page"
+segment = "identity-providers"
+template = "settings"
+group = "organisation"
+order = 5
+title = "route.settings.identity_providers"
+purpose = "route.settings.identity_providers.purpose"
+scopes = ["organisation"]
+requires = "server"
+permission = "idp.manage"
+renderers = ["web"]
+
+[[route]]
 id = "settings.branding"
 parent = "settings"
 kind = "settings-page"
 segment = "branding"
 template = "settings"
 group = "organisation"
-order = 5
+order = 6
 title = "route.settings.branding"
 purpose = "route.settings.branding.purpose"
 scopes = ["organisation"]

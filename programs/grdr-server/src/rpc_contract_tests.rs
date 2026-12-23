@@ -25,6 +25,8 @@ use crate::store::{AppState, StorageBackend};
 
 #[path = "rpc_contract_hardening_tests.rs"]
 mod hardening;
+#[path = "rpc_identity_provider_tests.rs"]
+mod identity_providers;
 #[path = "rpc_service_account_tests.rs"]
 mod service_accounts;
 #[path = "rpc_suppressed_addresses_tests.rs"]

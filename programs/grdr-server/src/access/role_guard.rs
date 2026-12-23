@@ -137,7 +137,9 @@ fn summary(auth: &AuthContext, change: &RoleChange<'_>) -> String {
 pub(super) fn actor_suffix(auth: &AuthContext) -> String {
     let actor_kind = match auth.kind {
         PrincipalKind::Person => "human",
-        PrincipalKind::ServiceAccount | PrincipalKind::Device => "service",
+        PrincipalKind::ServiceAccount | PrincipalKind::Device | PrincipalKind::IdentityProvider => {
+            "service"
+        }
         PrincipalKind::AgentSession => "agent",
     };
     format!("realm: organisation; actor kind: {actor_kind}")

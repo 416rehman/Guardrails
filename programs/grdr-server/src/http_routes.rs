@@ -62,6 +62,7 @@ pub(crate) enum RouteAuth {
     Public,
     ConsoleSession,
     Bearer,
+    Provisioning,
     ClientAuth,
     VendorSignature,
     DeviceProof,

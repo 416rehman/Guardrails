@@ -13,6 +13,7 @@ pub(crate) const DEVICE_SELF_REPORT_UPDATE: &str = "device.self.report_update";
 pub(crate) const EXCEPTION_APPROVE: &str = "exception.approve";
 pub(crate) const FINDING_READ: &str = "finding.read";
 pub(crate) const FINDING_UPDATE: &str = "finding.update";
+pub(crate) const IDP_MANAGE: &str = "idp.manage";
 pub(crate) const IDP_READ: &str = "idp.read";
 pub(crate) const INVENTORY_READ: &str = "inventory.read";
 pub(crate) const OVERVIEW_READ: &str = "overview.read";
@@ -40,6 +41,7 @@ pub(crate) const ALL: &[&str] = &[
     EXCEPTION_APPROVE,
     FINDING_READ,
     FINDING_UPDATE,
+    IDP_MANAGE,
     IDP_READ,
     INVENTORY_READ,
     OVERVIEW_READ,

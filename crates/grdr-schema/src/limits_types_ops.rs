@@ -172,6 +172,11 @@ pub struct ServerTenancyLimits {
     pub service_account_name_max_chars: u32,
     pub service_account_token_default_days: u32,
     pub service_account_token_max_days: u32,
+    pub identity_providers_max: u32,
+    pub identity_provider_name_max_chars: u32,
+    pub identity_provider_credential_max_days: u32,
+    pub identity_provider_rotation_overlap_secs: u32,
+    pub identity_provider_last_used_secs: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

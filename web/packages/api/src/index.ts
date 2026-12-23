@@ -22,6 +22,14 @@ export {
   type RoleMutationOptions,
   type UpdateRolePayload,
 } from "./client-roles";
+export type {
+  CreateIdentityProviderPayload,
+  IdentityProviderEntry,
+  IdentityProviderKind,
+  IdentityProviderList,
+  IdentityProviderState,
+  IssuedCredential,
+} from "./client-identity-providers";
 export type * from "./client-support";
 export type { AgentKindCount, InventorySummary } from "./client-inventory";
 export type { DraftPolicyChange, DryRunRequest, DryRunVerdict } from "./client-tester";

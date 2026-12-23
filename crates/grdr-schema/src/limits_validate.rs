@@ -181,6 +181,26 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             u64::from(s.tenancy.service_account_token_default_days),
         ),
         (
+            "server.tenancy.identity_providers_max",
+            u64::from(s.tenancy.identity_providers_max),
+        ),
+        (
+            "server.tenancy.identity_provider_name_max_chars",
+            u64::from(s.tenancy.identity_provider_name_max_chars),
+        ),
+        (
+            "server.tenancy.identity_provider_credential_max_days",
+            u64::from(s.tenancy.identity_provider_credential_max_days),
+        ),
+        (
+            "server.tenancy.identity_provider_rotation_overlap_secs",
+            u64::from(s.tenancy.identity_provider_rotation_overlap_secs),
+        ),
+        (
+            "server.tenancy.identity_provider_last_used_secs",
+            u64::from(s.tenancy.identity_provider_last_used_secs),
+        ),
+        (
             "server.lake.row_group_max_rows",
             u64::from(s.lake.row_group_max_rows),
         ),

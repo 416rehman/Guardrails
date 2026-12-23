@@ -52,6 +52,12 @@ export const CONNECT_PATHS = {
   createRole: "/grdr.api.tenancy.v1alpha1.RoleService/CreateRole",
   updateRole: "/grdr.api.tenancy.v1alpha1.RoleService/UpdateRole",
   deleteRole: "/grdr.api.tenancy.v1alpha1.RoleService/DeleteRole",
+  listIdentityProviders: "/grdr.api.tenancy.v1alpha1.IdentityProviderService/ListIdentityProviders",
+  createIdentityProvider: "/grdr.api.tenancy.v1alpha1.IdentityProviderService/CreateIdentityProvider",
+  rotateIdentityProviderCredential:
+    "/grdr.api.tenancy.v1alpha1.IdentityProviderService/RotateIdentityProviderCredential",
+  revokeIdentityProvider: "/grdr.api.tenancy.v1alpha1.IdentityProviderService/RevokeIdentityProvider",
+  deleteIdentityProvider: "/grdr.api.tenancy.v1alpha1.IdentityProviderService/DeleteIdentityProvider",
   listApprovals: "/grdr.api.response.v1alpha1.ResponseService/ListApprovals",
   decideApproval: "/grdr.api.response.v1alpha1.ResponseService/DecideApproval",
   listFindings: "/grdr.api.response.v1alpha1.ResponseService/ListFindings",

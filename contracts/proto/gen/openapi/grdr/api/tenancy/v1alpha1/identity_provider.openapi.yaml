@@ -1,0 +1,549 @@
+openapi: 3.1.0
+info:
+  title: grdr.api.tenancy.v1alpha1
+  description: API documentation for grdr.api.tenancy.v1alpha1
+  version: 1.0.0
+paths:
+  /grdr.api.tenancy.v1alpha1.IdentityProviderService/CreateIdentityProvider:
+    post:
+      tags:
+        - grdr.api.tenancy.v1alpha1.IdentityProviderService
+      summary: CreateIdentityProvider
+      description: Creates a connection and returns its provisioning credential once.
+      operationId: grdr.api.tenancy.v1alpha1.IdentityProviderService.CreateIdentityProvider
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.CreateIdentityProviderRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.CreateIdentityProviderResponse'
+  /grdr.api.tenancy.v1alpha1.IdentityProviderService/DeleteIdentityProvider:
+    post:
+      tags:
+        - grdr.api.tenancy.v1alpha1.IdentityProviderService
+      summary: DeleteIdentityProvider
+      description: Removes a revoked connection's record.
+      operationId: grdr.api.tenancy.v1alpha1.IdentityProviderService.DeleteIdentityProvider
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.DeleteIdentityProviderRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.DeleteIdentityProviderResponse'
+  /grdr.api.tenancy.v1alpha1.IdentityProviderService/ListIdentityProviders:
+    get:
+      tags:
+        - grdr.api.tenancy.v1alpha1.IdentityProviderService
+      summary: ListIdentityProviders
+      description: Lists the organisation's connections with their last use.
+      operationId: grdr.api.tenancy.v1alpha1.IdentityProviderService.ListIdentityProviders.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListIdentityProvidersRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListIdentityProvidersResponse'
+    post:
+      tags:
+        - grdr.api.tenancy.v1alpha1.IdentityProviderService
+      summary: ListIdentityProviders
+      description: Lists the organisation's connections with their last use.
+      operationId: grdr.api.tenancy.v1alpha1.IdentityProviderService.ListIdentityProviders
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListIdentityProvidersRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.ListIdentityProvidersResponse'
+  /grdr.api.tenancy.v1alpha1.IdentityProviderService/RevokeIdentityProvider:
+    post:
+      tags:
+        - grdr.api.tenancy.v1alpha1.IdentityProviderService
+      summary: RevokeIdentityProvider
+      description: Ends a connection's credentials at once; the record stays so its history can be read.
+      operationId: grdr.api.tenancy.v1alpha1.IdentityProviderService.RevokeIdentityProvider
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.RevokeIdentityProviderRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.RevokeIdentityProviderResponse'
+  /grdr.api.tenancy.v1alpha1.IdentityProviderService/RotateIdentityProviderCredential:
+    post:
+      tags:
+        - grdr.api.tenancy.v1alpha1.IdentityProviderService
+      summary: RotateIdentityProviderCredential
+      description: Issues a connection a new credential and returns it once; the previous one keeps working for the overlap.
+      operationId: grdr.api.tenancy.v1alpha1.IdentityProviderService.RotateIdentityProviderCredential
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.RotateIdentityProviderCredentialRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.RotateIdentityProviderCredentialResponse'
+components:
+  schemas:
+    base64:
+      type: boolean
+      examples:
+        - false
+      title: base64
+      description: Specifies if the message query param is base64 encoded, which may be required for binary data
+    compression:
+      examples:
+        - gzip
+      title: compression
+      enum:
+        - identity
+        - gzip
+        - br
+      description: Which compression algorithm to use for this request
+    connect:
+      examples:
+        - v1
+      title: connect
+      enum:
+        - v1
+      description: Define the version of the Connect protocol
+    connect-protocol-version:
+      type: number
+      examples:
+        - 1
+      title: Connect-Protocol-Version
+      description: Define the version of the Connect protocol
+      const: 1
+    connect-timeout-header:
+      type: number
+      examples:
+        - 1000
+      title: Connect-Timeout-Ms
+      description: Define the timeout, in ms
+    connect.error:
+      type: object
+      properties:
+        code:
+          type: string
+          examples:
+            - not_found
+          enum:
+            - canceled
+            - unknown
+            - invalid_argument
+            - deadline_exceeded
+            - not_found
+            - already_exists
+            - permission_denied
+            - resource_exhausted
+            - failed_precondition
+            - aborted
+            - out_of_range
+            - unimplemented
+            - internal
+            - unavailable
+            - data_loss
+            - unauthenticated
+          description: The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code].
+        message:
+          type: string
+          description: A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/connect.error_details.Any'
+          description: A list of messages that carry the error details. There is no limit on the number of messages.
+      title: Connect Error
+      additionalProperties: true
+      description: 'Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation'
+    connect.error_details.Any:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`.'
+        value:
+          type: string
+          format: byte
+          description: The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field.
+        debug:
+          type: object
+          title: Debug
+          additionalProperties: true
+          description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+      additionalProperties: true
+      description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    encoding:
+      examples:
+        - json
+      title: encoding
+      enum:
+        - proto
+        - json
+      description: Define which encoding or 'Message-Codec' to use
+    grdr.api.tenancy.v1alpha1.CreateIdentityProviderRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          title: name
+          description: What the connection is for.
+        kind:
+          type: string
+          title: kind
+          description: 'The kind of connection: `scim`.'
+        credentialTtlDays:
+          type: integer
+          title: credential_ttl_days
+          description: Days the first credential lives; 0 asks for a credential that does not expire.
+      title: CreateIdentityProviderRequest
+      additionalProperties: false
+      description: Request for CreateIdentityProvider.
+    grdr.api.tenancy.v1alpha1.CreateIdentityProviderResponse:
+      type: object
+      properties:
+        provider:
+          title: provider
+          description: The stored connection.
+          $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.IdentityProvider'
+        plaintextCredential:
+          type: string
+          title: plaintext_credential
+          description: One-time plaintext credential, shown only here; the server keeps a digest.
+      title: CreateIdentityProviderResponse
+      additionalProperties: false
+      description: Response for CreateIdentityProvider.
+    grdr.api.tenancy.v1alpha1.DeleteIdentityProviderRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Connection id; it must already be revoked.
+      title: DeleteIdentityProviderRequest
+      additionalProperties: false
+      description: Request for DeleteIdentityProvider.
+    grdr.api.tenancy.v1alpha1.DeleteIdentityProviderResponse:
+      type: object
+      title: DeleteIdentityProviderResponse
+      additionalProperties: false
+      description: Response for DeleteIdentityProvider.
+    grdr.api.tenancy.v1alpha1.IdentityProvider:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Connection id, such as `idp_0193...`; minted by the server.
+        name:
+          type: string
+          title: name
+          description: What the connection is for, such as the name of the directory.
+        kind:
+          type: string
+          title: kind
+          description: 'The kind of connection: `scim`.'
+        state:
+          type: string
+          title: state
+          description: '`active` while the connection''s credential works, `revoked` once it does not.'
+        credentialPreview:
+          type: string
+          title: credential_preview
+          description: The start of the current credential, enough to tell credentials apart; never the credential.
+        credentialExpiresAt:
+          type: string
+          title: credential_expires_at
+          description: RFC 3339 time the current credential stops working; empty when it does not expire.
+        previousCredentialExpiresAt:
+          type: string
+          title: previous_credential_expires_at
+          description: RFC 3339 time the previous credential stops working after a rotation; empty when none does.
+        createdBy:
+          type: string
+          title: created_by
+          description: Principal that created the connection.
+        createdAt:
+          type: string
+          title: created_at
+          description: RFC 3339 time the connection was created.
+        lastUsedAt:
+          type: string
+          title: last_used_at
+          description: RFC 3339 time the directory last signed in with the connection; empty when it never has.
+      title: IdentityProvider
+      additionalProperties: false
+      description: 'An identity provider connection: one directory''s access to one organisation.'
+    grdr.api.tenancy.v1alpha1.ListIdentityProvidersRequest:
+      type: object
+      title: ListIdentityProvidersRequest
+      additionalProperties: false
+      description: Request for ListIdentityProviders.
+    grdr.api.tenancy.v1alpha1.ListIdentityProvidersResponse:
+      type: object
+      properties:
+        providers:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.IdentityProvider'
+          title: providers
+          description: The organisation's connections, ordered by id.
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+        scimBasePath:
+          type: string
+          title: scim_base_path
+          description: Path under the server's address that a directory is pointed at, such as `/scim/v2`.
+      title: ListIdentityProvidersResponse
+      additionalProperties: false
+      description: Response for ListIdentityProviders.
+    grdr.api.tenancy.v1alpha1.RevokeIdentityProviderRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Connection id.
+      title: RevokeIdentityProviderRequest
+      additionalProperties: false
+      description: Request for RevokeIdentityProvider.
+    grdr.api.tenancy.v1alpha1.RevokeIdentityProviderResponse:
+      type: object
+      properties:
+        provider:
+          title: provider
+          description: The stored connection, now revoked.
+          $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.IdentityProvider'
+      title: RevokeIdentityProviderResponse
+      additionalProperties: false
+      description: Response for RevokeIdentityProvider.
+    grdr.api.tenancy.v1alpha1.RotateIdentityProviderCredentialRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Connection id.
+        credentialTtlDays:
+          type: integer
+          title: credential_ttl_days
+          description: Days the new credential lives; 0 asks for a credential that does not expire.
+      title: RotateIdentityProviderCredentialRequest
+      additionalProperties: false
+      description: Request for RotateIdentityProviderCredential.
+    grdr.api.tenancy.v1alpha1.RotateIdentityProviderCredentialResponse:
+      type: object
+      properties:
+        provider:
+          title: provider
+          description: The stored connection, now holding the new credential and the previous one's end time.
+          $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.IdentityProvider'
+        plaintextCredential:
+          type: string
+          title: plaintext_credential
+          description: One-time plaintext credential, shown only here.
+      title: RotateIdentityProviderCredentialResponse
+      additionalProperties: false
+      description: Response for RotateIdentityProviderCredential.
+    grdr.common.v1alpha1.RevisionMeta:
+      type: object
+      properties:
+        etag:
+          type: string
+          title: etag
+          description: Strong or weak ETag value computed from collection revision, filter, and order.
+        highWaterMark:
+          type: string
+          title: high_water_mark
+          format: int64
+          description: Monotonic collection high-water mark sequence number.
+      title: RevisionMeta
+      additionalProperties: false
+      description: Revision and caching metadata for conditional GET and optimistic updates.
+security: []
+tags:
+  - name: grdr.api.tenancy.v1alpha1.IdentityProviderService
+    description: 'Identity provider connections of the organisation: each directory''s own way in to SCIM.'

@@ -12,6 +12,7 @@ import {
   type StepUpMutationOptions,
   type StepUpProofHeaders,
 } from "./connect";
+import { identityProviderApi } from "./client-identity-providers";
 import { roleApi } from "./client-roles";
 import { suppressionApi } from "./client-suppressions";
 import { surfaceApi } from "./client-surfaces";
@@ -577,5 +578,6 @@ export const api = {
   ...inventoryApi,
   ...testerApi,
   ...roleApi,
+  ...identityProviderApi,
   ...supportApi,
 };

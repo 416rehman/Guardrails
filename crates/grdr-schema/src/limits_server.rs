@@ -108,6 +108,27 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
                 "service_account_token_default_days",
             )?,
             service_account_token_max_days: req_u32(sections, t, "service_account_token_max_days")?,
+            identity_providers_max: req_u32(sections, t, "identity_providers_max")?,
+            identity_provider_name_max_chars: req_u32(
+                sections,
+                t,
+                "identity_provider_name_max_chars",
+            )?,
+            identity_provider_credential_max_days: req_u32(
+                sections,
+                t,
+                "identity_provider_credential_max_days",
+            )?,
+            identity_provider_rotation_overlap_secs: req_u32(
+                sections,
+                t,
+                "identity_provider_rotation_overlap_secs",
+            )?,
+            identity_provider_last_used_secs: req_u32(
+                sections,
+                t,
+                "identity_provider_last_used_secs",
+            )?,
         },
         preflight: ServerPreflightLimits {
             backup_max_age_hours: req_u32(sections, p, "backup_max_age_hours")?,

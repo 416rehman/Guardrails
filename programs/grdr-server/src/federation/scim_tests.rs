@@ -16,6 +16,7 @@ use tower::ServiceExt as _;
 
 use super::attestation::attestation_binding;
 use super::attestation::fixtures::{AkKey, Ca, sign_device_pop, tpm_evidence_json};
+use super::idp_connection::issue_credential_for_test as provisioning_credential;
 use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
@@ -240,7 +241,8 @@ async fn okta_and_entra_conformance_sequences_work_end_to_end() {
         .expect("init")
         .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, scim_security_config());
-    let tok = Some("console-secret");
+    let credential = provisioning_credential(&state, crate::auth::DEFAULT_TENANT).await;
+    let tok = Some(credential.as_str());
 
     // 1. Discovery parity check against contracts/scim/schema.json
     let (st_spc, h_spc, spc) =
@@ -552,7 +554,7 @@ async fn okta_and_entra_conformance_sequences_work_end_to_end() {
         &app,
         "GET",
         "/scim/v2/Users?filter=userName%20co%20%22alice%22",
-        Some("scim-reader"),
+        tok,
         None,
     )
     .await;
@@ -562,20 +564,14 @@ async fn okta_and_entra_conformance_sequences_work_end_to_end() {
         &app,
         "GET",
         "/scim/v2/Users?filter=externalId%20eq%20%2200uOktaAlice%22",
-        Some("scim-reader"),
+        tok,
         None,
     )
     .await;
     assert_eq!(st_p_ext, StatusCode::OK);
     assert_eq!(p_ext["totalResults"], 1);
-    let (st_p_grp, _, p_grp) = send_scim_json(
-        &app,
-        "GET",
-        &format!("/scim/v2/Groups/{grp_id}"),
-        Some("scim-reader"),
-        None,
-    )
-    .await;
+    let (st_p_grp, _, p_grp) =
+        send_scim_json(&app, "GET", &format!("/scim/v2/Groups/{grp_id}"), tok, None).await;
     assert_eq!(st_p_grp, StatusCode::OK);
     assert!(
         p_grp["members"][0]["display"]
@@ -623,7 +619,8 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
         .expect("init")
         .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, scim_security_config());
-    let tok = Some("console-secret");
+    let credential = provisioning_credential(&state, crate::auth::DEFAULT_TENANT).await;
+    let tok = Some(credential.as_str());
 
     // Create active SCIM sponsor
     let (st_u, _, u) = send_scim_json(
@@ -686,7 +683,7 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
             &app,
             "POST",
             "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
-            tok,
+            Some("console-secret"),
             Some(serde_json::json!({
                 "deployment_key_id": dk,
                 "device_id": dev_id,
@@ -774,7 +771,7 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
-        tok,
+        Some("console-secret"),
         Some(serde_json::json!({
             "local_agi_id": "agi_cross_dev",
             "org_id": "org-default",
@@ -804,7 +801,7 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
             &app,
             "POST",
             "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
-            tok,
+            Some("console-secret"),
             Some(body),
         )
         .await;
@@ -871,8 +868,9 @@ async fn discovery_contract_parity_and_scim_error_schemas_hold() {
     let state = AppState::init(StorageBackend::Memory, true)
         .expect("init")
         .with_placed_fleet_key();
-    let app = routes::build_router_with_security(state, None, scim_security_config());
-    let tok = Some("console-secret");
+    let app = routes::build_router_with_security(state.clone(), None, scim_security_config());
+    let credential = provisioning_credential(&state, crate::auth::DEFAULT_TENANT).await;
+    let tok = Some(credential.as_str());
     let contract = scim_contract().expect("contract");
 
     // Unauthenticated requests get 401 RFC 7644 error with application/scim+json
@@ -880,7 +878,7 @@ async fn discovery_contract_parity_and_scim_error_schemas_hold() {
         send_scim_json(&app, "GET", "/scim/v2/ServiceProviderConfig", None, None).await;
     assert_scim_error(st_u, &h_u, &e_u, StatusCode::UNAUTHORIZED, None);
 
-    // Wrong scope gets 403 RFC 7644 error
+    // A console credential is refused with an RFC 7644 error
     let (st_f, h_f, e_f) = send_scim_json(
         &app,
         "POST",
@@ -889,7 +887,7 @@ async fn discovery_contract_parity_and_scim_error_schemas_hold() {
         Some(serde_json::json!({"userName": "blocked@acme.example"})),
     )
     .await;
-    assert_scim_error(st_f, &h_f, &e_f, StatusCode::FORBIDDEN, None);
+    assert_scim_error(st_f, &h_f, &e_f, StatusCode::UNAUTHORIZED, None);
 
     // Unsupported Content-Type gets 415 RFC 7644 error
     let (st_ct, h_ct, e_ct) = send_scim(
@@ -1044,7 +1042,8 @@ async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
         .expect("init")
         .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, scim_security_config());
-    let tok = Some("console-secret");
+    let credential = provisioning_credential(&state, crate::auth::DEFAULT_TENANT).await;
+    let tok = Some(credential.as_str());
     let contract = scim_contract().expect("contract");
 
     // 1. Operator-plane token is rejected on Console SCIM routes with 401/403 application/scim+json
@@ -1251,7 +1250,7 @@ async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
         &app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
-        tok,
+        Some("console-secret"),
         Some(serde_json::json!({
             "deployment_key_id": prot_key.key.id,
             "device_id": "dev_collision_guard",
@@ -1321,7 +1320,7 @@ async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
-        tok,
+        Some("console-secret"),
         Some(serde_json::json!({
             "local_agi_id": "agi_reenrol_test",
             "org_id": "org-default",
@@ -1349,7 +1348,7 @@ async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
         state.inner.write().await.privacy.identity_mode = IdentityMode::Pseudonymous;
     }
     let (st_ag_reenrol, _, ag_reenrol) =
-        send_scim_json(&app, "GET", "/scim/v2/Agents", Some("scim-reader"), None).await;
+        send_scim_json(&app, "GET", "/scim/v2/Agents", tok, None).await;
     assert_eq!(st_ag_reenrol, StatusCode::OK);
     let ext_key = "urn:ietf:params:scim:schemas:extension:agent:2.0:Agent";
     assert_eq!(

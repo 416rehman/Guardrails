@@ -12,6 +12,10 @@ use grdr_proto::api::activity::{
     SampleQueryRequest, SearchEventsRequest, SuggestValuesRequest, TailEventsRequest,
     UpdateSavedViewRequest,
 };
+use grdr_proto::api::identity_provider::{
+    CreateIdentityProviderRequest, DeleteIdentityProviderRequest, ListIdentityProvidersRequest,
+    RevokeIdentityProviderRequest, RotateIdentityProviderCredentialRequest,
+};
 use grdr_proto::api::inventory::{
     AllowDeviceReenrolmentRequest, ApproveDeviceAdmissionRequest, CheckIntegrationReadinessRequest,
     CreateDeploymentKeyRequest, DeleteSuppressedAddressRequest, DeviceCheckinRequest,
@@ -268,6 +272,11 @@ impl_non_typed_confirm_target!(
     UpdateServiceAccountRequest,
     RotateServiceAccountTokenRequest,
     DeleteServiceAccountRequest,
+    ListIdentityProvidersRequest,
+    CreateIdentityProviderRequest,
+    RotateIdentityProviderCredentialRequest,
+    RevokeIdentityProviderRequest,
+    DeleteIdentityProviderRequest,
     // Verdict
     EvaluateRequest,
     EvaluateDryRunRequest,

@@ -12,6 +12,8 @@ pub enum PrincipalKind {
     ServiceAccount,
     AgentSession,
     Device,
+    /// A directory's connection, holding only the permission its provisioning credential names.
+    IdentityProvider,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

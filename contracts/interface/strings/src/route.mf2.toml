@@ -984,6 +984,18 @@ max = 96
 risk = "normal"
 msg = "Which workloads may act for us, and how are they proven?"
 
+["route.settings.identity_providers"]
+desc = "Route title (settings page): Identity providers"
+max = 32
+risk = "normal"
+msg = "Identity providers"
+
+["route.settings.identity_providers.purpose"]
+desc = "Route purpose (settings page settings.identity_providers): the question the page answers"
+max = 96
+risk = "normal"
+msg = "Which directories may create and remove our users?"
+
 ["route.settings.branding"]
 desc = "Route title (settings page): Branding"
 max = 32
