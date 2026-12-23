@@ -177,6 +177,9 @@ fn resolve_default_audit_path_for(
         crate::fs_safe::FsSafeError::SymlinkForbidden(_) => {
             malformed(0, "default audit parent symlink forbidden")
         }
+        crate::fs_safe::FsSafeError::ParentDirForbidden(_) => {
+            malformed(0, "default audit path parent directory component forbidden")
+        }
         _ => malformed(0, "unable to inspect default audit path prefixes"),
     })?;
     match fs::symlink_metadata(&chain_path) {
@@ -196,6 +199,9 @@ fn resolve_default_audit_path_for(
     crate::fs_safe::reject_symlinks_on_existing_prefixes(&wal_path).map_err(|e| match e {
         crate::fs_safe::FsSafeError::SymlinkForbidden(_) => {
             malformed(0, "default WAL parent symlink forbidden")
+        }
+        crate::fs_safe::FsSafeError::ParentDirForbidden(_) => {
+            malformed(0, "default WAL path parent directory component forbidden")
         }
         _ => malformed(0, "unable to inspect default WAL path prefixes"),
     })?;
