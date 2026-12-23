@@ -4,9 +4,10 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, posix, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import module from "node:module";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   changedFiles,
@@ -19,21 +20,14 @@ import {
   planRust,
   pullRequestLabels,
 } from "./ci-plan.mjs";
-import { globSpecToMatcher } from "../../.claude/hooks/security-audit-glob.mjs";
 import { parseSimpleToml } from "../toml-parse.mjs";
+import { trustCoreMatcher } from "./trust-core-paths.mjs";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-// The specifier of `import ... from "x"`, `export ... from "x"`, `import "x"`, or of `import("x")` and
-// `require("x")` with one string literal.
-const IMPORT_SPEC_RE =
-  /^[ \t]*(?:import|export)\s+(?:[\w$*{},\s]+?\s+from\s+)?["']([^"']+)["']|(?<![\w$.])(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)/gm;
-// `import()` or `require()` of anything but one string literal: a target the walk cannot read.
-const COMPUTED_LOAD_RE = /(?<![\w$.])(?:import|require)\s*\((?!\s*["'][^"'\n]*["']\s*\))/g;
-// The module loader, under any name: it loads files the walk cannot see.
-const MODULE_LOADER_RE = /createRequire|node:module|getBuiltinModule/g;
-const RELATIVE_SPEC_RE = /^\.\.?\//;
-const BUILTIN_SPEC_RE = /^node:[a-z_]+(?:\/[a-z_]+)*$/;
-const PACKAGE_SPEC_RE = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*(?:\/[\w.-]+)*$/i;
+const HOOKS_URL = new URL("./import-closure-hooks.mjs", import.meta.url).href;
+// A trust-core file loads modules only through static imports, which the resolve hooks check.
+// These are refused wherever they appear, comments and strings included; `import.meta` is allowed.
+const DYNAMIC_LOAD_RE = /import\s*\(|\brequire\b|createRequire|getBuiltinModule|\beval\b|new Function|process\.binding/g;
 
 const JOBS = loadCiJobs(
   JSON.stringify({
@@ -467,94 +461,85 @@ test("every workflow job that plans the lane runs only trust-core code before it
   for (const name of planned) assert.deepEqual(lanePlanningProblems(readFileSync(join(WORKFLOWS_DIR, name), "utf8")), [], name);
 });
 
-// A package or built-in resolves outside the repository; anything else that is not relative (an
-// absolute path, a file: or data: URL, a path through ..) could reach any file.
-function isExternalSpec(spec) {
-  const throughParent = spec.split("/").some((segment) => segment === "." || segment === "..");
-  return !throughParent && spec !== "module" && (BUILTIN_SPEC_RE.test(spec) || PACKAGE_SPEC_RE.test(spec));
+// Imports `file` in a fresh Node with the closure hooks over the tree at `root`; `loaded` lists the
+// trust-core files it reached.
+function importWithHooks(t, root, file) {
+  if (typeof module.registerHooks !== "function") assert.fail(`the import closure check needs Node >= 22.15 for module.registerHooks (running ${process.version})`);
+  const reportDir = mkdtempSync(join(tmpdir(), "grdr-closure-"));
+  t.after(() => rmSync(reportDir, { recursive: true, force: true }));
+  const report = join(reportDir, "loaded.json");
+  const code = `await import(${JSON.stringify(pathToFileURL(join(root, file)).href)});`;
+  const res = spawnSync(process.execPath, ["--import", HOOKS_URL, "--input-type=module", "-e", code], {
+    cwd: root,
+    env: { ...process.env, GRDR_TRUST_CORE_ROOT: root, GRDR_CLOSURE_REPORT: report },
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 60_000,
+  });
+  let loaded = [];
+  try {
+    loaded = JSON.parse(readFileSync(report, "utf8"));
+  } catch {}
+  return { status: res.status, stderr: String(res.stderr ?? ""), loaded };
 }
 
-// `specs` are the relative imports to follow; `refused` are loads the walk cannot follow.
-function relativeImports(text) {
-  const all = Array.from(text.matchAll(IMPORT_SPEC_RE), ([, staticSpec, callSpec]) => staticSpec ?? callSpec);
-  return {
-    specs: all.filter((spec) => RELATIVE_SPEC_RE.test(spec)),
-    refused: [
-      ...all.filter((spec) => !RELATIVE_SPEC_RE.test(spec) && !isExternalSpec(spec)),
-      ...Array.from(text.matchAll(COMPUTED_LOAD_RE), ([call]) => call),
-      ...Array.from(text.matchAll(MODULE_LOADER_RE), ([name]) => name),
-    ],
-  };
-}
-
-// Each import, followed recursively from `roots`, of a file that is not trust core, and each load
-// whose target cannot be followed.
-function importsOutsideTrustCore(roots, isTrustCore) {
-  const seen = new Set();
-  const outside = [];
-  const walk = (rel) => {
-    if (seen.has(rel)) return;
-    seen.add(rel);
-    const { specs, refused } = relativeImports(readFileSync(join(REPO_ROOT, rel), "utf8"));
-    for (const load of refused) outside.push(`${rel} loads what the walk cannot follow: ${load}`);
-    for (const spec of specs) {
-      const target = posix.normalize(posix.join(posix.dirname(rel), spec));
-      if (!isTrustCore(target)) outside.push(`${rel} imports ${target}`);
-      walk(target);
-    }
-  };
-  roots.forEach(walk);
-  return { outside, seen };
-}
-
-test("the import walk follows every literal import form and refuses a load it cannot follow", () => {
-  const followed = {
-    'import { a } from "./a.mjs";': "./a.mjs",
-    'export { b } from "../b.mjs";': "../b.mjs",
-    'import "./c.mjs";': "./c.mjs",
-    'const d = await import( "./d.mjs" );': "./d.mjs",
-    'const d = await import ("../worktree.mjs");': "../worktree.mjs",
-    "const e = require('./e.cjs');": "./e.cjs",
-    "const e = require\n  ('./e.cjs');": "./e.cjs",
-    'import {\n  f,\n} from "./f.mjs";': "./f.mjs",
-  };
-  for (const [text, spec] of Object.entries(followed)) assert.deepEqual(relativeImports(text), { specs: [spec], refused: [] }, text);
-  const refused = [
-    "await import(name);",
-    "await import(`./${name}.mjs`);",
-    "require(name);",
-    "const req = createRequire(import.meta.url);",
-    'import { createRequire as load } from "node:module";',
-    "const load = m.createRequire(import.meta.url);",
-    'import * as m from "module";',
-    'const m = process.getBuiltinModule("node:module");',
-    'import x from "/abs/x.mjs";',
-    'import x from "C:/abs/x.mjs";',
-    'import x from "file:///abs/x.mjs";',
-    'const x = await import("file:./x.mjs");',
-    'import x from "data:text/javascript,export default 1";',
-    'import x from "pkg/../../x.mjs";',
-  ];
-  for (const text of refused) assert.ok(relativeImports(text).refused.length > 0, text);
-  const external = 'import { x } from "node:fs";\nimport y from "@scope/pkg/sub";\nimport z from "fs";\nconst url = import.meta.url;';
-  assert.deepEqual(relativeImports(external), { specs: [], refused: [] });
-});
-
-test("every file a trust-core dev script imports, directly or not, is trust core too", () => {
-  const matchers = readFileSync(join(REPO_ROOT, "security/trust-core.paths"), "utf8")
-    .split(/\r?\n/)
-    .filter((line) => line.trim() && !line.trim().startsWith("#"))
-    .map(globSpecToMatcher)
-    .filter(Boolean);
-  const isTrustCore = (rel) => matchers.some((matcher) => matcher.test(rel));
+test("every file a trust-core dev script loads, as Node resolves it, is trust core and loads nothing dynamically", (t) => {
+  const isTrustCore = trustCoreMatcher(REPO_ROOT);
   const roots = readdirSync(join(REPO_ROOT, "scripts/dev"))
     .map((name) => `scripts/dev/${name}`)
     .filter((rel) => rel.endsWith(".mjs") && isTrustCore(rel));
-  const { outside, seen } = importsOutsideTrustCore(roots, isTrustCore);
-  assert.deepEqual(outside, []);
-  for (const rel of ["scripts/dev/merge-train.mjs", "scripts/dev/git-ops.mjs", "scripts/toml-parse.mjs", ".claude/hooks/security-audit-glob.mjs"]) {
-    assert.ok(seen.has(rel), rel);
+  const reached = new Set(roots);
+  for (const rel of roots) {
+    const { status, stderr, loaded } = importWithHooks(t, REPO_ROOT, rel);
+    assert.equal(status, 0, `${rel}: ${stderr}`);
+    for (const file of loaded) reached.add(file);
   }
-  const dev = importsOutsideTrustCore(["scripts/dev/worktree.mjs"], isTrustCore).outside;
-  assert.ok(dev.includes("scripts/dev/worktree.mjs imports scripts/dev/agent-context.mjs"), dev.join("\n"));
+  for (const rel of ["scripts/dev/merge-train.mjs", "scripts/dev/git-ops.mjs", "scripts/dev/dev-roots.mjs", "scripts/toml-parse.mjs", ".claude/hooks/security-audit-glob.mjs"]) {
+    assert.ok(reached.has(rel), rel);
+  }
+  const dynamic = [...reached].flatMap((rel) => Array.from(readFileSync(join(REPO_ROOT, rel), "utf8").matchAll(DYNAMIC_LOAD_RE), ([found]) => `${rel}: ${found}`));
+  assert.deepEqual(dynamic, []);
+});
+
+test("the closure hooks refuse a fast-lane import however the import is written, through Node's own parser", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "grdr-closure-tree-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const files = {
+    "security/trust-core.paths": "core/**\n",
+    "core/ok.mjs": "export const ok = 1;\n",
+    "fast/x.mjs": 'export const a = 1;\nexport default 2;\nexport { a as "a-b" };\n',
+    "core/allowed.mjs": 'import { ok } from "./ok.mjs";\nimport { readFileSync } from "node:fs";\nexport const url = import.meta.url;\n',
+  };
+  const shapes = {
+    "a comment inside the clause": 'import {\n  a, // why\n} from "../fast/x.mjs";\n',
+    "a block comment in the clause": 'import /* c */ b from "../fast/x.mjs";\n',
+    "no space before the specifier": 'import { a } from"../fast/x.mjs";\n',
+    "two imports on one line": 'import { ok } from "./ok.mjs"; import { a } from "../fast/x.mjs";\n',
+    "a string-named import": 'import { "a-b" as ab } from "../fast/x.mjs";\n',
+    "an import after a statement": 'export const y = 1; import { a } from "../fast/x.mjs";\n',
+    "a re-export": 'export { a } from "../fast/x.mjs";\n',
+    "a refused built-in": 'import vm from "node:vm";\n',
+  };
+  const names = Object.keys(shapes);
+  names.forEach((name, i) => {
+    files[`core/shape-${i}.mjs`] = shapes[name];
+  });
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(join(root, rel, ".."), { recursive: true });
+    writeFileSync(join(root, rel), text, "utf8");
+  }
+  const allowed = importWithHooks(t, root, "core/allowed.mjs");
+  assert.equal(allowed.status, 0, allowed.stderr);
+  assert.deepEqual(allowed.loaded.sort(), ["core/allowed.mjs", "core/ok.mjs"]);
+  names.forEach((name, i) => {
+    const { status, stderr } = importWithHooks(t, root, `core/shape-${i}.mjs`);
+    assert.notEqual(status, 0, name);
+    assert.match(stderr, /GRDR-DEV-0055 core\/shape-\d+\.mjs loads "(\.\.\/fast\/x\.mjs" \(fast\/x\.mjs\)|node:vm" \(node:vm\)), which is not trust core/, `${name}: ${stderr}`);
+  });
+});
+
+test("the dynamic-load rule refuses every form, in code, comments and strings, and allows import.meta", () => {
+  const refused = ["await import(name);", "await import ('./x.mjs');", "// require it", "createRequire(url)", 'const s = "getBuiltinModule";', "eval(code)", "new Function(body)", "process.binding('fs')"];
+  for (const text of refused) assert.equal(Array.from(text.matchAll(DYNAMIC_LOAD_RE)).length, 1, text);
+  assert.deepEqual(Array.from("const url = import.meta.url; // requires nothing".matchAll(DYNAMIC_LOAD_RE)), []);
 });

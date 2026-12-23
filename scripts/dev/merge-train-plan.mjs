@@ -49,6 +49,25 @@ export function orderCandidates(prs, dropped = {}) {
     .map(({ pr }) => ({ pr: pr.number, sha: pr.headRefOid }));
 }
 
+// The heads a cycle may re-run cancelled runs on, mapped to their pull request: the current head of
+// each open, ready pull request that rides in no open train.
+export function releasableHeads(prs, riding = new Set()) {
+  const free = (Array.isArray(prs) ? prs : []).filter((pr) => pr?.state === "OPEN" && shouldIncludeOpenPr(pr) && !riding.has(pr.number));
+  return new Map(free.filter((pr) => OBJECT_ID_RE.test(String(pr.headRefOid))).map((pr) => [pr.headRefOid, pr.number]));
+}
+
+// `runs` are workflow runs as the Actions API lists them. For each workflow on each head of `heads`,
+// the newest of its cancelled runs.
+export function latestCancelledRuns(runs, heads) {
+  const latest = new Map();
+  for (const run of Array.isArray(runs) ? runs : []) {
+    if (run?.conclusion !== "cancelled" || !heads.has(run.head_sha) || !Number.isSafeInteger(run.id)) continue;
+    const key = JSON.stringify([run.head_sha, run.workflow_id]);
+    if ((latest.get(key)?.id ?? 0) < run.id) latest.set(key, run);
+  }
+  return Array.from(latest.values(), (run) => ({ pr: heads.get(run.head_sha), run: run.id }));
+}
+
 // tryMerge(member) returns { kind: "merged", rebuilt, tree } with the tree the train holds after
 // the member, or { kind: "skipped", reason } for a member that stays out.
 export function planMembers(ordered, size, tryMerge) {

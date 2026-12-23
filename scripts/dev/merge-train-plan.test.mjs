@@ -5,10 +5,12 @@ import { test } from "node:test";
 
 import {
   exclusionReason,
+  latestCancelledRuns,
   orderCandidates,
   parseTrainBody,
   planMembers,
   priorityRank,
+  releasableHeads,
   splitHalves,
   trainBody,
   trainId,
@@ -71,6 +73,19 @@ test("exclusionReason judges only the latest run of each check", () => {
     check("tests", "COMPLETED", "SUCCESS", { detailsUrl: "https://github.com/o/r/actions/runs/100/attempts/2/job/2" }),
   ];
   assert.equal(exclusionReason(pr(1, { statusCheckRollup: rerunPassed })), null);
+});
+
+test("releasableHeads maps the head of each open, ready pull request outside an open train", () => {
+  const prs = [pr(1), pr(2, { isDraft: true }), pr(3, { state: "CLOSED" }), pr(4, { labels: [{ name: "merge-train" }] }), pr(5), pr(6, { headRefOid: "short" })];
+  assert.deepEqual([...releasableHeads(prs, new Set([5]))], [[pr(1).headRefOid, 1]]);
+});
+
+test("latestCancelledRuns takes only the newest cancelled run of each workflow on a current head", () => {
+  const heads = new Map([[SHA_A, 1], [SHA_B, 2]]);
+  const run = (id, sha, workflow, conclusion = "cancelled") => ({ id, head_sha: sha, workflow_id: workflow, conclusion });
+  const runs = [run(10, SHA_A, 1), run(12, SHA_A, 1), run(11, SHA_A, 2), run(13, SHA_B, 1), run(20, SHA_C, 1), run(30, SHA_B, 2, "failure"), { id: "x", head_sha: SHA_B, workflow_id: 3, conclusion: "cancelled" }];
+  assert.deepEqual(latestCancelledRuns(runs, heads), [{ pr: 1, run: 12 }, { pr: 1, run: 11 }, { pr: 2, run: 13 }]);
+  assert.deepEqual(latestCancelledRuns(undefined, heads), []);
 });
 
 test("a head a train verified or failed never rides again", () => {

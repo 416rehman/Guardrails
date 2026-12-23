@@ -266,10 +266,11 @@ export async function closingIssueLabels(snap, ghRepo, env) {
   return labels;
 }
 
-// The account the merge queue runs as, or null when gh cannot say; read once per pass.
-async function readMergerAccount(ghRepo, env) {
+// The account the merge queue runs as, or null when gh cannot say; read once per pass. `gh(args)`
+// runs gh against the repository and resolves to its output.
+export async function readMergerAccount(gh) {
   try {
-    const account = JSON.parse(await runGh(["api", "user", "--jq", "{login: .login, type: .type}"], ghRepo, { env }));
+    const account = JSON.parse(await gh(["api", "user", "--jq", "{login: .login, type: .type}"]));
     return typeof account?.login === "string" && account.login ? account : null;
   } catch {
     return null;
@@ -278,12 +279,12 @@ async function readMergerAccount(ghRepo, env) {
 
 // The rollup shows only the newest status per context and not who posted it, so the statuses are
 // read, for their creators, only when it shows a passing merge-train status.
-async function readTrainInputs(snap, ghRepo, env, readMerger) {
+export async function readTrainInputs(snap, ghRepo, gh, readMerger) {
   const rollup = Array.isArray(snap.statusCheckRollup) ? snap.statusCheckRollup : [];
   const claimed = rollup.some((check) => check?.context === TRAIN_STATUS_CONTEXT && String(check.state).toUpperCase() === "SUCCESS");
   if (!claimed || !HEX_SHA_RE.test(String(snap.headRefOid))) return { trainStatus: null, merger: null };
   const path = `repos/${ghRepo}/commits/${snap.headRefOid}/statuses?per_page=${STATUS_PAGE_SIZE}`;
-  const statuses = JSON.parse(await runGh(["api", path], ghRepo, { env }));
+  const statuses = JSON.parse(await gh(["api", path]));
   return { trainStatus: { sha: snap.headRefOid, statuses }, merger: await readMerger() };
 }
 
@@ -292,7 +293,8 @@ async function processPrEntry(entry, { stateDir, repoRoot, ghRepo, env, mainHeal
   const snap = entry.snapshot
     ? entry.snapshot
     : JSON.parse(await runGh(["pr", "view", String(prNum), "--json", PR_SNAPSHOT_FIELDS], ghRepo, { env }));
-  const inputs = { mainHealth, jobs: loadCiJobs(), ...(await readTrainInputs(snap, ghRepo, env, readMerger)) };
+  const gh = (args) => runGh(args, ghRepo, { env });
+  const inputs = { mainHealth, jobs: loadCiJobs(), ...(await readTrainInputs(snap, ghRepo, gh, readMerger)) };
   let decision = mergeGate(snap, inputs);
   // Labels only add holds, so closing issues are read only for a pull request that would merge without them.
   if (decision.action === "merge") decision = mergeGate(snap, { ...inputs, issueLabels: await closingIssueLabels(snap, ghRepo, env) });
@@ -428,7 +430,7 @@ export async function runMergeQueueOnce({
 
   const mainHealth = await resolveMainHealth({ ghRepo, stateDir, runGh, env });
   let merger;
-  const readMerger = () => (merger ??= readMergerAccount(ghRepo, env));
+  const readMerger = () => (merger ??= readMergerAccount((args) => runGh(args, ghRepo, { env })));
   const queue = [...tasksByPr.values()];
   const results = [];
   let cursor = 0;

@@ -456,7 +456,7 @@ function runBreakingStep(root, bufPath, baseTarget, deps, io) {
   return failGate(
     io,
     CODES.breaking,
-    `breaking protobuf contract change(s) against ${baseTarget.label}. Before the first release, deliberate breaking changes require the \`contract:breaking\` PR label in CI; locally this gate fails on any break.`,
+    `breaking protobuf contract change(s) against ${baseTarget.label}. Before the first release, deliberate breaking changes need the \`contract:breaking\` PR label in CI; locally this gate fails on any break.`,
     "restore compatibility or add the `contract:breaking` label to the PR when intentionally breaking pre-release contracts",
   );
 }

@@ -9,7 +9,7 @@ import { availableParallelism, homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { resolveBuildRoot } from "./dev-roots.mjs";
+import { isPidAlive, resolveBuildRoot } from "./dev-roots.mjs";
 import { classifyLane, discoverRepoChanges } from "./risk-lane.mjs";
 import { formatPlan, planVerify } from "./verify-plan.mjs";
 
@@ -62,16 +62,6 @@ export function assertMinFreeSpace(buildRoot, minGb = MIN_FREE_GB) {
     }
   } catch (err) {
     if (String(err?.message || "").includes("GRDR-DEV-0002")) throw err;
-  }
-}
-
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === "EPERM";
   }
 }
 

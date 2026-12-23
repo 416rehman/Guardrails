@@ -8,7 +8,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { linkAgentSkills } from "./agent-context.mjs";
-import { resolveBuildRoot } from "./dev-roots.mjs";
+import { isPidAlive, resolveBuildRoot } from "./dev-roots.mjs";
 import {
   LOCK_STALE_MS, assertValidStaleMs, fetchLatestMain, isSafeRegularDir, isSafeSingleLinkFile, isUnchangedRegularLock,
   pruneWorktree, reclaimStaleFetchLocks, resolveWorktreeRoot, syncCleanMainCheckout, withFileLock,
@@ -30,11 +30,6 @@ export function resolveGitDir(wtDir) {
 
 export function hasIndexLock(wtDir) {
   return existsSync(resolve(resolveGitDir(wtDir), "index.lock"));
-}
-
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (err) { return err?.code !== "ESRCH"; }
 }
 
 function isSlotOwnerDead(lockPath, ownerPath) {
