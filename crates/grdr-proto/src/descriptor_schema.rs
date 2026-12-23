@@ -50,6 +50,17 @@ pub(crate) struct DescriptorSchema {
 
 static SCHEMA_CACHE: OnceLock<Result<DescriptorSchema, ProtoError>> = OnceLock::new();
 
+impl EnumSchema {
+    /// The canonical name a legacy `(wire_name)` spelling stands for. Case is ignored, as
+    /// `wire_lookup` does, because clients serialise `al1` as `AL1`.
+    pub(crate) fn legacy_canonical(&self, raw: &str) -> Option<&String> {
+        self.wire_to_canonical.get(raw).or_else(|| {
+            let number = self.wire_lower_to_number.get(&raw.to_ascii_lowercase())?;
+            self.number_to_canonical.get(number)
+        })
+    }
+}
+
 pub(crate) fn embedded_schema() -> Result<&'static DescriptorSchema, ProtoError> {
     match SCHEMA_CACHE.get_or_init(build_embedded_schema) {
         Ok(schema) => Ok(schema),

@@ -413,7 +413,7 @@ fn validate_enum_value(
     if enum_schema.canonical_to_number.contains_key(raw_str) {
         return Ok(false);
     }
-    if !enum_schema.wire_to_canonical.contains_key(raw_str) {
+    let Some(canonical) = enum_schema.legacy_canonical(raw_str) else {
         if opts.ignore_unknown_enum_values {
             *val = Value::from(0);
             return Ok(true);
@@ -423,19 +423,16 @@ fn validate_enum_value(
             field: field_key.to_owned(),
             value: raw_str.to_owned(),
         });
+    };
+    if opts.reject_legacy_wire_enums {
+        return Err(ProtoJsonError::NonCanonicalEnum {
+            enum_type: enum_fqn.to_owned(),
+            field: field_key.to_owned(),
+            value: raw_str.to_owned(),
+        });
     }
-    if let Some(canonical) = enum_schema.wire_to_canonical.get(raw_str) {
-        if opts.reject_legacy_wire_enums {
-            return Err(ProtoJsonError::NonCanonicalEnum {
-                enum_type: enum_fqn.to_owned(),
-                field: field_key.to_owned(),
-                value: raw_str.to_owned(),
-            });
-        }
-        *val = Value::String(canonical.clone());
-        return Ok(true);
-    }
-    Ok(false)
+    *val = Value::String(canonical.clone());
+    Ok(true)
 }
 
 fn is_unknown_enum_name(schema: &DescriptorSchema, enum_fqn: &str, val: &Value) -> bool {
@@ -443,7 +440,7 @@ fn is_unknown_enum_name(schema: &DescriptorSchema, enum_fqn: &str, val: &Value) 
         return false;
     };
     !enum_schema.canonical_to_number.contains_key(name)
-        && !enum_schema.wire_to_canonical.contains_key(name)
+        && enum_schema.legacy_canonical(name).is_none()
 }
 
 #[cfg(test)]
@@ -553,6 +550,27 @@ mod tests {
             );
             assert!(err.to_string().contains("GRDR-PROTO-0007"));
         }
+    }
+
+    #[test]
+    fn compat_reads_a_legacy_wire_enum_in_any_case_and_strict_refuses_it() {
+        let payload = br#"{"id":"a","assurance_level":"AL1"}"#;
+        let agent = decode_proto3_json_slice::<crate::common::DiscoveredAgent>(
+            payload,
+            ProtoJsonOptions::server_pre_941_compat(),
+        )
+        .expect("compat translates the legacy spelling");
+        assert_eq!(
+            agent.assurance_level,
+            crate::common::AssuranceLevel::ASSURANCE_LEVEL_AL1
+        );
+        assert!(matches!(
+            decode_proto3_json_slice::<crate::common::DiscoveredAgent>(
+                payload,
+                ProtoJsonOptions::strict(),
+            ),
+            Err(ProtoJsonError::NonCanonicalEnum { .. })
+        ));
     }
 
     #[test]
