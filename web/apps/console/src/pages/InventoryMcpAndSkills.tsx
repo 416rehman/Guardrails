@@ -278,7 +278,7 @@ function McpServersView({
                 <tbody>
                   {pagedMcps.map(({ deviceId, deviceHostname, mcp }, idx) => (
                     <tr key={`${deviceHostname}-${mcp.name}-${idx}`}>
-                      <td data-label="Name"><EntityLink kind="mcp" id={mcp.name} label={mcp.name} compact onSelect={onOpenEntity} /></td>
+                      <td data-label="Name"><EntityLink kind="mcp_server" id={mcp.name} label={mcp.name} compact onSelect={onOpenEntity} /></td>
                       <td data-label="Source agent"><EntityLink kind="agent" label={mcp.source_agent} compact onSelect={onOpenEntity} /></td>
                       <td data-label="Endpoint">
                         <EntityLink

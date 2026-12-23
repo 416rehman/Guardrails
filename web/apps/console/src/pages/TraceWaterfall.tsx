@@ -166,7 +166,7 @@ export function TraceWaterfall({
                     )}
                     {attempt.skill_used && (
                       <EntityLink
-                        kind="artifact"
+                        kind="skill"
                         id={attempt.skill_used}
                         label={attempt.skill_used}
                         compact

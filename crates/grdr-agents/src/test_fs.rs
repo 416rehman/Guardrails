@@ -6,9 +6,10 @@
 //! Standard-library test double for `LocalFsPort` inside `grdr-agents` unit tests.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use grdr_ports::{LocalFsPort, RegularEntryKind};
+use grdr_ports::{LocalFsPort, RegularEntryKind, StreamReadOutcome};
 
 pub(crate) struct TestLocalFs;
 
@@ -25,6 +26,53 @@ impl LocalFsPort for TestLocalFs {
             Ok(_) => Ok(RegularEntryKind::UnsafeOrOther),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RegularEntryKind::Missing),
             Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn is_symlink_nofollow(&self, path: &Path) -> Result<bool, String> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) => Ok(meta.file_type().is_symlink()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn resolve_symlink_target(&self, path: &Path) -> Result<PathBuf, String> {
+        fs::canonicalize(path).map_err(|e| e.to_string())
+    }
+
+    fn stream_regular_file_chunks(
+        &self,
+        path: &Path,
+        max_bytes: u64,
+        chunk_size: usize,
+        on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<StreamReadOutcome, String> {
+        if self.inspect_nofollow(path)? != RegularEntryKind::File {
+            return Err("not a regular file".into());
+        }
+        let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+        let step = chunk_size.max(1);
+        let mut buf = vec![0u8; step];
+        let mut total = 0u64;
+        loop {
+            if total >= max_bytes {
+                let mut probe = [0u8; 1];
+                return match file.read(&mut probe) {
+                    Ok(0) => Ok(StreamReadOutcome::Complete(total)),
+                    Ok(_) => Ok(StreamReadOutcome::Truncated(total)),
+                    Err(e) => Err(e.to_string()),
+                };
+            }
+            let take = usize::try_from(max_bytes.saturating_sub(total))
+                .unwrap_or(step)
+                .min(step);
+            let n = file.read(&mut buf[..take]).map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Ok(StreamReadOutcome::Complete(total));
+            }
+            on_chunk(&buf[..n])?;
+            total = total.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
         }
     }
 

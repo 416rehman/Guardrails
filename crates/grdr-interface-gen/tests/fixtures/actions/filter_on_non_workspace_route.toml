@@ -1,0 +1,9 @@
+# expect: not a workspace route
+# target: actions
+[[action]]
+id = "x.filter"
+title = "actions.filter.focus.title"
+icon = "action.filter"
+area = "console"
+when = { routes = ["protect.rules"] }
+effect = { kind = "filter", op = "add", field = "verdict", value = "block" }

@@ -22,6 +22,59 @@ pub mod fleet_defs {
 
     #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", default)]
+    pub struct Route {
+        #[prost(string, tag = "1")]
+        pub organisation_id: String,
+        #[prost(string, tag = "2")]
+        pub cell_id: String,
+        #[prost(string, tag = "3")]
+        pub cell_origin: String,
+        #[prost(string, tag = "4")]
+        pub region: String,
+        #[prost(uint64, tag = "5")]
+        pub directory_rev: u64,
+        #[prost(uint32, tag = "6")]
+        pub ttl_s: u32,
+        #[prost(int64, tag = "7")]
+        pub issued_at_s: i64,
+        #[prost(string, tag = "8")]
+        pub key_id: String,
+        #[prost(string, tag = "9")]
+        pub signature: String,
+    }
+
+    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", default)]
+    pub struct LookupOrganisationRouteRequest {
+        #[prost(string, tag = "1")]
+        pub organisation_id: String,
+    }
+
+    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", default)]
+    pub struct LookupOrganisationRouteResponse {
+        #[prost(message, optional, tag = "1")]
+        pub route: Option<Route>,
+    }
+
+    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", default)]
+    pub struct LookupProviderRoutesRequest {
+        #[prost(string, tag = "1")]
+        pub provider_id: String,
+    }
+
+    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", default)]
+    pub struct LookupProviderRoutesResponse {
+        #[prost(message, repeated, tag = "1")]
+        pub routes: Vec<Route>,
+        #[prost(string, repeated, tag = "2")]
+        pub unavailable_shards: Vec<String>,
+    }
+
+    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", default)]
     pub struct CommandEnvelope {
         #[prost(string, tag = "1")]
         pub command_id: String,

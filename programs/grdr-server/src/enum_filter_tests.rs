@@ -356,6 +356,12 @@ async fn seed_exhaustive_state() -> AppState {
             device_id: "dev-enum-01".into(),
             device_name: "enum-host-01".into(),
             user_id: Some("usr-enum-0".into()),
+            parent_id: None,
+            version: None,
+            source_marketplace: None,
+            enabled: None,
+            link_target: None,
+            scan_incomplete: false,
             detected_at: now,
         });
     }

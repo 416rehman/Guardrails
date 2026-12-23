@@ -1,0 +1,8 @@
+# expect: another realm
+# target: actions
+[[action]]
+id = "x.update"
+title = "actions.filter.focus.title"
+icon = "action.filter"
+area = "operator"
+effect = { kind = "rpc", method = "grdr.api.response.v1alpha1.ResponseService/UpdateFinding" }

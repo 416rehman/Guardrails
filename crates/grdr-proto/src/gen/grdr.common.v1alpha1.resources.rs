@@ -1419,6 +1419,53 @@ pub struct ArtifactEntry {
         deserialize_with = "::buffa::json_helpers::null_as_default"
     )]
     pub risk_signals: ::buffa::alloc::vec::Vec<ArtifactRiskSignal>,
+    /// Parent plugin artifact identifier for items nested inside a plugin.
+    ///
+    /// Field 20: `parent_id`
+    #[serde(
+        rename = "parentId",
+        alias = "parent_id",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub parent_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Version reported by the plugin manifest or install index.
+    ///
+    /// Field 21: `version`
+    #[serde(rename = "version", skip_serializing_if = "::core::option::Option::is_none")]
+    pub version: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Source marketplace identifier for a plugin and its nested items.
+    ///
+    /// Field 22: `source_marketplace`
+    #[serde(
+        rename = "sourceMarketplace",
+        alias = "source_marketplace",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub source_marketplace: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Whether the plugin (or its nested item) is enabled in agent settings.
+    ///
+    /// Field 23: `enabled`
+    #[serde(rename = "enabled", skip_serializing_if = "::core::option::Option::is_none")]
+    pub enabled: ::core::option::Option<bool>,
+    /// Canonical target path when the discovered artifact root is a symbolic link.
+    ///
+    /// Field 24: `link_target`
+    #[serde(
+        rename = "linkTarget",
+        alias = "link_target",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub link_target: ::core::option::Option<::buffa::alloc::string::String>,
+    /// True when discovery reached a scan bound or skipped an unreadable file.
+    ///
+    /// Field 25: `scan_incomplete`
+    #[serde(
+        rename = "scanIncomplete",
+        alias = "scan_incomplete",
+        with = "::buffa::json_helpers::proto_bool",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_false"
+    )]
+    pub scan_incomplete: bool,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -1444,6 +1491,12 @@ impl ::core::fmt::Debug for ArtifactEntry {
             .field("kind_other", &self.kind_other)
             .field("source_agents", &self.source_agents)
             .field("risk_signals", &self.risk_signals)
+            .field("parent_id", &self.parent_id)
+            .field("version", &self.version)
+            .field("source_marketplace", &self.source_marketplace)
+            .field("enabled", &self.enabled)
+            .field("link_target", &self.link_target)
+            .field("scan_incomplete", &self.scan_incomplete)
             .finish()
     }
 }
@@ -1473,6 +1526,53 @@ impl ArtifactEntry {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.kind_other = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::parent_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_parent_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.parent_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::version`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_version(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.version = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::source_marketplace`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_source_marketplace(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.source_marketplace = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::enabled`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_enabled(mut self, value: bool) -> Self {
+        self.enabled = Some(value);
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::link_target`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_link_target(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.link_target = Some(value.into());
         self
     }
 }
@@ -1563,6 +1663,24 @@ impl ::buffa::Message for ArtifactEntry {
                 += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if let Some(ref v) = self.parent_id {
+            size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if let Some(ref v) = self.version {
+            size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if let Some(ref v) = self.source_marketplace {
+            size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if self.enabled.is_some() {
+            size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        if let Some(ref v) = self.link_target {
+            size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if self.scan_incomplete {
+            size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -1637,6 +1755,24 @@ impl ::buffa::Message for ArtifactEntry {
                 buf,
             );
             v.write_to(__cache, buf);
+        }
+        if let Some(ref v) = self.parent_id {
+            ::buffa::types::put_string_field(20u32, v, buf);
+        }
+        if let Some(ref v) = self.version {
+            ::buffa::types::put_string_field(21u32, v, buf);
+        }
+        if let Some(ref v) = self.source_marketplace {
+            ::buffa::types::put_string_field(22u32, v, buf);
+        }
+        if let Some(v) = self.enabled {
+            ::buffa::types::put_bool_field(23u32, v, buf);
+        }
+        if let Some(ref v) = self.link_target {
+            ::buffa::types::put_string_field(24u32, v, buf);
+        }
+        if self.scan_incomplete {
+            ::buffa::types::put_bool_field(25u32, self.scan_incomplete, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -1796,6 +1932,68 @@ impl ::buffa::Message for ArtifactEntry {
                 ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
                 self.risk_signals.push(elem);
             }
+            20u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .parent_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            21u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self.version.get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            22u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .source_marketplace
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            23u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.enabled = ::core::option::Option::Some(
+                    ::buffa::types::decode_bool(buf)?,
+                );
+            }
+            24u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .link_target
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            25u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.scan_incomplete = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -1822,6 +2020,12 @@ impl ::buffa::Message for ArtifactEntry {
         self.kind_other = ::core::option::Option::None;
         self.source_agents.clear();
         self.risk_signals.clear();
+        self.parent_id = ::core::option::Option::None;
+        self.version = ::core::option::Option::None;
+        self.source_marketplace = ::core::option::Option::None;
+        self.enabled = ::core::option::Option::None;
+        self.link_target = ::core::option::Option::None;
+        self.scan_incomplete = false;
         self.__buffa_unknown_fields.clear();
     }
 }

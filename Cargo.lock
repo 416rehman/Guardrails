@@ -3576,6 +3576,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-bench"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "grdr-bus-log",
+ "grdr-crypto",
+ "grdr-lake",
+ "grdr-model",
+ "grdr-ports",
+ "grdr-ports-testkit",
+ "grdr-schema",
+ "jiff 1.1.0",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "grdr-blob"
 version = "0.1.0"
 dependencies = [
@@ -4005,6 +4024,7 @@ dependencies = [
  "grdr-fastpath",
  "grdr-model",
  "grdr-peer-os",
+ "grdr-proto",
  "grdr-schema",
  "serde",
  "serde_json",
@@ -4628,6 +4648,7 @@ dependencies = [
  "cedar-policy",
  "clap",
  "futures-util",
+ "grdr-bench",
  "grdr-blob",
  "grdr-bus-log",
  "grdr-bus-nats",
@@ -4732,6 +4753,7 @@ dependencies = [
  "libc",
  "prost",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
