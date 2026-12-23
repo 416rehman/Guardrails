@@ -1,0 +1,11 @@
+# expect: collides with another kind
+# target: entities
+[[entity]]
+kind = "gadget"
+id_prefix = "dev_"
+resource_pattern = "gadgets/{gadget}"
+icon = "nav.devices"
+noun = "entities.device.noun"
+title_field = "name"
+subtitle = "entities.device.subtitle"
+detail_route = "inventory.devices.device"
