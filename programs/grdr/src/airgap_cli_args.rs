@@ -12,6 +12,9 @@ use serde::Serialize;
 
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_bundle_sign::{AssembleSigning, BuildSigning, sign_manifest_file};
+use crate::airgap::airgap_catalogue_packs::{
+    CataloguePacksArgs, CataloguePacksInput, parse_catalogue_trust_keys,
+};
 use crate::airgap::airgap_custody::{CustodyArgs, RootAccess};
 use crate::airgap::airgap_org_policy::{
     OrgPolicySummary, compare_with_baseline, parse_org_trust_keys, policy_input,
@@ -119,6 +122,8 @@ pub struct AirgapBuildArgs {
     pub yanks: Vec<String>,
     #[arg(long)]
     pub split_bytes: Option<u64>,
+    #[command(flatten)]
+    pub catalogue: CataloguePacksArgs,
     #[arg(long, default_value_t = false)]
     pub json: bool,
 }
@@ -181,6 +186,7 @@ pub fn handle_build_args(args: &AirgapBuildArgs) -> Result<ExitCode, AirgapCliEr
     let parsed_yanks = parse_yanks(&args.yanks, created_at)?;
     let limits = airgap_limits()?;
     let org_trust = parse_org_trust_keys(&args.org_trust_keys)?;
+    let catalogue_trust = parse_catalogue_trust_keys(&args.catalogue.trust_keys)?;
     let summary = build_full_airgap_tar(&AirgapFullBuildRequest {
         base: AirgapBuildRequest {
             packs_dir: &args.packs_dir,
@@ -210,6 +216,14 @@ pub fn handle_build_args(args: &AirgapBuildArgs) -> Result<ExitCode, AirgapCliEr
             args.policy_bundle.as_deref(),
             &org_trust,
         ),
+        catalogue_packs: args
+            .catalogue
+            .dir
+            .as_deref()
+            .map(|dir| CataloguePacksInput {
+                dir,
+                trusted: &catalogue_trust,
+            }),
         sbom_path: args.sbom.as_deref(),
         vex_path: args.vex.as_deref(),
         dependencies_lock_path: args.dependencies_lock.as_deref(),
@@ -517,6 +531,10 @@ mod tests {
             policy_dir: None,
             policy_bundle: None,
             org_trust_keys: Vec::new(),
+            catalogue: CataloguePacksArgs {
+                dir: None,
+                trust_keys: Vec::new(),
+            },
             sbom: None,
             vex: None,
             dependencies_lock: None,

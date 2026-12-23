@@ -6,7 +6,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -16,7 +15,7 @@ use grdr_discover::discover::{
     classify_agentic_loop, evaluate_pass1_routes,
 };
 use grdr_model::{
-    AssuranceLevel, AssuranceRecord, CodedError, ControlStrength, DiscoveredAgent, DiscoveryReport,
+    AssuranceLevel, AssuranceRecord, ControlStrength, DiscoveredAgent, DiscoveryReport,
     InstallProfile, OnFailure, TamperGrade, Visibility,
 };
 use grdr_ports::LocalFsPort;
@@ -39,10 +38,6 @@ use crate::windows_process_parse::WindowsProcessEntry;
 
 const SHADOW_AGENT_KIND: &str = "shadow-agent";
 
-static EMBEDDED_DISCOVERY_CATALOGUE: OnceLock<Result<AgentCatalogue, CodedError>> = OnceLock::new();
-static EMBEDDED_DISCOVERY_BLOCKS: OnceLock<Result<BuildingBlockCatalogue, CodedError>> =
-    OnceLock::new();
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pass1CandidateSummary {
     pub agent_id: String,
@@ -61,6 +56,15 @@ pub struct FourPassDiscoveryReport {
     pub behavioral: Vec<BehavioralAssessment>,
     pub inventory_diff: Vec<InventoryDiffRecord>,
     pub abom: AgentBom,
+}
+
+/// Where a scan looks: the machine's name and the folders the catalogue's relative routes hang from.
+#[derive(Debug, Clone, Copy)]
+pub struct ScanRoots<'a> {
+    pub device_name: &'a str,
+    pub home: Option<&'a Path>,
+    pub appdata: Option<&'a Path>,
+    pub workspace: Option<&'a Path>,
 }
 
 /// What the sensors learned about one running program beyond how it behaved.
@@ -90,8 +94,27 @@ pub struct FourPassDiscoveryInput<'a> {
     pub process_facts: &'a BTreeMap<String, ObservedProcessFacts>,
 }
 
+/// Scans this machine against the catalogue built into the release.
 #[must_use]
 pub fn discover_local_agents(
+    profile: InstallProfile,
+    hook_command: &str,
+    fs: &dyn LocalFsPort,
+) -> DiscoveryReport {
+    match AgentCatalogue::embedded() {
+        Ok(catalogue) => discover_local_agents_with(&catalogue, profile, hook_command, fs),
+        Err(err) => failed_discovery_report(
+            &detect_hostname(),
+            profile,
+            format!("Embedded agent catalogue unavailable: {err}"),
+        ),
+    }
+}
+
+/// Scans this machine against `catalogue`, the one the caller loaded.
+#[must_use]
+pub fn discover_local_agents_with(
+    catalogue: &AgentCatalogue,
     profile: InstallProfile,
     hook_command: &str,
     fs: &dyn LocalFsPort,
@@ -100,11 +123,14 @@ pub fn discover_local_agents(
     let appdata = env::var_os("APPDATA").map(PathBuf::from);
     let cwd = env::current_dir().ok();
     let hostname = detect_hostname();
-    discover_from_roots_with_workspace(
-        &hostname,
-        home.as_deref(),
-        appdata.as_deref(),
-        cwd.as_deref(),
+    discover_from_roots_with_catalogue(
+        catalogue,
+        &ScanRoots {
+            device_name: &hostname,
+            home: home.as_deref(),
+            appdata: appdata.as_deref(),
+            workspace: cwd.as_deref(),
+        },
         profile,
         hook_command,
         fs,
@@ -149,7 +175,7 @@ pub fn discover_from_roots_with_workspace(
     hook_command: &str,
     fs: &dyn LocalFsPort,
 ) -> DiscoveryReport {
-    let catalogue = match EMBEDDED_DISCOVERY_CATALOGUE.get_or_init(AgentCatalogue::embedded) {
+    let catalogue = match AgentCatalogue::embedded() {
         Ok(catalogue) => catalogue,
         Err(err) => {
             return failed_discovery_report(
@@ -159,7 +185,37 @@ pub fn discover_from_roots_with_workspace(
             );
         }
     };
-    let blocks = match EMBEDDED_DISCOVERY_BLOCKS.get_or_init(BuildingBlockCatalogue::embedded) {
+    discover_from_roots_with_catalogue(
+        &catalogue,
+        &ScanRoots {
+            device_name,
+            home,
+            appdata,
+            workspace,
+        },
+        profile,
+        hook_command,
+        fs,
+    )
+}
+
+/// Runs the four passes over `roots` against `catalogue`. The building blocks and the artifact
+/// inspection rules are the ones built into the release.
+#[must_use]
+pub fn discover_from_roots_with_catalogue(
+    catalogue: &AgentCatalogue,
+    roots: &ScanRoots<'_>,
+    profile: InstallProfile,
+    hook_command: &str,
+    fs: &dyn LocalFsPort,
+) -> DiscoveryReport {
+    let ScanRoots {
+        device_name,
+        home,
+        appdata,
+        workspace,
+    } = *roots;
+    let blocks = match BuildingBlockCatalogue::embedded() {
         Ok(blocks) => blocks,
         Err(err) => {
             return failed_discovery_report(
@@ -188,7 +244,7 @@ pub fn discover_from_roots_with_workspace(
         hook_command,
         fs,
         catalogue,
-        blocks,
+        blocks: &blocks,
         inspection,
         processes: &[],
         observations: &[],

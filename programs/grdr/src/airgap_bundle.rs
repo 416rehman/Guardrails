@@ -21,6 +21,7 @@ use crate::airgap::airgap_bundle_sign::{
 };
 use crate::airgap::airgap_bundle_tuf::build_signed_tuf_chain;
 pub use crate::airgap::airgap_bundle_tuf::root_fingerprint;
+use crate::airgap::airgap_catalogue_packs::{CataloguePacksInput, load_verified_catalogue_packs};
 use crate::airgap::airgap_org_policy::{
     OrgPolicyInput, OrgPolicySummary, load_verified_org_policy,
 };
@@ -78,6 +79,7 @@ pub struct AirgapFullBuildRequest<'a> {
     pub csaf_dir: Option<&'a Path>,
     pub sources_dir: Option<&'a Path>,
     pub org_policy: Option<OrgPolicyInput<'a>>,
+    pub catalogue_packs: Option<CataloguePacksInput<'a>>,
     pub sbom_path: Option<&'a Path>,
     pub vex_path: Option<&'a Path>,
     pub dependencies_lock_path: Option<&'a Path>,
@@ -200,6 +202,12 @@ pub fn build_full_airgap_tar(
         classes.insert(ArtefactClass::OrgPolicy);
         has_extended = true;
         org_policy = Some(summary);
+    }
+
+    if let Some(input) = &req.catalogue_packs {
+        assets.extend(load_verified_catalogue_packs(input)?);
+        classes.insert(ArtefactClass::CataloguePacks);
+        has_extended = true;
     }
 
     let optional_files: [(&str, Option<&Path>, ArtefactClass); 6] = [

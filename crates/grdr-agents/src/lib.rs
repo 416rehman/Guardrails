@@ -20,6 +20,7 @@ mod catalogue_attribution;
 mod catalogue_hook;
 mod catalogue_keys;
 mod catalogue_overlay;
+pub mod catalogue_packs;
 mod catalogue_parse;
 mod catalogue_parse_hook;
 mod catalogue_routes;
@@ -93,8 +94,9 @@ pub use catalogue::{
 pub use catalogue_parse_hook::FORBIDDEN_OBSERVE_TOKENS;
 pub use discover::{
     FourPassDiscoveryInput, FourPassDiscoveryReport, ObservedProcessFacts, Pass1CandidateSummary,
-    detect_home_dir, detect_hostname, discover_four_pass, discover_from_roots,
-    discover_from_roots_with_workspace, discover_local_agents,
+    ScanRoots, detect_home_dir, detect_hostname, discover_four_pass, discover_from_roots,
+    discover_from_roots_with_catalogue, discover_from_roots_with_workspace, discover_local_agents,
+    discover_local_agents_with,
 };
 pub use discover_routes::{ContainmentTier, evaluate_hook_assurance};
 #[cfg(feature = "content-scan")]

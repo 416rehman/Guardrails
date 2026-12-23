@@ -41,6 +41,7 @@ mod mcp_proxy;
 mod release_tuf;
 mod restore;
 mod runner;
+mod scan_catalogue;
 mod sensor_coverage;
 mod server_cmd;
 mod server_init;
@@ -170,6 +171,11 @@ pub(crate) enum Command {
 
         #[arg(long, value_enum)]
         profile: Option<ProfileArg>,
+
+        /// Also match against the signed catalogue packs in the data directory that verify against
+        /// this key, given as `<purpose>[,<purpose>]:<key_id>=<base64>` like the daemon's flag.
+        #[arg(long = "pinned-key", value_parser = scan_catalogue::parse_pinned_key)]
+        pinned_key: Vec<grdr_model::TrustedKeyInfo>,
     },
     /// Show status from the local grdr-daemon endpoint agent over OS peer IPC.
     Status {

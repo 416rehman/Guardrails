@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (826 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (832 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -51,6 +51,7 @@ Generated automatically from `contracts/codes/registry.toml` (826 registered cod
 | `GRDR-AGENTS-0009` | `grdr-agents` | `crates/grdr-agents/src/derived_lists.rs` |
 | `GRDR-AGENTS-0010` | `grdr-agents` | `crates/grdr-agents/src/inspection_pack.rs` |
 | `GRDR-AGENTS-0011` | `grdr-agents` | `crates/grdr-agents/src/inspection_load.rs` |
+| `GRDR-AGENTS-0012` | `grdr-agents` | `crates/grdr-agents/src/catalogue_packs.rs` |
 | `GRDR-AI-0001` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
 | `GRDR-AI-0002` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
 | `GRDR-AI-0003` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
@@ -77,6 +78,7 @@ Generated automatically from `contracts/codes/registry.toml` (826 registered cod
 | `GRDR-AIRGAP-0015` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
 | `GRDR-AIRGAP-0016` | `grdr` | `programs/grdr/src/verify_artefact_refusal.rs` |
 | `GRDR-AIRGAP-0017` | `grdr` | `programs/grdr/src/airgap.rs` |
+| `GRDR-AIRGAP-0018` | `grdr` | `programs/grdr/src/airgap_catalogue_packs.rs` |
 | `GRDR-ANALYZE-0001` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0002` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0003` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
@@ -581,6 +583,7 @@ Generated automatically from `contracts/codes/registry.toml` (826 registered cod
 | `GRDR-MODEL-0002` | `grdr-model` | `crates/grdr-model/src/secret_markers.rs` |
 | `GRDR-MODEL-0003` | `grdr-model` | `crates/grdr-model/src/capture_filter.rs` |
 | `GRDR-MODEL-0004` | `grdr-model` | `crates/grdr-model/src/capture_filter.rs` |
+| `GRDR-MODEL-0005` | `grdr-model` | `crates/grdr-model/src/catalogue_pack.rs` |
 | `GRDR-NATS-0001` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0002` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0003` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |

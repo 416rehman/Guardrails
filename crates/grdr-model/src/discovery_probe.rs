@@ -119,13 +119,15 @@ pub struct DiscoveryResult {
     pub drift: Vec<AgentDrift>,
 }
 
-/// Whether a pack may replace a catalogue entry that ships in the build.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// The layer a catalogue pack belongs to. Layers apply in the order of their variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CataloguePackKind {
     /// Content of the product's own catalogue: may replace an entry.
     Catalogue,
-    /// An organisation's entries: add types, never modify a global entry.
+    /// A provider's entries for the organisations it serves: add types, never modify a global entry.
+    ProviderCatalogue,
+    /// An organisation's entries: add types, never modify a global or provider entry.
     OrgCatalogue,
 }
 
@@ -134,8 +136,15 @@ impl CataloguePackKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Catalogue => "catalogue",
+            Self::ProviderCatalogue => "provider-catalogue",
             Self::OrgCatalogue => "org-catalogue",
         }
+    }
+
+    /// Whether an entry of this layer may replace an entry of a lower layer that has the same id.
+    #[must_use]
+    pub const fn may_replace(self) -> bool {
+        matches!(self, Self::Catalogue)
     }
 }
 
@@ -151,12 +160,19 @@ pub struct CataloguePackSource {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CataloguePacksSync {
     pub packs: Vec<CataloguePackSource>,
+    /// Names of pack files that failed verification now. The engine keeps the last pack it
+    /// accepted under each name, so a damaged file never removes an agent from the catalogue.
+    #[serde(default)]
+    pub unverified: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CataloguePacksReport {
     pub loaded: usize,
     pub refused: Vec<String>,
+    /// Pack files whose last accepted entry stays in force because the file now fails.
+    #[serde(default)]
+    pub held: Vec<String>,
     pub route_plan: CatalogueRoutePlan,
 }
 

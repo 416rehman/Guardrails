@@ -4,14 +4,14 @@
 
 use std::process::ExitCode;
 
-use grdr_agents::discover_local_agents;
+use grdr_agents::discover_local_agents_with;
 use grdr_wire::peer_auth::Profile;
 
 use crate::{
     AuditCommand, Command, HookCommand, PolicyCommand, ProfileArg, airgap, audit, check,
     cli_commands, cli_inspect, cli_ops, comply, dispatch_hooks, doctor, egress, enrol,
-    enrol_install, import, intel, mcp_proxy, release_tuf, restore, runner, server_cmd, status,
-    support_bundle, uninstall, version,
+    enrol_install, import, intel, mcp_proxy, release_tuf, restore, runner, scan_catalogue,
+    server_cmd, status, support_bundle, uninstall, version,
 };
 
 /// The name and verb the contract table lists this command under.
@@ -96,7 +96,11 @@ pub(crate) fn contract_key(command: &Command) -> (&'static str, Option<&'static 
 
 pub(crate) fn dispatch(command: Command) -> ExitCode {
     match command {
-        Command::Scan { json, profile } => run_scan(json, profile),
+        Command::Scan {
+            json,
+            profile,
+            pinned_key,
+        } => run_scan(json, profile, &pinned_key),
         Command::Status {
             json,
             profile,
@@ -204,10 +208,24 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
     }
 }
 
-fn run_scan(json: bool, profile: Option<ProfileArg>) -> ExitCode {
+fn run_scan(
+    json: bool,
+    profile: Option<ProfileArg>,
+    pinned_key: &[grdr_model::TrustedKeyInfo],
+) -> ExitCode {
     let resolved_wire = profile.map_or_else(check::active_default_profile, to_wire_profile);
     let install_profile = check::wire_to_install_profile(resolved_wire);
-    let report = discover_local_agents(install_profile, "grdr-hook", &grdr_peer_os::OsLocalFs);
+    let fs = grdr_peer_os::OsLocalFs;
+    let (catalogue, pack_warnings) =
+        match scan_catalogue::local_catalogue(&cli_inspect::default_data_dir(), &fs, pinned_key) {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                eprintln!("{}: {}", err.code, err.message);
+                return ExitCode::FAILURE;
+            }
+        };
+    let mut report = discover_local_agents_with(&catalogue, install_profile, "grdr-hook", &fs);
+    report.warnings.extend(pack_warnings.iter().cloned());
 
     if json {
         match serde_json::to_string_pretty(&report) {
@@ -222,6 +240,9 @@ fn run_scan(json: bool, profile: Option<ProfileArg>) -> ExitCode {
         }
     }
 
+    for warning in &pack_warnings {
+        eprintln!("{warning}");
+    }
     println!(
         "Guardrails ADR discovery ({}, {} / {}, profile: {:?})",
         report.device_name, report.os, report.arch, report.install_profile

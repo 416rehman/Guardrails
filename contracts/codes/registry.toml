@@ -31,6 +31,7 @@ GRDR-AGENTS-0008 = { owner = "grdr-agents", file = "crates/grdr-agents/src/hook_
 GRDR-AGENTS-0009 = { owner = "grdr-agents", file = "crates/grdr-agents/src/derived_lists.rs" }
 GRDR-AGENTS-0010 = { owner = "grdr-agents", file = "crates/grdr-agents/src/inspection_pack.rs" }
 GRDR-AGENTS-0011 = { owner = "grdr-agents", file = "crates/grdr-agents/src/inspection_load.rs" }
+GRDR-AGENTS-0012 = { owner = "grdr-agents", file = "crates/grdr-agents/src/catalogue_packs.rs" }
 GRDR-AIRGAP-0001 = { owner = "grdr", file = "programs/grdr/src/airgap.rs" }
 GRDR-AIRGAP-0002 = { owner = "grdr", file = "programs/grdr/src/airgap.rs" }
 GRDR-AIRGAP-0003 = { owner = "grdr", file = "programs/grdr/src/airgap_bundle.rs" }
@@ -48,6 +49,7 @@ GRDR-AIRGAP-0014 = { owner = "grdr", file = "programs/grdr/src/verify_artefact_r
 GRDR-AIRGAP-0015 = { owner = "grdr", file = "programs/grdr/src/verify_artefact_refusal.rs" }
 GRDR-AIRGAP-0016 = { owner = "grdr", file = "programs/grdr/src/verify_artefact_refusal.rs" }
 GRDR-AIRGAP-0017 = { owner = "grdr", file = "programs/grdr/src/airgap.rs" }
+GRDR-AIRGAP-0018 = { owner = "grdr", file = "programs/grdr/src/airgap_catalogue_packs.rs" }
 GRDR-AI-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
 GRDR-AI-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
 GRDR-AI-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
@@ -561,6 +563,7 @@ GRDR-MODEL-0001 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs
 GRDR-MODEL-0002 = { owner = "grdr-model", file = "crates/grdr-model/src/secret_markers.rs", shared_with = ["grdr-export"] }
 GRDR-MODEL-0003 = { owner = "grdr-model", file = "crates/grdr-model/src/capture_filter.rs" }
 GRDR-MODEL-0004 = { owner = "grdr-model", file = "crates/grdr-model/src/capture_filter.rs" }
+GRDR-MODEL-0005 = { owner = "grdr-model", file = "crates/grdr-model/src/catalogue_pack.rs" }
 GRDR-NATS-0001 = { owner = "grdr-bus-nats", file = "crates/grdr-bus-nats/src/config.rs" }
 GRDR-NATS-0002 = { owner = "grdr-bus-nats", file = "crates/grdr-bus-nats/src/config.rs" }
 GRDR-NATS-0003 = { owner = "grdr-bus-nats", file = "crates/grdr-bus-nats/src/config.rs" }

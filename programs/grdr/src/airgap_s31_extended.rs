@@ -189,6 +189,7 @@ pub fn empty_s31_req<'a>(
         csaf_dir: None,
         sources_dir: None,
         org_policy: None,
+        catalogue_packs: None,
         sbom_path: None,
         vex_path: None,
         dependencies_lock_path: None,

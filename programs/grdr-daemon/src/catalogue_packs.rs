@@ -12,25 +12,23 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use grdr_crypto::{sha256_hex, verify_bytes};
-use grdr_model::discovery_probe::{
-    CataloguePackKind, CataloguePackSource, CataloguePacksReport, CataloguePacksSync,
-    CatalogueRoutePlan,
+use grdr_crypto::sha256_hex;
+use grdr_model::TrustedKeyInfo;
+use grdr_model::catalogue_pack::{
+    CATALOGUE_PACK_EXTENSION, CATALOGUE_PACKS_SUBDIR, CataloguePackEnvelope, VerifiedCataloguePack,
 };
-use grdr_model::{KeyPurpose, TrustedKeyInfo, keys_for};
+use grdr_model::discovery_probe::{
+    CataloguePackSource, CataloguePacksReport, CataloguePacksSync, CatalogueRoutePlan,
+};
 use grdr_ports::validate_safe_rel_path;
 use grdr_store_local::fs_hardening::redact_path_label;
 use grdr_wire::limits::embedded_limits;
-use serde::Deserialize;
 
 use crate::dir_guard::DirTrust;
 use crate::engine_snapshot::{read_verified_private_text, verify_private_dir_if_exists};
 use crate::state::DaemonState;
 use crate::supervisor::child_link::ChildLink;
 
-const CATALOGUE_PACKS_SUBDIR: &str = "catalogue-packs";
-const CATALOGUE_PACK_EXTENSION: &str = "json";
-const CATALOGUE_PACK_SIGNATURE_DOMAIN: &str = "grdr.catalogue-pack.v2";
 const CATALOGUE_PACK_REFUSAL_CODE: &str = "GRDR-DAEM-0026";
 const ENGINE_CMD_CATALOGUE_PACKS_SYNC: &str = "catalogue_packs_sync";
 pub(crate) const FRAME_HEADROOM_BYTES: usize = 4_096;
@@ -39,15 +37,6 @@ const DEFAULT_HOST_LEN_CAP: usize = 253;
 const DEFAULT_REL_PATH_CAP: usize = 256;
 const MAX_CMDLINE_MARKERS: usize = 512;
 const MAX_CMDLINE_MARKER_LEN: usize = 128;
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SignedCataloguePack {
-    kind: CataloguePackKind,
-    key_id: String,
-    signature: String,
-    pack: String,
-}
 
 /// A digest of the pack files' names, sizes and modification times, so a change is noticed
 /// without reading or verifying any pack.
@@ -177,7 +166,7 @@ fn verified_packs(
     let limits = embedded_limits()
         .map_err(|e| format!("{CATALOGUE_PACK_REFUSAL_CODE}: limits unavailable: {e}"))?;
     let frame_budget = limits.max_frame_bytes.saturating_sub(FRAME_HEADROOM_BYTES);
-    let mut sync = CataloguePacksSync { packs: Vec::new() };
+    let mut sync = CataloguePacksSync::default();
     let mut running_bytes = "{\"packs\":[]}".len();
     for path in list_pack_files(&dir, limits.discovery.max_dir_entries_per_walk)? {
         let name = path
@@ -189,16 +178,19 @@ fn verified_packs(
                 Ok(raw) => raw,
                 Err(reason) => {
                     log_refusal(&path, &reason);
+                    sync.unverified.push(name);
                     continue;
                 }
             };
-        let (kind, yaml) = match verified_pack(&raw, trusted_keys) {
-            Ok(verified) => verified,
-            Err(reason) => {
-                log_refusal(&path, &reason);
-                continue;
-            }
-        };
+        let VerifiedCataloguePack { kind, yaml } =
+            match CataloguePackEnvelope::verify(&raw, trusted_keys) {
+                Ok(verified) => verified,
+                Err(reason) => {
+                    log_refusal(&path, &reason.message);
+                    sync.unverified.push(name);
+                    continue;
+                }
+            };
         let pack = CataloguePackSource { name, kind, yaml };
         let item_bytes = serde_json::to_vec(&pack).map_or(usize::MAX, |bytes| bytes.len());
         let sep_bytes = usize::from(!sync.packs.is_empty());
@@ -209,38 +201,13 @@ fn verified_packs(
             tracing::warn!(
                 "{CATALOGUE_PACK_REFUSAL_CODE}: catalogue packs reached the frame cap; the rest were not included"
             );
-            break;
+            sync.unverified.push(pack.name);
+            continue;
         }
         running_bytes = next_bytes;
         sync.packs.push(pack);
     }
     Ok(sync)
-}
-
-fn signed_pack_payload(kind: CataloguePackKind, pack: &str) -> Vec<u8> {
-    format!("{}\0{pack}", kind.as_str()).into_bytes()
-}
-
-fn verified_pack(
-    raw: &str,
-    trusted_keys: &[TrustedKeyInfo],
-) -> Result<(CataloguePackKind, String), String> {
-    let envelope: SignedCataloguePack = serde_json::from_str(raw).map_err(|_| {
-        "not a signed catalogue pack envelope (unsigned packs are refused)".to_owned()
-    })?;
-    let signer = keys_for(trusted_keys, KeyPurpose::CataloguePack)
-        .into_iter()
-        .find(|key| key.key_id == envelope.key_id)
-        .ok_or_else(|| "signing key is not trusted for catalogue packs".to_owned())?;
-    let payload = signed_pack_payload(envelope.kind, &envelope.pack);
-    verify_bytes(
-        &signer.public_key_b64,
-        CATALOGUE_PACK_SIGNATURE_DOMAIN,
-        &payload,
-        &envelope.signature,
-    )
-    .map_err(|e| format!("signature invalid: {e}"))?;
-    Ok((envelope.kind, envelope.pack))
 }
 
 /// Keeps only the plan paths that stay inside the probe roots. The engine derived the plan from
@@ -324,53 +291,45 @@ fn list_pack_files(dir: &Path, entry_cap: usize) -> Result<Vec<PathBuf>, String>
 #[cfg(test)]
 mod tests {
     use grdr_crypto::SigningKeypair;
-    use grdr_model::SigningKeypairExt as _;
-    use grdr_model::discovery_probe::{ProbeKind, ProbeRoot, RouteProbe};
+    use grdr_model::KeyPurpose;
+    use grdr_model::discovery_probe::{CataloguePackKind, ProbeKind, ProbeRoot, RouteProbe};
+
+    use crate::dir_guard::{ensure_dir_secure, private_ephemeral_base_dir};
 
     use super::*;
 
-    fn envelope(key: &SigningKeypair, kind: &str, pack: &str) -> String {
-        let payload = format!("{kind}\0{pack}");
-        serde_json::json!({
-            "kind": kind,
-            "key_id": key.key_id(),
-            "signature": key.sign_bytes(CATALOGUE_PACK_SIGNATURE_DOMAIN, payload.as_bytes()),
-            "pack": pack,
-        })
-        .to_string()
-    }
-
-    fn trusted(key: &SigningKeypair, purpose: KeyPurpose) -> Vec<TrustedKeyInfo> {
-        vec![key.public_info_for(&[purpose])]
+    fn sealed(signer: &SigningKeypair, yaml: &str) -> String {
+        let envelope = CataloguePackEnvelope::seal(CataloguePackKind::OrgCatalogue, yaml, signer);
+        serde_json::to_string(&envelope).expect("encode")
     }
 
     #[test]
-    fn a_pack_needs_the_catalogue_pack_purpose_and_a_valid_signature() {
-        let key = SigningKeypair::generate().expect("key");
-        let raw = envelope(&key, "org-catalogue", "id: zephyr\n");
-        let (kind, yaml) = verified_pack(&raw, &trusted(&key, KeyPurpose::CataloguePack))
-            .expect("trusted pack verifies");
-        assert_eq!(kind, CataloguePackKind::OrgCatalogue);
-        assert_eq!(yaml, "id: zephyr\n");
-        assert!(verified_pack(&raw, &trusted(&key, KeyPurpose::OrgIntel)).is_err());
-        let tampered = raw.replace("zephyr", "zephyx");
-        assert!(verified_pack(&tampered, &trusted(&key, KeyPurpose::CataloguePack)).is_err());
-        assert!(verified_pack("{\"pack\":\"x\"}", &[]).is_err());
-    }
+    fn a_tampered_file_is_named_unverified_and_the_good_one_still_loads() {
+        let signer = SigningKeypair::generate().expect("key");
+        let trusted = [TrustedKeyInfo::new(
+            signer.key_id(),
+            signer.public_key_b64(),
+            &[KeyPurpose::CataloguePack],
+        )];
+        let data_dir = private_ephemeral_base_dir()
+            .join(format!("grdr-catpacks-{}", uuid::Uuid::now_v7().simple()));
+        let packs = data_dir.join(CATALOGUE_PACKS_SUBDIR);
+        ensure_dir_secure(&data_dir, false, DirTrust::UserOwned).expect("data dir");
+        ensure_dir_secure(&packs, false, DirTrust::UserOwned).expect("packs dir");
+        let good = sealed(&signer, "id: zephyr-agent\n");
+        std::fs::write(packs.join("good.json"), &good).expect("write");
+        std::fs::write(
+            packs.join("tampered.json"),
+            good.replace("zephyr-agent", "zephyr-agenx"),
+        )
+        .expect("write");
+        std::fs::write(packs.join("garbage.json"), "not an envelope").expect("write");
 
-    #[test]
-    fn only_known_kinds_are_accepted() {
-        let key = SigningKeypair::generate().expect("key");
-        let raw = envelope(&key, "policy", "id: zephyr\n");
-        assert!(verified_pack(&raw, &trusted(&key, KeyPurpose::CataloguePack)).is_err());
-    }
-
-    #[test]
-    fn flipping_org_catalogue_to_catalogue_is_refused() {
-        let key = SigningKeypair::generate().expect("key");
-        let signed = envelope(&key, "org-catalogue", "id: zephyr\n");
-        let flipped = signed.replace("\"org-catalogue\"", "\"catalogue\"");
-        assert!(verified_pack(&flipped, &trusted(&key, KeyPurpose::CataloguePack)).is_err());
+        let sync = verified_packs(&data_dir, &trusted, DirTrust::UserOwned).expect("reads");
+        let loaded: Vec<&str> = sync.packs.iter().map(|pack| pack.name.as_str()).collect();
+        assert_eq!(loaded, ["good.json"]);
+        assert_eq!(sync.unverified, ["garbage.json", "tampered.json"]);
+        let _ = std::fs::remove_dir_all(&data_dir);
     }
 
     #[test]

@@ -21,6 +21,8 @@ mod capture_filter_walk;
 #[cfg(feature = "runtime")]
 mod catalogue_generated;
 #[cfg(feature = "runtime")]
+pub mod catalogue_pack;
+#[cfg(feature = "runtime")]
 pub mod connect;
 #[cfg(feature = "runtime")]
 pub mod content_recognisers;

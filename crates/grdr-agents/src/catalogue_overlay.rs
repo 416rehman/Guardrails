@@ -18,22 +18,16 @@ const WORKSPACE_PREFIX: &str = "$WORKSPACE/";
 const APPDATA_PREFIX: &str = "$APPDATA/";
 
 impl AgentCatalogue {
-    /// This catalogue with `entries` added. An entry with an id already present replaces it only
-    /// for [`CataloguePackKind::Catalogue`]; an organisation entry that reuses an id is refused.
+    /// This catalogue with `entry` added. An entry of the [`CataloguePackKind::Catalogue`] layer
+    /// replaces the entry with its id; any other layer may only add a type: its id must be new and
+    /// it may not claim an identity route of an entry already present.
     pub fn with_entry(
         &self,
         entry: AgentManifest,
         kind: CataloguePackKind,
     ) -> Result<Self, CodedError> {
-        let taken = self.agents().iter().any(|agent| agent.id == entry.id);
-        if taken && kind == CataloguePackKind::OrgCatalogue {
-            return Err(cat_err(
-                "GRDR-AGENTS-0004",
-                format!(
-                    "organisation entry `{}` reuses the id of a catalogue agent",
-                    entry.id
-                ),
-            ));
+        if !kind.may_replace() {
+            self.check_adds_a_type(&entry, kind)?;
         }
         let mut agents: Vec<AgentManifest> = self
             .agents()
@@ -43,6 +37,36 @@ impl AgentCatalogue {
             .collect();
         agents.push(entry);
         Self::from_agents(agents)
+    }
+
+    fn check_adds_a_type(
+        &self,
+        entry: &AgentManifest,
+        kind: CataloguePackKind,
+    ) -> Result<(), CodedError> {
+        let layer = kind.as_str();
+        if self.agents().iter().any(|agent| agent.id == entry.id) {
+            return Err(cat_err(
+                "GRDR-AGENTS-0004",
+                format!(
+                    "{layer} entry `{}` reuses the id of a catalogue agent",
+                    entry.id
+                ),
+            ));
+        }
+        let claimed = identity_claims(entry);
+        for agent in self.agents() {
+            if let Some(claim) = identity_claims(agent).intersection(&claimed).next() {
+                return Err(cat_err(
+                    "GRDR-AGENTS-0004",
+                    format!(
+                        "{layer} entry `{}` claims {claim}, which catalogue agent `{}` already routes",
+                        entry.id, agent.id
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Every path and model host the catalogue makes worth looking at on a device.
@@ -96,6 +120,32 @@ impl AgentCatalogue {
             cmdline_markers: cmdline_markers.into_iter().collect(),
         }
     }
+}
+
+/// What an entry says identifies its program: the names a process, package or state folder is
+/// matched by. Two agents claiming one of these would fight over the same program.
+fn identity_claims(agent: &AgentManifest) -> BTreeSet<String> {
+    let routes = &agent.routes;
+    let groups: [(&str, &[String]); 8] = [
+        ("binary", &routes.binaries),
+        ("executable", &routes.windows_exes),
+        ("WSL harness", &routes.wsl_harnesses),
+        ("command-line marker", &routes.cmdline_markers),
+        ("npm package", &routes.npm),
+        ("PyPI package", &routes.pypi),
+        ("editor extension", &routes.vscode_extensions),
+        ("state folder", &routes.state_dirs),
+    ];
+    groups
+        .iter()
+        .flat_map(|(label, values)| {
+            values
+                .iter()
+                .map(|value| value.trim().to_ascii_lowercase())
+                .filter(|value| !value.is_empty())
+                .map(move |value| format!("{label} `{value}`"))
+        })
+        .collect()
 }
 
 fn home_probe(rel: &str, kind: ProbeKind) -> RouteProbe {
@@ -167,6 +217,74 @@ mod tests {
                 .is_err()
         );
         assert!(base.with_entry(clash, CataloguePackKind::Catalogue).is_ok());
+    }
+
+    fn entry_with(id: &str, binary: &str, state_dir: &str) -> AgentManifest {
+        let mut entry = zephyr();
+        entry.id = id.to_owned();
+        entry.aliases = vec![format!("{id}-alias")];
+        entry.name = format!("{id} agent");
+        entry.routes.binaries = vec![binary.to_owned()];
+        entry.routes.windows_exes = Vec::new();
+        entry.routes.wsl_harnesses = Vec::new();
+        entry.routes.cmdline_markers = Vec::new();
+        entry.routes.state_dirs = vec![state_dir.to_owned()];
+        entry
+    }
+
+    #[test]
+    fn a_layered_entry_cannot_claim_the_routes_of_a_global_one() {
+        let base = AgentCatalogue::embedded().expect("embedded");
+        let global = base.agents().first().expect("agent");
+        let binary = global.routes.binaries.first().expect("binary").clone();
+        let hijack = entry_with("acme-agent", &binary, ".acme");
+        for kind in [
+            CataloguePackKind::ProviderCatalogue,
+            CataloguePackKind::OrgCatalogue,
+        ] {
+            let refused = base.with_entry(hijack.clone(), kind).expect_err("refused");
+            assert!(refused.message.contains("already routes"), "{refused:?}");
+        }
+        let state_dir = global.routes.state_dirs.first().expect("state dir").clone();
+        let by_folder = entry_with("acme-agent", "acme", &state_dir);
+        assert!(
+            base.with_entry(by_folder, CataloguePackKind::OrgCatalogue)
+                .is_err()
+        );
+        assert!(
+            base.with_entry(
+                entry_with("acme-agent", "acme", ".acme"),
+                CataloguePackKind::OrgCatalogue
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn an_organisation_entry_cannot_claim_the_routes_of_a_provider_entry() {
+        let base = AgentCatalogue::embedded().expect("embedded");
+        let provider = base
+            .with_entry(
+                entry_with("msp-agent", "msp", ".msp"),
+                CataloguePackKind::ProviderCatalogue,
+            )
+            .expect("provider layer");
+        assert!(
+            provider
+                .with_entry(
+                    entry_with("acme-agent", "msp", ".acme"),
+                    CataloguePackKind::OrgCatalogue
+                )
+                .is_err()
+        );
+        assert!(
+            provider
+                .with_entry(
+                    entry_with("msp-agent", "acme", ".acme"),
+                    CataloguePackKind::OrgCatalogue
+                )
+                .is_err()
+        );
     }
 
     #[test]

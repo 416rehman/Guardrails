@@ -5,11 +5,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::OnceLock;
 
 use jiff::Timestamp;
 
-use grdr_model::{ArtifactEntry, ArtifactKind, ArtifactScope, CodedError};
+use grdr_model::{ArtifactEntry, ArtifactKind, ArtifactScope};
 use grdr_ports::{LocalFsPort, validate_safe_rel_path};
 
 use crate::artifact_tables::{kind_row, scope_row};
@@ -19,8 +18,6 @@ use crate::inspection_pack::InspectionPack;
 use crate::resolved_set::ResolvedSet;
 
 const WORKSPACE_PREFIX: &str = "$WORKSPACE/";
-
-static EMBEDDED_ARTIFACT_CATALOGUE: OnceLock<Result<AgentCatalogue, CodedError>> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum ModeKey {
@@ -116,7 +113,7 @@ pub fn scan_artifacts_for_roots(
     scanned_paths: &mut Vec<String>,
     warnings: &mut Vec<String>,
 ) -> Vec<ArtifactEntry> {
-    let catalogue = match EMBEDDED_ARTIFACT_CATALOGUE.get_or_init(AgentCatalogue::embedded) {
+    let catalogue = match AgentCatalogue::embedded() {
         Ok(catalogue) => catalogue,
         Err(err) => {
             warnings.push(format!("Embedded agent catalogue unavailable: {err}"));
@@ -133,7 +130,7 @@ pub fn scan_artifacts_for_roots(
         }
     };
     scan_artifacts_for_roots_with_catalogue(
-        catalogue,
+        &catalogue,
         inspection,
         device_name,
         home,

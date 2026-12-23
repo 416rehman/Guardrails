@@ -14,6 +14,7 @@ Per-agent installers, managed-source probes and structural dialect translators (
 - No `unsafe`: enforced via `#![forbid(unsafe_code)]`; OS process enumeration is injected via `ProcessSnapshotSource` from Layer 4 callers (`grdr-peer-os`).
 - Formats no text a person or an agent reads (`renders = "none"`).
 - What makes a skill, rule or plugin risky, and how each catalogue artifact route is read, are data (`packs/artifact-inspection/`, the route `mode` in `packs/catalogue/agents/*.yaml`), never patterns or path-suffix checks in Rust (`P14`).
+- The catalogue a run matches against is a handle the caller loads and passes to discovery, never a process-wide singleton. Runtime entries arrive only as signed catalogue packs (`catalogue_packs`): a provider or organisation layer adds types and never replaces or re-routes an entry of a lower layer, and a file that stops verifying keeps its last accepted entry.
 - Event names, tool names, matchers, routes, dialects, and SDKs are manifest data in `packs/catalogue/` and `packs/building-blocks/`, never hardcoded in Rust (`P14`).
 
 ## Allowed dependencies

@@ -15,3 +15,9 @@ Each AI coding agent, CLI harness and MCP client is one file, `packs/catalogue/a
 cargo test -p grdr-agents --locked
 node scripts/check-architecture.mjs
 ```
+
+## Shipping an agent without a release
+
+The same file can reach an endpoint as a signed catalogue pack. Wrap `<id>.yaml` in an envelope with `CataloguePackEnvelope::seal` (`crates/grdr-model/src/catalogue_pack.rs`), choosing the layer it belongs to: `catalogue` (the product's own entries, which may replace a shipped one), `provider-catalogue` (a managed service provider's entries for its customers) or `org-catalogue` (an organisation's own agents). Place the file in `<data-dir>/catalogue-packs/` and the daemon finds the agent at its next scan, with no restart; `grdr scan --pinned-key catalogue-pack:<key id>=<base64 public key>` shows the same result from the command line. Carry it to an offline site with `grdr airgap build --catalogue-packs-dir <folder> --catalogue-trust-key <pin>`.
+
+A provider or organisation entry only adds a type: it needs a new id and may not claim a program name, package, extension, state folder or command-line marker that an entry in a lower layer already routes.

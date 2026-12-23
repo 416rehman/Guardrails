@@ -8,6 +8,8 @@ pub mod airgap_bundle_online;
 pub mod airgap_bundle_sign;
 #[path = "airgap_bundle_tuf.rs"]
 pub mod airgap_bundle_tuf;
+#[path = "airgap_catalogue_packs.rs"]
+pub mod airgap_catalogue_packs;
 #[path = "airgap_ceremony.rs"]
 pub mod airgap_ceremony;
 #[path = "airgap_cli_args.rs"]
@@ -186,6 +188,9 @@ fn run_airgap(cmd: AirgapCommand) -> Result<ExitCode, AirgapCliError> {
     }
 }
 
+#[cfg(test)]
+#[path = "airgap_catalogue_packs_tests.rs"]
+mod airgap_catalogue_packs_tests;
 #[cfg(test)]
 #[path = "airgap_org_policy_tests.rs"]
 mod airgap_org_policy_tests;

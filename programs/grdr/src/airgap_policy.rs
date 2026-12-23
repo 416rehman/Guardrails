@@ -106,6 +106,7 @@ pub enum ArtefactClass {
     Sources,
     TufMetadata,
     OrgPolicy,
+    CataloguePacks,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

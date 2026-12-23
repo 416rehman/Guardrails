@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use grdr_agents::catalogue_packs::CatalogueStack;
 use grdr_agents::snapshot_fs::SnapshotLocalFs;
 use grdr_agents::windows_process_parse::WindowsProcessEntry;
 use grdr_agents::{
@@ -15,8 +16,8 @@ use grdr_agents::{
     parse_grdr_agent_toml,
 };
 use grdr_model::discovery_probe::{
-    AgentDrift, CataloguePackSource, CataloguePacksReport, CataloguePacksSync, DiscoveryRequest,
-    DiscoveryResult, ProcessObservation, ProcessRow,
+    AgentDrift, CataloguePacksReport, CataloguePacksSync, DiscoveryRequest, DiscoveryResult,
+    ProcessObservation, ProcessRow,
 };
 use grdr_wire::limits::embedded_limits;
 
@@ -25,8 +26,7 @@ use crate::types::EngineError;
 const HOOK_COMMAND: &str = "grdr-hook";
 
 pub(crate) struct DiscoveryState {
-    base: AgentCatalogue,
-    effective: AgentCatalogue,
+    catalogue: CatalogueStack,
     blocks: BuildingBlockCatalogue,
     inspection: &'static InspectionPack,
 }
@@ -40,39 +40,21 @@ impl DiscoveryState {
         let inspection = InspectionPack::embedded()
             .map_err(|err| EngineError::InvalidDiscovery(format!("embedded inspection: {err}")))?;
         Ok(Self {
-            effective: base.clone(),
-            base,
+            catalogue: CatalogueStack::new(base),
             blocks,
             inspection,
         })
     }
 
     /// Rebuilds the effective catalogue from the build's own and the packs sent now. A pack that
-    /// does not parse or collides with another entry is refused and the rest still apply.
+    /// does not parse or collides with another entry is refused and the rest still apply; a file
+    /// that no longer verifies keeps the entry accepted from it before.
     pub(crate) fn sync_catalogue_packs(
         &mut self,
         sync: &CataloguePacksSync,
     ) -> CataloguePacksReport {
         let max_bytes = embedded_limits().map_or(0, |limits| limits.catalogue_file_max_bytes);
-        let mut next = self.base.clone();
-        let mut loaded = 0usize;
-        let mut refused = Vec::new();
-        for pack in &sync.packs {
-            match layer_pack(&next, pack, max_bytes) {
-                Ok(layered) => {
-                    next = layered;
-                    loaded = loaded.saturating_add(1);
-                }
-                Err(reason) => refused.push(format!("{}: {reason}", pack.name)),
-            }
-        }
-        let route_plan = next.route_plan();
-        self.effective = next;
-        CataloguePacksReport {
-            loaded,
-            refused,
-            route_plan,
-        }
+        self.catalogue.sync(sync, max_bytes)
     }
 
     pub(crate) fn discover(&self, request: &DiscoveryRequest) -> DiscoveryResult {
@@ -91,7 +73,7 @@ impl DiscoveryState {
             profile: request.profile,
             hook_command: HOOK_COMMAND,
             fs: &fs,
-            catalogue: &self.effective,
+            catalogue: self.catalogue.effective(),
             blocks: &self.blocks,
             inspection: self.inspection,
             processes: &processes,
@@ -173,20 +155,6 @@ pub(crate) fn discover(
     Ok((message, encoded))
 }
 
-fn layer_pack(
-    catalogue: &AgentCatalogue,
-    pack: &CataloguePackSource,
-    max_bytes: u64,
-) -> Result<AgentCatalogue, String> {
-    if u64::try_from(pack.yaml.len()).map_or(true, |len| len > max_bytes) {
-        return Err(format!("larger than {max_bytes} bytes"));
-    }
-    let entry = AgentCatalogue::parse_agent_yaml(&pack.yaml).map_err(|err| err.message)?;
-    catalogue
-        .with_entry(entry, pack.kind)
-        .map_err(|err| err.message)
-}
-
 fn process_entry(row: &ProcessRow) -> WindowsProcessEntry {
     WindowsProcessEntry {
         pid: row.pid,
@@ -247,7 +215,8 @@ fn home_display(path: &str) -> String {
 mod tests {
     use grdr_model::InstallProfile;
     use grdr_model::discovery_probe::{
-        CataloguePackKind, DiscoveryProbeFile, DiscoveryProbeSnapshot, ProbeRoot,
+        CataloguePackKind, CataloguePackSource, DiscoveryProbeFile, DiscoveryProbeSnapshot,
+        ProbeRoot,
     };
 
     use super::*;
@@ -303,6 +272,7 @@ mod tests {
         );
         let report = state.sync_catalogue_packs(&CataloguePacksSync {
             packs: vec![pack("zephyr.json", CataloguePackKind::OrgCatalogue, ZEPHYR)],
+            ..CataloguePacksSync::default()
         });
         assert_eq!((report.loaded, report.refused.len()), (1, 0));
         assert!(
@@ -357,12 +327,38 @@ mod tests {
                 pack("clash.json", CataloguePackKind::OrgCatalogue, &clash),
                 pack("good.json", CataloguePackKind::OrgCatalogue, ZEPHYR),
             ],
+            ..CataloguePacksSync::default()
         });
         assert_eq!(report.loaded, 1);
         let refused: Vec<&str> = report.refused.iter().map(String::as_str).collect();
         assert_eq!(refused.len(), 2);
         assert!(refused[0].starts_with("bad.json"));
         assert!(refused[1].starts_with("clash.json"));
+    }
+
+    #[test]
+    fn a_pack_file_that_stops_verifying_keeps_the_agent_it_added() {
+        let mut state = DiscoveryState::new().expect("state");
+        let files = [(".zephyr/config.json", "{}")];
+        let found = |state: &DiscoveryState| {
+            state
+                .discover(&request(&files, Vec::new()))
+                .report
+                .agents
+                .iter()
+                .any(|agent| agent.kind == "zephyr-agent")
+        };
+        state.sync_catalogue_packs(&CataloguePacksSync {
+            packs: vec![pack("zephyr.json", CataloguePackKind::OrgCatalogue, ZEPHYR)],
+            ..CataloguePacksSync::default()
+        });
+        assert!(found(&state));
+        let report = state.sync_catalogue_packs(&CataloguePacksSync {
+            unverified: vec!["zephyr.json".to_owned()],
+            ..CataloguePacksSync::default()
+        });
+        assert!(found(&state), "the earlier catalogue stays active");
+        assert_eq!(report.held, ["zephyr.json"]);
     }
 
     #[test]
