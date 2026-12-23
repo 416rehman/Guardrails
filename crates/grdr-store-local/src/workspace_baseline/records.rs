@@ -6,12 +6,41 @@ use std::collections::BTreeMap;
 use grdr_ports::{BaselineLifecycle, WorkspaceSnapshotRef};
 use serde::{Deserialize, Serialize};
 
+/// How session-start prior content was captured for a snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BaselineCopyStrategy {
+    Clone,
+    Eager,
+    EagerGitUnrecoverable,
+    #[default]
+    None,
+}
+
+impl BaselineCopyStrategy {
+    /// Returns whether session-start copying attempted to include clean tracked files.
+    #[must_use]
+    pub const fn copies_clean_files(self) -> bool {
+        matches!(self, Self::Clone | Self::Eager)
+    }
+}
+
+/// Whether a manifest file has a session-start copy in the snapshot blob store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BaselineCopy {
+    Cloned,
+    Eager,
+}
+
 /// What the workspace looked like when the snapshot started, one record per file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FileRecord {
     pub size: u64,
     pub sha256: String,
     pub mode: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_copy: Option<BaselineCopy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +51,8 @@ pub(crate) struct Header {
     pub created_at_ms: i64,
     pub file_count: u32,
     pub root_digest_sha256: String,
+    #[serde(default)]
+    pub copy_strategy: BaselineCopyStrategy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +167,16 @@ pub enum NotRestorableReason {
 pub struct NotRestorable {
     pub path: String,
     pub reason: NotRestorableReason,
+}
+
+/// Summary returned by [`crate::workspace_baseline::WorkspaceBaselineStore::prune`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PruneReport {
+    pub evicted_snapshots: Vec<String>,
+    pub removed_staging: u32,
+    pub reclaimed_bytes: u64,
+    #[serde(default)]
+    pub skipped_errors: u32,
 }
 
 /// The record of one restore: written to the store whether or not every file was put back.

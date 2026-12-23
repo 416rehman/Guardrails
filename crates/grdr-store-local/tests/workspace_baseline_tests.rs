@@ -258,15 +258,23 @@ fn a_file_changed_without_capture_is_reported_not_restored() -> TestResult {
     let sandbox = Sandbox::seeded()?;
     let store = sandbox.store()?;
     let snapshot = store.create("sess-1", &sandbox.workspace(), 10)?;
+    let copies_clean = store
+        .copy_strategy(&snapshot.snapshot_id)?
+        .copies_clean_files();
     sandbox.write("c.txt", "shell edit")?;
     store.freeze(&snapshot.snapshot_id)?;
 
     let receipt = store.restore(&snapshot.snapshot_id, &[])?;
-    let entry = receipt.not_restorable.first().ok_or("nothing reported")?;
-    assert_eq!(receipt.not_restorable.len(), 1);
-    assert_eq!(entry.path, "c.txt");
-    assert_eq!(entry.reason, NotRestorableReason::NoPriorContent);
-    assert_eq!(sandbox.content("c.txt")?.as_deref(), Some("shell edit"));
+    if copies_clean {
+        assert!(receipt.is_complete());
+        assert_eq!(sandbox.content("c.txt")?.as_deref(), Some("charlie"));
+    } else {
+        let entry = receipt.not_restorable.first().ok_or("nothing reported")?;
+        assert_eq!(receipt.not_restorable.len(), 1);
+        assert_eq!(entry.path, "c.txt");
+        assert_eq!(entry.reason, NotRestorableReason::NoPriorContent);
+        assert_eq!(sandbox.content("c.txt")?.as_deref(), Some("shell edit"));
+    }
     Ok(())
 }
 
