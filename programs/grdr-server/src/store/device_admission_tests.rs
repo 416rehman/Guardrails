@@ -1587,7 +1587,13 @@ async fn held_agent_ids(fleet: &Fleet, device: &TestEndpoint, report: Value) -> 
     let (status, body) = post(&fleet.app, device.request(CHECKIN_PATH, &report, None)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let reply = decode_checkin_reply(&serde_json::to_vec(&body).expect("json")).expect("reply");
-    let mut ids: Vec<String> = reply.device.agents.into_iter().map(|a| a.id).collect();
+    let mut ids: Vec<String> = reply
+        .response
+        .device
+        .agents
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
     ids.sort();
     ids
 }
