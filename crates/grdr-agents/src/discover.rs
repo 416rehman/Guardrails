@@ -6,7 +6,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -16,7 +15,7 @@ use grdr_discover::discover::{
     classify_agentic_loop, evaluate_pass1_routes,
 };
 use grdr_model::{
-    AssuranceLevel, AssuranceRecord, CodedError, ControlStrength, DiscoveredAgent, DiscoveryReport,
+    AssuranceLevel, AssuranceRecord, ControlStrength, DiscoveredAgent, DiscoveryReport,
     InstallProfile, OnFailure, TamperGrade, Visibility,
 };
 use grdr_ports::LocalFsPort;
@@ -28,6 +27,7 @@ use crate::abom::{
 use crate::artifacts::scan_artifacts_for_roots_with_catalogue;
 use crate::blocks_scan::{DetectedBuildingBlock, scan_workspace_building_blocks};
 use crate::catalogue::{AgentCatalogue, BuildingBlockCatalogue};
+use crate::discover_packs::EmbeddedPacks;
 use crate::discover_routes::{
     absorb_mcp_servers, assurance_for_hook, build_program_identity, empty_report,
     find_matching_process, scan_manifest_filesystem_routes,
@@ -39,10 +39,6 @@ use crate::user_hook_paths::UserHookEnvOverrides;
 use crate::windows_process_parse::WindowsProcessEntry;
 
 const SHADOW_AGENT_KIND: &str = "shadow-agent";
-
-static EMBEDDED_DISCOVERY_CATALOGUE: OnceLock<Result<AgentCatalogue, CodedError>> = OnceLock::new();
-static EMBEDDED_DISCOVERY_BLOCKS: OnceLock<Result<BuildingBlockCatalogue, CodedError>> =
-    OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pass1CandidateSummary {
@@ -91,6 +87,17 @@ pub struct FourPassDiscoveryInput<'a> {
     pub process_facts: &'a BTreeMap<String, ObservedProcessFacts>,
 }
 
+#[derive(Clone, Copy)]
+struct LocalRoots<'a> {
+    device_name: &'a str,
+    home: Option<&'a Path>,
+    appdata: Option<&'a Path>,
+    workspace: Option<&'a Path>,
+    profile: InstallProfile,
+    hook_command: &'a str,
+    fs: &'a dyn LocalFsPort,
+}
+
 #[must_use]
 pub fn discover_local_agents(
     profile: InstallProfile,
@@ -100,58 +107,18 @@ pub fn discover_local_agents(
     let home = detect_home_dir();
     let appdata = env::var_os("APPDATA").map(PathBuf::from);
     let cwd = env::current_dir().ok();
-    let hostname = detect_hostname();
-    let catalogue = match EMBEDDED_DISCOVERY_CATALOGUE.get_or_init(AgentCatalogue::embedded) {
-        Ok(catalogue) => catalogue,
-        Err(err) => {
-            return failed_discovery_report(
-                &hostname,
-                profile,
-                format!("Embedded agent catalogue unavailable: {err}"),
-            );
-        }
-    };
-    let blocks = match EMBEDDED_DISCOVERY_BLOCKS.get_or_init(BuildingBlockCatalogue::embedded) {
-        Ok(blocks) => blocks,
-        Err(err) => {
-            return failed_discovery_report(
-                &hostname,
-                profile,
-                format!("Embedded building-block catalogue unavailable: {err}"),
-            );
-        }
-    };
-    let inspection = match InspectionPack::embedded() {
-        Ok(pack) => pack,
-        Err(err) => {
-            return failed_discovery_report(
-                &hostname,
-                profile,
-                format!("Embedded artifact-inspection pack unavailable: {err}"),
-            );
-        }
-    };
-    let overrides = UserHookEnvOverrides::from_process_env(catalogue);
-    discover_four_pass_with_overrides(
-        &FourPassDiscoveryInput {
-            device_name: &hostname,
+    discover_with_embedded_packs(
+        &LocalRoots {
+            device_name: &detect_hostname(),
             home: home.as_deref(),
             appdata: appdata.as_deref(),
             workspace: cwd.as_deref(),
             profile,
             hook_command,
             fs,
-            catalogue,
-            blocks,
-            inspection,
-            processes: &[],
-            observations: &[],
-            declarations: &[],
-            process_facts: &BTreeMap::new(),
         },
-        &overrides,
+        UserHookEnvOverrides::from_process_env,
     )
-    .report
 }
 
 #[must_use]
@@ -192,37 +159,25 @@ pub fn discover_from_roots_with_workspace(
     hook_command: &str,
     fs: &dyn LocalFsPort,
 ) -> DiscoveryReport {
-    let catalogue = match EMBEDDED_DISCOVERY_CATALOGUE.get_or_init(AgentCatalogue::embedded) {
-        Ok(catalogue) => catalogue,
-        Err(err) => {
-            return failed_discovery_report(
-                device_name,
-                profile,
-                format!("Embedded agent catalogue unavailable: {err}"),
-            );
-        }
-    };
-    let blocks = match EMBEDDED_DISCOVERY_BLOCKS.get_or_init(BuildingBlockCatalogue::embedded) {
-        Ok(blocks) => blocks,
-        Err(err) => {
-            return failed_discovery_report(
-                device_name,
-                profile,
-                format!("Embedded building-block catalogue unavailable: {err}"),
-            );
-        }
-    };
-    let inspection = match InspectionPack::embedded() {
-        Ok(pack) => pack,
-        Err(err) => {
-            return failed_discovery_report(
-                device_name,
-                profile,
-                format!("Embedded artifact-inspection pack unavailable: {err}"),
-            );
-        }
-    };
-    discover_four_pass(&FourPassDiscoveryInput {
+    discover_with_embedded_packs(
+        &LocalRoots {
+            device_name,
+            home,
+            appdata,
+            workspace,
+            profile,
+            hook_command,
+            fs,
+        },
+        |_| UserHookEnvOverrides::none(),
+    )
+}
+
+fn discover_with_embedded_packs(
+    roots: &LocalRoots<'_>,
+    overrides_for: impl FnOnce(&AgentCatalogue) -> UserHookEnvOverrides,
+) -> DiscoveryReport {
+    let LocalRoots {
         device_name,
         home,
         appdata,
@@ -230,14 +185,30 @@ pub fn discover_from_roots_with_workspace(
         profile,
         hook_command,
         fs,
-        catalogue,
-        blocks,
-        inspection,
-        processes: &[],
-        observations: &[],
-        declarations: &[],
-        process_facts: &BTreeMap::new(),
-    })
+    } = *roots;
+    let packs = match EmbeddedPacks::load() {
+        Ok(packs) => packs,
+        Err(warning) => return failed_discovery_report(device_name, profile, warning),
+    };
+    discover_four_pass_with_overrides(
+        &FourPassDiscoveryInput {
+            device_name,
+            home,
+            appdata,
+            workspace,
+            profile,
+            hook_command,
+            fs,
+            catalogue: packs.catalogue,
+            blocks: packs.blocks,
+            inspection: packs.inspection,
+            processes: &[],
+            observations: &[],
+            declarations: &[],
+            process_facts: &BTreeMap::new(),
+        },
+        &overrides_for(packs.catalogue),
+    )
     .report
 }
 
@@ -711,5 +682,36 @@ mod tests {
         let entries = resolved.into_entries();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "ok");
+    }
+
+    #[test]
+    fn embedded_discovery_applies_the_overrides_its_caller_supplies() {
+        let roots = LocalRoots {
+            device_name: "test-box",
+            home: None,
+            appdata: None,
+            workspace: None,
+            profile: InstallProfile::User,
+            hook_command: "grdr-hook",
+            fs: &TestLocalFs,
+        };
+        let rejected = discover_with_embedded_packs(&roots, |_| {
+            UserHookEnvOverrides::from_pairs([("CLAUDE_CONFIG_DIR", "relative/path")])
+        });
+        assert!(
+            rejected
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("GRDR-AGENTS-0001")),
+            "an invalid vendor config directory override must surface as a warning: {:?}",
+            rejected.warnings
+        );
+        let plain = discover_with_embedded_packs(&roots, |_| UserHookEnvOverrides::none());
+        assert!(
+            !plain
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("GRDR-AGENTS-0001"))
+        );
     }
 }

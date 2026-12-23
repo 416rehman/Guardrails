@@ -26,6 +26,7 @@ mod catalogue_routes;
 pub mod cred_inventory;
 pub mod derived_lists;
 pub mod discover;
+mod discover_packs;
 pub mod discover_routes;
 pub mod endpoints_creds;
 mod endpoints_pack;

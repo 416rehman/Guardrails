@@ -2887,26 +2887,8 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_token.rs"
 symbol = "read_token_is_elevated_admin"
-lines = "290-321"
+lines = "290-372"
 invariant = "Passes sized stack TOKEN_ELEVATION buffer and bounds TOKEN_GROUPS GroupCount <= 4096 plus checked byte offset before unaligned SID_AND_ATTRIBUTES reads."
-owner = "endpoint"
-verification = ["cargo test -p grdr-peer-os"]
-
-[[entry]]
-crate = "grdr-peer-os"
-file = "crates/grdr-peer-os/src/win_token.rs"
-symbol = "current_process_service_sid"
-lines = "329-345"
-invariant = "Opens current process pseudo-handle token with TOKEN_QUERY wrapped in ScopedWinHandle and reads enabled service SID."
-owner = "endpoint"
-verification = ["cargo test -p grdr-peer-os"]
-
-[[entry]]
-crate = "grdr-peer-os"
-file = "crates/grdr-peer-os/src/win_token.rs"
-symbol = "read_token_enabled_group_sids"
-lines = "347-404"
-invariant = "Checks header size and bounds TOKEN_GROUPS GroupCount <= MAX_TOKEN_GROUP_COUNT with checked offset arithmetic before unaligned SID_AND_ATTRIBUTES reads."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 

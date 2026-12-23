@@ -104,9 +104,6 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     report_scm_state(ScmState::StartPending, 0)
         .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
     let is_protected = profile == Profile::Protected;
-    if is_protected {
-        crate::managed_hooks::enforce_windows_service_network_isolation(&state);
-    }
     #[cfg(windows)]
     let win_egress = if is_protected {
         Some(Arc::new(

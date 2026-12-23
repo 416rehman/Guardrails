@@ -269,12 +269,6 @@ pub fn read_windows_machine_policy_value(
     win_tcb_sys::read_windows_machine_policy_value(subkey, value_name)
 }
 
-/// Returns the active Windows service SID (`S-1-5-80-...`) on the current process token, if any.
-#[cfg(windows)]
-pub fn current_process_service_sid() -> Result<Option<String>, PeerError> {
-    win_token::current_process_service_sid()
-}
-
 #[cfg(windows)]
 pub fn enumerate_windows_processes() -> Result<Vec<OsProcessSnapshotEntry>, PeerError> {
     win_toolhelp::enumerate_windows_processes_native()

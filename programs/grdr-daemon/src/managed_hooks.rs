@@ -215,53 +215,6 @@ impl Drop for ManagedHooks {
     }
 }
 
-#[cfg(windows)]
-pub(crate) fn enforce_windows_service_network_isolation(state: &DaemonState) {
-    match grdr_peer_os::current_process_service_sid() {
-        Ok(Some(service_sid)) => {
-            match grdr_sensor_windows::wfp::plan_service_wfp_filters(std::slice::from_ref(
-                &service_sid,
-            ))
-            .and_then(|plan| grdr_sensor_windows::win_wfp::apply_wfp_sublayer_plan(&plan))
-            {
-                Ok(applied) if applied.applied => {
-                    tracing::info!(
-                        service_sid = %service_sid,
-                        filters = applied.filter_ids.len(),
-                        "applied persistent WFP outbound block for grdr-daemon service SID"
-                    );
-                }
-                Ok(applied) => {
-                    tracing::warn!(
-                        service_sid = %service_sid,
-                        detail = %applied.detail,
-                        "GRDR-DAEM-0004: persistent WFP service-SID outbound block not applied"
-                    );
-                    state.set_managed_hooks_degraded(format!("wfp-service-sid:{}", applied.detail));
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        service_sid = %service_sid,
-                        error = %err,
-                        "GRDR-DAEM-0004: failed applying persistent WFP service-SID outbound block"
-                    );
-                    state.set_managed_hooks_degraded(format!("wfp-service-sid:{err}"));
-                }
-            }
-        }
-        Ok(None) => {}
-        Err(err) => {
-            tracing::warn!(
-                error = %err,
-                "GRDR-DAEM-0004: failed querying Windows service SID for WFP isolation"
-            );
-        }
-    }
-}
-
-#[cfg(not(windows))]
-pub(crate) fn enforce_windows_service_network_isolation(_state: &DaemonState) {}
-
 fn resolve_installer(state_dir: &Path) -> Option<Installer> {
     #[cfg(target_os = "linux")]
     if std::env::var_os("INVOCATION_ID").is_some()
@@ -549,6 +502,20 @@ mod tests {
             .filter(|line| !line.trim().is_empty())
             .map(|line| serde_json::from_str::<Finding>(line).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn service_sid_egress_block_stays_with_the_daemon_wfp_egress_owner() {
+        let production = include_str!("managed_hooks.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        for symbol in ["grdr_sensor_windows", "service_sid", "wfp"] {
+            assert!(
+                !production.to_ascii_lowercase().contains(symbol),
+                "managed settings reconciliation must not install WFP filters: found {symbol}"
+            );
+        }
     }
 
     #[test]
