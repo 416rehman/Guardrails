@@ -74,6 +74,7 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
         docs: crate::limits_docs::parse_docs(&sections)?,
         workspace_baseline: crate::limits_workspace_baseline::parse_workspace_baseline(&sections)?,
         release_tuf: parse_release_tuf(&sections)?,
+        intel: crate::limits_intel::parse_intel(&sections)?,
     };
     validate_limits(&cfg)?;
     Ok(cfg)

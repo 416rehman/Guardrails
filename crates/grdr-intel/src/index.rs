@@ -12,8 +12,7 @@ use grdr_model::Mode;
 
 use crate::IntelError;
 pub use crate::breaker::{
-    BreakerEvent, BreakerFinding, BreakerSnapshot, BreakerState, IntelCircuitBreaker,
-    MAX_HOURLY_INTEL_BLOCKS, ONE_HOUR_MS,
+    BreakerEvent, BreakerFinding, BreakerSnapshot, BreakerState, IntelCircuitBreaker, ONE_HOUR_MS,
 };
 use crate::canonical::{
     canonical_index_key_and_version, canonicalize_domain, is_guard_listed_host,
@@ -1012,7 +1011,7 @@ mod tests {
             BreakerState::Closed
         );
         assert_eq!(
-            skew_breaker.state("dev-k", 10_000_000),
+            skew_breaker.state("dev-k", 10_000_000).unwrap(),
             BreakerState::Closed
         );
         assert!(
@@ -1021,7 +1020,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            skew_breaker.state("dev-k", 10_001_000),
+            skew_breaker.state("dev-k", 10_001_000).unwrap(),
             BreakerState::Tripped
         );
 
@@ -1198,7 +1197,10 @@ mod tests {
             .record_new_block("dev-secret-tag", 1, "Domain:d.test", 5_000_000)
             .unwrap_err();
         assert!(!trip_err.to_string().contains("dev-secret-tag"));
-        assert_eq!(cb.state("dev-secret-tag", 5_000_000), BreakerState::Tripped);
+        assert_eq!(
+            cb.state("dev-secret-tag", 5_000_000).unwrap(),
+            BreakerState::Tripped
+        );
         assert_eq!(
             cb.record_new_block("dev-secret-tag", 1, "Domain:a.test", 5_000_000)
                 .unwrap(),

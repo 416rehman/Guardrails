@@ -4,12 +4,11 @@
 //! P7 schema purity verification, pack channel byte budgets, safe relative path
 //! validation, and verified delta reconstruction with fallback (`P7`, `D-22`).
 
-use std::collections::BTreeSet;
-
 use grdr_compat::{
     CompatMatrix, NegotiationOutcome, NegotiationRequest, ProtocolCapability, SemVer,
     negotiate_compatibility,
 };
+use grdr_intel::governance::{IntelGovernancePolicy, default_intel_governance};
 use grdr_update::{PackKind, canonical_sha256};
 use grdr_wire::limits::embedded_limits;
 use serde::{Deserialize, Serialize};
@@ -18,6 +17,7 @@ use crate::error::UpdaterError;
 
 const MAX_P7_JSON_DEPTH: usize = 24;
 const DEFAULT_MAX_P7_JSON_BYTES: usize = 16 * 1024 * 1024;
+const BYTES_PER_MIB: u64 = 1024 * 1024;
 
 /// Component version pair extracted from verified signed metadata/payloads.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -34,30 +34,6 @@ pub(crate) struct SignedPackCompatHeader {
     #[serde(default)]
     pub(crate) required_capabilities: Vec<ProtocolCapability>,
 }
-
-/// Exhaustive P7 forbidden keys blocked anywhere inside policy/intel/layer/config packs.
-const P7_FORBIDDEN_KEYS: &[&str] = &[
-    "command",
-    "cmd",
-    "args",
-    "argv",
-    "shell",
-    "script",
-    "exec",
-    "executable",
-    "executablepath",
-    "binary",
-    "url",
-    "uri",
-    "endpoint",
-    "webhook",
-    "env",
-    "environment",
-    "envvars",
-    "mcpserver",
-    "mcpservers",
-    "stdio",
-];
 
 /// Delta byte patch reconstructed over an already-verified local base artifact.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,8 +99,9 @@ pub fn max_bytes_for_pack_with_config(pack_kind: PackKind, cfg: &PackBudgetConfi
             .and_then(|l| u64::try_from(l.detections_max_bytes).ok())
             .filter(|&v| v > 0)
             .unwrap_or(cfg.detection_fallback_bytes),
-        PackKind::Intel => lim
-            .and_then(|l| u64::try_from(l.max_pack_bundle_bytes).ok())
+        PackKind::Intel => grdr_schema::limits::embedded_limits()
+            .ok()
+            .map(|l| u64::from(l.packs.intel_base_max_mb).saturating_mul(BYTES_PER_MIB))
             .filter(|&v| v > 0)
             .unwrap_or(cfg.intel_fallback_bytes),
         PackKind::OrgIntel => lim
@@ -237,8 +214,10 @@ pub fn enforce_p7_json_purity_for_kind(
             detail: format!("pack '{channel}' top-level payload must be a JSON object"),
         });
     }
-    let forbidden: BTreeSet<&'static str> = P7_FORBIDDEN_KEYS.iter().copied().collect();
-    scan_json_value(channel, &parsed, &forbidden, 0)
+    let forbidden = default_intel_governance().map_err(|e| UpdaterError::TufVerification {
+        detail: format!("forbidden key list unavailable: {e}"),
+    })?;
+    scan_json_value(channel, &parsed, forbidden, 0)
 }
 
 /// Reconstruct an artifact from a verified local base and delta patch, rejecting mismatches
@@ -315,7 +294,7 @@ pub fn reconstruct_delta_or_request_full(
 fn scan_json_value(
     channel: &str,
     value: &serde_json::Value,
-    forbidden: &BTreeSet<&'static str>,
+    forbidden: &IntelGovernancePolicy,
     depth: usize,
 ) -> Result<(), UpdaterError> {
     if depth > MAX_P7_JSON_DEPTH {
@@ -326,12 +305,7 @@ fn scan_json_value(
     match value {
         serde_json::Value::Object(map) => {
             for (k, v) in map {
-                let normalized: String = k
-                    .chars()
-                    .filter(char::is_ascii_alphanumeric)
-                    .flat_map(char::to_lowercase)
-                    .collect();
-                if forbidden.contains(normalized.as_str()) {
+                if forbidden.is_forbidden_pack_key(k) {
                     return Err(UpdaterError::ForbiddenField {
                         channel: channel.to_string(),
                         field: k.clone(),

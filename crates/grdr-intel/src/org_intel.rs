@@ -31,6 +31,7 @@ pub const fn sanitized_refusal_reason(err: &IntelError) -> &'static str {
         IntelError::BreakerOpen(_) => "intel block circuit breaker tripped",
         IntelError::CohortTooSmall(_) => "sightings cohort below minimum",
         IntelError::SightingRejected(_) => "sighting rejected by cohort policy",
+        IntelError::PublicationRefused(_) => "publication refused by operator policy",
     }
 }
 

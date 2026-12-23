@@ -216,6 +216,10 @@ Follow the progress on the Operator listener with `GetServerCertificateRotation`
 
 Review device enrollment, credential changes, and refused reports in the organisation's Console audit log. Use the Console API origin to list or export those records.
 
+## Threat intelligence mirror
+
+The server keeps the public threat intelligence feeds (OpenSSF malicious packages, GitHub malware advisories and the CISA known-exploited list) up to date and gives them to devices at check-in as signed organisation intel packs. Name a file in `GRDR_INTEL_MIRROR_FILE` to add or drop a feed, turn the network off for a site with no route out, or choose a folder to export packs to. See [`src/intel`](src/intel/README.md).
+
 ## Support access
 
 The Operator Plane never reaches an organisation's data on its own. When operator staff need to look into an organisation, they ask for support access in the Operator app (**Support access**) or with `RequestSupportAccess`, giving the organisation id, a ticket reference and a reason. An owner of that organisation sees the request on the Console's **Settings & privacy** page and approves it there after confirming with their passkey; an API token cannot approve. Access then lasts 24 hours by default, or the duration the request named (at most 72), shows a banner to everyone who uses the Console while it is on, and can be ended early from the same page. A request nobody answers lapses after 72 hours, each operator can have at most 5 requests waiting at once, and each can ask at most 10 times in any 24 hours.

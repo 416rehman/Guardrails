@@ -180,6 +180,24 @@ schedule_windows_per_bundle_max = 256
 org_intel_max_kb = 512
 org_intel_max_files = 32
 
+[intel]
+breaker_hourly_blocks_max = 3
+sightings_cohort_min = 5
+sightings_org_tenure_days_min = 30
+rapid_lane_records_max = 10000
+standard_lane_records_max = 500000
+mirror_tick_s = 60
+mirror_interval_min_s = 900
+mirror_interval_max_s = 604800
+mirror_fetch_timeout_s = 30
+mirror_fetch_max_kb = 16384
+mirror_listing_prefix_kb = 1024
+mirror_requests_per_refresh_max = 512
+mirror_pack_max_kb = 128
+mirror_pack_validity_days = 30
+mirror_feeds_file_max_kb = 64
+mirror_feeds_max = 32
+
 [uplink.schedule]
 spine_interval_s = 10
 spine_max_interval_s = 30

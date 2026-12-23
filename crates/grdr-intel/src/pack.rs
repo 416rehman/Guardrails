@@ -16,11 +16,9 @@ use crate::record::{
 use crate::validators::{
     canonicalize_strict_dns_domain, validate_http_https_url, validate_observable_syntax,
 };
-use crate::{IntelError, embedded_limits};
+use crate::{IntelError, embedded_limits, intel_limits};
 
 const MAX_JSON_SCAN_DEPTH: usize = 64;
-const MAX_RAPID_LANE_RECORDS: usize = 10_000;
-const MAX_STANDARD_LANE_RECORDS: usize = 500_000;
 const MAX_OBSERVABLES_PER_RECORD: usize = 512;
 const MAX_EVIDENCE_PER_RECORD: usize = 128;
 const MAX_FIELD_STRING_BYTES: usize = 4_096;
@@ -323,11 +321,13 @@ fn validate_manifest_and_lane_bounds(
             ));
         }
     }
+    let lane_caps = intel_limits().map_err(|msg| IntelError::NonRestrictivePack(msg.into()))?;
     match manifest.channel.as_str() {
         "standard" => {
-            if record_count > MAX_STANDARD_LANE_RECORDS {
+            let cap = lane_caps.standard_lane_records_max;
+            if record_count > cap {
                 return Err(IntelError::NonRestrictivePack(format!(
-                    "standard lane record count {record_count} exceeds {MAX_STANDARD_LANE_RECORDS}"
+                    "standard lane record count {record_count} exceeds {cap}"
                 )));
             }
         }
@@ -337,9 +337,10 @@ fn validate_manifest_and_lane_bounds(
                     "rapid lane payload {raw_bytes} bytes exceeds intel_daily_segment_max_kb ({rapid_max_bytes})"
                 )));
             }
-            if record_count > MAX_RAPID_LANE_RECORDS {
+            let cap = lane_caps.rapid_lane_records_max;
+            if record_count > cap {
                 return Err(IntelError::NonRestrictivePack(format!(
-                    "rapid lane record count {record_count} exceeds {MAX_RAPID_LANE_RECORDS}"
+                    "rapid lane record count {record_count} exceeds {cap}"
                 )));
             }
             if !manifest.guard_domains.is_empty() || !manifest.guard_entries.is_empty() {
@@ -821,7 +822,7 @@ mod tests {
         }
 
         let gov = crate::governance::IntelGovernancePolicy::from_yaml(
-            "format: grdr.intel-governance.v1\npack_id: custom\nlists:\n  forbidden_intel_keys:\n    - \"custom_bypass\"\n  private_host_suffixes:\n    - \"corp.internal\"\n",
+            "format: grdr.intel-governance.v1\npack_id: custom\nlists:\n  forbidden_pack_keys:\n    - \"command\"\n  forbidden_intel_keys:\n    - \"custom_bypass\"\n  private_host_suffixes:\n    - \"corp.internal\"\n",
         )
         .expect("custom gov yaml");
         let mut custom_payload = valid_base_pack("standard");
@@ -857,14 +858,13 @@ mod tests {
             );
         }
 
-        let bad_fmt = "format: wrong\npack_id: p\nlists:\n  forbidden_intel_keys:\n    - \"a\"\n";
+        let bad_fmt = "format: wrong\npack_id: p\nlists:\n  forbidden_pack_keys:\n    - \"command\"\n  forbidden_intel_keys:\n    - \"a\"\n";
         assert!(crate::governance::IntelGovernancePolicy::from_yaml(bad_fmt).is_err());
 
-        let empty_list =
-            "format: grdr.intel-governance.v1\npack_id: p\nlists:\n  forbidden_intel_keys: []\n";
+        let empty_list = "format: grdr.intel-governance.v1\npack_id: p\nlists:\n  forbidden_pack_keys:\n    - \"command\"\n  forbidden_intel_keys: []\n";
         assert!(crate::governance::IntelGovernancePolicy::from_yaml(empty_list).is_err());
 
-        let bad_suffix = "format: grdr.intel-governance.v1\npack_id: p\nlists:\n  forbidden_intel_keys:\n    - \"allow\"\n  private_host_suffixes:\n    - \"bad host\"\n";
+        let bad_suffix = "format: grdr.intel-governance.v1\npack_id: p\nlists:\n  forbidden_pack_keys:\n    - \"command\"\n  forbidden_intel_keys:\n    - \"allow\"\n  private_host_suffixes:\n    - \"bad host\"\n";
         assert!(crate::governance::IntelGovernancePolicy::from_yaml(bad_suffix).is_err());
     }
 }

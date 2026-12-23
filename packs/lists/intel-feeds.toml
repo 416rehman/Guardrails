@@ -1,0 +1,48 @@
+# The public threat intelligence feeds a server mirrors (`docs/design/14` section 8).
+#
+# One `[[feed]]` table is one feed. A server operator adds, changes or removes a feed in the
+# file named by `GRDR_INTEL_MIRROR_FILE`, which uses the same tables: an entry with the id of a
+# shipped feed replaces it, and `disabled = true` drops it. Intervals and sizes are bounded by
+# the `[intel]` section of `contracts/limits.toml`.
+format = "grdr.intel-feeds.v1"
+
+# Package-URL types of ecosystems no upstream database accepts yet. A record naming one is
+# exported to the provisional file, never to the standard one (Q1).
+provisional_purl_prefixes = ["grdr"]
+
+# OpenSSF malicious-packages reports, read from the OSV bucket: each ecosystem's newest-first
+# listing names the `MAL-` records to fetch.
+[[feed]]
+id = "ossf-malicious-packages"
+publisher = "OpenSSF Malicious Packages"
+adapter = "osv_bucket"
+normaliser = "ossf_malicious"
+url = "https://storage.googleapis.com/osv-vulnerabilities"
+scope = ["npm", "PyPI", "crates.io", "Go", "Maven", "NuGet", "Packagist", "RubyGems"]
+id_prefix = "MAL-"
+interval_secs = 21600
+mode = "ask"
+redistribution = "public"
+
+# Reviewed GitHub advisories of type malware, newest first.
+[[feed]]
+id = "ghsa-malware"
+publisher = "GitHub Advisory Database"
+adapter = "json_pages"
+normaliser = "ghsa"
+url = "https://api.github.com/advisories?type=malware&per_page=100&sort=updated&direction=desc"
+interval_secs = 21600
+mode = "watch"
+redistribution = "public"
+
+# CISA known-exploited vulnerabilities. Redistribution terms are open (Q6), so the records stay
+# on the server that fetched them until an operator sets `redistribution = "public"`.
+[[feed]]
+id = "cisa-kev"
+publisher = "CISA Known Exploited Vulnerabilities"
+adapter = "json_document"
+normaliser = "cisa_kev"
+url = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+interval_secs = 43200
+mode = "watch"
+redistribution = "server_local_only"

@@ -435,6 +435,10 @@ GRDR-INTEL-0004 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" 
 GRDR-INTEL-0005 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
 GRDR-INTEL-0006 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
 GRDR-INTEL-0007 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
+GRDR-INTEL-0008 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
+GRDR-INTEL-0009 = { owner = "grdr-server", file = "programs/grdr-server/src/intel/mod.rs" }
+GRDR-INTEL-0010 = { owner = "grdr-server", file = "programs/grdr-server/src/intel/mod.rs" }
+GRDR-INTEL-0011 = { owner = "grdr-server", file = "programs/grdr-server/src/intel/mod.rs" }
 GRDR-IPC-0001 = { owner = "grdr-ipc-os", file = "crates/grdr-ipc-os/src/lib.rs", shared_with = ["grdr-desktop", "grdr-ui-model"] }
 GRDR-IPC-0002 = { owner = "grdr-ipc-os", file = "crates/grdr-ipc-os/src/lib.rs" }
 GRDR-IPC-0003 = { owner = "grdr-ipc-os", file = "crates/grdr-ipc-os/src/lib.rs" }

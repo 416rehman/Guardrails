@@ -36,6 +36,7 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     crate::limits_docs::validate_docs(&cfg.docs)?;
     crate::limits_workspace_baseline::validate_workspace_baseline(&cfg.workspace_baseline)?;
     crate::limits_release_tuf::validate_release_tuf(&cfg.release_tuf)?;
+    crate::limits_intel::validate_intel(&cfg.intel, cfg.packs.org_intel_max_kb)?;
     Ok(())
 }
 

@@ -49,6 +49,7 @@ mod fleet_reply;
 #[cfg(test)]
 mod fleet_reply_tests;
 mod http_routes;
+mod intel;
 #[cfg(test)]
 mod inventory_totals_tests;
 mod listeners;
