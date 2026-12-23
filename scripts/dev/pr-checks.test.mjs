@@ -258,6 +258,30 @@ test("mergeGate falls back to timestamps when detailsUrl lacks workflow run meta
   );
 });
 
+test("mergeGate ignores cancelled jobs of a run a newer run of its workflow replaced", () => {
+  const run = (id) => `https://github.com/o/r/actions/runs/${id}/job/1`;
+  const rollup = (newer) => [
+    { workflowName: "verify", name: "tools (${{ matrix.os }})", status: "COMPLETED", conclusion: "CANCELLED", detailsUrl: run(100) },
+    { workflowName: "verify", name: "cargo-deny", status: "COMPLETED", conclusion: "CANCELLED", detailsUrl: run(100) },
+    ...newer,
+  ];
+  const base = { state: "OPEN", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN" };
+  const green = [
+    { workflowName: "verify", name: "tools (ubuntu)", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: run(200) },
+    { workflowName: "verify", name: "cargo-deny", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: run(200) },
+  ];
+  assert.deepEqual(decide({ ...base, statusCheckRollup: rollup(green) }), { action: "merge", reason: "green" });
+  // Only a newer run of the same workflow replaces a cancel; another workflow's run does not.
+  const otherWorkflow = [{ workflowName: "scan", name: "semgrep", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: run(300) }];
+  assert.equal(decide({ ...base, statusCheckRollup: rollup(otherWorkflow) }).action, "wait");
+  // A failure in the older run is never dropped.
+  const failedOld = [
+    { workflowName: "verify", name: "fmt", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: run(100) },
+    ...green,
+  ];
+  assert.equal(decide({ ...base, statusCheckRollup: rollup(failedOld) }).action, "queue-fix");
+});
+
 test("checkOutcome tells pending, passed, skipped, cancelled and failed checks apart", () => {
   assert.equal(checkOutcome({ status: "QUEUED", conclusion: "" }), "pending");
   assert.equal(checkOutcome({ status: "IN_PROGRESS" }), "pending");

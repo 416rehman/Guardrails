@@ -309,7 +309,7 @@ export function SkillsAndRulesView({
                     <tr key={artifact.id}>
                       <td data-label="Artifact">
                         <VStack gap={1}>
-                          <EntityLink kind="artifact" id={artifact.id} label={artifact.name} compact onSelect={onOpenEntity} />
+                          <EntityLink kind="skill" id={artifact.id} label={artifact.name} compact onSelect={onOpenEntity} />
                           <Quoted text={artifact.path} />
                         </VStack>
                       </td>

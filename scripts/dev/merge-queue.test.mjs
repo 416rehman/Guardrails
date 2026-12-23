@@ -396,6 +396,6 @@ test("mergeGate holds a train member whose closing issue gained a full-lane labe
   const held = { action: "hold", reason: "full-lane-required", label: "tier:high", rerun: "90" };
   assert.deepEqual(gateTrain(member(), { issueLabels: ["tier:high"] }), held);
   assert.deepEqual(gateTrain(member({ labels: ["tier:high"] })), held);
-  const fullPassed = member({ rollup: [{ workflowName: "verify", name: JOBS.fullCheck, status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://github.example/o/r/actions/runs/91/job/2" }] });
+  const fullPassed = member({ rollup: [{ workflowName: "verify", name: JOBS.fullCheck, status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://github.example/o/r/actions/runs/90/attempts/2/job/2" }] });
   assert.deepEqual(gateTrain(fullPassed, { issueLabels: ["tier:high"] }), { action: "merge", reason: "merge-train" });
 });

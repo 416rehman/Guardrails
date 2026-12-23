@@ -671,3 +671,38 @@ mirror = false
 key = "provenance.reconciled"
 lucide = "git-merge"
 mirror = false
+
+[[icon]]
+key = "action.search"
+lucide = "search"
+mirror = false
+
+[[icon]]
+key = "action.sidebar"
+lucide = "panel-left-close"
+mirror = true
+
+[[icon]]
+key = "action.theme"
+lucide = "moon"
+mirror = false
+
+[[icon]]
+key = "action.help"
+lucide = "circle-question-mark"
+mirror = false
+
+[[icon]]
+key = "action.filter"
+lucide = "sliders-horizontal"
+mirror = false
+
+[[icon]]
+key = "action.close"
+lucide = "x"
+mirror = false
+
+[[icon]]
+key = "action.review"
+lucide = "check-circle"
+mirror = false

@@ -5,13 +5,17 @@
 pin_rules.py. It reads the working-tree copies of the files in WORKFLOWS and ACTION_FILES, and PIN_ACTION_FILE, and
 each of its rules is a text match. For a workflow or action in a form GitHub runs, whose working-tree copy is the
 committed file byte for byte, it fails when, and claims to fail only when:
-1. a job in a file in WORKFLOWS has an actions/checkout step, and the two steps after its first checkout are not
-   the pin step and the write step;
-2. a file in WORKFLOWS or ACTION_DEFINITIONS holds a layout, a character or a key the reader does not read, or
+1. a job in a file in WORKFLOWS has an actions/checkout step, and the step after its first checkout is not the
+   pin step, or the step after the pin is not the write step while the pin installs the toolchain or a run step
+   of the job names a rustup proxy (a pin with install "false" may go without the write step);
+2. a job in a file in WORKFLOWS has a step of a container action that does not take the pin in the form
+   CONTAINER_PINS in pin_rules.py gives its class in ACTIONS, or that takes the written channel as step env in a
+   job without the write step;
+3. a file in WORKFLOWS or ACTION_DEFINITIONS holds a layout, a character or a key the reader does not read, or
    PIN_ACTION_FILE, read as text with CR and CRLF taken as line breaks, holds one;
-3. a file in WORKFLOWS or ACTION_DEFINITIONS holds a step, job, action or runs key outside the key sets in
+4. a file in WORKFLOWS or ACTION_DEFINITIONS holds a step, job, action or runs key outside the key sets in
    pin_rules.py, or a job's first checkout takes an input outside CHECKOUT_INPUTS;
-4. a file it reads holds a form that a fixture of the test expects it to refuse, in the place that fixture holds
+5. a file it reads holds a form that a fixture of the test expects it to refuse, in the place that fixture holds
    it, outside the declared allowlists.
 The fixtures are the list. The test claims nothing about a form no fixture expects it to refuse, even one of the
 same kind as a fixture's. It claims nothing about a committed file whose working-tree copy differs from it. It is
@@ -33,8 +37,9 @@ WRITE_STEP = {
     "shell": "bash",
     "run": 'echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"',
 }
-WRITE_ENV = {"CHANNEL": "${{ steps.toolchain.outputs.channel }}"}
-STEP_PIN = ("RUSTUP_TOOLCHAIN", "${{ env.RUSTUP_TOOLCHAIN }}")
+PIN_CHANNEL = "${{ steps.toolchain.outputs.channel }}"
+WRITTEN_CHANNEL = "${{ env.RUSTUP_TOOLCHAIN }}"
+WRITE_ENV = {"CHANNEL": PIN_CHANNEL}
 CHANNEL_OUTPUT = "${{ steps.read.outputs.RUSTUP_TOOLCHAIN }}"
 READ_STEP = """    - id: read
       shell: bash
@@ -63,12 +68,17 @@ ACTION_KEYS = {"name", "description", "inputs", "outputs", "runs"}
 COMPOSITE_KEYS = {"using", "steps"}
 
 CHECKS_OUT = "checks out the repository"
-RUNS_CARGO_IN_A_CONTAINER = "runs cargo in its own container, which takes the pin as step env"
+TAKES_STEP_ENV = "runs cargo in its own container, which takes the written channel as step env"
+TAKES_RUST_VERSION = "runs cargo in its own container, which installs the pin's channel from its rust-version input"
+CONTAINER_PINS = {
+    TAKES_STEP_ENV: ("env", "RUSTUP_TOOLCHAIN", WRITTEN_CHANNEL),
+    TAKES_RUST_VERSION: ("with", "rust-version", PIN_CHANNEL),
+}
 ACTIONS = {
     "$/.github/actions/ci-plan": None,
     "$/.github/actions/install-tool": None,
     "$/.github/actions/pins": None,
-    "EmbarkStudios/cargo-deny-action": RUNS_CARGO_IN_A_CONTAINER,
+    "EmbarkStudios/cargo-deny-action": TAKES_RUST_VERSION,
     "Swatinem/rust-cache": None,
     "actions/attest-build-provenance": None,
     "actions/checkout": CHECKS_OUT,
@@ -80,8 +90,8 @@ ACTIONS = {
     "github/codeql-action/analyze": None,
     "github/codeql-action/init": None,
     "github/codeql-action/upload-sarif": None,
-    "google/clusterfuzzlite/actions/build_fuzzers": RUNS_CARGO_IN_A_CONTAINER,
-    "google/clusterfuzzlite/actions/run_fuzzers": RUNS_CARGO_IN_A_CONTAINER,
+    "google/clusterfuzzlite/actions/build_fuzzers": TAKES_STEP_ENV,
+    "google/clusterfuzzlite/actions/run_fuzzers": TAKES_STEP_ENV,
     "google/osv-scanner-action/osv-scanner-action": None,
     "googleapis/release-please-action": None,
     "ossf/scorecard-action": None,
@@ -139,6 +149,7 @@ PLUS_TOOLCHAIN = re.compile(rf"(?<![\w-]){RUSTUP_PROXY}(?:\.exe)?[\"']?[\s\\\"']
 VARIABLE_ASSIGNMENT = re.compile(rf"(?<![\w-])(?:{'|'.join(REFUSED_VARIABLES)})\s*=", re.I)
 ENV_FILE_WRITE = re.compile(r"github_env|github_path|::set-env|::add-path", re.I)
 STATUS_FUNCTION = re.compile(r"\b(?:always|failure|cancelled)\s*\(|!\s*success\s*\(", re.I)
+RUNNER_CARGO = re.compile(rf"(?<![\w-]){RUSTUP_PROXY}(?:\.exe)?(?![\w-])", re.I)
 
 
 def action_of(step):
@@ -185,43 +196,77 @@ def pin_step_problems(job_id, step):
     return problems
 
 
-def write_step_problems(job_id, step, allowed_lines):
+def is_write_step(step):
     written = {key: text_of(value) for key, value in step.items() if key != "env"}
-    if set(step) != WRITE_KEYS or written != WRITE_STEP or values_of(step["env"], "the write's env") != WRITE_ENV:
-        return [f"{job_id}: the step after the pin does not write its channel as RUSTUP_TOOLCHAIN"]
-    allowed_lines.update((step["name"].number, step["run"].number))
-    return []
+    return set(step) == WRITE_KEYS and written == WRITE_STEP and values_of(step["env"], "the write's env") == WRITE_ENV
 
 
-def checkout_problems(job_id, steps, actions, allowed_lines):
+def run_lines(step, lines):
+    number = step["run"].number
+    key_line = lines[number - 1]
+    if text_of(step["run"]) != BLOCK_SCALAR:
+        return [key_line]
+    key_indent = len(key_line) - len(key_line.lstrip(" -"))
+    block = []
+    for line in lines[number:]:
+        if line.strip() and len(line) - len(line.lstrip(" ")) <= key_indent:
+            break
+        block.append(line)
+    return block
+
+
+def runner_cargo_problems(job_id, steps, lines):
+    return [f"{job_id}: runs {found[0]!r} on the runner, where the pin with install false put no toolchain"
+            for step in steps if "run" in step for line in run_lines(step, lines)
+            for found in RUNNER_CARGO.finditer(line)]
+
+
+def checkout_problems(job_id, steps, actions, allowed_lines, lines):
     first = next(at for at, action in enumerate(actions) if ACTIONS.get(action) == CHECKS_OUT)
     inputs = values_of(steps[first].get("with"), "the checkout's inputs")
     problems = [f"{job_id}: the checkout takes {key}" for key in sorted(set(inputs) - CHECKOUT_INPUTS)]
-    if first + 2 >= len(steps):
-        return problems + [f"{job_id}: checks out and does not pin the toolchain in the next two steps"]
-    return (problems + pin_step_problems(job_id, steps[first + 1])
-            + write_step_problems(job_id, steps[first + 2], allowed_lines))
+    if first + 1 >= len(steps) or action_of(steps[first + 1]) != PIN_ACTION:
+        return problems + [f"{job_id}: checks out and does not pin the toolchain in the next step"], False
+    pin = steps[first + 1]
+    problems += pin_step_problems(job_id, pin)
+    write = steps[first + 2] if first + 2 < len(steps) else None
+    if write is not None and is_write_step(write):
+        allowed_lines.update((write["name"].number, write["run"].number))
+        return problems, True
+    if values_of(pin.get("with"), "the pin's inputs").get("install") != "false":
+        return problems + [f"{job_id}: the step after the pin does not write its channel as RUSTUP_TOOLCHAIN"], False
+    return problems + runner_cargo_problems(job_id, steps, lines), False
 
 
-def job_problems(name, job_id, job, steps, allowed_lines):
+def container_pin_problems(job_id, steps, actions, writes, allowed_lines):
+    problems = []
+    for step, action in zip(steps, actions):
+        if ACTIONS.get(action) not in CONTAINER_PINS:
+            continue
+        section, key, value = CONTAINER_PINS[ACTIONS[action]]
+        pinned = as_mapping(step[section], f"a step's {section}").get(key) if section in step else None
+        if text_of(pinned) != value:
+            problems.append(f"{job_id}: {action} does not take the pin as its {section}.{key}")
+        elif value == WRITTEN_CHANNEL and not writes:
+            problems.append(f"{job_id}: {action} takes RUSTUP_TOOLCHAIN in a job that does not write it")
+        else:
+            allowed_lines.add(pinned.number)
+    return problems
+
+
+def job_problems(name, job_id, job, steps, allowed_lines, lines):
     problems = [f"{job_id}: the job holds {key}" for key in sorted(set(job) - JOB_KEYS)]
     if "uses" in job:
         called = text_of(job["uses"]) or ""
         return problems + ([] if LOCAL_WORKFLOW.fullmatch(called) else [f"{job_id}: calls a workflow outside this repository"])
     problems += [problem for step in steps for problem in step_problems(job_id, step)]
     actions = [action_of(step) for step in steps]
-    for step, action in zip(steps, actions):
-        if ACTIONS.get(action) != RUNS_CARGO_IN_A_CONTAINER:
-            continue
-        pinned = as_mapping(step["env"], "a step's env").get(STEP_PIN[0]) if "env" in step else None
-        if text_of(pinned) != STEP_PIN[1]:
-            problems.append(f"{job_id}: {action} does not take the pin as step env")
-        else:
-            allowed_lines.add(pinned.number)
-    if all(ACTIONS.get(action) != CHECKS_OUT for action in actions):
-        return problems
-    problems += [problem for step in steps for problem in status_problems(name, job_id, step)]
-    return problems + checkout_problems(job_id, steps, actions, allowed_lines)
+    writes = False
+    if any(ACTIONS.get(action) == CHECKS_OUT for action in actions):
+        problems += [problem for step in steps for problem in status_problems(name, job_id, step)]
+        pin_problems, writes = checkout_problems(job_id, steps, actions, allowed_lines, lines)
+        problems += pin_problems
+    return problems + container_pin_problems(job_id, steps, actions, writes, allowed_lines)
 
 
 def _line_index_at(lines, pos):
@@ -256,10 +301,11 @@ def text_problems(text, allowed_lines, name):
 
 def workflow_problems(text, name="fixture.yml"):
     allowed_lines = set()
+    lines = text.split("\n")
     try:
         root = parse(text)
         problems = [problem for job_id, job, steps in jobs_of(root)
-                    for problem in job_problems(name, job_id, job, steps, allowed_lines)]
+                    for problem in job_problems(name, job_id, job, steps, allowed_lines, lines)]
     except Unreadable as error:
         return [str(error)]
     return problems + refused_env_keys(root, name) + text_problems(text, allowed_lines, name)
