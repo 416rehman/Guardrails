@@ -1356,6 +1356,47 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.RenderMdmConfigResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/RetireDevice:
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: RetireDevice
+      description: |-
+        Retires devices: their credentials stop working, their next check-in is refused until they
+         enrol again, and they no longer count as active.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.RetireDevice
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.RetireDeviceRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.RetireDeviceResponse'
   /grdr.api.inventory.v1alpha1.InventoryService/RevokeDeploymentKey:
     post:
       tags:
@@ -2771,6 +2812,30 @@ components:
       title: RenderMdmConfigResponse
       additionalProperties: false
       description: Response for RenderMdmConfig.
+    grdr.api.inventory.v1alpha1.RetireDeviceRequest:
+      type: object
+      properties:
+        deviceIds:
+          type: array
+          items:
+            type: string
+          title: device_ids
+          description: Identifiers of the enrolled devices to retire; all are retired or none is.
+      title: RetireDeviceRequest
+      additionalProperties: false
+      description: 'Request to retire enrolled devices: revoke their credentials and stop counting them as active.'
+    grdr.api.inventory.v1alpha1.RetireDeviceResponse:
+      type: object
+      properties:
+        retiredDeviceIds:
+          type: array
+          items:
+            type: string
+          title: retired_device_ids
+          description: Identifiers of the devices retired by this call.
+      title: RetireDeviceResponse
+      additionalProperties: false
+      description: The devices this call retired; a device that was already retired is not listed.
     grdr.api.inventory.v1alpha1.RevokeDeploymentKeyRequest:
       type: object
       properties:
@@ -3221,9 +3286,25 @@ components:
             - type: "null"
           title: last_refusal
           description: Last check-in reply this device refused, until a later reply is accepted.
+        lifecycle:
+          title: lifecycle
+          description: 'Where the device stands: pending, active, stale or retired. Set when the server lists devices.'
+          $ref: '#/components/schemas/grdr.common.v1alpha1.DeviceLifecycle'
       title: Device
       additionalProperties: false
       description: Enrolled endpoint device managed by Guardrails ADR.
+    grdr.common.v1alpha1.DeviceLifecycle:
+      type: string
+      title: DeviceLifecycle
+      enum:
+        - DEVICE_LIFECYCLE_UNSPECIFIED
+        - DEVICE_LIFECYCLE_PENDING
+        - DEVICE_LIFECYCLE_ACTIVE
+        - DEVICE_LIFECYCLE_STALE
+        - DEVICE_LIFECYCLE_RETIRED
+      description: |-
+        Where an enrolled device stands: waiting for approval, reporting, silent past the stale
+         threshold, or retired.
     grdr.common.v1alpha1.DiscoveredAgent:
       type: object
       properties:

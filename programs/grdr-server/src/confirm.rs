@@ -39,6 +39,13 @@ pub(crate) const NS_CONFIRM_NONCES: &str = "confirm_nonces";
 
 /// Request-side hook resolved via the typed Connect message instead of per-method branches.
 pub(crate) trait ConfirmRequestTarget {
+    fn validate_target(
+        &self,
+        _limits: &grdr_schema::limits::LimitsConfig,
+    ) -> Result<(), grdr_model::CodedError> {
+        Ok(())
+    }
+
     fn preview_summary(&self, desc: &MethodDescriptor) -> String {
         format!("Confirm {} action", desc.method)
     }
@@ -157,6 +164,9 @@ pub(crate) fn enforce_rpc_confirmation<Req: ConfirmRequestTarget>(
     let class = desc.confirm;
     let requirement = confirm_requirement(class);
     let now_sec = Timestamp::now().as_second();
+    req_msg
+        .validate_target(&state.limits)
+        .map_err(ApiError::from)?;
     if is_preview_request(headers) {
         if !requirement.is_required() {
             return Err(validation_err(

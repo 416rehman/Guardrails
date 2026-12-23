@@ -296,6 +296,20 @@ message RevokeDeviceRequest {
 // Empty acknowledgement returned once the device is revoked.
 message RevokeDeviceResponse {}
 
+// Request to retire enrolled devices: revoke their credentials and stop counting them as active.
+message RetireDeviceRequest {
+  // Identifiers of the enrolled devices to retire; all are retired or none is.
+  repeated string device_ids = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// The devices this call retired; a device that was already retired is not listed.
+message RetireDeviceResponse {
+  // Identifiers of the devices retired by this call.
+  repeated string retired_device_ids = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
 // Names the only replacement key allowed to re-enrol a device.
 message AllowDeviceReenrolmentRequest {
   // Identifier of the revoked device permitted to re-enrol.
@@ -745,6 +759,15 @@ service InventoryService {
 
   // Revokes one device's access to check-in and ingest.
   rpc RevokeDevice(RevokeDeviceRequest) returns (RevokeDeviceResponse) {
+    option (grdr.common.v1alpha1.permission) = "device.manage";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_TYPED;
+  }
+
+  // Retires devices: their credentials stop working, their next check-in is refused until they
+  // enrol again, and they no longer count as active.
+  rpc RetireDevice(RetireDeviceRequest) returns (RetireDeviceResponse) {
     option (grdr.common.v1alpha1.permission) = "device.manage";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;

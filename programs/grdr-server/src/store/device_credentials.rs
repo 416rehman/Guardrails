@@ -18,6 +18,7 @@ use super::kv::{Expect, KvError};
 
 pub(crate) const CODE_DEVICE_PROOF: &str = "GRDR-ENROL-0004";
 pub(crate) const CODE_DEVICE_FORBIDDEN: &str = "GRDR-ENROL-0005";
+pub(crate) const CODE_DEVICE_RETIRED: &str = "GRDR-ENROL-0014";
 const CREDENTIALS: &str = "device_credentials";
 const DEVICE_NONCES: &str = "device_nonces";
 
@@ -50,17 +51,33 @@ pub(super) struct DeviceCredential {
 
 /// What vouched for a device when it joined: an enrolment key an administrator issued, or an
 /// organisation enrolment rule that matched the machine's own proof.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum CredentialIssuer {
     DeploymentKey(String),
     EnrolmentRule(String),
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum RetiredPriorStatus {
+    Active,
+    #[default]
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum CredentialStatus {
     Active,
     Revoked,
     ReenrolmentAllowed(TrustedKeyInfo),
+    /// An administrator retired the device, or the device left. It enrols again with a
+    /// deployment key; until then every call is refused.
+    Retired {
+        at: Timestamp,
+        by: String,
+        #[serde(default)]
+        prior_status: RetiredPriorStatus,
+    },
 }
 
 #[derive(Clone)]
@@ -94,6 +111,14 @@ pub(super) fn ensure_tenant_realm(org_id: &str) -> Result<(), CodedError> {
         ));
     }
     Ok(())
+}
+
+pub(crate) fn retired() -> CodedError {
+    CodedError::new(
+        CODE_DEVICE_RETIRED,
+        "This device was retired and must enrol again.",
+        "Run `grdr join` on the device with a deployment key from the console.",
+    )
 }
 
 pub(crate) fn invalid_proof() -> CodedError {
@@ -146,6 +171,16 @@ impl CredentialIssuer {
 }
 
 impl DeviceCredential {
+    /// The device itself retired the credential, as `grdr leave` does, so the machine may join
+    /// any organisation again with the key it holds.
+    pub(super) fn left_by_itself(&self, device_id: &str) -> bool {
+        matches!(
+            &self.status,
+            CredentialStatus::Retired { by, prior_status: RetiredPriorStatus::Active, .. }
+                if by == device_id
+        )
+    }
+
     pub(super) fn authenticate(&self, proof: &DeviceRequestProof) -> Result<(), CodedError> {
         match self.status {
             CredentialStatus::Active => {}
@@ -153,6 +188,7 @@ impl DeviceCredential {
                 return Err(forbidden("Device credential has been revoked."));
             }
             CredentialStatus::ReenrolmentAllowed(_) => return Err(not_enrolled()),
+            CredentialStatus::Retired { .. } => return Err(retired()),
         }
         proof
             .verify_device_key(&self.key.key_id, &self.key.public_key_b64)
@@ -277,21 +313,21 @@ impl AppState {
         device_id: &str,
     ) -> Result<Option<String>, CodedError> {
         if let Some(org) = self
+            .credentials()?
+            .devices
+            .get(device_id)
+            .map(|device| device.org_id.clone())
+        {
+            return Ok(Some(org));
+        }
+        Ok(self
             .inner
             .read()
             .await
             .respond
             .device_orgs
             .get(device_id)
-            .cloned()
-        {
-            return Ok(Some(org));
-        }
-        Ok(self
-            .credentials()?
-            .devices
-            .get(device_id)
-            .map(|device| device.org_id.clone()))
+            .cloned())
     }
 
     pub(crate) async fn org_for_device_or_credential(
@@ -561,7 +597,7 @@ impl AppState {
     }
 }
 
-fn is_active_credential(device: &DeviceCredential) -> bool {
+pub(super) fn is_active_credential(device: &DeviceCredential) -> bool {
     matches!(device.status, CredentialStatus::Active)
         && device.admission != DeviceAdmission::Released
 }
@@ -583,25 +619,39 @@ pub(super) fn check_enrol_slot(
     max_devices: usize,
 ) -> Result<(), CodedError> {
     let previous = credentials.devices.get(device_id);
-    if let Some(device) = previous
-        && device.admission == DeviceAdmission::Released
-        && matches!(device.status, CredentialStatus::Active)
-        && keys_match(&device.key, key)
-    {
-        // A released machine may join again with the key it already holds; that key is
-        // registered to this device alone, so no other device can collide with it.
-        return Ok(());
-    }
-    match previous.map(|device| &device.status) {
-        Some(CredentialStatus::ReenrolmentAllowed(candidate)) if keys_match(candidate, key) => {}
-        None if !existing_inventory && device_id == device_id_for_key(&key.public_key_b64) => {
-            if active_org_device_count(credentials, org_id) >= max_devices {
-                return Err(forbidden("Organisation device limit reached."));
-            }
+    let same_key_rejoin = match previous {
+        Some(device)
+            if keys_match(&device.key, key)
+                && (device.left_by_itself(device_id)
+                    || (device.org_id == org_id
+                        && ((device.admission == DeviceAdmission::Released
+                            && matches!(device.status, CredentialStatus::Active))
+                            || matches!(
+                                device.status,
+                                CredentialStatus::Retired {
+                                    prior_status: RetiredPriorStatus::Active,
+                                    ..
+                                }
+                            )))) =>
+        {
+            true
         }
+        Some(device)
+            if device.org_id == org_id
+                && matches!(
+                    &device.status,
+                    CredentialStatus::ReenrolmentAllowed(candidate) if keys_match(candidate, key)
+                ) =>
+        {
+            false
+        }
+        None if !existing_inventory && device_id == device_id_for_key(&key.public_key_b64) => false,
         _ => return Err(forbidden("Device ID is unavailable for enrollment.")),
+    };
+    if active_org_device_count(credentials, org_id) >= max_devices {
+        return Err(forbidden("Organisation device limit reached."));
     }
-    if used_key(credentials, device_id, key) {
+    if !same_key_rejoin && used_key(credentials, device_id, key) {
         return Err(forbidden("The proposed device key is already registered."));
     }
     Ok(())

@@ -1282,6 +1282,7 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
         reopened
             .overview(crate::auth::DEFAULT_TENANT)
             .await
+            .expect("overview")
             .total_devices,
         1
     );
