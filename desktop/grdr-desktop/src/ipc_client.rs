@@ -59,7 +59,7 @@ pub fn discover_local_agents() -> (Vec<LiveAgentInput>, Vec<AgentStatusVm>) {
     let mut offline = Vec::new();
     for entry in report.agents {
         let meta = manifests.get(&entry.id);
-        let kind = meta.map_or_else(|| entry.kind.clone(), |m| m.kind.clone());
+        let kind = meta.map_or_else(|| entry.kind.clone(), |m| m.kind.as_str().to_owned());
         let surfaces = meta.map_or_else(Vec::new, |m| m.surfaces.clone());
         let icon_key = resolve_agent_icon_key(&kind, &surfaces);
         let level_code = match entry.assurance_level {
