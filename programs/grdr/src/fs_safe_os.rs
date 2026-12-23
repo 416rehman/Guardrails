@@ -176,7 +176,7 @@ const fn unix_o_nofollow() -> i32 {
     }
 }
 
-pub(super) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+pub fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
     meta.file_type().is_symlink() || is_reparse_point(meta)
 }
 

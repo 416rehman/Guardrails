@@ -38,6 +38,13 @@ impl Sandbox {
         Ok(Self { root })
     }
 
+    fn seeded_for_link() -> Result<Self, Box<dyn Error>> {
+        let sandbox = Self::new()?;
+        sandbox.write("a.txt", "alpha")?;
+        sandbox.write("sub/b.txt", "bravo")?;
+        Ok(sandbox)
+    }
+
     fn ws(&self) -> PathBuf {
         self.root.join("ws")
     }
@@ -99,6 +106,7 @@ fn error_codes_are_unique_and_match_display_prefix() {
         BaselineError::Record("rec".into()),
         BaselineError::NotRegular("nr".into()),
         BaselineError::SessionHasSnapshot("wb_y".into()),
+        BaselineError::UnsafePath("u".into()),
     ];
     let mut seen = BTreeSet::new();
     for err in &errors {
@@ -106,9 +114,9 @@ fn error_codes_are_unique_and_match_display_prefix() {
         assert!(seen.insert(code), "duplicate code {code}");
         assert!(err.to_string().starts_with(code), "{err}");
     }
-    assert_eq!(seen.len(), 12);
+    assert_eq!(seen.len(), 13);
     assert!(seen.contains("GRDR-LSTORE-0021"));
-    assert!(seen.contains("GRDR-LSTORE-0032"));
+    assert!(seen.contains("GRDR-LSTORE-0033"));
     assert!(!seen.contains("GRDR-LSTORE-0020"));
 }
 
@@ -385,5 +393,60 @@ fn create_freeze_and_restore_enforce_file_max_bytes() -> TestResult {
         receipt.not_restorable[0].reason,
         NotRestorableReason::TooLargeToKeep
     );
+    Ok(())
+}
+
+#[test]
+fn scoped_restore_marks_post_freeze_symlink_changed_and_restores_siblings() -> TestResult {
+    let sandbox = Sandbox::seeded_for_link()?;
+    let store = sandbox.store_with(limits()?)?;
+    let snap = store.create("sess-sym-scope", &sandbox.ws(), 10)?;
+    store.capture(
+        "sess-sym-scope",
+        &["a.txt".to_owned(), "sub/b.txt".to_owned()],
+    )?;
+    sandbox.write("a.txt", "agent edit a")?;
+    sandbox.write("sub/b.txt", "agent edit b")?;
+    store.freeze(&snap.snapshot_id)?;
+
+    let outside = sandbox.root.join("outside");
+    fs::create_dir_all(&outside)?;
+    fs::write(outside.join("b.txt"), "outside")?;
+
+    #[cfg(unix)]
+    {
+        let target = sandbox.ws().join("sub/b.txt");
+        fs::remove_file(&target)?;
+        std::os::unix::fs::symlink(outside.join("b.txt"), &target)?;
+    }
+    #[cfg(windows)]
+    {
+        let sub_dir = sandbox.ws().join("sub");
+        fs::remove_dir_all(&sub_dir)?;
+        let out = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                sub_dir.to_str().ok_or("non-utf8 link")?,
+                outside.to_str().ok_or("non-utf8 target")?,
+            ])
+            .output()?;
+        assert!(
+            out.status.success(),
+            "mklink /J failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let receipt = store.restore(
+        &snap.snapshot_id,
+        &["sub/b.txt".to_owned(), "a.txt".to_owned()],
+    )?;
+    assert_eq!(receipt.changed_after_freeze, ["sub/b.txt"]);
+    assert_eq!(receipt.restored.len(), 1);
+    assert_eq!(receipt.restored[0].path, "a.txt");
+    assert_eq!(fs::read_to_string(sandbox.ws().join("a.txt"))?, "alpha");
+    assert_eq!(fs::read_to_string(outside.join("b.txt"))?, "outside");
     Ok(())
 }
