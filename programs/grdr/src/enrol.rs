@@ -64,7 +64,7 @@ pub struct JoinCliArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct LeaveCliArgs {
-    /// Leave locally without waiting for the server, e.g. when the server is unreachable.
+    /// Leave locally without asking the server to retire this machine, e.g. when the server is unreachable.
     #[arg(long, default_value_t = false)]
     pub force: bool,
     #[arg(long, default_value_t = false)]

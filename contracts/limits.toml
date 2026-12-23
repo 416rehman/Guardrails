@@ -385,6 +385,13 @@ max_devices_default = 10000
 token_ttl_hours = 24
 verify_rate_per_min_per_ip = 20
 device_request_nonces = 1024
+# Most devices one RetireDevice call retires; the call retires all of them or none.
+retire_batch_max = 500
+# Longest a fleet.stale_after_days or fleet.retire_after_stale_days default may be, in days.
+stale_after_days_max = 365
+retire_after_stale_days_max = 365
+# How often each replica retires devices that stayed stale for fleet.retire_after_stale_days.
+silent_sweep_interval_secs = 3600
 # Maximum characters in a deployment identifier written or accepted by the server.
 deployment_id_max_chars = 128
 

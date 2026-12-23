@@ -16,25 +16,21 @@ pub(crate) fn hook(action: HookCommand) -> ExitCode {
             agent,
             command,
             apply,
-        } => install_hook(&agent, &command, apply),
-        HookCommand::Uninstall { agent } => uninstall_hook_as("hook uninstall", &agent),
+        } => install_hook(&agent, command.as_deref(), apply),
+        HookCommand::Uninstall { agent } => uninstall_hook(&agent),
     }
 }
 
-/// A preview is read-only; applying changes the agent's configuration.
-pub(crate) fn install_hook(agent: &str, command: &str, apply: bool) -> ExitCode {
-    if apply && let Some(code) = check::refuse_mutating_command_from_agent("install-hook --apply") {
+/// A preview is read-only; applying changes the agents' configuration.
+fn install_hook(agent: &[String], command: Option<&str>, apply: bool) -> ExitCode {
+    if apply && let Some(code) = check::refuse_mutating_command_from_agent("hook install --apply") {
         return code;
     }
     hook::run_install_hook(agent, command, apply)
 }
 
-pub(crate) fn uninstall_hook(agent: &str) -> ExitCode {
-    uninstall_hook_as("uninstall-hook", agent)
-}
-
-fn uninstall_hook_as(label: &str, agent: &str) -> ExitCode {
-    if let Some(code) = check::refuse_mutating_command_from_agent(label) {
+fn uninstall_hook(agent: &[String]) -> ExitCode {
+    if let Some(code) = check::refuse_mutating_command_from_agent("hook uninstall") {
         return code;
     }
     hook::run_uninstall_hook(agent)

@@ -172,6 +172,21 @@ enum InstallProfile {
   INSTALL_PROFILE_PROTECTED = 2 [(wire_name) = "protected"];
 }
 
+// Where an enrolled device stands: waiting for approval, reporting, silent past the stale
+// threshold, or retired.
+enum DeviceLifecycle {
+  // Unspecified device lifecycle.
+  DEVICE_LIFECYCLE_UNSPECIFIED = 0;
+  // Enrolled and waiting for an administrator to approve it.
+  DEVICE_LIFECYCLE_PENDING = 1 [(wire_name) = "pending"];
+  // Approved and checking in within the stale threshold.
+  DEVICE_LIFECYCLE_ACTIVE = 2 [(wire_name) = "active"];
+  // Approved but silent for longer than the stale threshold.
+  DEVICE_LIFECYCLE_STALE = 3 [(wire_name) = "stale"];
+  // Retired by an administrator or by leaving; its credentials no longer work.
+  DEVICE_LIFECYCLE_RETIRED = 4 [(wire_name) = "retired"];
+}
+
 // Approval grade required to grant an Ask/StepUp request.
 enum ApprovalGrade {
   // Unspecified approval grade.
