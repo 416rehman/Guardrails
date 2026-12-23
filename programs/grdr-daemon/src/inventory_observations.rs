@@ -267,6 +267,14 @@ mod tests {
             behavior_window_s: 10,
             behavior_max_processes: 2,
             behavior_max_events_per_process: 3,
+            artifact_max_bytes: 10_485_760,
+            artifact_max_files: 2_000,
+            artifact_read_chunk_bytes: 65_536,
+            artifact_max_skill_depth: 4,
+            artifact_max_dir_entries: 4_096,
+            artifact_manifest_max_bytes: 1_048_576,
+            artifact_max_referenced_files: 256,
+            artifact_max_workspace_cache_entries: 128,
         }
     }
 

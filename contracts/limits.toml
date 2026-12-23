@@ -900,6 +900,15 @@ max_host_len = 253
 behavior_window_s = 600
 behavior_max_processes = 32
 behavior_max_events_per_process = 24
+# Per-artifact discovery and Merkle hashing bounds (docs/design/05 section 6, DI-31).
+artifact_max_bytes = 10485760
+artifact_max_files = 2000
+artifact_read_chunk_bytes = 65536
+artifact_max_skill_depth = 4
+artifact_max_dir_entries = 4096
+artifact_manifest_max_bytes = 1048576
+artifact_max_referenced_files = 256
+artifact_max_workspace_cache_entries = 128
 
 [endpoint.proxy_mitm]
 body_read_deadline_s = 60
