@@ -1,0 +1,95 @@
+{
+  "class_uid": 4001,
+  "class_name": "Network Activity",
+  "category_uid": 4,
+  "category_name": "Network Activity",
+  "activity_id": 99,
+  "activity_name": "Other",
+  "type_uid": 400199,
+  "type_name": "Network Activity: Other",
+  "metadata": {
+    "version": "1.9.0",
+    "product": {
+      "vendor_name": "Loonaro",
+      "name": "grdr-kit-hook",
+      "version": "0.1.0"
+    },
+    "profiles": [
+      "ai_operation",
+      "adr/adr"
+    ],
+    "extensions": [
+      {
+        "name": "adr",
+        "uid": "990",
+        "version": "0.1.0"
+      }
+    ],
+    "original_time": "2026-12-01T10:00:00.25Z",
+    "sequence": 20,
+    "uid": "evt_01JXYZ00000000000000000020"
+  },
+  "actor": {
+    "app_name": "agt_claude_code",
+    "app_uid": "agi_01",
+    "process": {
+      "file": {
+        "name": "claude",
+        "type_id": 1
+      },
+      "parent_process": {
+        "pid": 1200
+      },
+      "pid": 4321
+    },
+    "session": {
+      "uid": "ses_child"
+    },
+    "user": {
+      "uid": "usr_hmac_cafe"
+    }
+  },
+  "adr": {
+    "provenance": {
+      "channel": "hook_callback",
+      "control_point": "hook",
+      "grade": "observed"
+    }
+  },
+  "ai_agent": {
+    "instance_uid": "ses_child",
+    "name": "agt_claude_code",
+    "uid": "agi_01",
+    "version": "2.1.0",
+    "type": "coding-agent",
+    "type_id": 99
+  },
+  "connection_info": {
+    "direction_id": 2,
+    "protocol_name": "https"
+  },
+  "device": {
+    "type_id": 0,
+    "uid": "hst_hmac_deadbeef"
+  },
+  "dst_endpoint": {
+    "name": "api.provider.test",
+    "port": 443
+  },
+  "severity_id": 1,
+  "src_endpoint": {
+    "uid": "hst_hmac_deadbeef"
+  },
+  "status_code": "completed",
+  "status_id": 1,
+  "time": 1796119200250,
+  "traffic": {
+    "bytes_in": 4096,
+    "bytes_out": 512
+  },
+  "unmapped": {
+    "destination_class": "llm-provider",
+    "kind": "dns_lookup",
+    "phase": "outcome"
+  }
+}

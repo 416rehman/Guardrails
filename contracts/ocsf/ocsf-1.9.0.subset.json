@@ -1,7 +1,7 @@
 {
 "schema": "grdr.ocsf-subset.v1",
 "ocsf_version": "1.9.0",
-"source": "https://schema.ocsf.io/1.9.0/api/classes/<class> and /objects/<object>, read 2026-12-19",
+"source": "https://schema.ocsf.io/1.9.0/api/classes/<class> and /objects/<object>, read 2026-12-19; software_info and the objects after session read 2026-12-23",
 "classes": {
  "process_activity": {
   "class_uid": 1007, "category_uid": 1, "caption": "Process Activity", 
@@ -478,6 +478,69 @@
    "verdict_id": {"type":"integer_t","enum":[0,1,2,3,4,5,6,7,8,9,10,99]},
    "vulnerabilities": {"type":"object_t","is_array":true,"object":"vulnerability"}
   }
+ },
+ "software_info": {
+  "class_uid": 5020, "category_uid": 5, "caption": "Software Inventory Info", 
+  "attributes": {
+   "action": {"type":"string_t"},
+   "action_id": {"type":"integer_t","enum":[0,1,2,3,4,99]},
+   "activity_id": {"type":"integer_t","enum":[0,1,2,99],"required":true},
+   "activity_name": {"type":"string_t"},
+   "actor": {"type":"object_t","object":"actor"},
+   "api": {"type":"object_t","object":"api"},
+   "attacks": {"type":"object_t","is_array":true,"object":"attack"},
+   "attestation_list": {"type":"object_t","is_array":true,"object":"attestation"},
+   "authorizations": {"type":"object_t","is_array":true,"object":"authorization"},
+   "category_name": {"type":"string_t"},
+   "category_uid": {"type":"integer_t","enum":[5],"required":true},
+   "class_name": {"type":"string_t"},
+   "class_uid": {"type":"integer_t","enum":[5020],"required":true},
+   "cloud": {"type":"object_t","object":"cloud"},
+   "confidence": {"type":"string_t"},
+   "confidence_id": {"type":"integer_t","enum":[0,1,2,3,99]},
+   "confidence_score": {"type":"integer_t"},
+   "count": {"type":"integer_t"},
+   "device": {"type":"object_t","object":"device","required":true},
+   "disposition": {"type":"string_t"},
+   "disposition_id": {"type":"integer_t","enum":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,99]},
+   "duration": {"type":"long_t"},
+   "end_time": {"type":"timestamp_t"},
+   "end_time_dt": {"type":"datetime_t"},
+   "enrichments": {"type":"object_t","is_array":true,"object":"enrichment"},
+   "firewall_rule": {"type":"object_t","object":"firewall_rule"},
+   "is_alert": {"type":"boolean_t"},
+   "malware": {"type":"object_t","is_array":true,"object":"malware"},
+   "malware_scan_info": {"type":"object_t","object":"malware_scan_info"},
+   "message": {"type":"string_t"},
+   "metadata": {"type":"object_t","object":"metadata","required":true},
+   "observables": {"type":"object_t","is_array":true,"object":"observable"},
+   "osint": {"type":"object_t","is_array":true,"object":"osint"},
+   "package": {"type":"object_t","object":"package"},
+   "policy": {"type":"object_t","object":"policy"},
+   "product": {"type":"object_t","object":"product"},
+   "raw_data": {"type":"string_t"},
+   "raw_data_hash": {"type":"object_t","object":"fingerprint"},
+   "raw_data_size": {"type":"long_t"},
+   "risk_details": {"type":"string_t"},
+   "risk_level": {"type":"string_t"},
+   "risk_level_id": {"type":"integer_t","enum":[0,1,2,3,4,99]},
+   "risk_score": {"type":"integer_t"},
+   "sbom": {"type":"object_t","object":"sbom"},
+   "severity": {"type":"string_t"},
+   "severity_id": {"type":"integer_t","enum":[0,1,2,3,4,5,6,99],"required":true},
+   "start_time": {"type":"timestamp_t"},
+   "start_time_dt": {"type":"datetime_t"},
+   "status": {"type":"string_t"},
+   "status_code": {"type":"string_t"},
+   "status_detail": {"type":"string_t"},
+   "status_id": {"type":"integer_t","enum":[0,1,2,99]},
+   "time": {"type":"timestamp_t","required":true},
+   "time_dt": {"type":"datetime_t"},
+   "timezone_offset": {"type":"integer_t"},
+   "type_name": {"type":"string_t"},
+   "type_uid": {"type":"long_t","enum":[502000,502001,502002,502099],"required":true},
+   "unmapped": {"type":"object_t","object":"object"}
+  }
  }
 },
 "objects": {
@@ -942,6 +1005,96 @@
    "uid": {"type":"string_t"},
    "uid_alt": {"type":"string_t"},
    "uuid": {"type":"uuid_t"}
+  }
+ },
+ "ai_agent": {
+  "at_least_one": ["name","uid"],
+  "attributes": {
+   "ai_model": {"type":"object_t","object":"ai_model"},
+   "charter": {"type":"object_t","object":"file"},
+   "instance_uid": {"type":"string_t"},
+   "name": {"type":"string_t"},
+   "type": {"type":"string_t"},
+   "type_id": {"type":"integer_t","enum":[0,1,2,3,4,99]},
+   "uid": {"type":"string_t"},
+   "uid_numeric": {"type":"long_t"},
+   "version": {"type":"string_t"}
+  }
+ },
+ "ai_model": {
+  "at_least_one": ["name","uid"],
+  "attributes": {
+   "ai_provider": {"type":"string_t","required":true},
+   "name": {"type":"string_t","required":true},
+   "uid": {"type":"string_t"},
+   "uid_numeric": {"type":"long_t"},
+   "version": {"type":"string_t"}
+  }
+ },
+ "package": {
+  "attributes": {
+   "architecture": {"type":"string_t"},
+   "cpe_name": {"type":"string_t"},
+   "epoch": {"type":"integer_t"},
+   "hash": {"type":"object_t","object":"fingerprint"},
+   "license": {"type":"string_t"},
+   "license_url": {"type":"url_t"},
+   "name": {"type":"string_t","required":true},
+   "package_manager": {"type":"string_t"},
+   "package_manager_url": {"type":"url_t"},
+   "purl": {"type":"string_t"},
+   "release": {"type":"string_t"},
+   "src_url": {"type":"url_t"},
+   "type": {"type":"string_t"},
+   "type_id": {"type":"integer_t","enum":[0,1,2,99]},
+   "uid": {"type":"string_t"},
+   "vendor_name": {"type":"string_t"},
+   "version": {"type":"string_t","required":true}
+  }
+ },
+ "network_traffic": {
+  "attributes": {
+   "bytes": {"type":"long_t"},
+   "bytes_in": {"type":"long_t"},
+   "bytes_missed": {"type":"long_t"},
+   "bytes_out": {"type":"long_t"},
+   "chunks": {"type":"long_t"},
+   "chunks_in": {"type":"long_t"},
+   "chunks_out": {"type":"long_t"},
+   "end_time": {"type":"timestamp_t"},
+   "end_time_dt": {"type":"datetime_t"},
+   "packets": {"type":"long_t"},
+   "packets_in": {"type":"long_t"},
+   "packets_out": {"type":"long_t"},
+   "start_time": {"type":"timestamp_t"},
+   "start_time_dt": {"type":"datetime_t"},
+   "timespan": {"type":"object_t","object":"timespan"}
+  }
+ },
+ "network_connection_info": {
+  "attributes": {
+   "boundary": {"type":"string_t"},
+   "boundary_id": {"type":"integer_t","enum":[0,1,2,3,4,5,6,7,8,9,10,11,99]},
+   "community_uid": {"type":"string_t"},
+   "direction": {"type":"string_t"},
+   "direction_id": {"type":"integer_t","enum":[0,1,2,3,4,99],"required":true},
+   "flag_history": {"type":"string_t"},
+   "protocol_name": {"type":"string_t"},
+   "protocol_num": {"type":"integer_t"},
+   "protocol_ver": {"type":"string_t"},
+   "protocol_ver_id": {"type":"integer_t","enum":[0,4,6,99]},
+   "session": {"type":"object_t","object":"session"},
+   "tcp_flags": {"type":"integer_t"},
+   "uid": {"type":"string_t"}
+  }
+ },
+ "extension": {
+  "at_least_one": ["name","uid"],
+  "attributes": {
+   "name": {"type":"string_t"},
+   "uid": {"type":"string_t"},
+   "uid_numeric": {"type":"long_t"},
+   "version": {"type":"string_t","required":true}
   }
  }
 }

@@ -9,13 +9,20 @@ use grdr_model::{
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
+use crate::mapping::check_receipt_bindings;
 use crate::ocsf::{
     ExportPerson, ExportedAction, ExportedAudit, OcsfContext, OcsfSubject, map_ocsf,
 };
 use crate::ocsf_facts::ValueName;
 use crate::ocsf_schema_check::validate_event;
 use crate::redaction::{RedactionPolicy, embedded_brand_identity};
-use crate::{ExportMappingManifest, ocsf_manifest, try_embedded_mapping_manifests};
+use crate::{ExportError, MappingManifest, embedded_mapping_manifests, ocsf_manifest};
+
+fn load_receipt_manifest(raw: &str) -> Result<MappingManifest, ExportError> {
+    let manifest = MappingManifest::from_yaml(raw)?;
+    check_receipt_bindings(&manifest)?;
+    Ok(manifest)
+}
 
 const ALL_ACTION_CLASSES: [ActionClass; 15] = [
     ActionClass::Exec,
@@ -197,7 +204,7 @@ fn assert_valid(event: &Value) {
 #[test]
 fn every_embedded_mapping_file_loads() {
     assert_eq!(
-        try_embedded_mapping_manifests()
+        embedded_mapping_manifests()
             .expect("embedded manifests")
             .len(),
         8
@@ -569,43 +576,38 @@ fn deserialising_exported_wrappers_clears_raw_identity_fields() {
 
 #[test]
 fn bad_field_bindings_and_invalid_literal_json_are_rejected() {
-    let bad_binding = "\
-schema: grdr.export-mapping.v1
+    let manifest_with_field = |binding: &str| {
+        format!(
+            "\
+schema: grdr.export-mapping.v2
 dialect: ocsf
 version: 1.9.0
 mapping_rev: bad@r1
-classes:
-  c:
-    class_uid: 1007
-    class_name: Process Activity
-    category_uid: 1
-    category_name: System Activity
-    activities:
-      launch:
-        id: 1
-        name: Launch
-    fields:
-      \"process.uid\": nonexistent_field
-";
-    assert!(ExportMappingManifest::from_yaml(bad_binding).is_err());
+ocsf:
+  classes:
+    c:
+      class_uid: 1007
+      class_name: Process Activity
+      category_uid: 1
+      category_name: System Activity
+      activities:
+        launch:
+          id: 1
+          name: Launch
+      fields:
+        {binding}
+"
+        )
+    };
 
-    let bad_literal = "\
-schema: grdr.export-mapping.v1
-dialect: ocsf
-version: 1.9.0
-mapping_rev: bad@r2
-classes:
-  c:
-    class_uid: 1007
-    class_name: Process Activity
-    category_uid: 1
-    category_name: System Activity
-    activities:
-      launch:
-        id: 1
-        name: Launch
-    fields:
-      \"file.type_id\": \"literal:{not-json}\"
-";
-    assert!(ExportMappingManifest::from_yaml(bad_literal).is_err());
+    let unknown_value =
+        load_receipt_manifest(&manifest_with_field("\"process.uid\": nonexistent_field"))
+            .expect_err("unknown value name");
+    assert!(unknown_value.to_string().contains("nonexistent_field"));
+
+    let bad_literal = load_receipt_manifest(&manifest_with_field(
+        "\"file.type_id\": \"literal:{not-json}\"",
+    ))
+    .expect_err("invalid literal");
+    assert!(bad_literal.to_string().contains("invalid literal JSON"));
 }

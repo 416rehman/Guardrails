@@ -1,0 +1,54 @@
+{
+  "envelope": {
+    "captureLevel": "metadata",
+    "eventId": "evt_01JXYZ00000000000000000004",
+    "hostPseudonym": "hst_hmac_deadbeef",
+    "kitVersion": "0.1.0",
+    "monotonicNs": 98765432100,
+    "observedTime": "2026-12-01T10:00:00.25Z",
+    "redaction": {
+      "captureLevel": "metadata",
+      "reason": "capture_level",
+      "withheldClasses": [
+        "content.argument",
+        "content.body"
+      ],
+      "withheldFields": []
+    },
+    "schemaRev": 1,
+    "seq": 4,
+    "source": {
+      "adapter": "claude-code",
+      "agentVersion": "2.1.0",
+      "channel": "hook_callback",
+      "channelOther": null,
+      "component": "grdr-kit-hook",
+      "controlPoint": "hook",
+      "provenance": "observed"
+    }
+  },
+  "identity": {
+    "agentInstanceId": "agi_01",
+    "agentTypeId": "agt_claude_code",
+    "executable": {
+      "executablePath": null,
+      "identity": "exe_sha256:0123456789abcdef",
+      "name": "claude",
+      "signer": "Anthropic PBC"
+    },
+    "parentPid": 1200,
+    "pid": 4321,
+    "sessionStack": [
+      "ses_root",
+      "ses_child"
+    ],
+    "toolCallId": "tc_09",
+    "userPseudonym": "usr_hmac_cafe"
+  },
+  "sessionEnded": {
+    "durationMs": 5400,
+    "exitCode": 0,
+    "reason": "completed",
+    "sessionId": "ses_child"
+  }
+}

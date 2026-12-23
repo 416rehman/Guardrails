@@ -1,0 +1,78 @@
+{
+  "class_uid": 5020,
+  "class_name": "Software Inventory Info",
+  "category_uid": 5,
+  "category_name": "Discovery",
+  "activity_id": 1,
+  "activity_name": "Log",
+  "type_uid": 502001,
+  "type_name": "Software Inventory Info: Log",
+  "metadata": {
+    "version": "1.9.0",
+    "product": {
+      "vendor_name": "Loonaro",
+      "name": "grdr-kit-hook",
+      "version": "0.1.0"
+    },
+    "profiles": [
+      "adr/adr"
+    ],
+    "extensions": [
+      {
+        "name": "adr",
+        "uid": "990",
+        "version": "0.1.0"
+      }
+    ],
+    "original_time": "2026-12-01T10:00:00.25Z",
+    "sequence": 1,
+    "uid": "evt_01JXYZ00000000000000000001"
+  },
+  "actor": {
+    "app_name": "agt_claude_code",
+    "app_uid": "agi_01",
+    "process": {
+      "file": {
+        "name": "claude",
+        "type_id": 1
+      },
+      "parent_process": {
+        "pid": 1200
+      },
+      "pid": 4321
+    },
+    "session": {
+      "uid": "ses_child"
+    },
+    "user": {
+      "uid": "usr_hmac_cafe"
+    }
+  },
+  "adr": {
+    "agent": {
+      "discovery_kind": "process",
+      "install_path": "pth_hmac_a1",
+      "instance_uid": "ses_child",
+      "slug": "claude-code",
+      "type_uid": "agt_claude_code",
+      "uid": "agi_01",
+      "vendor_declared": false,
+      "version": "2.1.0"
+    },
+    "provenance": {
+      "channel": "hook_callback",
+      "control_point": "hook",
+      "grade": "observed"
+    }
+  },
+  "device": {
+    "type_id": 0,
+    "uid": "hst_hmac_deadbeef"
+  },
+  "package": {
+    "name": "claude-code",
+    "version": "2.1.0"
+  },
+  "severity_id": 1,
+  "time": 1796119200250
+}

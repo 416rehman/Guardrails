@@ -1,0 +1,77 @@
+{
+  "envelope": {
+    "captureLevel": "metadata",
+    "eventId": "evt_01JXYZ00000000000000000009",
+    "hostPseudonym": "hst_hmac_deadbeef",
+    "kitVersion": "0.1.0",
+    "monotonicNs": 98765432100,
+    "observedTime": "2026-12-01T10:00:00.25Z",
+    "redaction": {
+      "captureLevel": "metadata",
+      "reason": "capture_level",
+      "withheldClasses": [
+        "content.argument",
+        "content.body"
+      ],
+      "withheldFields": []
+    },
+    "schemaRev": 1,
+    "seq": 9,
+    "source": {
+      "adapter": "claude-code",
+      "agentVersion": "2.1.0",
+      "channel": "hook_callback",
+      "channelOther": null,
+      "component": "grdr-kit-hook",
+      "controlPoint": "hook",
+      "provenance": "observed"
+    }
+  },
+  "identity": {
+    "agentInstanceId": "agi_01",
+    "agentTypeId": "agt_claude_code",
+    "executable": {
+      "executablePath": null,
+      "identity": "exe_sha256:0123456789abcdef",
+      "name": "claude",
+      "signer": "Anthropic PBC"
+    },
+    "parentPid": 1200,
+    "pid": 4321,
+    "sessionStack": [
+      "ses_root",
+      "ses_child"
+    ],
+    "toolCallId": "tc_09",
+    "userPseudonym": "usr_hmac_cafe"
+  },
+  "toolCall": {
+    "argumentsRedacted": null,
+    "durationMs": 12,
+    "exec": {
+      "argvCount": 3,
+      "argvDigest": "argv_hmac_77",
+      "argvRedacted": [],
+      "commandClasses": [
+        "vcs"
+      ],
+      "commandLine": null,
+      "cwd": {
+        "displayPath": null,
+        "pathClass": "workspace",
+        "pathDigest": "pth_hmac_cwd",
+        "prefixTemplate": "{workspace}"
+      },
+      "executable": {
+        "executablePath": null,
+        "identity": "exe_sha256:fedcba9876543210",
+        "name": "git",
+        "signer": null
+      },
+      "exitCode": 0
+    },
+    "outcome": "completed",
+    "phase": "outcome",
+    "toolName": "Bash"
+  }
+}

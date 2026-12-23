@@ -1,0 +1,24 @@
+schema: grdr.export-mapping.v2
+dialect: splunk-cim
+version: 1.0.0
+mapping_rev: splunk-cim@r1
+default_sourcetype: "guardrails:ocsf:1.9"
+severity_ids:
+  allow: 1
+  modify: 2
+  step_up: 3
+  defer: 3
+  deny: 4
+cef_severities:
+  allow: 2
+  modify: 4
+  step_up: 6
+  defer: 6
+  deny: 8
+field_bindings:
+  dest: "resources{}.name"
+  signature_id: "resources{}.rule_id"
+  action: verdict
+  dvc: "device.uid"
+  user: "actor.user.uid"
+  vendor_product: "metadata.product.name"

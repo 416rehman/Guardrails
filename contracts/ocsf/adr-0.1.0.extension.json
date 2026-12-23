@@ -1,0 +1,137 @@
+{
+"schema": "grdr.ocsf-extension.v1",
+"extension": {"name": "adr", "uid": 990, "version": "0.1.0"},
+"status": "provisional: the extension uid and these class uids are not registered upstream (design/04 section 14)",
+"source": "class attributes are those of https://schema.ocsf.io/1.9.0/api/classes/base_event, read 2026-12-23; the adr objects are defined by design/04 section 14",
+"profile_attributes": {"adr": {"type":"object_t","object":"adr"}},
+"classes": {
+ "agent_session_activity": {
+  "class_uid": 990001, "category_uid": 990, "caption": "Agent Session Activity",
+  "attributes": {
+   "activity_id": {"type":"integer_t","enum":[0,1,2,99],"required":true},
+   "activity_name": {"type":"string_t"},
+   "actor": {"type":"object_t","object":"actor"},
+   "adr": {"type":"object_t","object":"adr"},
+   "ai_agent": {"type":"object_t","object":"ai_agent"},
+   "category_name": {"type":"string_t"},
+   "category_uid": {"type":"integer_t","enum":[990],"required":true},
+   "class_name": {"type":"string_t"},
+   "class_uid": {"type":"integer_t","enum":[990001],"required":true},
+   "count": {"type":"integer_t"},
+   "device": {"type":"object_t","object":"device","required":true},
+   "duration": {"type":"long_t"},
+   "end_time": {"type":"timestamp_t"},
+   "enrichments": {"type":"object_t","is_array":true,"object":"enrichment"},
+   "message": {"type":"string_t"},
+   "metadata": {"type":"object_t","object":"metadata","required":true},
+   "observables": {"type":"object_t","is_array":true,"object":"observable"},
+   "raw_data": {"type":"string_t"},
+   "raw_data_hash": {"type":"object_t","object":"fingerprint"},
+   "raw_data_size": {"type":"long_t"},
+   "session": {"type":"object_t","object":"session"},
+   "severity": {"type":"string_t"},
+   "severity_id": {"type":"integer_t","enum":[0,1,2,3,4,5,6,99],"required":true},
+   "start_time": {"type":"timestamp_t"},
+   "status": {"type":"string_t"},
+   "status_code": {"type":"string_t"},
+   "status_detail": {"type":"string_t"},
+   "status_id": {"type":"integer_t","enum":[0,1,2,99]},
+   "time": {"type":"timestamp_t","required":true},
+   "timezone_offset": {"type":"integer_t"},
+   "type_name": {"type":"string_t"},
+   "type_uid": {"type":"long_t","enum":[99000100,99000101,99000102,99000199],"required":true},
+   "unmapped": {"type":"object_t","object":"object"}
+  }
+ },
+ "sensor_health": {
+  "class_uid": 990004, "category_uid": 990, "caption": "Sensor Health",
+  "attributes": {
+   "activity_id": {"type":"integer_t","enum":[0,1,2,3,4,99],"required":true},
+   "activity_name": {"type":"string_t"},
+   "actor": {"type":"object_t","object":"actor"},
+   "adr": {"type":"object_t","object":"adr"},
+   "ai_agent": {"type":"object_t","object":"ai_agent"},
+   "category_name": {"type":"string_t"},
+   "category_uid": {"type":"integer_t","enum":[990],"required":true},
+   "class_name": {"type":"string_t"},
+   "class_uid": {"type":"integer_t","enum":[990004],"required":true},
+   "count": {"type":"integer_t"},
+   "device": {"type":"object_t","object":"device","required":true},
+   "duration": {"type":"long_t"},
+   "end_time": {"type":"timestamp_t"},
+   "enrichments": {"type":"object_t","is_array":true,"object":"enrichment"},
+   "message": {"type":"string_t"},
+   "metadata": {"type":"object_t","object":"metadata","required":true},
+   "observables": {"type":"object_t","is_array":true,"object":"observable"},
+   "raw_data": {"type":"string_t"},
+   "raw_data_hash": {"type":"object_t","object":"fingerprint"},
+   "raw_data_size": {"type":"long_t"},
+   "session": {"type":"object_t","object":"session"},
+   "severity": {"type":"string_t"},
+   "severity_id": {"type":"integer_t","enum":[0,1,2,3,4,5,6,99],"required":true},
+   "start_time": {"type":"timestamp_t"},
+   "status": {"type":"string_t"},
+   "status_code": {"type":"string_t"},
+   "status_detail": {"type":"string_t"},
+   "status_id": {"type":"integer_t","enum":[0,1,2,99]},
+   "time": {"type":"timestamp_t","required":true},
+   "timezone_offset": {"type":"integer_t"},
+   "type_name": {"type":"string_t"},
+   "type_uid": {"type":"long_t","enum":[99000400,99000401,99000402,99000403,99000404,99000499],"required":true},
+   "unmapped": {"type":"object_t","object":"object"}
+  }
+ }
+},
+"objects": {
+ "adr": {
+  "attributes": {
+   "agent": {"type":"object_t","object":"adr_agent"},
+   "health": {"type":"object_t","object":"adr_health"},
+   "provenance": {"type":"object_t","object":"adr_provenance"},
+   "session": {"type":"object_t","object":"adr_session"}
+  }
+ },
+ "adr_provenance": {
+  "attributes": {
+   "channel": {"type":"string_t"},
+   "control_point": {"type":"string_t"},
+   "grade": {"type":"string_t"}
+  }
+ },
+ "adr_session": {
+  "attributes": {
+   "duration_ms": {"type":"long_t"},
+   "exit_code": {"type":"integer_t"},
+   "model": {"type":"string_t"},
+   "parent_uid": {"type":"string_t"},
+   "reason": {"type":"string_t"},
+   "workspace": {"type":"string_t"}
+  }
+ },
+ "adr_agent": {
+  "attributes": {
+   "discovery_kind": {"type":"string_t"},
+   "exit_code": {"type":"integer_t"},
+   "install_path": {"type":"string_t"},
+   "instance_uid": {"type":"string_t"},
+   "removal_reason": {"type":"string_t"},
+   "slug": {"type":"string_t"},
+   "type_uid": {"type":"string_t"},
+   "uid": {"type":"string_t"},
+   "vendor_declared": {"type":"boolean_t"},
+   "version": {"type":"string_t"}
+  }
+ },
+ "adr_health": {
+  "attributes": {
+   "first_dropped_seq": {"type":"long_t"},
+   "kind": {"type":"string_t"},
+   "last_dropped_seq": {"type":"long_t"},
+   "source_gaps": {"type":"json_t","is_array":true},
+   "total_drop_count": {"type":"long_t"},
+   "window_end": {"type":"timestamp_t"},
+   "window_start": {"type":"timestamp_t"}
+  }
+ }
+}
+}

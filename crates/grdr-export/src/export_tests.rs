@@ -95,7 +95,7 @@ fn signed_export_bundle_verifies_and_detects_tampering() {
 #[test]
 fn declarative_manifests_map_ocsf13_ecs_asim_udm_and_splunk_cim() {
     let r = sample_receipt("https://api.example.com/v1/data");
-    let manifests = embedded_mapping_manifests();
+    let manifests = embedded_mapping_manifests().expect("embedded manifests");
     assert!(manifests.len() >= 7);
 
     let ocsf19 = receipt_to_ocsf19(&r, RedactionPolicy::StrictP8).expect("ocsf");

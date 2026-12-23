@@ -7,7 +7,7 @@ use grdr_model::DecisionReceipt;
 use serde::{Deserialize, Serialize};
 
 use crate::ExportError;
-use crate::mapping::find_mapping_manifest;
+use crate::mapping::{cef_severity_for, find_mapping_manifest};
 use crate::redaction::{
     BrandExportIdentity, RedactionPolicy, redact_untrusted_text, strip_control_and_bidi,
 };
@@ -37,7 +37,7 @@ pub fn format_cef_line(
     let safe_rule = escape_cef_header(safe_rule_raw);
     let safe_rule_ext = escape_cef_ext(safe_rule_raw);
     let sev = find_mapping_manifest("ocsf", Some("1.9"))
-        .map(|m| m.cef_severity_for(receipt.verdict))
+        .map(|m| cef_severity_for(m, receipt.verdict))
         .unwrap_or(5);
     let vendor = escape_cef_header(&identity.publisher);
     let product = escape_cef_header(&identity.product_name.replace(' ', ""));
@@ -62,7 +62,7 @@ pub fn format_leef_line(
     let safe_target = clean_leef_ext(&redact_untrusted_text(&receipt.target, policy), 256);
     let rule = clean_leef_header(receipt.rule_id.as_deref().unwrap_or("none"));
     let sev = find_mapping_manifest("ocsf", Some("1.9"))
-        .map(|m| m.cef_severity_for(receipt.verdict))
+        .map(|m| cef_severity_for(m, receipt.verdict))
         .unwrap_or(5);
     let vendor = clean_leef_header(&identity.publisher);
     let product = clean_leef_header(&identity.product_name);

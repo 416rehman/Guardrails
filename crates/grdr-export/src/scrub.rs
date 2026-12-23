@@ -6,10 +6,11 @@
 //! reads text through here so no path skips redaction or secret scrubbing.
 
 use grdr_model::{SecretMarkerError, SecretMarkerPack, default_secret_markers};
+use grdr_schema::mapping::MappingManifest;
 use serde_json::Value;
 
 use crate::ExportError;
-use crate::mapping::{ExportMappingManifest, native_manifest};
+use crate::mapping::native_manifest;
 use crate::redaction::{
     RedactionPolicy, cedar_rule_max_chars, export_field_max_chars, metadata_redaction_placeholder,
     redact_untrusted_text, strip_control_and_bidi_full, strip_control_and_bidi_multiline_full,
@@ -103,7 +104,7 @@ impl Scrub {
     fn sanitize_value(
         &self,
         value: &mut Value,
-        manifest: &ExportMappingManifest,
+        manifest: &MappingManifest,
         path: &str,
         mode: FieldMode,
     ) {
@@ -133,7 +134,7 @@ impl Scrub {
 
     fn field_mode(
         &self,
-        manifest: &ExportMappingManifest,
+        manifest: &MappingManifest,
         name: &str,
         path: &str,
         value: &Value,

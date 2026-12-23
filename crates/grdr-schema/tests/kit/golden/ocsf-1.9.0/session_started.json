@@ -1,0 +1,81 @@
+{
+  "class_uid": 990001,
+  "class_name": "Agent Session Activity",
+  "category_uid": 990,
+  "category_name": "Agent Detection and Response",
+  "activity_id": 1,
+  "activity_name": "Start",
+  "type_uid": 99000101,
+  "type_name": "Agent Session Activity: Start",
+  "metadata": {
+    "version": "1.9.0",
+    "product": {
+      "vendor_name": "Loonaro",
+      "name": "grdr-kit-hook",
+      "version": "0.1.0"
+    },
+    "profiles": [
+      "adr/adr"
+    ],
+    "extensions": [
+      {
+        "name": "adr",
+        "uid": "990",
+        "version": "0.1.0"
+      }
+    ],
+    "original_time": "2026-12-01T10:00:00.25Z",
+    "sequence": 3,
+    "uid": "evt_01JXYZ00000000000000000003"
+  },
+  "actor": {
+    "app_name": "agt_claude_code",
+    "app_uid": "agi_01",
+    "process": {
+      "file": {
+        "name": "claude",
+        "type_id": 1
+      },
+      "parent_process": {
+        "pid": 1200
+      },
+      "pid": 4321
+    },
+    "session": {
+      "uid": "ses_child"
+    },
+    "user": {
+      "uid": "usr_hmac_cafe"
+    }
+  },
+  "adr": {
+    "provenance": {
+      "channel": "hook_callback",
+      "control_point": "hook",
+      "grade": "observed"
+    },
+    "session": {
+      "model": "claude-opus",
+      "parent_uid": "ses_root",
+      "reason": "subagent",
+      "workspace": "pth_hmac_ws"
+    }
+  },
+  "ai_agent": {
+    "instance_uid": "ses_child",
+    "name": "agt_claude_code",
+    "uid": "agi_01",
+    "version": "2.1.0",
+    "type": "coding-agent",
+    "type_id": 99
+  },
+  "device": {
+    "type_id": 0,
+    "uid": "hst_hmac_deadbeef"
+  },
+  "session": {
+    "uid": "ses_child"
+  },
+  "severity_id": 1,
+  "time": 1796119200250
+}

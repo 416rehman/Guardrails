@@ -3,20 +3,19 @@
 
 //! The one OCSF writer. Console downloads, stream sinks and the library formats all write an
 //! OCSF event through [`map_ocsf`], so one record is one event wherever it is read. The class,
-//! activity and field bindings are data in `mappings/ocsf-1.9.0.yaml`; redaction and identity
+//! activity and field bindings are data in `grdr-schema/mappings/ocsf/1.9.0.yaml`; redaction and identity
 //! are applied here, before serialisation, and cannot be skipped by a caller.
 
 use grdr_model::{ActionAttempt, AuditEntry, DecisionReceipt, Finding};
+use grdr_schema::mapping::{LITERAL_PREFIX, MappingManifest, OcsfClass, insert_dotted_value};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::ExportError;
-use crate::mapping::{ExportMappingManifest, insert_dotted_value, ocsf_manifest};
-use crate::mapping_ocsf::{OcsfClass, mapping_error};
+use crate::mapping::ocsf_manifest;
 use crate::ocsf_facts::{Facts, ValueName};
 use crate::redaction::{BrandExportIdentity, RedactionPolicy};
 
-const LITERAL_PREFIX: &str = "literal:";
 const TYPE_UID_SCALE: u64 = 100;
 
 /// Who did an action, as the organisation's identity mode allows it to be shown. Built by the
@@ -169,7 +168,7 @@ pub fn map_ocsf(subject: &OcsfSubject<'_>, ctx: &OcsfContext<'_>) -> Result<Valu
 
 fn render(
     facts: &Facts,
-    manifest: &ExportMappingManifest,
+    manifest: &MappingManifest,
     ctx: &OcsfContext<'_>,
 ) -> Result<Value, ExportError> {
     let tables = &manifest.ocsf;
@@ -182,12 +181,12 @@ fn render(
     let status_id = route
         .status_id
         .or(outcome.map(|o| o.status_id))
-        .ok_or_else(|| mapping_error(format!("no status id for route `{}`", facts.route)))?;
+        .ok_or_else(|| ExportError::Mapping(format!("no status id for route `{}`", facts.route)))?;
     let severity_id = manifest
         .severity_ids
         .get(&facts.severity)
         .and_then(|id| u32::try_from(*id).ok())
-        .ok_or_else(|| mapping_error(format!("no severity id for `{}`", facts.severity)))?;
+        .ok_or_else(|| ExportError::Mapping(format!("no severity id for `{}`", facts.severity)))?;
     let type_uid = u64::from(route.class.class_uid)
         .saturating_mul(TYPE_UID_SCALE)
         .saturating_add(u64::from(route.activity.id));
@@ -241,7 +240,7 @@ fn render(
     Ok(Value::Object(event))
 }
 
-fn metadata(facts: &Facts, manifest: &ExportMappingManifest, ctx: &OcsfContext<'_>) -> Value {
+fn metadata(facts: &Facts, manifest: &MappingManifest, ctx: &OcsfContext<'_>) -> Value {
     let mut metadata = json!({
         "version": manifest.version,
         "uid": facts.uid,
@@ -268,14 +267,14 @@ fn bind_class_fields(
     for (path, source) in &class.fields {
         let value = match source.strip_prefix(LITERAL_PREFIX) {
             Some(literal) => Some(serde_json::from_str(literal).map_err(|err| {
-                mapping_error(format!(
+                ExportError::Mapping(format!(
                     "class `{}` field `{path}` has invalid literal JSON: {err}",
                     class.class_name
                 ))
             })?),
             None => {
                 let name = ValueName::parse(source).ok_or_else(|| {
-                    mapping_error(format!(
+                    ExportError::Mapping(format!(
                         "class `{}` field `{path}` names unknown value `{source}`",
                         class.class_name
                     ))

@@ -15,6 +15,7 @@ The Cedar schema, error codes, limits, configuration schema, mappings and pack m
 - Checked or saturating arithmetic: `#![deny(clippy::arithmetic_side_effects)]` at the crate root (ADR-0022).
 - No panic path in non-test code: the workspace clippy deny lints (`unwrap_used`, `expect_used`, `panic`, `indexing_slicing` and the rest of the root table).
 - No `unsafe`: the workspace lints forbid it.
+- `mapping` (feature, default on) is the only user of `yaml_serde`; it does no I/O and reads only embedded manifests. A mapping rule is data in `mappings/`; `map_kit_event` reads only post-filter fields and never writes a verdict key (P8). Golden OCSF outputs live in `tests/kit/golden/` and are checked against `contracts/ocsf/`.
 - Formats no text a person or an agent reads (`renders = "none"`).
 
 ## Allowed dependencies

@@ -1,0 +1,88 @@
+{
+  "class_uid": 990004,
+  "class_name": "Sensor Health",
+  "category_uid": 990,
+  "category_name": "Agent Detection and Response",
+  "activity_id": 4,
+  "activity_name": "Queue Overflow",
+  "type_uid": 99000404,
+  "type_name": "Sensor Health: Queue Overflow",
+  "metadata": {
+    "version": "1.9.0",
+    "product": {
+      "vendor_name": "Loonaro",
+      "name": "grdr-kit-hook",
+      "version": "0.1.0"
+    },
+    "profiles": [
+      "adr/adr"
+    ],
+    "extensions": [
+      {
+        "name": "adr",
+        "uid": "990",
+        "version": "0.1.0"
+      }
+    ],
+    "original_time": "2026-12-01T10:00:00.25Z",
+    "sequence": 21,
+    "uid": "evt_01JXYZ00000000000000000021"
+  },
+  "actor": {
+    "app_name": "agt_claude_code",
+    "app_uid": "agi_01",
+    "process": {
+      "file": {
+        "name": "claude",
+        "type_id": 1
+      },
+      "parent_process": {
+        "pid": 1200
+      },
+      "pid": 4321
+    },
+    "session": {
+      "uid": "ses_child"
+    },
+    "user": {
+      "uid": "usr_hmac_cafe"
+    }
+  },
+  "adr": {
+    "health": {
+      "first_dropped_seq": 100,
+      "kind": "queue_overflow",
+      "last_dropped_seq": 111,
+      "source_gaps": [
+        {
+          "channel": "sensor_exec",
+          "channelOther": null,
+          "controlPoint": "sensor",
+          "dropCount": 12,
+          "firstDroppedSeq": 100,
+          "gapReason": "spool_shedding",
+          "gapReasonOther": null,
+          "lastDroppedSeq": 111,
+          "status": "degraded",
+          "statusReason": "ring_overflow",
+          "windowEnd": "2026-12-01T10:00:00.25Z",
+          "windowStart": "2026-12-01T09:58:20.25Z"
+        }
+      ],
+      "total_drop_count": 12,
+      "window_end": 1796119200250,
+      "window_start": 1796119100250
+    },
+    "provenance": {
+      "channel": "hook_callback",
+      "control_point": "hook",
+      "grade": "observed"
+    }
+  },
+  "device": {
+    "type_id": 0,
+    "uid": "hst_hmac_deadbeef"
+  },
+  "severity_id": 1,
+  "time": 1796119200250
+}

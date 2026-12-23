@@ -60,6 +60,8 @@ mod limits_validate_outbox;
 mod limits_validate_seccheck;
 mod limits_validate_windows;
 mod limits_workspace_baseline;
+#[cfg(feature = "mapping")]
+pub mod mapping;
 pub mod privacy;
 pub mod registry;
 pub mod scim;

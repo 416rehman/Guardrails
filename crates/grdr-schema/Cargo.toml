@@ -12,10 +12,13 @@ surface = "public"
 renders = "none"
 
 [features]
-default = ["cedar"]
+default = ["cedar", "mapping"]
 # The Cedar schema and validator. Build scripts and the WebAssembly engine read only the brand
 # manifest and limits, so they leave it off.
 cedar = ["dep:cedar-policy"]
+# The versioned mapping manifests and the mapper that writes kit events from them. Callers that
+# read only the brand manifest and limits leave it off and skip the YAML parser.
+mapping = ["dep:yaml_serde"]
 
 [dependencies]
 cedar-policy = { workspace = true, optional = true }
@@ -23,6 +26,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
+yaml_serde = { workspace = true, optional = true }
 
 [lints]
 workspace = true

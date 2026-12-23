@@ -1,0 +1,76 @@
+{
+  "class_uid": 6003,
+  "class_name": "API Activity",
+  "category_uid": 6,
+  "category_name": "Application Activity",
+  "activity_id": 99,
+  "activity_name": "Other",
+  "type_uid": 600399,
+  "type_name": "API Activity: Other",
+  "metadata": {
+    "version": "1.3.0",
+    "product": {
+      "vendor_name": "Loonaro",
+      "name": "grdr-kit-hook",
+      "version": "0.1.0"
+    },
+    "original_time": "2026-12-01T10:00:00.25Z",
+    "sequence": 7,
+    "uid": "evt_01JXYZ00000000000000000007"
+  },
+  "actor": {
+    "app_name": "agt_claude_code",
+    "app_uid": "agi_01",
+    "process": {
+      "file": {
+        "name": "claude",
+        "type_id": 1
+      },
+      "parent_process": {
+        "pid": 1200
+      },
+      "pid": 4321
+    },
+    "session": {
+      "uid": "ses_child"
+    },
+    "user": {
+      "uid": "usr_hmac_cafe"
+    }
+  },
+  "api": {
+    "operation": "prompt.submit",
+    "service": {
+      "name": "api.provider.test"
+    }
+  },
+  "severity_id": 1,
+  "src_endpoint": {
+    "uid": "hst_hmac_deadbeef"
+  },
+  "time": 1796119200250,
+  "unmapped": {
+    "adr": {
+      "ai_agent": {
+        "ai_model": {
+          "name": "claude-opus"
+        },
+        "instance_uid": "ses_child",
+        "name": "agt_claude_code",
+        "uid": "agi_01",
+        "version": "2.1.0",
+        "type": "coding-agent",
+        "type_id": 99
+      },
+      "provenance": {
+        "channel": "hook_callback",
+        "control_point": "hook",
+        "grade": "observed"
+      }
+    },
+    "byte_size": 120,
+    "input_tokens": 30,
+    "prompt_digest": "pmt_hmac_55",
+    "prompt_text": "summarise [REDACTED] for the team"
+  }
+}

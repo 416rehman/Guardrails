@@ -1,0 +1,402 @@
+schema: grdr.export-mapping.v2
+dialect: ocsf
+version: 1.3.0
+mapping_rev: ocsf-1.3.0@r3
+default_sourcetype: "guardrails:ocsf:1.3"
+severity_ids:
+  allow: 1
+  modify: 2
+  step_up: 3
+  defer: 3
+  deny: 4
+cef_severities:
+  allow: 2
+  modify: 4
+  step_up: 6
+  defer: 6
+  deny: 8
+
+# Telemetry kit events in OCSF 1.3. The 1.3 schema has no `ai_operation`, `record_integrity` or
+# `adr` attributes, so they are written under `unmapped.adr.*`; the extension classes fall back
+# to API Activity (6003) with activity 99, and every other class keeps the uid it has in 1.9.
+# 1.3 HTTP Activity (4002) requires an HTTP response, which the kit does not carry, so an HTTP
+# request is written as Network Activity (4001) with its method and path under `unmapped`.
+# 1.3 Software Inventory Info (5020) requires a package version, so a removal, and a detection
+# that reports no version, are API Activity.
+kit:
+  source_schema_rev: 1
+
+  value_tables:
+    # Observed outcome of an action to the OCSF `status_id`; an outcome not listed leaves it out.
+    outcome_status:
+      completed: 1
+      failed: 2
+      denied: 2
+
+  binding_groups:
+    # Time, producer, host, who acted and where the event came from: on every event.
+    base:
+      time: "epoch_ms:envelope.observed_time"
+      severity_id: "literal:1"
+      metadata.uid: envelope.event_id
+      metadata.original_time: envelope.observed_time
+      metadata.sequence: envelope.seq
+      metadata.product.name: envelope.source.component
+      metadata.product.version: envelope.kit_version
+      actor.app_uid: identity.agent_instance_id
+      actor.app_name: identity.agent_type_id
+      actor.process.pid: identity.pid
+      actor.process.parent_process.pid: identity.parent_pid
+      actor.process.file.name: identity.executable.name
+      actor.process.file.path: identity.executable.executable_path
+      actor.process.file.type_id: "fill:1"
+      actor.session.uid: "identity.session_stack[-1]"
+      actor.user.uid: identity.user_pseudonym
+      unmapped.adr.provenance.grade: envelope.source.provenance
+      unmapped.adr.provenance.control_point: envelope.source.control_point
+      unmapped.adr.provenance.channel: envelope.source.channel
+    # The agent, in the `ai_operation` profile.
+    ai_agent:
+      unmapped.adr.ai_agent.uid: identity.agent_instance_id
+      unmapped.adr.ai_agent.name: identity.agent_type_id
+      unmapped.adr.ai_agent.instance_uid: "identity.session_stack[-1]"
+      unmapped.adr.ai_agent.version: envelope.source.agent_version
+      unmapped.adr.ai_agent.type_id: "fill:99"
+      unmapped.adr.ai_agent.type: "fill:\"coding-agent\""
+    # The agent, in the `adr` profile, for records that are not in the `ai_operation` profile.
+    adr_agent:
+      unmapped.adr.agent.uid: identity.agent_instance_id
+      unmapped.adr.agent.type_uid: identity.agent_type_id
+      unmapped.adr.agent.instance_uid: "identity.session_stack[-1]"
+      unmapped.adr.agent.version: envelope.source.agent_version
+    detected_fields:
+      unmapped.adr.agent.slug: agent_detected.agent_slug
+      unmapped.adr.agent.discovery_kind: agent_detected.discovery_kind
+      unmapped.adr.agent.vendor_declared: agent_detected.vendor_declared
+      unmapped.adr.agent.install_path: "agent_detected.install_path.display_path|agent_detected.install_path.path_digest"
+    # API Activity has no `device` in 1.3; the host is its `src_endpoint` there.
+    device_ref:
+      device.uid: envelope.host_pseudonym
+      device.type_id: "literal:0"
+    src_host:
+      src_endpoint.uid: envelope.host_pseudonym
+    net_fields:
+      dst_endpoint.name: network_egress.net.host
+      dst_endpoint.port: network_egress.net.port
+      connection_info.protocol_name: network_egress.net.protocol
+      connection_info.direction_id: "literal:2"
+      traffic.bytes_out: network_egress.bytes_sent
+      traffic.bytes_in: network_egress.bytes_received
+      status_id: "lookup:outcome_status:network_egress.outcome"
+      status_code: network_egress.outcome
+      unmapped.phase: network_egress.phase
+      unmapped.kind: network_egress.kind
+      unmapped.destination_class: network_egress.net.destination_class
+    http_fields:
+      unmapped.http_path: network_egress.net.request_target
+      unmapped.http_method: network_egress.net.method
+    file_fields:
+      file.name: "file_access.file.path.display_path|file_access.file.path.path_digest"
+      file.path: file_access.file.path.display_path
+      file.parent_folder: file_access.file.path.prefix_template
+      file.type_id: "literal:1"
+      file.size: file_access.file.byte_count
+      status_id: "lookup:outcome_status:file_access.outcome"
+      status_code: file_access.outcome
+      unmapped.phase: file_access.phase
+      unmapped.path_class: file_access.file.path.path_class
+      unmapped.content_digest: file_access.file.content_digest
+      unmapped.protected_category: file_access.file.protected_category
+    health_fields:
+      unmapped.adr.health.kind: kit_health.kind
+      unmapped.adr.health.total_drop_count: kit_health.total_drop_count
+      unmapped.adr.health.first_dropped_seq: kit_health.first_dropped_seq
+      unmapped.adr.health.last_dropped_seq: kit_health.last_dropped_seq
+      unmapped.adr.health.window_start: "epoch_ms:kit_health.window_start"
+      unmapped.adr.health.window_end: "epoch_ms:kit_health.window_end"
+      unmapped.adr.health.source_gaps: kit_health.source_gaps
+    session_fields:
+      unmapped.adr.session.parent_uid: session_started.parent_session_id
+      unmapped.adr.session.reason: session_started.reason
+      unmapped.adr.session.model: session_started.model
+      unmapped.adr.session.workspace: "session_started.workspace.display_path|session_started.workspace.path_digest"
+
+  events:
+    agent_detected:
+      class_uid: 6003
+      class_name: API Activity
+      category_uid: 6
+      category_name: Application Activity
+      activity_id: 99
+      activity_name: Other
+      groups: [base, adr_agent, detected_fields, src_host]
+      field_bindings:
+        api.operation: "literal:\"agent.detect\""
+      variants:
+        # 1.3 Software Inventory Info requires a package with a version, so an agent that
+        # reports one is an inventory record and any other is API Activity.
+        - when:
+            field: agent_detected.agent_version
+            present: true
+          class_uid: 5020
+          class_name: Software Inventory Info
+          category_uid: 5
+          category_name: Discovery
+          activity_id: 1
+          activity_name: Log
+          groups: [base, adr_agent, detected_fields, device_ref]
+          field_bindings:
+            package.name: agent_detected.agent_slug
+            package.version: agent_detected.agent_version
+
+    agent_removed:
+      class_uid: 6003
+      class_name: API Activity
+      category_uid: 6
+      category_name: Application Activity
+      activity_id: 99
+      activity_name: Other
+      groups: [base, adr_agent, src_host]
+      field_bindings:
+        api.operation: "literal:\"agent.remove\""
+        unmapped.adr.agent.slug: agent_removed.agent_slug
+        unmapped.adr.agent.removal_reason: agent_removed.reason
+        unmapped.adr.agent.exit_code: agent_removed.exit_code
+
+    session_started:
+      class_uid: 6003
+      class_name: API Activity
+      category_uid: 6
+      category_name: Application Activity
+      activity_id: 99
+      activity_name: Other
+      groups: [base, ai_agent, src_host, session_fields]
+      field_bindings:
+        api.operation: "literal:\"session.start\""
+        unmapped.adr.session.uid: session_started.session_id
+
+    session_ended:
+      class_uid: 6003
+      class_name: API Activity
+      category_uid: 6
+      category_name: Application Activity
+      activity_id: 99
+      activity_name: Other
+      groups: [base, ai_agent, src_host]
+      field_bindings:
+        api.operation: "literal:\"session.end\""
+        unmapped.adr.session.uid: session_ended.session_id
+        unmapped.adr.session.reason: session_ended.reason
+        unmapped.adr.session.duration_ms: session_ended.duration_ms
+        unmapped.adr.session.exit_code: session_ended.exit_code
+
+    prompt_submitted:
+      class_uid: 6003
+      class_name: API Activity
+      category_uid: 6
+      category_name: Application Activity
+      activity_id: 99
+      activity_name: Other
+      groups: [base, ai_agent, src_host]
+      field_bindings:
+        api.operation: "literal:\"prompt.submit\""
+        api.service.name: prompt_submitted.provider_host
+        unmapped.adr.ai_agent.ai_model.name: prompt_submitted.model
+        unmapped.prompt_digest: prompt_submitted.prompt_digest
+        unmapped.byte_size: prompt_submitted.byte_size
+        unmapped.input_tokens: prompt_submitted.input_tokens
+        unmapped.output_tokens: prompt_submitted.output_tokens
+        unmapped.prompt_text: prompt_submitted.prompt_text
+
+    tool_call:
+      class_uid: 6003
+      class_name: API Activity
+      category_uid: 6
+      category_name: Application Activity
+      activity_id: 99
+      activity_name: Other
+      groups: [base, ai_agent, src_host]
+      field_bindings:
+        api.operation: tool_call.tool_name
+        api.request.data: tool_call.arguments_redacted
+        status_id: "lookup:outcome_status:tool_call.outcome"
+        status_code: tool_call.outcome
+        unmapped.phase: tool_call.phase
+        unmapped.duration_ms: tool_call.duration_ms
+      variants:
+        # A tool call that runs a program is a process launch.
+        - when:
+            field: tool_call.exec.executable.name
+            present: true
+          class_uid: 1007
+          class_name: Process Activity
+          category_uid: 1
+          category_name: System Activity
+          activity_id: 1
+          activity_name: Launch
+          groups: [base, ai_agent, device_ref]
+          field_bindings:
+            process.uid: "identity.tool_call_id|tool_call.exec.argv_digest"
+            process.file.name: tool_call.exec.executable.name
+            process.file.path: tool_call.exec.executable.executable_path
+            process.file.type_id: "literal:1"
+            process.cmd_line: tool_call.exec.command_line
+            status_id: "lookup:outcome_status:tool_call.outcome"
+            status_code: tool_call.outcome
+            unmapped.phase: tool_call.phase
+            unmapped.tool_name: tool_call.tool_name
+            unmapped.duration_ms: tool_call.duration_ms
+            unmapped.exit_code: tool_call.exec.exit_code
+            unmapped.argv_count: tool_call.exec.argv_count
+            unmapped.argv_redacted: tool_call.exec.argv_redacted
+            unmapped.arguments_redacted: tool_call.arguments_redacted
+            unmapped.command_classes: tool_call.exec.command_classes
+
+    mcp_call:
+      class_uid: 6003
+      class_name: API Activity
+      category_uid: 6
+      category_name: Application Activity
+      activity_id: 99
+      activity_name: Other
+      groups: [base, ai_agent, src_host]
+      field_bindings:
+        api.operation: mcp_call.method
+        api.service.name: mcp_call.mcp.mcp_id
+        api.request.data: mcp_call.mcp.arguments_preview
+        "resources[].name": mcp_call.mcp.tool_name
+        "resources[].type": "fill:\"mcp_tool\""
+        status_id: "lookup:outcome_status:mcp_call.outcome"
+        status_code: mcp_call.outcome
+        unmapped.phase: mcp_call.phase
+        unmapped.observed_by: mcp_call.observed_by
+        unmapped.manifest_seen: mcp_call.manifest_seen
+        unmapped.manifest_digest: mcp_call.mcp.manifest_digest
+        unmapped.canonical_tool_digest: mcp_call.canonical_tool_digest
+        unmapped.write_capable: mcp_call.mcp.write_capable
+        unmapped.argument_count: mcp_call.argument_count
+        unmapped.argument_keys: mcp_call.argument_keys
+
+    file_access:
+      class_uid: 1001
+      class_name: File System Activity
+      category_uid: 1
+      category_name: System Activity
+      activity_id: 99
+      activity_name: Other
+      groups: [base, ai_agent, file_fields, device_ref]
+      variants:
+        - when: {field: file_access.operation, equals: create}
+          class_uid: 1001
+          class_name: File System Activity
+          category_uid: 1
+          category_name: System Activity
+          activity_id: 1
+          activity_name: Create
+          groups: [base, ai_agent, file_fields, device_ref]
+        - when: {field: file_access.operation, equals: read}
+          class_uid: 1001
+          class_name: File System Activity
+          category_uid: 1
+          category_name: System Activity
+          activity_id: 2
+          activity_name: Read
+          groups: [base, ai_agent, file_fields, device_ref]
+        - when: {field: file_access.operation, equals: write}
+          class_uid: 1001
+          class_name: File System Activity
+          category_uid: 1
+          category_name: System Activity
+          activity_id: 3
+          activity_name: Update
+          groups: [base, ai_agent, file_fields, device_ref]
+        - when: {field: file_access.operation, equals: delete}
+          class_uid: 1001
+          class_name: File System Activity
+          category_uid: 1
+          category_name: System Activity
+          activity_id: 4
+          activity_name: Delete
+          groups: [base, ai_agent, file_fields, device_ref]
+        - when: {field: file_access.operation, equals: rename}
+          class_uid: 1001
+          class_name: File System Activity
+          category_uid: 1
+          category_name: System Activity
+          activity_id: 5
+          activity_name: Rename
+          groups: [base, ai_agent, file_fields, device_ref]
+        - when: {field: file_access.operation, equals: permission_change}
+          class_uid: 1001
+          class_name: File System Activity
+          category_uid: 1
+          category_name: System Activity
+          activity_id: 7
+          activity_name: Set Security
+          groups: [base, ai_agent, file_fields, device_ref]
+
+    secret_access:
+      class_uid: 1001
+      class_name: File System Activity
+      category_uid: 1
+      category_name: System Activity
+      activity_id: 2
+      activity_name: Read
+      groups: [base, ai_agent, device_ref]
+      field_bindings:
+        file.name: secret_access.locator_id
+        file.type_id: "literal:1"
+        status_id: "lookup:outcome_status:secret_access.outcome"
+        status_code: secret_access.outcome
+        unmapped.phase: secret_access.phase
+        unmapped.credential_class: secret_access.credential_class
+        unmapped.store_kind: secret_access.store_kind
+        unmapped.credential_ref: secret_access.cred.credential_ref
+        unmapped.lease_id: secret_access.cred.lease_id
+        unmapped.peer_verified: secret_access.cred.peer_verified
+        unmapped.scope_classes: secret_access.cred.scope_classes
+
+    network_egress:
+      class_uid: 4001
+      class_name: Network Activity
+      category_uid: 4
+      category_name: Network Activity
+      activity_id: 1
+      activity_name: Open
+      groups: [base, ai_agent, src_host, net_fields, device_ref]
+      variants:
+        - when: {field: network_egress.kind, equals: dns_lookup}
+          class_uid: 4001
+          class_name: Network Activity
+          category_uid: 4
+          category_name: Network Activity
+          activity_id: 99
+          activity_name: Other
+          groups: [base, ai_agent, src_host, net_fields, device_ref]
+        - when: {field: network_egress.kind, equals: http_request}
+          class_uid: 4001
+          class_name: Network Activity
+          category_uid: 4
+          category_name: Network Activity
+          activity_id: 99
+          activity_name: Other
+          groups: [base, ai_agent, src_host, net_fields, http_fields, device_ref]
+        - when: {field: network_egress.kind, equals: llm_api}
+          class_uid: 4001
+          class_name: Network Activity
+          category_uid: 4
+          category_name: Network Activity
+          activity_id: 99
+          activity_name: Other
+          groups: [base, ai_agent, src_host, net_fields, http_fields, device_ref]
+
+    kit_health:
+      class_uid: 6003
+      class_name: API Activity
+      category_uid: 6
+      category_name: Application Activity
+      activity_id: 99
+      activity_name: Other
+      groups: [base, src_host, health_fields]
+      field_bindings:
+        api.operation: "literal:\"sensor.health\""

@@ -6,8 +6,6 @@
 pub mod codecs;
 pub mod containers;
 pub mod mapping;
-mod mapping_ocsf;
-mod mapping_yaml;
 pub mod ocsf;
 mod ocsf_facts;
 pub mod redaction;
@@ -21,6 +19,8 @@ pub mod webhook_sink;
 #[cfg(test)]
 mod export_tests;
 #[cfg(test)]
+mod kit_golden_tests;
+#[cfg(test)]
 mod ocsf_schema_check;
 #[cfg(test)]
 mod ocsf_tests;
@@ -30,6 +30,7 @@ use std::sync::Mutex;
 use grdr_crypto::{SigningKeypair, sha256_hex, verify_bytes};
 use grdr_egress::EgressError;
 use grdr_model::DecisionReceipt;
+use grdr_schema::mapping::MappingError;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -48,12 +49,13 @@ pub use containers::{
 };
 pub use grdr_model::secret_markers;
 pub use grdr_model::{SecretMarkerError, SecretMarkerPack, SecretSpans, default_secret_markers};
-pub use mapping::{
-    ExportMappingManifest, MappingSchemaRef, downconvert_ocsf19_to_13, embedded_mapping_manifests,
-    find_mapping_manifest, map_receipt_with_manifest, native_manifest, ocsf_manifest,
-    try_embedded_mapping_manifests,
+pub use grdr_schema::mapping::{
+    MappingManifest, OcsfActivity, OcsfClass, OcsfRoute, OcsfTables, VerdictOutcome,
 };
-pub use mapping_ocsf::{OcsfActivity, OcsfClass, OcsfRoute, OcsfTables, VerdictOutcome};
+pub use mapping::{
+    MappingSchemaRef, downconvert_ocsf19_to_13, embedded_mapping_manifests, find_mapping_manifest,
+    map_receipt_with_manifest, native_manifest, ocsf_manifest,
+};
 pub use ocsf::{ExportPerson, ExportedAction, ExportedAudit, OcsfContext, OcsfSubject, map_ocsf};
 pub use redaction::{
     BrandExportIdentity, RedactionPolicy, cedar_rule_max_chars, embedded_brand_identity,
@@ -99,6 +101,12 @@ pub enum ExportError {
     SecretMarkers(String),
     #[error("GRDR-EXP-0007: export mapping rejected: {0}")]
     Mapping(String),
+}
+
+impl From<MappingError> for ExportError {
+    fn from(err: MappingError) -> Self {
+        Self::Mapping(err.to_string())
+    }
 }
 
 impl From<SecretMarkerError> for ExportError {

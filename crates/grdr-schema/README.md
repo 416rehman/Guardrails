@@ -16,6 +16,7 @@ Contributors and anyone embedding the decision engine. Operators change values b
 - The setup checklist of each persona from [`contracts/interface/setup.toml`](../../contracts/interface/setup.toml) (`setup::SetupLists`): step ids, language tokens and the stored fact that completes each step. A step resolves to done only when its fact reads `Met`, so a surface that cannot read a fact never shows it as done.
 - The cold tier port (`cold_store::ColdStore`) that the session hot caches in `grdr-session-join` spill to and `grdr-store-local` implements, so neither crate links the other.
 - The SCIM 2.0 contract from [`contracts/scim/`](../../contracts/scim/) (`scim::scim_contract`): protocol bounds, `ServiceProviderConfig`, resource types, schemas, filterable attributes and endpoints, which the server serves as discovery documents and uses to parse filters.
+- The mapping manifests under [`mappings/<dialect>/<version>.yaml`](mappings/) (`grdr.export-mapping.v2`), their loader and the kit mapper, behind the `mapping` feature (on by default; `grdr-export` turns it on). `mapping::embedded_manifests` parses every shipped file and fails if one is bad. `mapping::map_kit_event(event, manifest)` writes one OCSF event from the ProtoJSON form of a telemetry-kit event, from the `kit:` section of the OCSF manifests. The loader checks every binding against the field registry and refuses a manifest that binds a verdict (`security_control`, `disposition`, `adr.decision`), reads another event's fields or holds content fields; the mapper writes only what the capture level and the envelope's redaction record let through.
 - Data classes and capture levels that decide what a record may contain.
 - A registry of every field a rule can read.
 - `GRDR-SCHEMA-NNNN` error codes.
@@ -25,6 +26,7 @@ Contributors and anyone embedding the decision engine. Operators change values b
 ```toml
 grdr-schema = { workspace = true }                       # brand, limits, privacy
 grdr-schema = { workspace = true, features = ["cedar"] } # also the Cedar schemas
+grdr-schema = { workspace = true, features = ["mapping"] } # also the mapping manifests and the kit mapper
 ```
 
 ```sh
