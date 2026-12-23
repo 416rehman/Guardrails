@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::action_model::ActionRegistry;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -309,6 +310,7 @@ pub struct InterfaceBundle {
     pub routes: RouteTree,
     pub cli: Option<CliSpec>,
     pub shortcuts: Vec<ShortcutSpec>,
+    pub actions: ActionRegistry,
     pub notifications: Vec<NotificationSpec>,
 }
 

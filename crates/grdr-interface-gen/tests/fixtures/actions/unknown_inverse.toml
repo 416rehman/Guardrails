@@ -1,0 +1,9 @@
+# expect: is not an action of actions.toml
+# target: actions
+[[action]]
+id = "x.nope"
+title = "actions.filter.focus.title"
+icon = "action.filter"
+area = "console"
+inverse = "x.missing"
+effect = { kind = "client", verb = "toggle-theme" }
