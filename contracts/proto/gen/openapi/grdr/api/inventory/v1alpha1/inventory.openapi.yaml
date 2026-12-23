@@ -2947,6 +2947,40 @@ components:
             $ref: '#/components/schemas/grdr.common.v1alpha1.ArtifactRiskSignal'
           title: risk_signals
           description: Rules of the artifact-inspection pack that matched the artifact.
+        parentId:
+          type:
+            - string
+            - "null"
+          title: parent_id
+          description: Parent plugin artifact identifier for items nested inside a plugin.
+        version:
+          type:
+            - string
+            - "null"
+          title: version
+          description: Version reported by the plugin manifest or install index.
+        sourceMarketplace:
+          type:
+            - string
+            - "null"
+          title: source_marketplace
+          description: Source marketplace identifier for a plugin and its nested items.
+        enabled:
+          type:
+            - boolean
+            - "null"
+          title: enabled
+          description: Whether the plugin (or its nested item) is enabled in agent settings.
+        linkTarget:
+          type:
+            - string
+            - "null"
+          title: link_target
+          description: Canonical target path when the discovered artifact root is a symbolic link.
+        scanIncomplete:
+          type: boolean
+          title: scan_incomplete
+          description: True when discovery reached a scan bound or skipped an unreadable file.
       title: ArtifactEntry
       additionalProperties: false
       description: Discovered agent artifact such as a skill, rule, plugin, command, or subagent.

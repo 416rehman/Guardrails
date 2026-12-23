@@ -11,12 +11,12 @@ use grdr_crypto::Sha256Hasher;
 
 use super::blobs::{hash_file, io_error};
 use super::error::BaselineError;
-use super::fs_safety::verify_root_dir;
+use super::fs_safety::{FileIdentity, verify_root_dir};
 use super::paths::{path_eq, path_key, validate_baseline_rel_path};
 use super::records::FileRecord;
 use crate::fs_hardening::{is_symlink_or_reparse, redact_path_label};
 
-const MAX_SCAN_DEPTH: usize = 64;
+pub(super) const MAX_SCAN_DEPTH: usize = 64;
 const ENTRY_SCAN_MULTIPLIER: u64 = 4;
 
 pub(crate) struct ScanScope<'a> {
@@ -25,6 +25,11 @@ pub(crate) struct ScanScope<'a> {
     pub store_dir: &'a Path,
     pub files_max: u32,
     pub max_hash_bytes: u64,
+}
+
+pub(crate) struct ScannedWorkspace {
+    pub files: BTreeMap<String, FileRecord>,
+    pub identities: BTreeMap<String, FileIdentity>,
 }
 
 #[cfg(unix)]
@@ -40,9 +45,7 @@ pub(crate) fn mode_of(_meta: &fs::Metadata) -> Option<u32> {
 
 /// Records every regular file under the root, skipping symlinks, excluded names and the store,
 /// bounded by recursion depth, total directory entries visited, and per-file hash size.
-pub(crate) fn scan_workspace(
-    scope: &ScanScope<'_>,
-) -> Result<BTreeMap<String, FileRecord>, BaselineError> {
+pub(crate) fn scan_workspace(scope: &ScanScope<'_>) -> Result<ScannedWorkspace, BaselineError> {
     verify_root_dir(scope.root)?;
     let max_entries = u64::from(scope.files_max)
         .saturating_mul(ENTRY_SCAN_MULTIPLIER)
@@ -50,6 +53,7 @@ pub(crate) fn scan_workspace(
     let mut visited_entries: u64 = 0;
     let store_dir_str = scope.store_dir.to_string_lossy();
     let mut files = BTreeMap::new();
+    let mut identities = BTreeMap::new();
     let mut pending: Vec<(PathBuf, String, usize)> =
         vec![(scope.root.to_path_buf(), String::new(), 0)];
     while let Some((dir, rel_dir, depth)) = pending.pop() {
@@ -95,19 +99,21 @@ pub(crate) fn scan_workspace(
                         max: scope.files_max,
                     });
                 }
-                let (sha256, size, _) = hash_file(&abs, scope.max_hash_bytes)?;
+                let (sha256, size, id) = hash_file(&abs, scope.max_hash_bytes)?;
+                identities.insert(rel.clone(), id);
                 files.insert(
                     rel,
                     FileRecord {
                         size,
                         sha256,
                         mode: mode_of(&meta),
+                        baseline_copy: None,
                     },
                 );
             }
         }
     }
-    Ok(files)
+    Ok(ScannedWorkspace { files, identities })
 }
 
 /// One digest over every path and content digest of the manifest, in path order.

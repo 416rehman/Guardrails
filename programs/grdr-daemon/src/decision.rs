@@ -261,6 +261,13 @@ impl DaemonState {
         } else if let Some(reason) = oversized_field(req) {
             Err(EngineMiss::TooLarge(reason))
         } else {
+            if origin != DecisionOrigin::BuiltInSensor && !effective_req.cwd.trim().is_empty() {
+                crate::workspace_artifacts::enqueue_session_workspace(
+                    self,
+                    &effective_req.cwd,
+                    now,
+                );
+            }
             let internal_req_id = format!("fwd-{}", uuid::Uuid::now_v7().simple());
             let fwd = build_engine_forward_frame_with_trust(
                 internal_req_id,
