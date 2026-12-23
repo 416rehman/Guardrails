@@ -1,0 +1,328 @@
+# Action titles, search words and shortcut descriptions (design/27 sections 15.4 and 3.8).
+
+["actions.palette.open.title"]
+desc = "Action title and shortcut description: open the command palette"
+max = 40
+risk = "normal"
+msg = "Open the command palette"
+
+["actions.palette.open.keywords"]
+desc = "Search words for opening the command palette"
+max = 60
+risk = "normal"
+msg = "search find go jump commands"
+
+["actions.sidebar.toggle.title"]
+desc = "Action title and shortcut description: collapse or expand the navigation sidebar"
+max = 48
+risk = "normal"
+msg = "Collapse or expand the navigation"
+
+["actions.sidebar.toggle.keywords"]
+desc = "Search words for the sidebar action"
+max = 60
+risk = "normal"
+msg = "menu rail hide show navigation"
+
+["actions.theme.toggle.title"]
+desc = "Action title and shortcut description: switch the colour theme"
+max = 56
+risk = "normal"
+msg = "Switch between Porcelain Light and Carbon Obsidian"
+
+["actions.theme.toggle.keywords"]
+desc = "Search words for the theme action"
+max = 60
+risk = "normal"
+msg = "dark light mode appearance colour"
+
+["actions.shortcuts.show.title"]
+desc = "Action title: show the keyboard shortcut sheet"
+max = 40
+risk = "normal"
+msg = "Show keyboard shortcuts"
+
+["actions.shortcuts.show.keywords"]
+desc = "Search words for the shortcut sheet"
+max = 60
+risk = "normal"
+msg = "keys keyboard help hotkeys"
+
+["actions.filter.focus.title"]
+desc = "Action title and shortcut description: move focus to the page filter"
+max = 32
+risk = "normal"
+msg = "Focus the filter"
+
+["actions.events.search.title"]
+desc = "Action title: search events by text"
+max = 32
+risk = "normal"
+msg = "Search events"
+
+["actions.events.search.keywords"]
+desc = "Search words for the event search action"
+max = 60
+risk = "normal"
+msg = "find look up query activity"
+
+["actions.events.search.prompt"]
+desc = "Label of the text step of the event search action"
+max = 24
+risk = "normal"
+msg = "Search text"
+
+["actions.sessions.show_for_device.title"]
+desc = "Action title: list the sessions on one device"
+max = 48
+risk = "normal"
+msg = "Show sessions on this device"
+
+["actions.sessions.show_for_device.keywords"]
+desc = "Search words for showing the sessions of a device"
+max = 60
+risk = "normal"
+msg = "activity history runs pivot"
+
+["actions.events.show_for_rule.title"]
+desc = "Action title: list the events one rule matched"
+max = 48
+risk = "normal"
+msg = "Show events for this Rule"
+
+["actions.events.show_for_rule.keywords"]
+desc = "Search words for showing the events of a rule"
+max = 60
+risk = "normal"
+msg = "activity matches hits pivot"
+
+["actions.filter.verdict_block.title"]
+desc = "Action title: filter the current view to blocked actions"
+max = 40
+risk = "normal"
+msg = "Filter: Verdict is Block"
+
+["actions.filter.verdict_block.keywords"]
+desc = "Search words for the blocked-verdict filter"
+max = 60
+risk = "normal"
+msg = "denied blocked stopped refused"
+
+["actions.filter.exclude_agent.title"]
+desc = "Action title: leave one agent out of the current view"
+max = 40
+risk = "normal"
+msg = "Exclude this Agent"
+
+["actions.filter.exclude_agent.keywords"]
+desc = "Search words for excluding an agent from a view"
+max = 60
+risk = "normal"
+msg = "hide remove noise omit"
+
+["actions.findings.acknowledge.title"]
+desc = "Action title: mark a Finding as reviewed"
+max = 40
+risk = "normal"
+msg = "Mark Finding as reviewed"
+
+["actions.findings.acknowledge.keywords"]
+desc = "Search words for marking a Finding reviewed"
+max = 60
+risk = "normal"
+msg = "acknowledge triage done seen"
+
+["actions.findings.reopen.title"]
+desc = "Action title: reopen a reviewed Finding"
+max = 32
+risk = "normal"
+msg = "Reopen Finding"
+
+["actions.findings.reopen.keywords"]
+desc = "Search words for reopening a Finding"
+max = 60
+risk = "normal"
+msg = "undo unreview open again"
+
+["actions.kill_switch.title"]
+desc = "Action title: freeze every agent on the fleet or a device"
+max = 32
+risk = "normal"
+msg = "Freeze Agents"
+
+["actions.kill_switch.keywords"]
+desc = "Search words for the kill switch"
+max = 64
+risk = "normal"
+msg = "contain isolate stop emergency kill switch"
+
+["actions.rule.raise_mode.title"]
+desc = "Action title: change the Mode of a Rule from Watch"
+max = 48
+risk = "normal"
+msg = "Change the Mode of this Rule"
+
+["actions.rule.raise_mode.keywords"]
+desc = "Search words for raising a rule Mode"
+max = 60
+risk = "normal"
+msg = "enforce ask block raise watch"
+
+["actions.approval.review.title"]
+desc = "Action title: open an Approval request for review"
+max = 32
+risk = "normal"
+msg = "Review Approval"
+
+["actions.approval.review.keywords"]
+desc = "Search words for reviewing an Approval"
+max = 60
+risk = "normal"
+msg = "decide allow deny request"
+
+["actions.drawer.close.title"]
+desc = "Shortcut description: close the open drawer without discarding input"
+max = 64
+risk = "normal"
+msg = "Close the open drawer without discarding input"
+
+["actions.approval.deny.title"]
+desc = "Shortcut description: deny the focused Approval request"
+max = 48
+risk = "normal"
+msg = "Deny the focused Approval request"
+
+["actions.approval.activate.title"]
+desc = "Shortcut description: activate the focused Approval button"
+max = 48
+risk = "normal"
+msg = "Activate the focused Approval button"
+
+["actions.list.next.title"]
+desc = "Shortcut description: move to the next row of a list"
+max = 32
+risk = "normal"
+msg = "Move to the next row"
+
+["actions.list.previous.title"]
+desc = "Shortcut description: move to the previous row of a list"
+max = 32
+risk = "normal"
+msg = "Move to the previous row"
+
+["actions.list.preview.title"]
+desc = "Shortcut description: preview the focused row without moving focus"
+max = 40
+risk = "normal"
+msg = "Preview the focused row"
+
+["actions.list.open.title"]
+desc = "Shortcut description: open the focused row"
+max = 32
+risk = "normal"
+msg = "Open the focused row"
+
+["actions.selection.actions.title"]
+desc = "Shortcut description: show the actions of the current selection"
+max = 48
+risk = "normal"
+msg = "Show actions for the selection"
+
+["actions.activity.picker.toggle.title"]
+desc = "Shortcut description: open the Activity time picker"
+max = 40
+risk = "normal"
+msg = "Open the time range picker"
+
+["actions.activity.live.toggle.title"]
+desc = "Shortcut description: turn Activity Live updates on or off"
+max = 32
+risk = "normal"
+msg = "Turn Live on or off"
+
+["actions.activity.flagged.next.title"]
+desc = "Shortcut description: go to the next flagged event"
+max = 48
+risk = "normal"
+msg = "Go to the next flagged event"
+
+["actions.activity.flagged.previous.title"]
+desc = "Shortcut description: go to the previous flagged event"
+max = 48
+risk = "normal"
+msg = "Go to the previous flagged event"
+
+["actions.activity.turn.next.title"]
+desc = "Shortcut description: go to the next turn of a session"
+max = 32
+risk = "normal"
+msg = "Go to the next turn"
+
+["actions.activity.turn.previous.title"]
+desc = "Shortcut description: go to the previous turn of a session"
+max = 32
+risk = "normal"
+msg = "Go to the previous turn"
+
+["actions.activity.match.next.title"]
+desc = "Shortcut description: go to the next filter match in a session"
+max = 48
+risk = "normal"
+msg = "Go to the next match in the session"
+
+["actions.activity.match.previous.title"]
+desc = "Shortcut description: go to the previous filter match in a session"
+max = 48
+risk = "normal"
+msg = "Go to the previous match in the session"
+
+["actions.activity.value.filter.title"]
+desc = "Shortcut description: filter Activity to the focused value"
+max = 40
+risk = "normal"
+msg = "Filter to the focused value"
+
+["actions.activity.value.exclude.title"]
+desc = "Shortcut description: leave the focused value out of Activity"
+max = 40
+risk = "normal"
+msg = "Exclude the focused value"
+
+["actions.activity.row.select.title"]
+desc = "Shortcut description: add or remove the row from the selection"
+max = 40
+risk = "normal"
+msg = "Select or deselect the row"
+
+["actions.activity.session.open.title"]
+desc = "Shortcut description: open the session of the focused row"
+max = 40
+risk = "normal"
+msg = "Open the session of this row"
+
+["actions.activity.inspector.toggle.title"]
+desc = "Shortcut description: show or hide the Activity inspector"
+max = 40
+risk = "normal"
+msg = "Show or hide the inspector"
+
+["actions.activity.zoom.out.title"]
+desc = "Shortcut description: close the inspector or zoom out one level"
+max = 56
+risk = "normal"
+msg = "Close the inspector or zoom out one level"
+
+["actions.open.title"]
+desc = "Action title: open one object, named by what it is"
+max = 48
+risk = "normal"
+msg = '''
+.input {$subject :string}
+{{Open {$subject}}}
+'''
+
+["actions.open.keywords"]
+desc = "Search words for opening an object"
+max = 48
+risk = "normal"
+msg = "go to show view"

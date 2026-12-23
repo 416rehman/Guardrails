@@ -1,0 +1,34 @@
+[package]
+name = "grdr-bench"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+readme = "README.md"
+
+[package.metadata.grdr]
+layer = "tool"
+privilege = "none"
+surface = "internal"
+renders = "none"
+
+[[bin]]
+name = "grdr-bench"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+grdr-bus-log = { workspace = true }
+grdr-crypto = { workspace = true }
+grdr-lake = { workspace = true }
+grdr-model = { workspace = true }
+grdr-ports = { workspace = true }
+grdr-ports-testkit = { workspace = true }
+grdr-schema = { workspace = true }
+jiff = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

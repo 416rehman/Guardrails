@@ -1,0 +1,8 @@
+# expect: is not one of: open-palette
+# target: actions
+[[action]]
+id = "x.nope"
+title = "actions.filter.focus.title"
+icon = "action.filter"
+area = "console"
+effect = { kind = "client", verb = "teleport" }
