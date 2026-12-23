@@ -356,6 +356,13 @@ test("mergeGate refuses a merge-train status that the merge queue's own account 
     "a bot named like the merger": trainStatus({ login: "queue-owner", type: "Bot" }),
     "an older head": trainStatus(MERGER, "success", "d".repeat(40)),
     "a failed train": trainStatus(MERGER, "failure"),
+    "verified, then failed by a later train": {
+      sha: HEAD,
+      statuses: [
+        { context: "merge-train", state: "failure", creator: MERGER },
+        { context: "merge-train", state: "success", creator: MERGER },
+      ],
+    },
     "a forged success newer than the merger's failure": {
       sha: HEAD,
       statuses: [

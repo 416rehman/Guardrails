@@ -3,7 +3,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Tests up to K ready pull requests together in one CI run on a train branch, then marks the head
 // of each member it verified with a merge-train commit status, which merge-queue.mjs, the only
-// merger, accepts in place of the member's own cancelled runs; a red train is bisected until each
+// merger, accepts in place of the member's own cancelled runs; a red or timed-out train marks its
+// members' heads failed, revoking any earlier verification, and a red one is bisected until each
 // failing member is isolated (the bors and GitHub merge queue batching pattern).
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -15,6 +16,7 @@ import { parseArgs } from "node:util";
 import { loadCiJobs } from "./ci-plan.mjs";
 import { resolveAuditStateDir, resolveBuildRoot } from "./dev-roots.mjs";
 import { fetchLatestMain } from "./git-ops.mjs";
+import { readIncident } from "./main-health.mjs";
 import { TRAIN_BRANCH_PREFIX, TRAIN_LABEL, TRAIN_STATUS_CONTEXT, buildDeleteBranchArgs } from "./merge-queue.mjs";
 import { closingIssueLabels, runGh, validatePositiveInt, writeFixQueueEntry } from "./merge-queue.mjs";
 import { BASE_BRANCH, exclusionReason, orderCandidates, parseTrainBody, planMembers, splitHalves } from "./merge-train-plan.mjs";
@@ -31,6 +33,10 @@ const ACTIVE_RUN_STATES = new Set(["queued", "in_progress", "waiting", "requeste
 const DETAIL_CHARS = 300;
 const HEAD_SYNC_ATTEMPTS = 10;
 const HEAD_SYNC_DELAY_MS = 3000;
+const STATUS_DESCRIPTIONS = new Map([
+  ["success", "Verified in merge train"],
+  ["failure", "Failed or timed out in merge train"],
+]);
 const USAGE =
   "Usage: merge-train.mjs (--once | --watch | --dry-run) [--size 6] [--poll 60] [--timeout 120] [--interval 60] [--keep-member-runs] [--repo-check <name>]... [--repo <root>]";
 const OPTIONS = {
@@ -278,14 +284,17 @@ async function waitForHead(ctx, pr, sha) {
   return false;
 }
 
-export function trainStatusArgs(ghRepo, sha, train) {
+// `state` is "success" or "failure"; the merge queue reads the newest one its own account posted.
+export function trainStatusArgs(ghRepo, sha, train, state) {
   if (!OBJECT_ID_RE.test(String(sha))) throw new Error(`GRDR-DEV-0007 invalid commit sha: ${String(sha)}`);
+  const description = STATUS_DESCRIPTIONS.get(state);
+  if (!description) throw new Error(`GRDR-DEV-0007 invalid merge-train status state: ${String(state)}`);
   return [
     "api", "-X", "POST", `repos/${ghRepo}/statuses/${sha}`,
-    "-f", "state=success",
+    "-f", `state=${state}`,
     "-f", `context=${TRAIN_STATUS_CONTEXT}`,
     "-f", `target_url=${train.url}`,
-    "-f", `description=Verified in merge train #${train.number}`,
+    "-f", `description=${description} #${train.number}`,
   ];
 }
 
@@ -301,7 +310,7 @@ async function verifyMember(ctx, train, member, snap) {
     if (!(await waitForHead(ctx, member.pr, sha))) return { result: "rebuilt-head-not-seen", rerun: false, sha };
   }
   try {
-    await ctx.gh(trainStatusArgs(ctx.ghRepo, sha, train));
+    await ctx.gh(trainStatusArgs(ctx.ghRepo, sha, train, "success"));
   } catch (err) {
     return { result: "status-failed", rerun: !member.rebuilt, sha, detail: errorDetail(err) };
   }
@@ -323,6 +332,18 @@ async function verifyMembers(ctx, train) {
   return results;
 }
 
+// Marks each member's tested head failed, so a verification an earlier train posted on the same
+// head no longer lets the merge queue merge it.
+async function revokeMembers(ctx, train) {
+  for (const member of train.members) {
+    try {
+      await ctx.gh(trainStatusArgs(ctx.ghRepo, member.sha, train, "failure"));
+    } catch (err) {
+      ctx.log("revoke-failed", { pr: member.pr, sha: member.sha, detail: errorDetail(err) });
+    }
+  }
+}
+
 function failureLines(failing) {
   return failing.map((f) => `- ${f.url ? `[${f.name}](${f.url})` : f.name}`).join("\n");
 }
@@ -338,7 +359,7 @@ async function dropMember(ctx, train, member, failing) {
   ctx.log("member-dropped", { pr: member.pr, sha: member.sha, train: train.number });
 }
 
-async function driveTrain(ctx, train) {
+export async function driveTrain(ctx, train) {
   const verdict = await waitForTrain(ctx, train);
   ctx.log("train-verdict", { train: train.number, id: train.id, ...verdict });
   if (verdict.state === "green") {
@@ -350,6 +371,7 @@ async function driveTrain(ctx, train) {
     return;
   }
   if (verdict.state !== "closed") await cancelActiveRuns(ctx, train.headSha);
+  if (verdict.state === "red" || verdict.state === "timeout") await revokeMembers(ctx, train);
   if (verdict.state !== "red") {
     await closeTrain(ctx, train, `Merge train stopped (${verdict.state}); its members go back to their own checks.`);
     await releaseMembers(ctx, train.members, train.cancelledRuns);
@@ -367,8 +389,16 @@ async function driveTrain(ctx, train) {
   }
 }
 
-async function runTrain(ctx, ordered, size, inheritedRuns = {}) {
+// No train, bisect halves included, is built while merge-queue.mjs records main as red: it would
+// fail on main's fault and drop members that are not at fault.
+export async function runTrain(ctx, ordered, size, inheritedRuns = {}) {
   if (ordered.length === 0) return;
+  const incident = readIncident(ctx.queueStateDir);
+  if (incident) {
+    ctx.log("main-red", { run: incident.url, fixIssue: incident.issue ?? null, waiting: ordered.map((m) => m.pr) });
+    await releaseMembers(ctx, ordered, inheritedRuns);
+    return;
+  }
   const built = await buildTrain(ctx, ordered, size);
   ctx.log("train-built", { base: built.baseSha, included: built.included, skipped: built.skipped, dryRun: ctx.opts.dryRun });
   await releaseMembers(ctx, built.skipped, inheritedRuns);

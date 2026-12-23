@@ -73,6 +73,15 @@ test("exclusionReason judges only the latest run of each check", () => {
   assert.equal(exclusionReason(pr(1, { statusCheckRollup: rerunPassed })), null);
 });
 
+test("a head a train verified or failed never rides again", () => {
+  const cancelled = check("tests", "COMPLETED", "CANCELLED");
+  const verified = pr(1, { statusCheckRollup: [cancelled, { context: "merge-train", state: "SUCCESS" }] });
+  const revoked = pr(2, { statusCheckRollup: [cancelled, { context: "merge-train", state: "FAILURE" }] });
+  assert.equal(exclusionReason(verified), "train-verified");
+  assert.equal(exclusionReason(revoked), "failed-check");
+  assert.deepEqual(orderCandidates([verified, revoked, pr(3)]).map((m) => m.pr), [3]);
+});
+
 test("exclusionReason skips a head a train already failed alone, but not a new head", () => {
   const dropped = { 1: pr(1).headRefOid };
   assert.equal(exclusionReason(pr(1), dropped), "failed-in-train");

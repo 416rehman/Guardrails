@@ -4,7 +4,7 @@
 // takes and in what order, which members it keeps, how it bisects and how it reads its checks.
 import { createHash } from "node:crypto";
 
-import { shouldIncludeOpenPr } from "./merge-queue.mjs";
+import { TRAIN_STATUS_CONTEXT, shouldIncludeOpenPr } from "./merge-queue.mjs";
 import { checkName, checkOutcome, latestChecksByKey } from "./pr-checks.mjs";
 import { classifyConflicts } from "./resolve-generated.mjs";
 
@@ -26,7 +26,8 @@ export function priorityRank(labels) {
 }
 
 // Null for a pull request the train may take, else why it may not. `dropped` maps a pull
-// request to the head a train already failed alone, so that head is not tested again.
+// request to the head a train already failed alone, so that head is not tested again. A head a
+// train verified waits for the merge queue and never rides again.
 export function exclusionReason(pr, dropped = {}) {
   if (pr?.state !== "OPEN") return "not-open";
   if (pr.baseRefName !== BASE_BRANCH) return "other-base";
@@ -34,6 +35,7 @@ export function exclusionReason(pr, dropped = {}) {
   if (pr.mergeable !== "MERGEABLE") return `mergeable-${String(pr.mergeable).toLowerCase()}`;
   const checks = latestChecksByKey(Array.isArray(pr.statusCheckRollup) ? pr.statusCheckRollup : []);
   if (checks.some((check) => checkOutcome(check) === "failed")) return "failed-check";
+  if (checks.some((check) => check.context === TRAIN_STATUS_CONTEXT && checkOutcome(check) === "passed")) return "train-verified";
   if (dropped[pr.number] === pr.headRefOid) return "failed-in-train";
   return null;
 }

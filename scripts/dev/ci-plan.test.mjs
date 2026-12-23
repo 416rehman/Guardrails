@@ -23,8 +23,13 @@ import { globSpecToMatcher } from "../../.claude/hooks/security-audit-glob.mjs";
 import { parseSimpleToml } from "../toml-parse.mjs";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-// A static relative import: `import ... from "./x.mjs"`, `export ... from "./x.mjs"` or `import "./x.mjs"`.
-const RELATIVE_IMPORT_RE = /^(?:import|export)\s+(?:[\w$*{},\s]+?\s+from\s+)?["'](\.\.?\/[^"']+)["']/gm;
+// A relative import: `import ... from "./x.mjs"`, `export ... from "./x.mjs"`, `import "./x.mjs"`, or
+// `import("./x.mjs")` and `require("./x.mjs")` of one string literal.
+const RELATIVE_IMPORT_RE =
+  /^(?:import|export)\s+(?:[\w$*{},\s]+?\s+from\s+)?["'](\.\.?\/[^"']+)["']|(?<![\w$.])(?:import|require)\(\s*["'](\.\.?\/[^"']+)["']\s*\)/gm;
+// A module load whose target the walk cannot read: `import()`, `require()` or `createRequire()` of
+// anything but one string literal.
+const COMPUTED_LOAD_RE = /(?<![\w$.])(?:import|require|createRequire)\s*\((?!\s*["'][^"'\n]*["']\s*\))/g;
 
 const JOBS = loadCiJobs(
   JSON.stringify({
@@ -458,14 +463,24 @@ test("every workflow job that plans the lane runs only trust-core code before it
   for (const name of planned) assert.deepEqual(lanePlanningProblems(readFileSync(join(WORKFLOWS_DIR, name), "utf8")), [], name);
 });
 
-// Each import, followed recursively from `roots`, of a file that is not trust core.
+function relativeImports(text) {
+  return {
+    specs: Array.from(text.matchAll(RELATIVE_IMPORT_RE), ([, staticSpec, callSpec]) => staticSpec ?? callSpec),
+    computed: Array.from(text.matchAll(COMPUTED_LOAD_RE), ([call]) => call),
+  };
+}
+
+// Each import, followed recursively from `roots`, of a file that is not trust core, and each load
+// whose target cannot be followed.
 function importsOutsideTrustCore(roots, isTrustCore) {
   const seen = new Set();
   const outside = [];
   const walk = (rel) => {
     if (seen.has(rel)) return;
     seen.add(rel);
-    for (const [, spec] of readFileSync(join(REPO_ROOT, rel), "utf8").matchAll(RELATIVE_IMPORT_RE)) {
+    const { specs, computed } = relativeImports(readFileSync(join(REPO_ROOT, rel), "utf8"));
+    for (const call of computed) outside.push(`${rel} loads a computed path: ${call}`);
+    for (const spec of specs) {
       const target = posix.normalize(posix.join(posix.dirname(rel), spec));
       if (!isTrustCore(target)) outside.push(`${rel} imports ${target}`);
       walk(target);
@@ -474,6 +489,21 @@ function importsOutsideTrustCore(roots, isTrustCore) {
   roots.forEach(walk);
   return { outside, seen };
 }
+
+test("the import walk follows every literal import form and refuses a load it cannot follow", () => {
+  const followed = {
+    'import { a } from "./a.mjs";': "./a.mjs",
+    'export { b } from "../b.mjs";': "../b.mjs",
+    'import "./c.mjs";': "./c.mjs",
+    'const d = await import( "./d.mjs" );': "./d.mjs",
+    "const e = require('./e.cjs');": "./e.cjs",
+  };
+  for (const [text, spec] of Object.entries(followed)) assert.deepEqual(relativeImports(text), { specs: [spec], computed: [] }, text);
+  for (const text of ["await import(name);", "await import(`./${name}.mjs`);", "const req = createRequire(import.meta.url);", "require(name);"]) {
+    assert.equal(relativeImports(text).computed.length, 1, text);
+  }
+  assert.deepEqual(relativeImports('import { x } from "node:fs";\nconst url = import.meta.url;'), { specs: [], computed: [] });
+});
 
 test("every file a trust-core dev script imports, directly or not, is trust core too", () => {
   const matchers = readFileSync(join(REPO_ROOT, "security/trust-core.paths"), "utf8")
