@@ -32,29 +32,9 @@ struct JoinSummary {
     candidates: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum AttributionScope {
-    PerAction,
-    #[default]
-    InstanceLevel,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SharedHostBindingMode {
-    SharedTerminalK4,
-    #[default]
-    StrictK5AndDirectChild,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HostAttributionPolicy {
-    pub host_exclusivity: HostExclusivity,
-    pub attribution_scope: AttributionScope,
-    pub min_attribution_grade: EvidenceGrade,
-    pub binding_mode: SharedHostBindingMode,
-}
+pub use grdr_discover::attribution::{
+    AttributionScope, HostAttributionPolicy, SharedHostBindingMode,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedHostEffectInput {
@@ -79,61 +59,6 @@ pub struct AttributionEvaluationResult {
     pub forged_evidence_rejected: usize,
     pub influenced_by_session: Option<String>,
     pub candidate_sessions_local: Vec<String>,
-}
-
-impl AttributionScope {
-    #[must_use]
-    pub fn parse_yaml_str(raw: &str) -> Option<Self> {
-        match raw.trim() {
-            "per-action" => Some(Self::PerAction),
-            "instance-level" => Some(Self::InstanceLevel),
-            _ => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::PerAction => "per-action",
-            Self::InstanceLevel => "instance-level",
-        }
-    }
-}
-
-impl HostAttributionPolicy {
-    #[must_use]
-    pub const fn session_exclusive(min_attribution_grade: EvidenceGrade) -> Self {
-        Self {
-            host_exclusivity: HostExclusivity::SessionExclusive,
-            attribution_scope: AttributionScope::PerAction,
-            min_attribution_grade,
-            binding_mode: SharedHostBindingMode::StrictK5AndDirectChild,
-        }
-    }
-
-    #[must_use]
-    pub const fn shared_host(
-        attribution_scope: AttributionScope,
-        min_attribution_grade: EvidenceGrade,
-        binding_mode: SharedHostBindingMode,
-    ) -> Self {
-        Self {
-            host_exclusivity: HostExclusivity::SharedHost,
-            attribution_scope,
-            min_attribution_grade,
-            binding_mode,
-        }
-    }
-}
-
-impl Default for HostAttributionPolicy {
-    fn default() -> Self {
-        Self::shared_host(
-            AttributionScope::InstanceLevel,
-            EvidenceGrade::Grade2,
-            SharedHostBindingMode::StrictK5AndDirectChild,
-        )
-    }
 }
 
 impl Default for SharedHostEffectInput {

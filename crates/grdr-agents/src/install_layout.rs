@@ -7,6 +7,10 @@
 
 use std::path::{Path, PathBuf};
 
+use grdr_discover::catalogue_hook::{
+    ARGV_JSON_PLACEHOLDER, ARGV_SHELL_PLACEHOLDER, EVENT_JSON_PLACEHOLDER, TIMEOUT_MS_PLACEHOLDER,
+    has_managed_marker,
+};
 use grdr_ports::{LocalFsPort, RegularEntryKind};
 
 use crate::canary::HookHealthState;
@@ -20,12 +24,6 @@ use crate::install_journal::{
     write_layout_journal,
 };
 
-const ARGV_SHELL_PLACEHOLDER: &str = "{argv_shell}";
-const ARGV_JSON_PLACEHOLDER: &str = "{argv_json}";
-const EVENT_JSON_PLACEHOLDER: &str = "{event_json}";
-const TIMEOUT_MS_PLACEHOLDER: &str = "{timeout_ms}";
-const MANAGED_MARKER_SH: &str = "# grdr-managed-hook";
-const MANAGED_MARKER_JS: &str = "// grdr-managed-hook";
 /// Defensive ceiling above `grdr-hook`'s 2 s `shim_hang_max` (`docs/design/07` section 4).
 const DEFENSIVE_PLUGIN_TIMEOUT_MS: u32 = 5_000;
 
@@ -49,29 +47,6 @@ struct OwnedFile {
     state: FileState,
     existing: String,
     is_executable: bool,
-}
-
-/// Whether a script carries the ownership marker and every placeholder its layout requires.
-pub(crate) fn script_valid_for_layout(layout: HookInstallLayout, text: &str) -> bool {
-    if !has_managed_marker(text) {
-        return false;
-    }
-    match layout {
-        HookInstallLayout::PerEventExecutable => {
-            text.contains(ARGV_SHELL_PLACEHOLDER) && !text.contains("{command}")
-        }
-        HookInstallLayout::PluginModule => {
-            text.contains(ARGV_JSON_PLACEHOLDER)
-                && text.contains(EVENT_JSON_PLACEHOLDER)
-                && text.contains(TIMEOUT_MS_PLACEHOLDER)
-        }
-        HookInstallLayout::JsonFile => false,
-    }
-}
-
-fn has_managed_marker(text: &str) -> bool {
-    text.lines()
-        .any(|line| matches!(line.trim(), MANAGED_MARKER_SH | MANAGED_MARKER_JS))
 }
 
 pub(crate) fn status_installed(

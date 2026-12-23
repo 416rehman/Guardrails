@@ -7,7 +7,9 @@ use serde_json::Value;
 
 use crate::catalogue::{AgentManifest, HookEntryStyle};
 use crate::install_entries::format_hook_command;
-use crate::parse::{json_value_contains_hook_command, runs_hook_command};
+use crate::parse::{
+    discovery_json_max_depth, json_value_contains_hook_command_with_depth, runs_hook_command,
+};
 
 const COMMAND_KEYS: [&str; 3] = ["command", "cmd", "script"];
 
@@ -78,11 +80,12 @@ pub(crate) fn audit_installed_entries(
     manifest: &AgentManifest,
     root_key: &str,
     hook_command: &str,
-) -> HookEntryAudit {
+) -> Result<HookEntryAudit, String> {
     let mut audit = HookEntryAudit::default();
     let Some(hooks_obj) = root.get(root_key).and_then(Value::as_object) else {
-        return audit;
+        return Ok(audit);
     };
+    let max_depth = discovery_json_max_depth().map_err(|e| e.to_string())?;
     let expected_matcher = expected_matcher_for(manifest);
     for event_key in &manifest.hook.events {
         let Some(items) = hooks_obj.get(event_key.as_str()).and_then(Value::as_array) else {
@@ -91,7 +94,9 @@ pub(crate) fn audit_installed_entries(
         };
         let ours: Vec<&Value> = items
             .iter()
-            .filter(|item| json_value_contains_hook_command(item, hook_command))
+            .filter(|item| {
+                json_value_contains_hook_command_with_depth(item, hook_command, max_depth)
+            })
             .collect();
         if ours.is_empty() {
             audit.outdated_events.push(event_key.clone());
@@ -111,5 +116,5 @@ pub(crate) fn audit_installed_entries(
             audit.outdated_events.push(event_key.clone());
         }
     }
-    audit
+    Ok(audit)
 }

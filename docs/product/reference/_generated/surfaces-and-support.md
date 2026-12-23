@@ -30,7 +30,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 - PostgreSQL major tier 1: 18
 - Supported Kubernetes versions: ["1.35", "1.36", "1.37"]
 
-## Registered Surfaces (54)
+## Registered Surfaces (55)
 
 | ID / Kind | Stability | Path |
 | --- | --- | --- |
@@ -55,6 +55,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 | `grdr-hook-capture` | `experimental` | `Capture-only hook stdin parser, classifier, and native observe_response table.` |
 | `grdr-mcp-relay` | `experimental` | `Decision-free stdio and Streamable HTTP/SSE MCP relay with pass-through call observation.` |
 | `grdr-messages` | `internal` | `Generated typed language token accessors from contracts/interface/.` |
+| `grdr-kit` | `experimental` | `Output-only agent telemetry kit runtime with read-only discovery, P8 capture filtering, and bounded delivery queues.` |
 | `grdr-ui-model` | `experimental` | `Desktop/tray view-models and intents over MessageRef tokens.` |
 | `grdr-approve` | `experimental` | `OS-native out-of-band and local step-up approval prompt binary.` |
 | `grdr-tray` | `experimental` | `Status indicator tray client binary.` |

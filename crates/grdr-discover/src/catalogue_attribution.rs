@@ -5,15 +5,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use grdr_discover::yaml::YamlValue;
-use grdr_model::CodedError;
-use grdr_session_join::{
+use crate::attribution::{
     AttributionScope, EvidenceGrade, HostAttributionPolicy, HostExclusivity, SharedHostBindingMode,
 };
-use serde::{Deserialize, Serialize};
-
 use crate::catalogue::AgentManifest;
 use crate::catalogue_parse::{cat_err, clean_str_list, req_str, validate_slug_id};
+use crate::yaml::YamlValue;
+use grdr_model::CodedError;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

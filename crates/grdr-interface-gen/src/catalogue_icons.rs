@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use grdr_agents::AgentCatalogue;
+use grdr_agents::load_agent_catalogue_from_dir;
 use grdr_peer_os::OsLocalFs;
 
 use crate::loader_extra::ensure_not_symlink;
@@ -22,7 +22,7 @@ pub(crate) fn load_catalogue_harness_icons(
     let dir = repo_root.join(CATALOGUE_REL);
     ensure_not_symlink(&dir, CATALOGUE_REL)?;
     let catalogue =
-        AgentCatalogue::load_from_dir(&dir, &OsLocalFs).map_err(|e| GenError::Validation {
+        load_agent_catalogue_from_dir(&dir, &OsLocalFs).map_err(|e| GenError::Validation {
             file: CATALOGUE_REL.to_owned(),
             detail: format!("{}: {}", e.code, e.message),
         })?;

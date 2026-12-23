@@ -32,6 +32,9 @@ pub enum ProgramIdentity {
     RawPath {
         path: String,
     },
+    Declared {
+        canonical_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -80,6 +83,55 @@ impl ProgramIdentity {
             Self::ImageDigest { sha256 } => format!("img:{sha256}"),
             Self::SourceTree { workspace, digest } => format!("src:{workspace}:{digest}"),
             Self::RawPath { path } => format!("path:{}", sha256_hex(path.as_bytes())),
+            Self::Declared { canonical_id } => canonical_id.clone(),
+        }
+    }
+
+    #[must_use]
+    pub fn from_canonical_id(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        if let Some(rest) = trimmed.strip_prefix("sig:")
+            && let Some((signer, digest)) = rest.rsplit_once(':')
+            && !signer.is_empty()
+            && !digest.is_empty()
+        {
+            return Self::CodeSigned {
+                signer: signer.to_owned(),
+                digest: digest.to_owned(),
+            };
+        }
+        if let Some(rest) = trimmed.strip_prefix("pkg:")
+            && let Some((ecosystem, pkg_ver)) = rest.split_once(':')
+            && let Some((package, version)) = pkg_ver.rsplit_once('@')
+            && !ecosystem.is_empty()
+            && !package.is_empty()
+            && !version.is_empty()
+        {
+            return Self::PackageOwned {
+                ecosystem: ecosystem.to_owned(),
+                package: package.to_owned(),
+                version: version.to_owned(),
+            };
+        }
+        if let Some(rest) = trimmed.strip_prefix("img:")
+            && !rest.is_empty()
+        {
+            return Self::ImageDigest {
+                sha256: rest.to_owned(),
+            };
+        }
+        if let Some(rest) = trimmed.strip_prefix("src:")
+            && let Some((workspace, digest)) = rest.rsplit_once(':')
+            && !workspace.is_empty()
+            && !digest.is_empty()
+        {
+            return Self::SourceTree {
+                workspace: workspace.to_owned(),
+                digest: digest.to_owned(),
+            };
+        }
+        Self::Declared {
+            canonical_id: trimmed.to_owned(),
         }
     }
 
@@ -125,6 +177,12 @@ impl ProgramIdentity {
             }
             Self::RawPath { path } => {
                 format!("path:hmac_{}", short_hmac(tenant_salt, path.as_bytes()))
+            }
+            Self::Declared { canonical_id } => {
+                format!(
+                    "declared:hmac_{}",
+                    short_hmac(tenant_salt, canonical_id.as_bytes())
+                )
             }
         })
     }
@@ -309,5 +367,22 @@ mod tests {
                 .try_scoped_identity_id(&key[..5], &declared)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn from_canonical_id_roundtrips_without_corruption() {
+        for canonical in [
+            "pkg:pypi:acme-invoice-triage@1.4.0",
+            "pkg:npm:@openai/codex@1.0.0",
+            "sig:Developer ID Application: Acme:sha256deadbeef",
+            "img:sha256:abcdef0123",
+            "src:github.com/acme/bot#main:rev123",
+            "path:0123456789abcdef",
+            "declared:acme-bot",
+            "custom-vendor-id",
+        ] {
+            let parsed = ProgramIdentity::from_canonical_id(canonical);
+            assert_eq!(parsed.canonical_id(), canonical);
+        }
     }
 }

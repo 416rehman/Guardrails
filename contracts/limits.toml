@@ -954,6 +954,8 @@ sse_stream_max_bytes = 16777216
 sse_chunk_idle_timeout_s = 30
 http_request_timeout_s = 30
 diagnostic_max_chars = 256
+# Largest agent config file the discovery scan and the hook installer will read.
+config_file_max_bytes = 1048576
 
 [endpoint.session]
 # Lineage edges the session graph keeps in memory; the oldest spill to the local store past this.
@@ -1092,6 +1094,22 @@ cedar_rule_max_chars = 16384
 # Documentation site build limits (docs/design/34-documentation-support-and-lifecycle.md).
 [docs]
 max_site_versions = 6
+
+# Telemetry kit runtime bounds (docs/design/26-embedding-oem-and-white-label.md).
+[kit]
+queue_capacity = 1024
+max_subscribers = 16
+discovery_interval_ms = 5000
+discovery_min_interval_ms = 10
+discovery_max_interval_ms = 3600000
+max_config_bytes = 65536
+max_declaration_bytes = 65536
+max_declarations = 64
+max_inventory_entries = 1024
+max_sources = 16
+min_key_bytes = 32
+kit_hook_send_timeout_ms = 50
+mcp_dedupe_window_ms = 5000
 
 # Local workspace snapshot store: copy-on-first-write prior content, freeze and restore (docs/design/16 section 9).
 [workspace_baseline]
