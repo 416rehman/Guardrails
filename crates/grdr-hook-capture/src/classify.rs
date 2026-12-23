@@ -8,7 +8,7 @@
 use grdr_model::ActionClass;
 
 use crate::dialect_pack::{
-    AUTO_AGENT, DialectRegistry, DialectSpec, NativeResponse, ResponseEnvelope,
+    AUTO_AGENT, BlockSignal, DialectRegistry, DialectSpec, NativeResponse, ResponseEnvelope,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +86,11 @@ impl HookDialect {
     }
 
     #[must_use]
+    pub const fn block_signal(self) -> BlockSignal {
+        self.0.block_signal
+    }
+
+    #[must_use]
     pub const fn observe_response(self) -> NativeResponse {
         self.0.observe_response
     }
@@ -132,6 +137,13 @@ pub fn is_shell_tool(tool_name: &str) -> bool {
 }
 
 #[must_use]
+pub fn is_skill_tool(tool_name: &str) -> bool {
+    let rules = DialectRegistry::embedded().classification;
+    let lower = tool_name.trim().to_ascii_lowercase();
+    rules.skill_exact.iter().any(|k| *k == lower)
+}
+
+#[must_use]
 pub fn classify_action(tool_name: &str, event_name: &str, url: &str) -> ActionClass {
     let rules = DialectRegistry::embedded().classification;
     let lower = tool_name.to_ascii_lowercase();
@@ -155,7 +167,12 @@ pub fn classify_action(tool_name: &str, event_name: &str, url: &str) -> ActionCl
         || rules.write_events.contains(&event_name)
     {
         ActionClass::FileWrite
-    } else if rules.read_substrings.iter().any(|s| lower.contains(*s))
+    } else if rules.spawn_exact.iter().any(|k| *k == lower)
+        || rules.skill_exact.iter().any(|k| *k == lower)
+    {
+        ActionClass::AgentSpawn
+    } else if rules.read_exact.iter().any(|k| *k == lower)
+        || rules.read_substrings.iter().any(|s| lower.contains(*s))
         || rules.read_events.contains(&event_name)
     {
         ActionClass::FileRead

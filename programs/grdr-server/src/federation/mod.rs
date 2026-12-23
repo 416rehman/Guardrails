@@ -1,9 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+mod attestation;
 mod authzen_resources;
+#[cfg(test)]
+mod deployment_key_tests;
 mod enrol;
+mod enrol_claims;
+mod enrol_commit;
+mod enrol_gate;
+mod enrol_hardware;
 mod enrol_json;
+mod enrol_rules;
+mod enrol_rules_api;
+#[cfg(test)]
+mod enrol_rules_tests;
 mod enrol_validate;
 mod id_jag;
 mod instances;
@@ -152,6 +163,25 @@ pub fn try_public_routes(state: FederationState) -> Result<Router<()>, RouteTabl
     .with_state(state))
 }
 
+/// The routes a workload or machine calls with the proof it already holds and no console
+/// credential: each verifies that proof against the organisation's trust anchors itself.
+pub fn device_enrolment_routes(state: FederationState) -> Router<()> {
+    Router::new()
+        .route(
+            "/grdr.api.connect.v1alpha1.ConnectService/EnrolWorkloadOidc",
+            post(workload_enrol::enrol_workload_oidc),
+        )
+        .route(
+            "/grdr.api.connect.v1alpha1.ConnectService/IssueEnrolmentChallenge",
+            post(enrol_gate::issue_enrolment_challenge),
+        )
+        .route(
+            "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware",
+            post(enrol_hardware::enrol_attested_hardware),
+        )
+        .with_state(state)
+}
+
 pub fn try_protected_routes(state: FederationState) -> Result<Router<()>, RouteTableError> {
     grdr_schema::scim::scim_contract().map_err(|err| RouteTableError::new(err.to_string()))?;
     let router = mount_owner_routes(
@@ -220,12 +250,16 @@ pub fn try_protected_routes(state: FederationState) -> Result<Router<()>, RouteT
             post(enrol::admit_deployment_key),
         )
         .route(
-            "/grdr.api.connect.v1alpha1.ConnectService/EnrolWorkloadOidc",
-            post(workload_enrol::enrol_workload_oidc),
+            "/grdr.api.connect.v1alpha1.ConnectService/ListEnrolmentRules",
+            get(enrol_rules_api::list_enrolment_rules).post(enrol_rules_api::list_enrolment_rules),
         )
         .route(
-            "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware",
-            post(enrol::enrol_attested_hardware),
+            "/grdr.api.connect.v1alpha1.ConnectService/CreateEnrolmentRule",
+            post(enrol_rules_api::create_enrolment_rule),
+        )
+        .route(
+            "/grdr.api.connect.v1alpha1.ConnectService/DeleteEnrolmentRule",
+            post(enrol_rules_api::delete_enrolment_rule),
         )
         .route(
             "/grdr.api.connect.v1alpha1.ConnectService/ValidateMdmArtifact",

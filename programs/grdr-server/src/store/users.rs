@@ -15,6 +15,7 @@ use grdr_model::{
     UserDetailResponse, UserProfile, Verdict, compute_user_risk, summarize_sessions,
 };
 
+use super::device_credentials::DeviceCredentials;
 use super::{AppState, StoreData};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,7 +84,7 @@ pub(crate) fn build_user_profiles_for(data: &StoreData, org_id: &str) -> Vec<Use
                     agents.insert(a.name.clone());
                 }
                 for art in &dev.artifacts {
-                    if artifact_ids.insert(art.id.clone()) && !art.risk_flags.is_empty() {
+                    if artifact_ids.insert(art.id.clone()) && !art.risk_signals.is_empty() {
                         risky_artifacts = risky_artifacts.saturating_add(1);
                     }
                 }
@@ -449,9 +450,9 @@ pub(super) fn collect_sorted_artifacts(devices: &[grdr_model::Device]) -> Vec<Ar
         .flat_map(|d| d.artifacts.iter().cloned())
         .collect();
     list.sort_by(|a, b| {
-        b.risk_flags
+        b.risk_signals
             .len()
-            .cmp(&a.risk_flags.len())
+            .cmp(&a.risk_signals.len())
             .then_with(|| b.usage_count.cmp(&a.usage_count))
             .then_with(|| a.name.cmp(&b.name))
     });
@@ -471,4 +472,25 @@ fn fallback_record(user_id: &str, display: Option<&str>) -> DirectoryUserRecord 
         idp_source: "local-observed".into(),
         pseudonym_id: format!("prn_{}", user_id.trim_start_matches("usr_")),
     }
+}
+
+pub(super) fn collect_enrolled_devices(
+    credentials: &DeviceCredentials,
+    data: &StoreData,
+    org_id: &str,
+) -> (Vec<Device>, IdentityMode) {
+    let identity_mode = data.effective_privacy_for(org_id).identity_mode;
+    let mut devices: Vec<Device> = data
+        .devices
+        .iter()
+        .filter(|device| {
+            credentials
+                .devices
+                .get(&device.id)
+                .is_some_and(|enrolled| enrolled.org_id == org_id)
+        })
+        .cloned()
+        .collect();
+    mask_devices(&mut devices, data, org_id);
+    (devices, identity_mode)
 }

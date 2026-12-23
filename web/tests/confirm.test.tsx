@@ -279,7 +279,7 @@ describe("Server-checked confirmations web client and UI", () => {
             label: "Finance Pilot",
             token_preview: "grdr_wk_abc123",
             wave: "wave-1",
-            install_profile: "standard",
+            install_profile: "protected",
             max_uses: 50,
             used_count: 1,
             status: "active",
@@ -595,7 +595,6 @@ describe("Server-checked confirmations web client and UI", () => {
         retention_presets: [{ value: "strict-gdpr", label: "Strict GDPR" }],
         release_channels: [],
         residency_zones: [],
-        deployment_key_profiles: [],
       },
     };
 
@@ -634,7 +633,7 @@ describe("Server-checked confirmations web client and UI", () => {
           open_incidents: 0,
           kill_switch: { state: "inactive" },
           tiles: [],
-          setup_steps: [{ id: "scan", label: "Scan", done: true, detail: "Ready" }],
+          setup_steps: [{ id: "scan", label: "Scan", done: true, detail: "Ready", action: "" }],
         };
       }
       if (url === CONNECT_PATHS.getComplianceWorkspace) {

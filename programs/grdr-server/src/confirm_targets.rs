@@ -14,11 +14,12 @@ use grdr_proto::api::activity::{
 };
 use grdr_proto::api::inventory::{
     AllowDeviceReenrolmentRequest, ApproveDeviceAdmissionRequest, CheckIntegrationReadinessRequest,
-    CreateDeploymentKeyRequest, DeviceCheckinRequest, EnrolDeviceRequest, GetConnectConfigRequest,
-    GetInventorySummaryRequest, ListAgentsRequest, ListArtifactsRequest,
-    ListDeviceAdmissionsRequest, ListDevicesRequest, ListIntegrationsRequest,
-    ListMcpServersRequest, ReleaseDeviceRequest, RenderMdmConfigRequest,
-    RevokeDeploymentKeyRequest, RevokeDeviceRequest, RotateDeviceKeyRequest,
+    CreateDeploymentKeyRequest, DeleteSuppressedAddressRequest, DeviceCheckinRequest,
+    EnrolDeviceRequest, GetConnectConfigRequest, GetInventorySummaryRequest, ListAgentsRequest,
+    ListArtifactsRequest, ListDeviceAdmissionsRequest, ListDevicesRequest, ListIntegrationsRequest,
+    ListMcpServersRequest, ListSuppressedAddressesRequest, ReleaseDeviceRequest,
+    RenderMdmConfigRequest, RevokeDeploymentKeyRequest, RevokeDeviceRequest,
+    RotateDeviceKeyRequest,
 };
 use grdr_proto::api::operations::{
     CancelOperationRequest, GetOperationRequest, ListOperationsRequest, WaitOperationRequest,
@@ -39,12 +40,15 @@ use grdr_proto::api::overview::{
     IssueLiveTicketRequest, ListKeysRequest,
 };
 use grdr_proto::api::policy::{
-    CreateRuleRequest, DeleteRuleRequest, ListBrowserPoliciesRequest, ListPacksRequest,
-    ReplayRuleRequest, UpdateBrowserPolicyRequest, UpdateRuleModeRequest, UpdateRuleRequest,
+    CreateRuleRequest, DeleteOrgIntelPackRequest, DeleteRuleRequest, ListBrowserPoliciesRequest,
+    ListOrgIntelPacksRequest, ListPacksRequest, ListRuleTunablesRequest,
+    RegisterOrgIntelKeyRequest, ReplayRuleRequest, UpdateBrowserPolicyRequest,
+    UpdateRuleModeRequest, UpdateRuleRequest, UpsertOrgIntelPackRequest,
 };
 use grdr_proto::api::response::{
     DecideApprovalRequest, GetKillSwitchRequest, ListApprovalsRequest, ListAuditEventsRequest,
-    ListFindingsRequest, ListIncidentsRequest, SetKillSwitchRequest, UpdateFindingRequest,
+    ListFindingsRequest, ListIncidentsRequest, ListSuppressionsRequest, SetKillSwitchRequest,
+    UpdateFindingRequest,
 };
 use grdr_proto::api::support_access::{
     ApproveSupportAccessRequest, DenySupportAccessRequest, ListActiveSupportAccessRequest,
@@ -58,19 +62,23 @@ use grdr_proto::api::surfaces::{
     SwitchProviderOrgRequest, UpdateCompliancePolicyRequest,
 };
 use grdr_proto::api::tenancy::{
-    CreateRoleRequest, DeleteRoleRequest, GetPrivacyConfigRequest, GetUserRequest,
-    ListRolesRequest, ListUsersRequest, UpdatePrivacyConfigRequest, UpdateRoleRequest,
+    CreateRoleRequest, CreateServiceAccountRequest, DeleteRoleRequest, DeleteServiceAccountRequest,
+    GetPrivacyConfigRequest, GetUserRequest, ListRolesRequest, ListServiceAccountsRequest,
+    ListUsersRequest, RotateServiceAccountTokenRequest, UpdatePrivacyConfigRequest,
+    UpdateRoleRequest, UpdateServiceAccountRequest,
 };
-use grdr_proto::api::verdict::{EvaluateBrowserRequest, EvaluateRequest, IngestBatchRequest};
+use grdr_proto::api::verdict::{
+    EvaluateBrowserRequest, EvaluateDryRunRequest, EvaluateRequest, IngestBatchRequest,
+};
 use grdr_proto::canonical::fleet::{PendingCommandsRequest, ReportUpdateRequest};
 use grdr_proto::canonical::operator::ListOperatorAuditRequest;
-use grdr_proto::common::{ConfirmClass, KillAction, MethodDescriptor};
+use grdr_proto::common::{KillAction, MethodDescriptor};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthPlane;
-use crate::confirm::{
-    CODE_CONFIRM_CONSEQUENCE_REQUIRED, CODE_CONFIRM_PROPOSE_REQUIRED, CODE_CONFIRM_QUORUM_REQUIRED,
-    CODE_CONFIRM_TYPED_REQUIRED, ConfirmRequestTarget,
+use crate::confirm::ConfirmRequestTarget;
+pub(crate) use crate::confirm_helpers::{
+    canonicalize_json_bytes, confirm_class_wire, confirm_requirement,
 };
 use crate::store::AppState;
 use crate::store::kv::DurableKv;
@@ -169,6 +177,8 @@ impl_non_typed_confirm_target!(
     RenderMdmConfigRequest,
     ListIntegrationsRequest,
     CheckIntegrationReadinessRequest,
+    ListSuppressedAddressesRequest,
+    DeleteSuppressedAddressRequest,
     // Operations
     GetOperationRequest,
     ListOperationsRequest,
@@ -216,6 +226,8 @@ impl_non_typed_confirm_target!(
     ReplayRuleRequest,
     ListBrowserPoliciesRequest,
     UpdateBrowserPolicyRequest,
+    ListOrgIntelPacksRequest,
+    UpsertOrgIntelPackRequest,
     // Response (non-typed)
     ListApprovalsRequest,
     DecideApprovalRequest,
@@ -224,6 +236,8 @@ impl_non_typed_confirm_target!(
     ListIncidentsRequest,
     GetKillSwitchRequest,
     ListAuditEventsRequest,
+    ListSuppressionsRequest,
+    ListRuleTunablesRequest,
     // Surfaces
     grdr_proto::api::surfaces::ExplainReceiptRequest,
     ListReviewQueueRequest,
@@ -249,8 +263,14 @@ impl_non_typed_confirm_target!(
     CreateRoleRequest,
     UpdateRoleRequest,
     DeleteRoleRequest,
+    ListServiceAccountsRequest,
+    CreateServiceAccountRequest,
+    UpdateServiceAccountRequest,
+    RotateServiceAccountTokenRequest,
+    DeleteServiceAccountRequest,
     // Verdict
     EvaluateRequest,
+    EvaluateDryRunRequest,
     EvaluateBrowserRequest,
     IngestBatchRequest,
 );
@@ -262,6 +282,37 @@ impl ConfirmRequestTarget for DeleteRuleRequest {
 
     fn expected_typed_name(&self) -> Option<String> {
         Some(self.id.trim().to_owned()).filter(|s| !s.is_empty())
+    }
+}
+
+impl ConfirmRequestTarget for DeleteOrgIntelPackRequest {
+    fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
+        format!("Delete organisation intel pack {}", self.id)
+    }
+
+    fn expected_typed_name(&self) -> Option<String> {
+        Some(self.id.trim().to_owned()).filter(|s| !s.is_empty())
+    }
+}
+
+impl ConfirmRequestTarget for RegisterOrgIntelKeyRequest {
+    fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
+        match &self.key {
+            Some(key) if !key.key_id.trim().is_empty() => {
+                format!(
+                    "Register organisation intel signing key {}",
+                    key.key_id.trim()
+                )
+            }
+            _ => "Register organisation intel signing key".to_owned(),
+        }
+    }
+
+    fn expected_typed_name(&self) -> Option<String> {
+        self.key
+            .as_ref()
+            .map(|k| k.key_id.trim().to_owned())
+            .filter(|s| !s.is_empty())
     }
 }
 
@@ -379,107 +430,4 @@ pub(crate) fn plane_label(plane: AuthPlane) -> &'static str {
 
 pub(crate) fn confirm_kv_key(plane: AuthPlane, nonce: &str) -> String {
     format!("{}/{nonce}", plane_label(plane))
-}
-
-const fn confirm_req(
-    gate: ConfirmGate,
-    grdr_code: &'static str,
-    reason: &'static str,
-    fix: &'static str,
-) -> ConfirmRequirement {
-    ConfirmRequirement {
-        gate,
-        grdr_code,
-        reason,
-        fix,
-    }
-}
-
-pub(crate) fn confirm_requirement(class: ConfirmClass) -> ConfirmRequirement {
-    match class {
-        ConfirmClass::Unspecified | ConfirmClass::None => {
-            confirm_req(ConfirmGate::None, "", "", "")
-        }
-        ConfirmClass::Consequence => confirm_req(
-            ConfirmGate::Nonce,
-            CODE_CONFIRM_CONSEQUENCE_REQUIRED,
-            "CONFIRMATION_NONCE_REQUIRED",
-            "Call preview with X-Grdr-Confirm-Preview: true and submit with X-Grdr-Confirm-Nonce.",
-        ),
-        ConfirmClass::Typed => confirm_req(
-            ConfirmGate::TypedNonce,
-            CODE_CONFIRM_TYPED_REQUIRED,
-            "TYPED_CONFIRMATION_REQUIRED",
-            "Call preview with X-Grdr-Confirm-Preview: true and submit with X-Grdr-Confirm-Nonce and X-Grdr-Confirm-Typed.",
-        ),
-        ConfirmClass::Propose => confirm_req(
-            ConfirmGate::Nonce,
-            CODE_CONFIRM_PROPOSE_REQUIRED,
-            "PROPOSE_CONFIRMATION_REQUIRED",
-            "Call preview with X-Grdr-Confirm-Preview: true and submit with X-Grdr-Confirm-Nonce.",
-        ),
-        ConfirmClass::Quorum => confirm_req(
-            ConfirmGate::QuorumPasskey,
-            CODE_CONFIRM_QUORUM_REQUIRED,
-            "QUORUM_PASSKEY_REQUIRED",
-            "Confirm with registered passkey or per-principal step-up proofs from distinct approvers.",
-        ),
-    }
-}
-
-pub(crate) fn confirm_class_wire(class: ConfirmClass) -> &'static str {
-    match class {
-        ConfirmClass::Unspecified | ConfirmClass::None => "none",
-        ConfirmClass::Consequence => "consequence",
-        ConfirmClass::Typed => "typed",
-        ConfirmClass::Propose => "propose",
-        ConfirmClass::Quorum => "quorum",
-    }
-}
-pub(crate) fn canonicalize_json_bytes(raw: &[u8]) -> Vec<u8> {
-    if raw.iter().all(|b| b.is_ascii_whitespace()) {
-        return b"{}".to_vec();
-    }
-    let Ok(val) = serde_json::from_slice::<serde_json::Value>(raw) else {
-        return raw.to_vec();
-    };
-    let mut buf = Vec::with_capacity(raw.len());
-    write_canonical_json(&val, &mut buf);
-    buf
-}
-
-fn write_canonical_json(val: &serde_json::Value, out: &mut Vec<u8>) {
-    match val {
-        serde_json::Value::Object(map) => {
-            let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(b.0));
-            out.push(b'{');
-            for (idx, (k, v)) in entries.into_iter().enumerate() {
-                if idx > 0 {
-                    out.push(b',');
-                }
-                if let Ok(k_json) = serde_json::to_vec(k) {
-                    out.extend_from_slice(&k_json);
-                }
-                out.push(b':');
-                write_canonical_json(v, out);
-            }
-            out.push(b'}');
-        }
-        serde_json::Value::Array(items) => {
-            out.push(b'[');
-            for (idx, item) in items.iter().enumerate() {
-                if idx > 0 {
-                    out.push(b',');
-                }
-                write_canonical_json(item, out);
-            }
-            out.push(b']');
-        }
-        other => {
-            if let Ok(encoded) = serde_json::to_vec(other) {
-                out.extend_from_slice(&encoded);
-            }
-        }
-    }
 }

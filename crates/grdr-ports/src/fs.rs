@@ -30,6 +30,10 @@ pub trait LocalFsPort: Send + Sync {
     fn read_bounded_regular_bytes(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>, String>;
     fn read_bounded_regular_string(&self, path: &Path, max_bytes: u64) -> Result<String, String>;
     fn read_dir_entries(&self, dir: &Path) -> Result<Vec<PathBuf>, String>;
+    /// Resolves symlinks for de-duplication; virtual filesystems return `path` unchanged.
+    fn canonical_path(&self, path: &Path) -> PathBuf {
+        path.to_path_buf()
+    }
     fn ensure_dir_nofollow(&self, dir: &Path, private_dir: bool) -> Result<(), String>;
     fn atomic_write_nofollow(
         &self,
@@ -37,6 +41,12 @@ pub trait LocalFsPort: Send + Sync {
         bytes: &[u8],
         private_file: bool,
     ) -> Result<(), String>;
+    fn atomic_write_executable_nofollow(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
+        self.atomic_write_nofollow(path, bytes, false)
+    }
+    fn is_executable_nofollow(&self, path: &Path) -> Result<bool, String> {
+        Ok(self.inspect_nofollow(path)? == RegularEntryKind::File)
+    }
     fn remove_regular_file_nofollow(&self, path: &Path) -> Result<(), String>;
 }
 

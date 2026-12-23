@@ -15,8 +15,10 @@ pub mod rules;
 mod rules_parse;
 pub mod taint;
 mod taint_validate;
+pub mod tunables;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use grdr_model::{ActionAttempt, ActionClass, ApprovalGrade, SessionLabel, Verdict};
 
@@ -27,7 +29,9 @@ pub use overlay::{
 pub use replay::{attach_session_labels, replay_session_states, replay_session_states_checked};
 
 use crate::analyze::TargetAnalysis;
-use crate::session::baseline::{MassChangeBreakerState, WorkspaceBaselineTracker};
+use crate::session::baseline::{
+    MassChangeBreakerState, MassChangeLimits, WorkspaceBaselineTracker,
+};
 use crate::session::file_labels::{
     WrittenFileLabels, collect_enforcing_labels_from_parts, extract_file_candidates_from_attempt,
 };
@@ -39,6 +43,19 @@ use crate::session::rules::{DynamicSessionEscalation, SessionRuleSet};
 use crate::session::taint::{IntegrityTaintAxis, TwoAxisTaintState};
 
 const REPEATED_DENIALS_THRESHOLD: u32 = 2;
+pub const MAX_ADVISORY_LABELS_PER_SESSION: usize = 64;
+pub const MAX_ADVISORY_LABEL_BYTES: usize = 128;
+
+/// Checks bounds, absence of control/invisible characters, and non-enforcing prefix (`P2`).
+#[must_use]
+pub fn is_valid_advisory_label(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= MAX_ADVISORY_LABEL_BYTES
+        && !raw
+            .chars()
+            .any(|c| c.is_control() || crate::analyze::mcp_content::is_invisible_or_bidi_char(c))
+        && !crate::session::enforcing_labels::is_enforcing_label(raw)
+}
 
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct SessionRuleState {
@@ -49,6 +66,8 @@ pub struct SessionRuleState {
     pub inherited_labels: BTreeSet<SessionLabel>,
     pub extra_labels: BTreeSet<String>,
     pub inherited_extra_labels: BTreeSet<String>,
+    /// Excluded from Cedar requests and enforcing rules (`P2`).
+    pub advisory_labels: BTreeSet<String>,
     pub taint: TwoAxisTaintState,
     pub action_history: BTreeMap<String, VecDeque<i64>>,
     pub bulk_mutations: VecDeque<(i64, String)>,
@@ -61,6 +80,8 @@ pub struct SessionRuleState {
     pub denial_count: u32,
     pub step_up_count: u32,
     pub event_seq: u64,
+    /// Session rules resolved for this session's organisation, groups and device; pack defaults when unset.
+    pub tuned_rules: Option<Arc<SessionRuleSet>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,8 +101,64 @@ impl SessionRuleState {
         }
     }
 
+    /// Creates a session whose rules were resolved for its organisation, groups and device.
+    pub fn with_rules(session_id: impl Into<String>, rules: Option<Arc<SessionRuleSet>>) -> Self {
+        Self {
+            session_id: session_id.into(),
+            tuned_rules: rules,
+            ..Self::default()
+        }
+    }
+
+    /// Returns the mass-change breaker bounds from this session's effective rules.
+    #[must_use]
+    pub fn mass_change_limits(&self) -> MassChangeLimits {
+        match &self.tuned_rules {
+            Some(rules) => tunables::mass_change_limits_from_ruleset(rules),
+            None => MassChangeLimits::default(),
+        }
+    }
+
+    /// Returns the rules that apply to this session: the tuned set, else the pack defaults.
+    #[must_use]
+    pub fn effective_rules(&self) -> Arc<SessionRuleSet> {
+        self.tuned_rules
+            .clone()
+            .unwrap_or_else(SessionRuleSet::shared_default_dynamic)
+    }
+
     pub fn labels_vec(&self) -> Vec<SessionLabel> {
         self.effective_labels().into_iter().collect()
+    }
+
+    /// Records a bounded advisory-only label that never enters Cedar requests or enforcing rules (`P2`).
+    pub fn record_advisory_label(&mut self, raw_label: &str) -> bool {
+        let normalized = raw_label.trim().to_ascii_lowercase().replace('_', "-");
+        if normalized.is_empty()
+            || normalized.len() > MAX_ADVISORY_LABEL_BYTES
+            || normalized.chars().any(|c| {
+                c.is_control() || crate::analyze::mcp_content::is_invisible_or_bidi_char(c)
+            })
+        {
+            return false;
+        }
+        let advisory = if !crate::session::enforcing_labels::is_enforcing_label(&normalized) {
+            normalized
+        } else {
+            format!("advisory.{normalized}")
+        };
+        if !is_valid_advisory_label(&advisory)
+            || (!self.advisory_labels.contains(&advisory)
+                && self.advisory_labels.len() >= MAX_ADVISORY_LABELS_PER_SESSION)
+        {
+            return false;
+        }
+        self.advisory_labels.insert(advisory)
+    }
+
+    #[must_use]
+    pub fn advisory_labels(&self) -> &BTreeSet<String> {
+        &self.advisory_labels
     }
 
     pub fn bind_workspace_baseline(&mut self, tracker: WorkspaceBaselineTracker) {
@@ -121,7 +198,7 @@ impl SessionRuleState {
         labels
     }
 
-    fn effective_breaker_state(&self) -> MassChangeBreakerState {
+    pub(crate) fn effective_breaker_state(&self) -> MassChangeBreakerState {
         if self.breaker_state == MassChangeBreakerState::TrippedPausedForRestore
             || self
                 .baseline
@@ -220,7 +297,7 @@ impl SessionRuleState {
                 next_step: "Return typed schema output to parent session instead.".into(),
             });
         }
-        let default_rules = SessionRuleSet::load_default_dynamic();
+        let rules = self.effective_rules();
         let effective_labels = self.effective_labels();
         let enforcing = self.enforcing_cedar_labels_for_attempt(
             attempt,
@@ -228,7 +305,7 @@ impl SessionRuleState {
             external_files,
             content_sha256,
         );
-        default_rules.evaluate_with_history(
+        rules.evaluate_with_history(
             &effective_labels,
             &enforcing,
             attempt,
@@ -329,6 +406,31 @@ impl SessionRuleState {
         content_sha256: Option<&str>,
         observed: bool,
     ) -> Option<(String, Option<String>, BTreeSet<String>)> {
+        self.record_outcome_with_org_policy(
+            attempt,
+            analysis,
+            verdict,
+            external_files,
+            content_sha256,
+            observed,
+            None,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "extends session outcome recording with optional operator OrgContentPolicy override"
+    )]
+    pub fn record_outcome_with_org_policy(
+        &mut self,
+        attempt: &ActionAttempt,
+        analysis: &TargetAnalysis,
+        verdict: Verdict,
+        external_files: Option<&WrittenFileLabels>,
+        content_sha256: Option<&str>,
+        observed: bool,
+        org_policy: Option<&crate::analyze::content_sources::OrgContentPolicy>,
+    ) -> Option<(String, Option<String>, BTreeSet<String>)> {
         let (recorded_ts, anchor_sec, is_future_outlier) =
             advance_action_clock_and_history(self, attempt);
 
@@ -360,21 +462,30 @@ impl SessionRuleState {
             {
                 self.labels.insert(SessionLabel::TaintedExfilRisk);
             }
-            if effect_executed {
-                if matches!(
+            if effect_executed
+                && matches!(
                     attempt.action_class,
                     ActionClass::NetRequest | ActionClass::NetConnect
-                ) {
-                    self.labels.insert(SessionLabel::UntrustedWebFetched);
-                    self.extra_labels.insert("untrusted-input".into());
-                    self.taint
-                        .record_integrity_taint(IntegrityTaintAxis::UntrustedWeb);
-                } else if attempt.action_class == ActionClass::McpCall {
-                    self.extra_labels.insert("untrusted-mcp".into());
-                    self.extra_labels.insert("untrusted-input".into());
-                    self.taint
-                        .record_integrity_taint(IntegrityTaintAxis::UntrustedMcp);
-                }
+                )
+            {
+                self.labels.insert(SessionLabel::UntrustedWebFetched);
+                self.extra_labels.insert("untrusted-input".into());
+                self.taint
+                    .record_integrity_taint(IntegrityTaintAxis::UntrustedWeb);
+            }
+        }
+
+        if effect_executed && let Some(mcp_server) = mcp_server_from_attempt(attempt) {
+            let org_override = org_policy.map(|p| p.org_mcp_servers.as_slice());
+            let mcp_label = crate::analyze::content_sources::default_content_source_catalog()
+                .map_or(Some("untrusted-mcp"), |cat| {
+                    cat.classify_mcp_server(mcp_server, org_override)
+                });
+            if let Some(label) = mcp_label {
+                self.extra_labels.insert(label.to_owned());
+                self.extra_labels.insert("untrusted-input".into());
+                self.taint
+                    .record_integrity_taint(IntegrityTaintAxis::UntrustedMcp);
             }
         }
 
@@ -405,6 +516,20 @@ impl SessionRuleState {
         }
         newly_written_file
     }
+}
+
+fn mcp_server_from_attempt(attempt: &ActionAttempt) -> Option<&str> {
+    if attempt.action_class == ActionClass::McpCall {
+        return attempt.target.split('/').next().filter(|s| !s.is_empty());
+    }
+    if attempt.control_point == grdr_model::ControlPoint::McpBroker {
+        return attempt
+            .summary
+            .strip_prefix("mcp:")
+            .and_then(|rest| rest.split_whitespace().next())
+            .filter(|s| !s.is_empty());
+    }
+    None
 }
 
 #[cfg(test)]

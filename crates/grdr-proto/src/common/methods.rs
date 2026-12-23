@@ -5,7 +5,6 @@ use super::types::{AuditClass, CollectionKind, ConfirmClass, RateClass};
 
 const OVERVIEW_SVC: &str = "grdr.api.overview.v1alpha1.OverviewService";
 const VERDICT_SVC: &str = "grdr.api.verdict.v1alpha1.VerdictService";
-const POLICY_SVC: &str = "grdr.api.policy.v1alpha1.PolicyService";
 const INVENTORY_SVC: &str = "grdr.api.inventory.v1alpha1.InventoryService";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +24,8 @@ pub struct MethodDescriptor {
     pub rate_class: RateClass,
     pub confirm: ConfirmClass,
     pub mcp_exposed: bool,
+    /// Responses carry one-time secrets and must never be cached or replayed.
+    pub no_store: bool,
     /// The collection a read returns, or the one a mutation writes: its revision is the etag an
     /// `If-Match` on the mutation names (AIP-154).
     pub collection: Option<CollectionKind>,
@@ -32,6 +33,21 @@ pub struct MethodDescriptor {
 
 macro_rules! rpc {
     ($svc:expr, $name:literal, $path:literal, $idem:expr, $permission:literal, $audit:expr, $rate:expr, $confirm:expr, $mcp:expr, $col:expr) => {
+        rpc!(
+            $svc,
+            $name,
+            $path,
+            $idem,
+            $permission,
+            $audit,
+            $rate,
+            $confirm,
+            $mcp,
+            $col,
+            false
+        )
+    };
+    ($svc:expr, $name:literal, $path:literal, $idem:expr, $permission:literal, $audit:expr, $rate:expr, $confirm:expr, $mcp:expr, $col:expr, $no_store:expr) => {
         MethodDescriptor {
             service: $svc,
             method: $name,
@@ -42,6 +58,7 @@ macro_rules! rpc {
             rate_class: $rate,
             confirm: $confirm,
             mcp_exposed: $mcp,
+            no_store: $no_store,
             collection: $col,
         }
     };
@@ -134,6 +151,18 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
     ),
     rpc!(
         VERDICT_SVC,
+        "EvaluateDryRun",
+        "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun",
+        IdempotencyLevel::NoSideEffects,
+        "policy.read",
+        AuditClass::Read,
+        RateClass::Bulk,
+        ConfirmClass::None,
+        false,
+        None
+    ),
+    rpc!(
+        VERDICT_SVC,
         "EvaluateBrowser",
         "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
         IdempotencyLevel::Unknown,
@@ -155,102 +184,6 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         ConfirmClass::None,
         false,
         None
-    ),
-    rpc!(
-        POLICY_SVC,
-        "ListPacks",
-        "/grdr.api.policy.v1alpha1.PolicyService/ListPacks",
-        IdempotencyLevel::NoSideEffects,
-        "policy.read",
-        AuditClass::Read,
-        RateClass::Standard,
-        ConfirmClass::None,
-        false,
-        Some(CollectionKind::Packs)
-    ),
-    rpc!(
-        POLICY_SVC,
-        "CreateRule",
-        "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",
-        IdempotencyLevel::Unknown,
-        "policy.draft.write",
-        AuditClass::Mutation,
-        RateClass::Interactive,
-        ConfirmClass::Consequence,
-        false,
-        Some(CollectionKind::Packs)
-    ),
-    rpc!(
-        POLICY_SVC,
-        "UpdateRule",
-        "/grdr.api.policy.v1alpha1.PolicyService/UpdateRule",
-        IdempotencyLevel::Unknown,
-        "policy.draft.write",
-        AuditClass::Mutation,
-        RateClass::Interactive,
-        ConfirmClass::Consequence,
-        false,
-        Some(CollectionKind::Packs)
-    ),
-    rpc!(
-        POLICY_SVC,
-        "DeleteRule",
-        "/grdr.api.policy.v1alpha1.PolicyService/DeleteRule",
-        IdempotencyLevel::Unknown,
-        "policy.draft.write",
-        AuditClass::CriticalMutation,
-        RateClass::Interactive,
-        ConfirmClass::Typed,
-        false,
-        Some(CollectionKind::Packs)
-    ),
-    rpc!(
-        POLICY_SVC,
-        "UpdateRuleMode",
-        "/grdr.api.policy.v1alpha1.PolicyService/UpdateRuleMode",
-        IdempotencyLevel::Unknown,
-        "policy.draft.write",
-        AuditClass::CriticalMutation,
-        RateClass::Critical,
-        ConfirmClass::Consequence,
-        false,
-        Some(CollectionKind::Packs)
-    ),
-    rpc!(
-        POLICY_SVC,
-        "ReplayRule",
-        "/grdr.api.policy.v1alpha1.PolicyService/ReplayRule",
-        IdempotencyLevel::NoSideEffects,
-        "policy.read",
-        AuditClass::Read,
-        RateClass::Bulk,
-        ConfirmClass::None,
-        false,
-        None
-    ),
-    rpc!(
-        POLICY_SVC,
-        "ListBrowserPolicies",
-        "/grdr.api.policy.v1alpha1.PolicyService/ListBrowserPolicies",
-        IdempotencyLevel::NoSideEffects,
-        "policy.read",
-        AuditClass::Read,
-        RateClass::Standard,
-        ConfirmClass::None,
-        false,
-        Some(CollectionKind::BrowserPolicies)
-    ),
-    rpc!(
-        POLICY_SVC,
-        "UpdateBrowserPolicy",
-        "/grdr.api.policy.v1alpha1.PolicyService/UpdateBrowserPolicy",
-        IdempotencyLevel::Unknown,
-        "policy.draft.write",
-        AuditClass::Mutation,
-        RateClass::Interactive,
-        ConfirmClass::Consequence,
-        false,
-        Some(CollectionKind::BrowserPolicies)
     ),
     rpc!(
         INVENTORY_SVC,
@@ -430,7 +363,8 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Consequence,
         false,
-        Some(CollectionKind::Keys)
+        Some(CollectionKind::Keys),
+        true
     ),
     rpc!(
         INVENTORY_SVC,
@@ -472,6 +406,30 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         INVENTORY_SVC,
         "CheckIntegrationReadiness",
         "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
+        IdempotencyLevel::Unknown,
+        "integration.write",
+        AuditClass::Mutation,
+        RateClass::Interactive,
+        ConfirmClass::None,
+        false,
+        None
+    ),
+    rpc!(
+        INVENTORY_SVC,
+        "ListSuppressedAddresses",
+        "/grdr.api.inventory.v1alpha1.InventoryService/ListSuppressedAddresses",
+        IdempotencyLevel::NoSideEffects,
+        "integration.read",
+        AuditClass::Read,
+        RateClass::Standard,
+        ConfirmClass::None,
+        false,
+        None
+    ),
+    rpc!(
+        INVENTORY_SVC,
+        "DeleteSuppressedAddress",
+        "/grdr.api.inventory.v1alpha1.InventoryService/DeleteSuppressedAddress",
         IdempotencyLevel::Unknown,
         "integration.write",
         AuditClass::Mutation,

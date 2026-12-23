@@ -261,3 +261,181 @@ pub struct UpdateBrowserPolicyResponse {
     #[prost(message, optional, tag = "1")]
     pub policy: Option<BrowserAppPolicy>,
 }
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListOrgIntelPacksRequest {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListOrgIntelPacksResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub packs: Vec<crate::common::SignedOrgIntelPack>,
+    #[prost(message, optional, tag = "2")]
+    pub revision: Option<RevisionMeta>,
+}
+
+// grdr:allow-s4 prost enumeration wire representation uses i32 backed by Mode enum codec
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpsertOrgIntelPackRequest {
+    #[prost(message, optional, tag = "1")]
+    #[serde(alias = "signed_pack")]
+    pub signed_pack: Option<crate::common::SignedOrgIntelPack>,
+    #[prost(string, tag = "2")]
+    pub id: String,
+    #[prost(uint64, tag = "3")]
+    pub version: u64,
+    #[prost(string, tag = "4")]
+    #[serde(alias = "expires_at")]
+    pub expires_at: String,
+    #[prost(enumeration = "crate::common::Mode", tag = "5")]
+    #[serde(with = "mode_serde")]
+    pub mode: i32,
+    #[prost(string, tag = "6")]
+    pub pack: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpsertOrgIntelPackResponse {
+    #[prost(message, optional, tag = "1")]
+    pub pack: Option<crate::common::SignedOrgIntelPack>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeleteOrgIntelPackRequest {
+    #[prost(string, tag = "1")]
+    pub id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeleteOrgIntelPackResponse {
+    #[prost(string, tag = "1")]
+    pub id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RegisterOrgIntelKeyRequest {
+    #[prost(message, optional, tag = "1")]
+    pub key: Option<crate::common::TrustedKeyInfo>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RegisterOrgIntelKeyResponse {
+    #[prost(message, optional, tag = "1")]
+    pub key: Option<crate::common::TrustedKeyInfo>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RuleTunableValue {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "value_kind")]
+    pub value_kind: String,
+    #[prost(int64, optional, tag = "2")]
+    #[serde(alias = "integer_value")]
+    pub integer_value: Option<i64>,
+    #[prost(uint64, optional, tag = "3")]
+    #[serde(alias = "duration_secs")]
+    pub duration_secs: Option<u64>,
+    #[prost(string, repeated, tag = "4")]
+    #[serde(alias = "list_values")]
+    pub list_values: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RuleTunableView {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "rule_id")]
+    pub rule_id: String,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "rule_title")]
+    pub rule_title: String,
+    #[prost(string, tag = "3")]
+    pub name: String,
+    #[prost(string, tag = "4")]
+    pub description: String,
+    #[prost(message, optional, tag = "5")]
+    #[serde(alias = "default_value")]
+    pub default_value: Option<RuleTunableValue>,
+    #[prost(message, optional, tag = "6")]
+    #[serde(alias = "effective_value")]
+    pub effective_value: Option<RuleTunableValue>,
+    #[prost(bool, tag = "7")]
+    pub overridden: bool,
+    #[prost(string, tag = "8")]
+    #[serde(alias = "source_layer")]
+    pub source_layer: String,
+    #[prost(string, optional, tag = "9")]
+    #[serde(alias = "scope_id")]
+    pub scope_id: Option<String>,
+    #[prost(bool, tag = "10")]
+    pub locked: bool,
+    #[prost(int64, optional, tag = "11")]
+    #[serde(alias = "min_bound")]
+    pub min_bound: Option<i64>,
+    #[prost(int64, optional, tag = "12")]
+    #[serde(alias = "max_bound")]
+    pub max_bound: Option<i64>,
+    #[prost(string, tag = "13")]
+    pub polarity: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListRuleTunablesRequest {
+    #[prost(string, optional, tag = "1")]
+    #[serde(alias = "rule_id")]
+    pub rule_id: Option<String>,
+    #[prost(string, optional, tag = "2")]
+    #[serde(alias = "group_id")]
+    pub group_id: Option<String>,
+    #[prost(string, optional, tag = "3")]
+    #[serde(alias = "device_id")]
+    pub device_id: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListRuleTunablesResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub tunables: Vec<RuleTunableView>,
+    #[prost(message, optional, tag = "2")]
+    pub revision: Option<RevisionMeta>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SetRuleTunableRequest {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "rule_id")]
+    pub rule_id: String,
+    #[prost(string, tag = "2")]
+    pub name: String,
+    #[prost(string, tag = "3")]
+    pub layer: String,
+    #[prost(string, optional, tag = "4")]
+    #[serde(alias = "scope_id")]
+    pub scope_id: Option<String>,
+    #[prost(message, optional, tag = "5")]
+    pub value: Option<RuleTunableValue>,
+    #[prost(bool, tag = "6")]
+    pub locked: bool,
+    #[prost(bool, optional, tag = "7")]
+    pub reset: Option<bool>,
+    #[prost(string, optional, tag = "8")]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SetRuleTunableResponse {
+    #[prost(message, optional, tag = "1")]
+    pub tunable: Option<RuleTunableView>,
+}

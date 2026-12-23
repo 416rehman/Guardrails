@@ -35,7 +35,11 @@ routes:
   artifacts:
     skills: [.windsurf/skills, $WORKSPACE/.windsurf/skills]
     plugins: []
-    rules: [.windsurfrules, .windsurf/rules, $WORKSPACE/.windsurfrules, $WORKSPACE/.windsurf/rules]
+    rules:
+      - {path: .windsurfrules, mode: file}
+      - {path: .windsurf/rules, mode: files, extension: md}
+      - {path: $WORKSPACE/.windsurfrules, mode: file}
+      - {path: $WORKSPACE/.windsurf/rules, mode: files, extension: md}
     commands: [.windsurf/workflows]
     subagents: []
     transcripts: []
@@ -46,18 +50,28 @@ hook:
   config_format: json
   root_key: hooks
   entry_style: command-item
-  events: [pre_run_command, pre_mcp_tool_use]
-  all_events: [pre_run_command, pre_write_code, pre_mcp_tool_use, post_run_command]
-  payload_session_keys: [session_id]
+  events: [pre_read_code, pre_write_code, pre_run_command, pre_mcp_tool_use]
+  all_events: [post_read_code, post_write_code, post_run_command, post_mcp_tool_use]
+  payload_session_keys: [trajectory_id]
   response_format: decision-reason
   observe_response:
     stdout: ""
     exit_code: 0
-  modify_field: updatedInput
   default_event: pre_run_command
-  event_hints: [pre_run_command, pre_write_code, pre_mcp_tool_use, post_run_command]
+  event_hints: [pre_read_code, pre_write_code, pre_run_command, pre_mcp_tool_use, post_read_code, post_write_code, post_run_command, post_mcp_tool_use]
   timeout_ms: 250
   fail_mode: closed
   mdm_ids:
     plist_domain: com.codeium.windsurf
     registry_subkey: 'Software\Policies\Codeium\Windsurf'
+attribution:
+  default_scope: instance-level
+  min_attribution_grade: 2
+  exec_tags: []
+  hosts:
+    - surface: ide
+      shared_host: windsurf
+      exclusivity: shared-host
+      min_attribution_grade: 2
+      attribution_scope: instance-level
+      binding_mode: strict-k5-and-direct-child

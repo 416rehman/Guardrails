@@ -84,6 +84,8 @@ pub(crate) fn try_build_console_router_with_federation(
     let origins = BrowserOrigins::new(&security.allowed_origins, &state.limits.server.rest)?;
     let gate = OriginGate::new(origins.clone(), fed_state.clone(), security.bff.clone());
     let auth_state = AuthLayerState::new(security.clone(), state.clone());
+    let mut fed_state = fed_state;
+    fed_state.trusted_proxies = auth_state.trusted_proxies.clone();
 
     let public_routes = Router::new().route(
         "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
@@ -121,6 +123,7 @@ pub(crate) fn try_build_console_router_with_federation(
         rate_per_min_per_ip: state.limits.server.enrolment.verify_rate_per_min_per_ip,
         window_secs: i64::try_from(state.limits.server.rest.rate_limit_window_secs)
             .unwrap_or(i64::MAX),
+        trusted_proxies: auth_state.trusted_proxies.clone(),
     };
     let enrolment_verify = Router::new()
         .route(
@@ -145,6 +148,14 @@ pub(crate) fn try_build_console_router_with_federation(
         .route(
             "/grdr.api.inventory.v1alpha1.InventoryService/ReleaseDevice",
             post(rpc::device_admission::release_device),
+        )
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/ListSuppressedAddresses",
+            post(rpc::suppressed_addresses::list_suppressed_addresses),
+        )
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/DeleteSuppressedAddress",
+            post(rpc::suppressed_addresses::delete_suppressed_address),
         )
         .route(
             "/grdr.api.inventory.v1alpha1.InventoryService/AllowDeviceReenrolment",
@@ -179,44 +190,21 @@ pub(crate) fn try_build_console_router_with_federation(
             post(rpc::verdict::evaluate),
         )
         .route(
+            "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun",
+            post(rpc::verdict::evaluate_dry_run),
+        )
+        .route(
             "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
             post(rpc::verdict::evaluate_browser),
         )
+        .merge(rpc::policy_org_intel::policy_routes())
         .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/ListPacks",
-            get(rpc::policy::list_packs).post(rpc::policy::list_packs),
+            "/grdr.api.policy.v1alpha1.PolicyService/ListRuleTunables",
+            get(rpc::tunables::list_rule_tunables).post(rpc::tunables::list_rule_tunables),
         )
         .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",
-            post(rpc::policy::create_rule)
-                .route_layer(middleware::from_fn(gitops::enforce_gitops_lock_middleware)),
-        )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/UpdateRule",
-            post(rpc::policy::update_rule)
-                .route_layer(middleware::from_fn(gitops::enforce_gitops_lock_middleware)),
-        )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/DeleteRule",
-            post(rpc::policy::delete_rule)
-                .route_layer(middleware::from_fn(gitops::enforce_gitops_lock_middleware)),
-        )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/UpdateRuleMode",
-            post(rpc::policy::update_rule_mode)
-                .route_layer(middleware::from_fn(gitops::enforce_gitops_lock_middleware)),
-        )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/ReplayRule",
-            get(rpc::policy::replay_rule).post(rpc::policy::replay_rule),
-        )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/ListBrowserPolicies",
-            get(rpc::policy::list_browser_policies).post(rpc::policy::list_browser_policies),
-        )
-        .route(
-            "/grdr.api.policy.v1alpha1.PolicyService/UpdateBrowserPolicy",
-            post(rpc::policy::update_browser_policy)
+            "/grdr.api.policy.v1alpha1.PolicyService/SetRuleTunable",
+            post(rpc::tunables::set_rule_tunable)
                 .route_layer(middleware::from_fn(gitops::enforce_gitops_lock_middleware)),
         )
         .route(
@@ -315,6 +303,22 @@ pub(crate) fn try_build_console_router_with_federation(
         .route(
             "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
             post(rpc::response::set_kill_switch),
+        )
+        .route(
+            "/grdr.api.response.v1alpha1.ResponseService/ListSuppressions",
+            get(rpc::suppressions::list_suppressions).post(rpc::suppressions::list_suppressions),
+        )
+        .route(
+            "/grdr.api.response.v1alpha1.ResponseService/CreateSuppression",
+            post(rpc::suppressions::create_suppression),
+        )
+        .route(
+            "/grdr.api.response.v1alpha1.ResponseService/RenewSuppression",
+            post(rpc::suppressions::renew_suppression),
+        )
+        .route(
+            "/grdr.api.response.v1alpha1.ResponseService/DeleteSuppression",
+            post(rpc::suppressions::delete_suppression),
         )
         .route(
             "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
@@ -433,6 +437,9 @@ pub(crate) fn try_build_console_router_with_federation(
         )?)
         .with_state(state)
         .merge(crate::federation::try_public_routes(fed_state.clone())?)
+        .merge(crate::federation::device_enrolment_routes(
+            fed_state.clone(),
+        ))
         .merge(fed_protected)
         .layer(Extension(fed_state))
         .layer(Extension(gitops_store))

@@ -11,7 +11,9 @@ use crate::domain::{
     ActionClass, ApprovalGrade, AssuranceLevel, AssuranceRecord, ControlPoint, FindingLifecycle,
     GrantScope, InstallProfile, KillScope, KillSwitchState, Mode, SessionLabel, Verdict,
 };
+use crate::error::{CODE_INVALID_INPUT, CodedError};
 use crate::identity::UserProfile;
+use crate::inventory_delta::InventoryDelta;
 use crate::key_purpose::KeyPurpose;
 use crate::policy::{ActionAttempt, CompiledFloorTable, DecisionReceipt, PolicyPack, RuleMatch};
 
@@ -163,6 +165,7 @@ pub struct SetupStep {
     pub label: String,
     pub done: bool,
     pub detail: String,
+    pub action: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,6 +238,10 @@ pub struct DeviceCheckinRequest {
     /// The machine is leaving: the server records it and its reply releases the machine.
     #[serde(default)]
     pub leaving: bool,
+    /// Present when `agents`, `mcp_servers` and `artifacts` hold only what changed since the
+    /// inventory the server last held for this device. Absent: they are the whole inventory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory_delta: Option<InventoryDelta>,
 }
 
 /// The server certificate keys an endpoint accepts.
@@ -280,6 +287,9 @@ pub struct DeviceCheckinResponse {
     pub tls_pins: Vec<String>,
     #[serde(default)]
     pub enrolment: Option<DeviceEnrolment>,
+    /// Signed organisation threat-intelligence packs distributed at check-in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub org_intel_packs: Vec<crate::org_intel::SignedOrgIntelPack>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -393,29 +403,62 @@ impl StorageMode {
     }
 }
 
+fn non_blank(value: Option<String>) -> Option<String> {
+    value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
 impl DecideInput {
+    /// Builds the attempt of a real control point, which must name its session and device: a
+    /// record that belongs to no device cannot be attributed. A missing device name shows the
+    /// device identifier. The `dry_` session prefix is reserved for dry-run evaluations.
     pub fn into_attempt(
         self,
-        default_session: &str,
-        default_device_id: &str,
-        default_device_name: &str,
+        default_summary: &str,
+        now: Timestamp,
+    ) -> Result<ActionAttempt, CodedError> {
+        let (Some(session_id), Some(device_id)) = (
+            non_blank(self.session_id.clone()),
+            non_blank(self.device_id.clone()),
+        ) else {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "An action attempt needs its session and device.",
+                "Send the session_id and device_id of the control point that saw the action.",
+            ));
+        };
+        if session_id.starts_with("dry_") {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "The dry_ session prefix is reserved for dry-run evaluations.",
+                "Send the real session_id of the control point that saw the action.",
+            ));
+        }
+        let device_name = non_blank(self.device_name.clone()).unwrap_or_else(|| device_id.clone());
+        Ok(self.build_attempt(session_id, device_id, device_name, default_summary, now))
+    }
+
+    /// Builds the attempt of a dry run: no device is needed, and a session that is not named gets
+    /// a fresh identifier so no stored session state is read.
+    pub fn into_dry_run_attempt(self, default_summary: &str, now: Timestamp) -> ActionAttempt {
+        let session_id = non_blank(self.session_id.clone())
+            .unwrap_or_else(|| format!("dry_{}", Uuid::now_v7().simple()));
+        let device_id = non_blank(self.device_id.clone()).unwrap_or_default();
+        self.build_attempt(session_id, device_id, String::new(), default_summary, now)
+    }
+
+    fn build_attempt(
+        self,
+        session_id: String,
+        device_id: String,
+        device_name: String,
         default_summary: &str,
         now: Timestamp,
     ) -> ActionAttempt {
         ActionAttempt {
             id: format!("att_{}", Uuid::now_v7().simple()),
-            session_id: self
-                .session_id
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| default_session.into()),
-            device_id: self
-                .device_id
-                .filter(|d| !d.trim().is_empty())
-                .unwrap_or_else(|| default_device_id.into()),
-            device_name: self
-                .device_name
-                .filter(|n| !n.trim().is_empty())
-                .unwrap_or_else(|| default_device_name.into()),
+            session_id,
+            device_id,
+            device_name,
             agent_name: if self.agent_name.trim().is_empty() {
                 "claude-code".into()
             } else {

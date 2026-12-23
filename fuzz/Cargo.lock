@@ -946,6 +946,7 @@ dependencies = [
  "grdr-peer-os",
  "grdr-ports",
  "grdr-schema",
+ "grdr-session-join",
  "jiff 1.1.1",
  "serde",
  "serde_json",
@@ -956,7 +957,9 @@ dependencies = [
 name = "grdr-broker"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "grdr-core",
+ "grdr-crypto",
  "grdr-discover",
  "grdr-llm-proto",
  "grdr-mcp-proto",
@@ -1017,6 +1020,7 @@ dependencies = [
  "grdr-sandbox-engine",
  "grdr-schema",
  "grdr-schema-lint",
+ "grdr-session-join",
  "grdr-update",
  "jiff 1.1.1",
  "serde",
@@ -1079,6 +1083,7 @@ version = "0.1.0"
 dependencies = [
  "grdr-schema",
  "grdr-wire",
+ "httpdate",
  "idna",
  "ipnet",
  "reqwest",
@@ -1306,6 +1311,8 @@ dependencies = [
  "jiff 1.1.1",
  "serde",
  "serde_json",
+ "toml",
+ "url",
  "zeroize",
 ]
 
@@ -1316,6 +1323,7 @@ dependencies = [
  "prost",
  "serde",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]
@@ -1334,10 +1342,12 @@ dependencies = [
  "grdr-ipc-os",
  "grdr-llm-proto",
  "grdr-mcp-proto",
+ "grdr-messages",
  "grdr-model",
  "grdr-os-clock",
  "grdr-os-service",
  "grdr-peer-os",
+ "grdr-ports",
  "grdr-schema",
  "grdr-strings",
  "grdr-wire",
@@ -1470,13 +1480,13 @@ dependencies = [
  "grdr-model",
  "grdr-schema",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "grdr-strings"
 version = "0.1.0"
 dependencies = [
- "grdr-model",
  "serde",
  "thiserror",
 ]
@@ -1512,10 +1522,12 @@ dependencies = [
  "grdr-proto",
  "grdr-schema",
  "jiff 1.1.1",
+ "libc",
  "prost",
  "serde",
  "serde_json",
  "thiserror",
+ "toml",
  "zeroize",
 ]
 

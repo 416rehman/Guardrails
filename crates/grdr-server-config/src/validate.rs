@@ -25,9 +25,24 @@ enum CanonicalHost {
     Named(ServerName<'static>),
 }
 
+/// Which PostgreSQL connections the resolved boot references name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DatabaseReferences {
+    pub runtime: bool,
+    pub operator: bool,
+}
+
+impl DatabaseReferences {
+    pub const NONE: Self = Self {
+        runtime: false,
+        operator: false,
+    };
+}
+
 impl BootConfig {
     /// Checks that the selected profile can use the resolved storage references.
-    pub fn validate_storage(&self, has_database: bool) -> Result<(), CodedError> {
+    pub fn validate_storage(&self, database: DatabaseReferences) -> Result<(), CodedError> {
+        let has_database = database.runtime || database.operator;
         if self.profile == ProfileKind::Embedded && self.outbox_key_file.is_some() {
             return Err(invalid(
                 "storage.outbox.key_file requires the ha or distributed profile".into(),
@@ -40,23 +55,32 @@ impl BootConfig {
         }
         let problem = match self.profile {
             ProfileKind::Embedded
-                if has_database || self.bus_url.is_some() || self.object_store.dir.is_some() =>
+                if has_database
+                    || self.bus_url.is_some()
+                    || self.object_store.dir.is_some()
+                    || self.object_store.names_s3_lake() =>
             {
-                "Embedded storage cannot use a PostgreSQL DSN, a NATS URL, or an object store directory"
+                "Embedded storage cannot use a PostgreSQL DSN, a NATS URL, an object store directory, or an S3 lake"
             }
             ProfileKind::Embedded => return Ok(()),
             ProfileKind::Ha if self.bus_url.is_some() => "HA storage cannot use a NATS URL",
             ProfileKind::Distributed if self.bus_url.is_none() => {
                 "Distributed storage requires storage.bus.url"
             }
-            _ if !has_database => "HA and distributed storage require a PostgreSQL DSN",
+            _ if !database.runtime => "HA and distributed storage require a PostgreSQL DSN",
+            _ if !database.operator => {
+                "HA and distributed storage require the operator PostgreSQL DSN (storage.database.operator_dsn_file)"
+            }
             _ if self.outbox_key_file.is_none() => {
                 "HA and distributed storage require storage.outbox.key_file"
             }
-            _ if self.data_dir.is_none() && self.object_store.dir.is_none() => {
+            _ if self.data_dir.is_none()
+                && self.object_store.dir.is_none()
+                && self.object_store.bucket.is_none() =>
+            {
                 "HA and distributed storage require server.data_dir or storage.object_store.dir"
             }
-            _ => return Ok(()),
+            _ => return self.object_store.validate_lake(self.data_dir.is_some()),
         };
         Err(invalid(problem.into()))
     }
@@ -212,6 +236,11 @@ pub(crate) fn resolve_file(
             server.principals_file,
             base_for("server.principals_file"),
         )?,
+        release_manifest: clean_optional_path(
+            "server.release_manifest",
+            server.release_manifest,
+            base_for("server.release_manifest"),
+        )?,
         enroll_token_file: clean_optional_path(
             "server.enroll_token_file",
             server.enroll_token_file,
@@ -224,6 +253,11 @@ pub(crate) fn resolve_file(
             "storage.database.dsn_file",
             storage.database.dsn_file,
             base_for("storage.database.dsn_file"),
+        )?,
+        operator_database_dsn_file: clean_optional_path(
+            "storage.database.operator_dsn_file",
+            storage.database.operator_dsn_file,
+            base_for("storage.database.operator_dsn_file"),
         )?,
         bus_url: clean_optional_text("storage.bus.url", storage.bus.url)?,
         bus_credentials_file: clean_optional_path(
@@ -262,6 +296,15 @@ pub(crate) fn resolve_file(
                 .object_store
                 .path_style
                 .ok_or_else(|| missing("storage.object_store.path_style"))?,
+            prefix: clean_optional_text(
+                "storage.object_store.prefix",
+                storage.object_store.prefix,
+            )?,
+            credentials_file: clean_optional_path(
+                "storage.object_store.credentials_file",
+                storage.object_store.credentials_file,
+                base_for("storage.object_store.credentials_file"),
+            )?,
         },
         keys_config_file: clean_optional_path(
             "keys.config_file",

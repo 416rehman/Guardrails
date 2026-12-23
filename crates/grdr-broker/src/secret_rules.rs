@@ -5,6 +5,7 @@
 
 use std::sync::OnceLock;
 
+#[cfg(feature = "core-brokers")]
 use grdr_core::analyze::content::scan_deterministic_content;
 use grdr_discover::yaml::{YamlValue, parse_yaml};
 
@@ -44,6 +45,7 @@ struct SecretIndicatorRules {
 
 #[must_use]
 pub(crate) fn contains_secret_indicator(text: &str) -> bool {
+    #[cfg(feature = "core-brokers")]
     if !scan_deterministic_content(text.as_bytes())
         .matches
         .is_empty()

@@ -4,9 +4,10 @@
 use std::collections::BTreeMap;
 
 use grdr_messages::{AgentNoticeInput, AgentVerb, NextStepKind, build_block_card};
-use grdr_model::ActionClass;
 use grdr_model::eval::essentials_pack;
-use grdr_strings::{Locale, MessageKey, lookup, sanitize_untrusted_text};
+use grdr_model::{ActionClass, RequesterContainment};
+use grdr_schema::setup::{FactReading, SetupFact, SetupLists, SetupPersona};
+use grdr_strings::{Locale, MessageKey, lookup, lookup_by_id, sanitize_untrusted_text};
 use jiff::civil::{Date, Weekday};
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
@@ -44,6 +45,8 @@ pub struct NotificationCandidate {
     pub reference: String,
     pub is_shown_in_prompt: bool,
     pub rule_title: String,
+    #[serde(default)]
+    pub requested_by: RequesterContainment,
 }
 
 pub(crate) type ReceiptProjection = (
@@ -68,8 +71,12 @@ pub fn coalesce_notifications(candidates: &[NotificationCandidate]) -> Vec<Notif
             NotificationKind::ActionBlocked => "block",
             NotificationKind::DaemonHealth => "health",
         };
+        let origin_tag = match item.requested_by {
+            RequesterContainment::Standard => "standard",
+            RequesterContainment::Contained => "contained",
+        };
         let key = format!(
-            "{kind_tag}:{}:{}:{}",
+            "{kind_tag}:{origin_tag}:{}:{}:{}",
             item.rule_id, item.target_digest, item.session_id
         );
         if let Some(existing) = grouped.get_mut(&key) {
@@ -77,6 +84,11 @@ pub fn coalesce_notifications(candidates: &[NotificationCandidate]) -> Vec<Notif
             continue;
         }
         let title_key = match item.kind {
+            NotificationKind::ApprovalWaiting
+                if item.requested_by == RequesterContainment::Contained =>
+            {
+                MessageKey::UiNoticeApprovalWaitingSandboxed
+            }
             NotificationKind::ApprovalWaiting => MessageKey::UiNoticeApprovalWaiting,
             NotificationKind::ActionBlocked => MessageKey::UiNoticeActionBlocked,
             NotificationKind::DaemonHealth => MessageKey::UiNoticeServiceCondition,
@@ -350,6 +362,8 @@ pub(crate) fn empty_velocity(locale: Locale) -> Vec<VelocityDayVm> {
 }
 
 pub(crate) struct SetupFacts {
+    /// False when the daemon could not be read, so no fact is known either way.
+    pub reachable: bool,
     pub agents_found: usize,
     pub profile: InstallProfile,
     pub has_receipts: bool,
@@ -357,84 +371,51 @@ pub(crate) struct SetupFacts {
     pub rules_reported: bool,
 }
 
-pub(crate) fn build_setup_steps(locale: Locale, facts: &SetupFacts) -> Vec<SetupStepVm> {
-    let done_if = |done: bool| {
-        if done {
-            SetupStepState::Done
-        } else {
-            SetupStepState::Pending
+fn read_setup_fact(facts: &SetupFacts, fact: SetupFact) -> FactReading {
+    if !facts.reachable {
+        return FactReading::NotChecked;
+    }
+    let met = match fact {
+        SetupFact::DeviceInventoryReported => facts.agents_found > 0,
+        SetupFact::PolicyReachedDevice if !facts.rules_reported => return FactReading::NotChecked,
+        SetupFact::PolicyReachedDevice => true,
+        SetupFact::TargetModeConfirmed => {
+            facts.profile == InstallProfile::Protected && facts.has_receipts
         }
+        SetupFact::HookCanaryFired => facts.has_receipts,
+        SetupFact::ApprovalMethodEnrolled => facts.grant_count > 0,
+        SetupFact::DevicesRunTargetMode => return FactReading::NotChecked,
     };
-    let profile_name = say(
-        locale,
-        match facts.profile {
-            InstallProfile::Protected => MessageKey::CommonModeProtected,
-            InstallProfile::User => MessageKey::CommonModeUser,
-        },
-        &[],
-    );
-    let (pack_state, pack_detail) = if facts.rules_reported {
-        (SetupStepState::Done, MessageKey::UiSetupPackKnown)
+    if met {
+        FactReading::Met
     } else {
-        (SetupStepState::NotChecked, MessageKey::UiSetupPackUnknown)
+        FactReading::Unmet
+    }
+}
+
+/// The developer device's checklist, from the one declared list; a step is done only when its
+/// fact reads true.
+pub(crate) fn build_setup_steps(locale: Locale, facts: &SetupFacts) -> Vec<SetupStepVm> {
+    let Ok(lists) = SetupLists::embedded() else {
+        return Vec::new();
     };
-    let stepup_detail = if cfg!(windows) {
-        MessageKey::UiSetupStepupWindows
-    } else if cfg!(target_os = "macos") {
-        MessageKey::UiSetupStepupMacos
-    } else {
-        MessageKey::UiSetupStepupOther
-    };
-    vec![
-        SetupStepVm {
-            id: "scan-agents".to_owned(),
-            label: say(locale, MessageKey::UiSetupScanLabel, &[]),
-            detail: if facts.agents_found == 1 {
-                say(locale, MessageKey::UiSetupScanOne, &[])
-            } else {
-                say(
-                    locale,
-                    MessageKey::UiSetupScanMany,
-                    &[("count", &facts.agents_found.to_string())],
-                )
+    let token = |id: &str| lookup_by_id(locale, id).unwrap_or_else(|| id.to_owned());
+    lists
+        .resolve(SetupPersona::DeveloperDevice, |fact| {
+            read_setup_fact(facts, fact)
+        })
+        .into_iter()
+        .map(|step| SetupStepVm {
+            id: step.decl.id.clone(),
+            label: token(&step.decl.title),
+            detail: token(step.detail_token()),
+            state: match step.reading {
+                FactReading::Met => SetupStepState::Done,
+                FactReading::Unmet => SetupStepState::Pending,
+                FactReading::NotChecked => SetupStepState::NotChecked,
             },
-            state: done_if(facts.agents_found > 0),
-        },
-        SetupStepVm {
-            id: "baseline-pack".to_owned(),
-            label: say(locale, MessageKey::UiSetupPackLabel, &[]),
-            detail: say(locale, pack_detail, &[]),
-            state: pack_state,
-        },
-        SetupStepVm {
-            id: "local-receipts".to_owned(),
-            label: say(locale, MessageKey::UiSetupKeysLabel, &[]),
-            detail: say(locale, MessageKey::UiSetupKeysUnknown, &[]),
-            state: SetupStepState::NotChecked,
-        },
-        SetupStepVm {
-            id: "turn-on-protection".to_owned(),
-            label: say(locale, MessageKey::UiSetupProfileLabel, &[]),
-            detail: say(
-                locale,
-                MessageKey::UiSetupProfileDetail,
-                &[("profile", &profile_name)],
-            ),
-            state: done_if(facts.profile == InstallProfile::Protected && facts.has_receipts),
-        },
-        SetupStepVm {
-            id: "canary-session".to_owned(),
-            label: say(locale, MessageKey::UiSetupCanaryLabel, &[]),
-            detail: say(locale, MessageKey::UiSetupCanaryDetail, &[]),
-            state: done_if(facts.has_receipts),
-        },
-        SetupStepVm {
-            id: "stepup-grade".to_owned(),
-            label: say(locale, MessageKey::UiSetupStepupLabel, &[]),
-            detail: say(locale, stepup_detail, &[]),
-            state: done_if(facts.grant_count > 0),
-        },
-    ]
+        })
+        .collect()
 }
 
 pub(crate) struct TileFacts<'a> {

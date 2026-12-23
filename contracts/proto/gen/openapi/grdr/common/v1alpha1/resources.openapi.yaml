@@ -295,12 +295,6 @@ components:
           type: boolean
           title: pinned
           description: True when pinned by policy or digest.
-        riskFlags:
-          type: array
-          items:
-            $ref: '#/components/schemas/grdr.common.v1alpha1.ArtifactRiskFlag'
-          title: risk_flags
-          description: Automated risk flags detected on inspection.
         deviceId:
           type: string
           title: device_id
@@ -331,6 +325,12 @@ components:
             type: string
           title: source_agents
           description: Every agent harness whose route leads to this artifact, sorted by name.
+        riskSignals:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ArtifactRiskSignal'
+          title: risk_signals
+          description: Rules of the artifact-inspection pack that matched the artifact.
       title: ArtifactEntry
       additionalProperties: false
       description: Discovered agent artifact such as a skill, rule, plugin, command, or subagent.
@@ -346,16 +346,24 @@ components:
         - ARTIFACT_KIND_SUBAGENT
         - ARTIFACT_KIND_OTHER
       description: Type of AI coding artifact discovered on an endpoint.
-    grdr.common.v1alpha1.ArtifactRiskFlag:
-      type: string
-      title: ArtifactRiskFlag
-      enum:
-        - ARTIFACT_RISK_FLAG_UNSPECIFIED
-        - ARTIFACT_RISK_FLAG_HAS_SCRIPTS
-        - ARTIFACT_RISK_FLAG_REQUESTS_BROAD_TOOLS
-        - ARTIFACT_RISK_FLAG_BIDI_OBFUSCATION
-        - ARTIFACT_RISK_FLAG_UNPINNED_DIGEST
-      description: Risk indicator attached to a discovered artifact.
+    grdr.common.v1alpha1.ArtifactRiskSignal:
+      type: object
+      properties:
+        ruleId:
+          type: string
+          title: rule_id
+          description: Pack rule identifier, for example `has-scripts`; policy reads it as a set member.
+        severity:
+          title: severity
+          description: Severity the pack declares for the rule.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingSeverity'
+        message:
+          type: string
+          title: message
+          description: Text the pack declares for the rule, shown to the person reviewing the artifact.
+      title: ArtifactRiskSignal
+      additionalProperties: false
+      description: One rule of the artifact-inspection pack that matched an artifact.
     grdr.common.v1alpha1.ArtifactScope:
       type: string
       title: ArtifactScope
@@ -1093,6 +1101,14 @@ components:
         - ON_FAILURE_OPEN
         - ON_FAILURE_CLOSED
       description: Failure disposition when an enforcer is unreachable.
+    grdr.common.v1alpha1.OrgIntelSignerRole:
+      type: string
+      title: OrgIntelSignerRole
+      enum:
+        - ORG_INTEL_SIGNER_ROLE_UNSPECIFIED
+        - ORG_INTEL_SIGNER_ROLE_DEPLOYMENT
+        - ORG_INTEL_SIGNER_ROLE_ORGANISATION
+      description: Authorised signer role for an organisation intel pack.
     grdr.common.v1alpha1.OrgPrivacyConfig:
       type: object
       properties:
@@ -1192,6 +1208,12 @@ components:
             - "null"
           title: signature
           description: Base64 Ed25519 pack signature.
+        declaredReads:
+          type: array
+          items:
+            type: string
+          title: declared_reads
+          description: Declared Cedar read paths required by rules in this pack.
       title: PolicyPack
       additionalProperties: false
       description: Signed bundle of related policy rules.
@@ -1419,6 +1441,49 @@ components:
       title: SessionSummary
       additionalProperties: false
       description: Monitored agent execution session summary.
+    grdr.common.v1alpha1.SignedOrgIntelPack:
+      type: object
+      properties:
+        kind:
+          type: string
+          title: kind
+          description: Envelope kind tag ("org-intel").
+        id:
+          type: string
+          title: id
+          description: Stable organisation intel pack identifier.
+        version:
+          type: string
+          title: version
+          format: int64
+          description: Monotonic positive pack version for rollback protection.
+        expiresAt:
+          type: string
+          title: expires_at
+          description: RFC 3339 expiration timestamp after which the pack stops loading.
+        mode:
+          title: mode
+          description: Declared enforcement mode (watch, ask, or block) within signer authority.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+        signerRole:
+          title: signer_role
+          description: Signer role whose key signed the envelope.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.OrgIntelSignerRole'
+        keyId:
+          type: string
+          title: key_id
+          description: Trusted key identifier of the signer.
+        signature:
+          type: string
+          title: signature
+          description: Base64 Ed25519 signature over the canonical envelope and pack payload.
+        pack:
+          type: string
+          title: pack
+          description: Exact UTF-8 JSON text of the inner intel pack.
+      title: SignedOrgIntelPack
+      additionalProperties: false
+      description: Signed organisation threat-intelligence pack envelope.
     grdr.common.v1alpha1.SpanKind:
       type: string
       title: SpanKind
@@ -1458,9 +1523,10 @@ components:
             type: string
           title: purposes
           description: |-
-            What the key may verify: policy-bundle, grant, receipt, org-intel, checkin-reply,
-             kernel-object, envelope, evidence or model-pack. A name a reader does not know
-             grants nothing, and a key with no purposes is trusted for nothing.
+            What the key may verify: policy-bundle, grant, receipt, org-intel,
+             org-intel-organisation, checkin-reply, kernel-object, envelope, evidence or
+             model-pack. A name a reader does not know grants nothing, and a key with no
+             purposes is trusted for nothing.
       title: TrustedKeyInfo
       additionalProperties: false
       description: Ed25519 trusted verification public key record.

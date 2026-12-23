@@ -486,13 +486,14 @@ fn covers_every_classification_entry_and_declared_dialect_event() {
                     "{}:{ev} targetless expected PromptSubmitted, got {res:?}",
                     spec.id
                 );
-            } else if spec.hook_events.contains(&ev)
-                || spec.default_event == ev
-                || cls.post_event_prefixes.iter().any(|p| ev.starts_with(p))
-                || cls.exec_events.contains(&ev)
-                || cls.write_events.contains(&ev)
-                || cls.read_events.contains(&ev)
-                || cls.mcp_events.contains(&ev)
+            } else if !cls.non_tool_events.contains(&ev)
+                && (spec.hook_events.contains(&ev)
+                    || spec.default_event == ev
+                    || cls.post_event_prefixes.iter().any(|p| ev.starts_with(p))
+                    || cls.exec_events.contains(&ev)
+                    || cls.write_events.contains(&ev)
+                    || cls.read_events.contains(&ev)
+                    || cls.mcp_events.contains(&ev))
             {
                 assert_eq!(
                     res,
@@ -667,14 +668,14 @@ fn a_declared_event_with_a_target_is_a_tool_call_and_without_one_is_other() {
 }
 
 #[test]
-fn classification_lists_leave_the_decision_class_of_every_agent_event_unchanged() {
+fn classification_lists_match_declared_agent_events() {
     for (tool, event, expected) in [
-        ("", "pre_write_code", ActionClass::Exec),
+        ("", "pre_write_code", ActionClass::FileWrite),
         ("", "pre_run_command", ActionClass::Exec),
         ("", "userPromptSubmitted", ActionClass::Exec),
         ("apply_patch", "exec", ActionClass::FileWrite),
-        ("Read", "pre_mcp_tool_use", ActionClass::FileRead),
-        ("", "pre_mcp_tool_use", ActionClass::Exec),
+        ("Read", "pre_mcp_tool_use", ActionClass::McpCall),
+        ("", "pre_mcp_tool_use", ActionClass::McpCall),
     ] {
         assert_eq!(
             classify_action(tool, event, ""),
@@ -770,4 +771,73 @@ fn prompt_text_never_becomes_a_tool_or_other_target() {
         mcp_arg_eq_tool.decision_target(),
         Some("mcp__sh__run".to_owned())
     );
+}
+
+#[test]
+fn search_edit_web_task_skill_and_unknown_tools_classify_consistently() {
+    for (tool, expected) in [
+        ("Grep", ActionClass::FileRead),
+        ("Glob", ActionClass::FileRead),
+        ("LS", ActionClass::FileRead),
+        ("NotebookEdit", ActionClass::FileWrite),
+        ("WebSearch", ActionClass::NetRequest),
+        ("Task", ActionClass::AgentSpawn),
+        ("Skill", ActionClass::AgentSpawn),
+        ("ToolsHelper", ActionClass::Exec),
+        ("UnknownCustomTool", ActionClass::Exec),
+    ] {
+        assert_eq!(
+            classify_action(tool, "PreToolUse", ""),
+            expected,
+            "tool `{tool}`"
+        );
+    }
+}
+
+#[test]
+fn search_fields_captured_before_raw_truncation_in_order_and_duplicate_hidden_rejected() {
+    let claude = AgentSelection::from_cli("claude");
+    let big_pattern = "a".repeat(5000);
+    let large = format!(
+        r#"{{"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"Grep","tool_input":{{"path":"/work/repo","pattern":"{big_pattern}","exclude":"*.pem","glob":"server.pem","hidden":true,"include_hidden":false}}}}"#
+    );
+    let obs = capture_hook(large.as_bytes(), claude).expect("large grep payload");
+    assert!(
+        obs.raw_payload().len() <= 4096,
+        "raw_payload remains bounded to 4 KiB"
+    );
+    assert!(
+        obs.search_hidden(),
+        "include_hidden past 4 KiB and ORed with false must stay true"
+    );
+    assert_eq!(
+        obs.search_rules(),
+        &["-*.pem".to_owned(), "+server.pem".to_owned()],
+        "exclude before glob must preserve JSON order"
+    );
+
+    let dup = br#"{"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"Grep","tool_input":{"path":"/work/repo","include_hidden":true,"include_hidden":false}}"#;
+    assert!(
+        matches!(
+            capture_hook(dup, claude),
+            Err(HookCodecError::AmbiguousPayload { .. })
+        ),
+        "duplicate identical JSON key must fail closed in capture_hook"
+    );
+
+    let nested = br#"{"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"Grep","tool_input":{"path":"/work/repo","exclude":"*.pem","parameters":{"glob":"server.pem","include_hidden":true}}}"#;
+    let nested_obs = capture_hook(nested, claude).expect("nested params grep");
+    assert!(nested_obs.search_hidden());
+    assert_eq!(
+        nested_obs.search_rules(),
+        &["-*.pem".to_owned(), "+server.pem".to_owned()]
+    );
+
+    let boundary = "a".repeat(1024);
+    let too_long = format!(
+        r#"{{"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"Grep","tool_input":{{"path":"/work/repo","glob":"{boundary}"}}}}"#
+    );
+    let overflow_obs = capture_hook(too_long.as_bytes(), claude).expect("1024-byte glob");
+    assert!(overflow_obs.search_rules().is_empty());
+    assert!(overflow_obs.search_hidden());
 }

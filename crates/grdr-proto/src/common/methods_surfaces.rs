@@ -20,6 +20,7 @@ macro_rules! ext_rpc {
             rate_class: $rate,
             confirm: $confirm,
             mcp_exposed: $mcp,
+            no_store: false,
             collection: $col,
         }
     };
@@ -170,6 +171,54 @@ pub const SURFACES_METHODS: &[MethodDescriptor] = &[
         ConfirmClass::None,
         false,
         Some(CollectionKind::AuditEvents)
+    ),
+    ext_rpc!(
+        RESPONSE_SVC,
+        "ListSuppressions",
+        "/grdr.api.response.v1alpha1.ResponseService/ListSuppressions",
+        IdempotencyLevel::NoSideEffects,
+        "finding.read",
+        AuditClass::Read,
+        RateClass::Standard,
+        ConfirmClass::None,
+        false,
+        Some(CollectionKind::Suppressions)
+    ),
+    ext_rpc!(
+        RESPONSE_SVC,
+        "CreateSuppression",
+        "/grdr.api.response.v1alpha1.ResponseService/CreateSuppression",
+        IdempotencyLevel::Unknown,
+        "finding.update",
+        AuditClass::CriticalMutation,
+        RateClass::Interactive,
+        ConfirmClass::Consequence,
+        false,
+        Some(CollectionKind::Suppressions)
+    ),
+    ext_rpc!(
+        RESPONSE_SVC,
+        "RenewSuppression",
+        "/grdr.api.response.v1alpha1.ResponseService/RenewSuppression",
+        IdempotencyLevel::Unknown,
+        "finding.update",
+        AuditClass::CriticalMutation,
+        RateClass::Interactive,
+        ConfirmClass::Consequence,
+        false,
+        Some(CollectionKind::Suppressions)
+    ),
+    ext_rpc!(
+        RESPONSE_SVC,
+        "DeleteSuppression",
+        "/grdr.api.response.v1alpha1.ResponseService/DeleteSuppression",
+        IdempotencyLevel::Unknown,
+        "finding.update",
+        AuditClass::Mutation,
+        RateClass::Interactive,
+        ConfirmClass::Consequence,
+        false,
+        Some(CollectionKind::Suppressions)
     ),
     ext_rpc!(
         SURFACES_SVC,

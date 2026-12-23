@@ -1,5 +1,8 @@
 mock_provider "google" {}
 mock_provider "helm" {}
+mock_provider "kubernetes" {}
+mock_provider "random" {}
+mock_provider "tls" {}
 
 run "valid_ha_defaults" {
   command = plan
@@ -22,8 +25,13 @@ run "valid_ha_defaults" {
   }
 
   assert {
-    condition     = google_storage_bucket.backup.retention_policy[0].is_locked == true
-    error_message = "GCS backup bucket retention policy must be locked."
+    condition     = google_storage_bucket.backup[0].retention_policy[0].is_locked == true && length(google_storage_bucket.backup[0].versioning) == 0
+    error_message = "GCS backup bucket must lock its retention policy without enabling conflicting object versioning."
+  }
+
+  assert {
+    condition     = length(google_compute_global_address.private_service_access) == 1 && length(google_service_networking_connection.private_vpc_connection) == 1
+    error_message = "Private Services Access VPC peering must be created for Cloud SQL private IP."
   }
 
   assert {
@@ -39,6 +47,45 @@ run "valid_ha_defaults" {
   assert {
     condition     = google_storage_bucket_iam_member.backup_viewer.role == "roles/storage.objectViewer"
     error_message = "GCP backup bucket must grant objectViewer alongside objectCreator for restore drills."
+  }
+
+  assert {
+    condition     = module.server.helm_chart_repository == "oci://ghcr.io/416rehman/charts" && module.server.helm_chart == "grdr-server"
+    error_message = "Default chart source must be the published OCI chart."
+  }
+
+  assert {
+    condition     = contains(module.server.created_secret_names, module.server.server_secret_name) && contains(module.server.created_secret_names, module.server.console_tls_secret_name) && contains(module.server.created_secret_names, module.server.operator_tls_secret_name)
+    error_message = "Module must create the server and TLS Secrets when none are supplied."
+  }
+
+  assert {
+    condition     = module.server.console_url == "https://grdr.example.invalid" && module.server.operator_url == "https://ops.grdr.example.invalid" && module.server.enrolment_file_locations.linux == "/etc/grdr/install.toml"
+    error_message = "Outputs must expose console URL, operator URL and enrolment file locations."
+  }
+}
+
+run "cross_project_backup_and_existing_peering" {
+  command = plan
+
+  variables {
+    project_id                        = "grdr-example-project"
+    ingress_host                      = "grdr.example.invalid"
+    operator_host                     = "ops.grdr.example.invalid"
+    create_private_service_connection = false
+    backup_bucket_name                = "partner-project-grdr-backups"
+    backup_kms_key_id                 = "projects/partner-project/locations/us-central1/keyRings/grdr/cryptoKeys/backup"
+    server_image_digest               = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  }
+
+  assert {
+    condition     = length(google_storage_bucket.backup) == 0 && local.backup_bucket_name == "partner-project-grdr-backups" && length(google_kms_crypto_key_iam_member.server_backup_kms) == 1
+    error_message = "External backup bucket must skip creation and grant KMS access for the supplied key."
+  }
+
+  assert {
+    condition     = length(google_service_networking_connection.private_vpc_connection) == 0
+    error_message = "Disabling create_private_service_connection must skip allocating a VPC peering range."
   }
 }
 
@@ -66,21 +113,21 @@ run "reject_same_operator_host_d70" {
     server_image_digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
   }
 
-  expect_failures = [helm_release.grdr_server]
+  expect_failures = [var.operator_host]
 }
 
-run "reject_empty_operator_secret" {
+run "reject_empty_server_secret" {
   command = plan
 
   variables {
-    project_id               = "grdr-example-project"
-    ingress_host             = "grdr.example.invalid"
-    operator_host            = "ops.grdr.example.invalid"
-    operator_existing_secret = ""
-    server_image_digest      = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    project_id             = "grdr-example-project"
+    ingress_host           = "grdr.example.invalid"
+    operator_host          = "ops.grdr.example.invalid"
+    server_existing_secret = ""
+    server_image_digest    = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
   }
 
-  expect_failures = [var.operator_existing_secret]
+  expect_failures = [var.server_existing_secret]
 }
 
 run "reject_case_normalized_operator_host_d70" {
@@ -93,7 +140,7 @@ run "reject_case_normalized_operator_host_d70" {
     server_image_digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
   }
 
-  expect_failures = [helm_release.grdr_server]
+  expect_failures = [var.operator_host]
 }
 
 run "reject_imds_ipv6_operator_cidr" {

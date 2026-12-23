@@ -56,6 +56,13 @@ pub trait McpServerPayloadHandler: Send {
         &'a mut self,
         rpc_obj: &'a mut Value,
     ) -> MediationFuture<'a, Result<bool, ServerPayloadError>>;
+
+    fn inspect_rpc_response<'a>(
+        &'a mut self,
+        _rpc_obj: &'a Value,
+    ) -> MediationFuture<'a, Result<(), ServerPayloadError>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 impl ServerPayloadError {
@@ -134,6 +141,7 @@ pub async fn mediate_server_json_value<H: McpServerPayloadHandler>(
                 });
             }
             if !handler.filter_tools_list(val).await? {
+                handler.inspect_rpc_response(val).await?;
                 return Ok(ServerPayloadOutcome::Forward);
             }
             let encoded = serde_json::to_string(val)
@@ -155,8 +163,12 @@ pub async fn mediate_server_json_value<H: McpServerPayloadHandler>(
             }
             let mut modified = false;
             for item in items.iter_mut() {
-                if item.get("method").is_none() && handler.filter_tools_list(item).await? {
-                    modified = true;
+                if item.get("method").is_none() {
+                    if handler.filter_tools_list(item).await? {
+                        modified = true;
+                    } else {
+                        handler.inspect_rpc_response(item).await?;
+                    }
                 }
             }
             if !modified {

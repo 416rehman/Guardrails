@@ -25,6 +25,16 @@ pub mod win_process;
 pub mod win_wfp;
 pub mod win_wsl_host;
 mod wsl_enroll;
+#[cfg(any(windows, test))]
+mod wsl_event_decode;
+#[cfg(any(windows, test))]
+mod wsl_event_queue;
+#[cfg(any(windows, test))]
+mod wsl_guest_session;
+#[cfg(any(windows, test))]
+mod wsl_registry;
+#[cfg(any(windows, test))]
+mod wsl_stream;
 mod wsl_tokens;
 
 #[cfg(windows)]
@@ -78,7 +88,11 @@ mod win_wfp_filters;
 #[cfg(windows)]
 mod win_wfp_sys;
 #[cfg(windows)]
+mod win_wfp_tier;
+#[cfg(windows)]
 mod win_wsl_listener;
+#[cfg(windows)]
+mod wsl_guest_host;
 
 use std::collections::VecDeque;
 
@@ -131,9 +145,9 @@ pub use sensor_limits::windows_sensor_limits;
 pub use sysmon::{ParsedWindowsEventXml, SysmonNormalizationOutcome, parse_sysmon_event_xml};
 pub use wfp::{
     WfpFilterAction, WfpFilterRule, WfpLayer, WfpPrincipalKey, WfpPrincipalMatch, WfpProtocol,
-    WfpRemoteAddress, WfpSublayerPlan, WfpTraffic, plan_service_wfp_filters,
-    plan_session_wfp_filters, plan_session_wfp_filters_from_runtime, principal_match,
-    validate_sid_syntax,
+    WfpRemoteAddress, WfpSublayerPlan, WfpTraffic, plan_daemon_child_egress_permit,
+    plan_daemon_child_egress_permit_for_model, plan_service_wfp_filters, plan_session_wfp_filters,
+    plan_session_wfp_filters_from_runtime, principal_match, validate_sid_syntax,
 };
 pub use wfp_fences::{
     BfeTransition, WfpFenceEngine, WfpFenceRegistry, WfpReconcilePlan, WfpReconcileReport,
@@ -149,9 +163,9 @@ pub use win_amsi_host::{AmsiLineageWriter, AmsiPipeServer};
 #[cfg(windows)]
 pub use win_amsi_sys::{AmsiAccept, AmsiClientOutcome};
 pub use win_containment::{
-    AclJournalEntry, AppContainerProvisioned, WinJobObjectHandle, WinRestrictedTokenHandle,
-    WinSecurityCapabilitiesHandle, apply_deny_aces, provision_app_container, remove_app_container,
-    restore_deny_aces, resume_suspended_process,
+    AclJournalEntry, AppContainerProvisioned, TokenIntegrityLevel, WinJobObjectHandle,
+    WinRestrictedTokenHandle, WinSecurityCapabilitiesHandle, apply_deny_aces,
+    provision_app_container, remove_app_container, restore_deny_aces, resume_suspended_process,
 };
 pub use win_dev_drive::{EnumeratedVolume, WindowsDriveKind, enumerate_windows_volumes};
 pub use win_etw::{
@@ -175,17 +189,26 @@ pub use win_process::{
 pub use win_wfp::{
     AppliedWfpRules, WfpCoexistenceReport, WfpEngineAccess, WfpProviderInfo,
     apply_wfp_sublayer_plan, probe_wfp_coexistence, remove_applied_wfp_filters,
+    sync_persistent_service_wfp_plan,
 };
 #[cfg(windows)]
 pub use win_wfp_bfe::{BfeWfpEngine, WfpBfeWatch};
 #[cfg(windows)]
+pub use win_wfp_tier::ChildPermitWfpEngine;
+#[cfg(windows)]
 pub use win_wsl_host::WslEnrollPipeServer;
 pub use win_wsl_host::{WslGuestStreamRecord, brand_wsl_guest_path, decode_wsl_guest_vsock_frame};
 #[cfg(windows)]
-pub use win_wsl_listener::{
-    WslEnrollmentEvent, WslGuestListener, register_guest_service, vsock_service_guid,
-};
+pub use win_wsl_listener::{WslGuestListener, register_guest_service, vsock_service_guid};
 pub use wsl_enroll::{accept_enrollment, read_enrollment_frame};
+#[cfg(windows)]
+pub use wsl_guest_host::{WslGuestHost, WslHostStart};
+#[cfg(windows)]
+pub use wsl_guest_session::WslEnrollmentEvent;
+#[cfg(windows)]
+pub use wsl_registry::{StreamEnd, WslGuestCoverage, WslGuestGap, WslGuestHealth};
+#[cfg(windows)]
+pub use wsl_stream::DeviceStamp;
 pub use wsl_tokens::{SingleUseWslToken, TokenRedemption, WslEnrollmentTokenStore};
 
 pub const CODE_WINSENS_ETW: &str = "GRDR-WINSENS-0001";

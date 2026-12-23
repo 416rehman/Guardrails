@@ -45,8 +45,10 @@ initContainers:
       - name: data
         mountPath: /var/lib/grdr
       {{- if ne .Values.profile "embedded" }}
+      {{- if not (trim .Values.storage.objectStore.bucket) }}
       - name: object-store-data
         mountPath: {{ trim .Values.storage.objectStore.dir | quote }}
+      {{- end }}
       - name: outbox-key
         mountPath: /etc/grdr/secrets/outbox-key
         subPath: key
@@ -61,15 +63,26 @@ initContainers:
         readOnly: true
       {{- end }}
       - name: server-tls
-        mountPath: /etc/grdr/tls/console
+        mountPath: /etc/grdr/tls/console/tls.crt
+        subPath: tls.crt
+        readOnly: true
+      - name: server-tls
+        mountPath: /etc/grdr/tls/console/tls.key
+        subPath: tls.key
         readOnly: true
       {{- if .Values.operator.enabled }}
       - name: operator-tls
-        mountPath: /etc/grdr/tls/operator
+        mountPath: /etc/grdr/tls/operator/tls.crt
+        subPath: tls.crt
+        readOnly: true
+      - name: operator-tls
+        mountPath: /etc/grdr/tls/operator/tls.key
+        subPath: tls.key
         readOnly: true
       {{- if trim .Values.operator.clientCA.existingSecret }}
       - name: operator-client-ca
-        mountPath: /etc/grdr/tls/operator-client-ca
+        mountPath: /etc/grdr/tls/operator-client-ca/ca.crt
+        subPath: ca.crt
         readOnly: true
       {{- end }}
       {{- end }}
@@ -182,8 +195,10 @@ containers:
       - name: data
         mountPath: /var/lib/grdr
       {{- if ne .Values.profile "embedded" }}
+      {{- if not (trim .Values.storage.objectStore.bucket) }}
       - name: object-store-data
         mountPath: {{ trim .Values.storage.objectStore.dir | quote }}
+      {{- end }}
       - name: outbox-key
         mountPath: /etc/grdr/secrets/outbox-key
         subPath: key
@@ -198,15 +213,26 @@ containers:
         readOnly: true
       {{- end }}
       - name: server-tls
-        mountPath: /etc/grdr/tls/console
+        mountPath: /etc/grdr/tls/console/tls.crt
+        subPath: tls.crt
+        readOnly: true
+      - name: server-tls
+        mountPath: /etc/grdr/tls/console/tls.key
+        subPath: tls.key
         readOnly: true
       {{- if .Values.operator.enabled }}
       - name: operator-tls
-        mountPath: /etc/grdr/tls/operator
+        mountPath: /etc/grdr/tls/operator/tls.crt
+        subPath: tls.crt
+        readOnly: true
+      - name: operator-tls
+        mountPath: /etc/grdr/tls/operator/tls.key
+        subPath: tls.key
         readOnly: true
       {{- if trim .Values.operator.clientCA.existingSecret }}
       - name: operator-client-ca
-        mountPath: /etc/grdr/tls/operator-client-ca
+        mountPath: /etc/grdr/tls/operator-client-ca/ca.crt
+        subPath: ca.crt
         readOnly: true
       {{- end }}
       {{- end }}
@@ -238,12 +264,17 @@ volumes:
   - name: tmp
     emptyDir: {}
   {{- if or (ne .Values.profile "embedded") (not .Values.storage.embedded.persistence.enabled) }}
+  # For ha/distributed, state_dir holds operator-audit.anchor (and local root.key when no external
+  # Keys back end is configured). Production deployments need persistent per-replica storage here;
+  # emptyDir loses the anchor across pod restarts.
   - name: data
     emptyDir: {}
   {{- end }}
   {{- if ne .Values.profile "embedded" }}
+  {{- if not (trim .Values.storage.objectStore.bucket) }}
   - name: object-store-data
     emptyDir: {}
+  {{- end }}
   - name: outbox-key
     secret:
       secretName: {{ default (printf "%s-outbox" .Release.Name) (trim .Values.secrets.outboxExistingSecret) | quote }}
@@ -282,23 +313,21 @@ volumes:
 {{- end -}}
 
 {{- define "grdr-server.bootEnv" -}}
-{{- if (trim .Values.secrets.bootstrapExistingSecret) }}
 - name: GRDR_API_TOKEN
   valueFrom:
     secretKeyRef:
-      name: {{ trim .Values.secrets.bootstrapExistingSecret }}
+      name: {{ trim .Values.existingSecret }}
       key: api-token
 - name: GRDR_ENROLL_TOKEN
   valueFrom:
     secretKeyRef:
-      name: {{ trim .Values.secrets.bootstrapExistingSecret }}
+      name: {{ trim .Values.existingSecret }}
       key: enroll-token
-{{- end }}
-{{- if and .Values.operator.enabled (trim .Values.operator.existingSecret) }}
+{{- if .Values.operator.enabled }}
 - name: GRDR_OPERATOR_TOKEN
   valueFrom:
     secretKeyRef:
-      name: {{ trim .Values.operator.existingSecret }}
+      name: {{ trim .Values.existingSecret }}
       key: operator-token
 {{- end }}
 {{- if (trim .Values.storage.database.existingSecret) }}
@@ -307,6 +336,11 @@ volumes:
     secretKeyRef:
       name: {{ trim .Values.storage.database.existingSecret }}
       key: {{ .Values.storage.database.urlKey }}
+- name: GRDR_OPERATOR_POSTGRES_DSN
+  valueFrom:
+    secretKeyRef:
+      name: {{ trim .Values.storage.database.existingSecret }}
+      key: {{ trim .Values.storage.database.operatorUrlKey }}
 {{- end }}
 {{- if (trim .Values.storage.objectStore.existingSecret) }}
 - name: AWS_ACCESS_KEY_ID
@@ -314,12 +348,16 @@ volumes:
     secretKeyRef:
       name: {{ trim .Values.storage.objectStore.existingSecret }}
       key: access-key
-      optional: true
 - name: AWS_SECRET_ACCESS_KEY
   valueFrom:
     secretKeyRef:
       name: {{ trim .Values.storage.objectStore.existingSecret }}
       key: secret-key
+- name: AWS_SESSION_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ trim .Values.storage.objectStore.existingSecret }}
+      key: session-token
       optional: true
 {{- end }}
 {{- if (trim .Values.secrets.privateCAConfigMap) }}

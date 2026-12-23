@@ -18,17 +18,22 @@ import re
 import shutil
 import struct
 import sys
+import tomllib
 import tempfile
 import tomllib
 import unittest
 import unittest.mock
+import xml.etree.ElementTree as ET
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import archive_tools as at
+import asset_kind_tools as ak
 import component_tools as ct
 import config_tools as cfg_tools
 import manifest_tools as mt
+import msix_build as mb
+import msix_tools as mx
 import release_tools as rt
 import sbom_tools as st
 import security_tools as sec_tools
@@ -566,8 +571,8 @@ class ReleaseToolsTests(unittest.TestCase):
 
     def test_components_config_and_packaging_manifest_drift(self) -> None:
         summary = ct.validate_components_config()
-        self.assertEqual(summary["component_count"], 16)
-        self.assertEqual(summary["user_count"], 15)
+        self.assertEqual(summary["component_count"], 18)
+        self.assertEqual(summary["user_count"], 16)
         self.assertEqual(summary["server_count"], 1)
 
         cfg = ct.load_components_config()
@@ -575,10 +580,14 @@ class ReleaseToolsTests(unittest.TestCase):
         linux_pkgs = set(ct.list_packages_for(cfg, "linux", archive="user"))
         self.assertIn("grdr-tray", win_pkgs)
         self.assertIn("grdr-wsl-plugin", win_pkgs)
+        self.assertIn("grdr-amsi", win_pkgs)
         self.assertIn("grdr-desktop", win_pkgs)
         self.assertIn("grdr-desktop", linux_pkgs)
         self.assertNotIn("grdr-tray", linux_pkgs)
         self.assertNotIn("grdr-wsl-plugin", linux_pkgs)
+        self.assertNotIn("grdr-amsi", linux_pkgs)
+        self.assertNotIn("grdr-wsl-guest", linux_pkgs)
+        self.assertNotIn("grdr-wsl-guest", win_pkgs)
         self.assertEqual(ct.list_packages_for(cfg, "linux", archive="server"), ["grdr-server"])
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -623,13 +632,21 @@ class ReleaseToolsTests(unittest.TestCase):
                 dst = fake_root / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_text((rt.ROOT / rel).read_text("utf-8"), "utf-8")
-            self.assertIn("grdr-wsl.dll", ct.check_component_manifest_drift(root=fake_root))
+            referenced = ct.check_component_manifest_drift(root=fake_root)
+            self.assertIn("grdr_wsl.dll", referenced)
+            self.assertIn("grdr_amsi.dll", referenced)
+            self.assertIn("grdr-wsl-guest", referenced)
             svc_path = fake_root / "deploy" / "packaging" / "windows" / "grdr-services.json"
-            svc_doc = json.loads(svc_path.read_text("utf-8"))
-            svc_doc["wsl_plugin"]["dll_name"] = "grdr-bogus-wsl.dll"
-            svc_path.write_text(json.dumps(svc_doc), "utf-8")
-            with self.assertRaisesRegex(ValueError, "grdr-bogus-wsl\\.dll"):
-                ct.check_component_manifest_drift(root=fake_root)
+            for section, field, bogus in (
+                ("wsl_plugin", "dll_name", "grdr-bogus-wsl.dll"),
+                ("amsi_provider", "dll_name", "grdr-bogus-amsi.dll"),
+                ("wsl_guest", "package", "grdr-bogus-guest"),
+            ):
+                svc_doc = json.loads(svc_path.read_text("utf-8"))
+                svc_doc[section][field] = bogus
+                svc_path.write_text(json.dumps(svc_doc), "utf-8")
+                with self.assertRaisesRegex(ValueError, re.escape(bogus)):
+                    ct.check_component_manifest_drift(root=fake_root)
 
     def test_brand_and_dist_contracts_drive_release_uris_and_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -683,8 +700,8 @@ class ReleaseToolsTests(unittest.TestCase):
                 ct.load_dist_contract(root=fake_root)
 
             custom_dist = orig_dist.replace(
-                'release_origin = "https://github.com/416rehman/Guardrails/releases/download"',
-                'release_origin = "https://downloads.shield.example/releases"',
+                'uri = "https://github.com/416rehman/Guardrails/releases/download"',
+                'uri = "https://downloads.shield.example/releases"',
                 1,
             ).replace(
                 'workflow_repository = "416rehman/Guardrails"',
@@ -764,6 +781,123 @@ class ReleaseToolsTests(unittest.TestCase):
                 cargo_metadata_doc=combined_meta,
             )
             self.assertEqual(verified, 3)
+
+    def test_asset_kinds_say_whether_they_are_binaries_targets(self) -> None:
+        cfg = ct.load_components_config()
+        self.assertEqual(ak.validate_binaries_targets(cfg), ["user-archive", "server-binary"])
+        self.assertEqual(ak.binaries_target_component(cfg, "user-archive"), "grdr-endpoint")
+        self.assertEqual(ak.binaries_target_component(cfg, "server-binary"), "grdr-server")
+        for kind in ("sbom", "provenance", "checksums", "helm-chart", "kernel-object", "binary-tarball", "unknown"):
+            self.assertIsNone(ak.binaries_target_component(cfg, kind), kind)
+
+        def broken(change) -> dict:
+            doc = copy.deepcopy(cfg)
+            change(doc)
+            return doc
+
+        cases = {
+            "an archive without the field": lambda d: d["archives"]["user"].pop("binaries_target"),
+            "an artefact kind without the field": lambda d: d["artefact_kinds"]["sbom"].pop("binaries_target"),
+            "a field that is not a boolean": lambda d: d["archives"]["user"].update(binaries_target="yes"),
+            "a target without a component": lambda d: d["archives"]["user"].pop("component"),
+            "a component that is not a name": lambda d: d["archives"]["user"].update(component="Grdr Endpoint"),
+            "a component on a kind that is no target": lambda d: d["artefact_kinds"]["sbom"].update(component="x"),
+            "one component for two kinds": lambda d: d["archives"]["server"].update(component="grdr-endpoint"),
+            "no target at all": lambda d: [
+                (spec.update(binaries_target=False), spec.pop("component", None)) for spec in d["archives"].values()
+            ],
+        }
+        for name, change in cases.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                ak.validate_binaries_targets(broken(change))
+
+    def test_the_release_manifest_states_which_assets_a_self_updating_install_may_install(self) -> None:
+        schema = json.loads((rt.ROOT / "deploy" / "release" / "release-manifest.schema.json").read_text("utf-8"))
+        def artefact(name: str, kind: str) -> dict:
+            return {
+                "name": name, "kind": kind, "os": "linux", "arch": "x86_64", "uri": f"https://example.invalid/{name}",
+                "sha256": "a" * 64, "size_bytes": 1, "platform_signature_present": False,
+            }
+        manifest = rt.build_release_manifest("0.4.0", "1" * 40, "stable", [
+            artefact("grdr-0.4.0-x86_64-unknown-linux-musl-user.tar.zst", "user-archive"),
+            artefact("grdr-server-0.4.0-x86_64-unknown-linux-musl", "server-binary"),
+            artefact("grdr-0.4.0-x86_64-unknown-linux-musl-user.cdx.json", "sbom"),
+            artefact("grdr-0.4.0-x86_64-unknown-linux-musl-user.bins.sha256", "checksums"),
+        ])
+        _assert_matches_schema(manifest, schema)
+        by_kind = {a["kind"]: a for a in manifest["artefacts"]}
+        self.assertEqual((by_kind["user-archive"]["binaries_target"], by_kind["user-archive"]["component"]), (True, "grdr-endpoint"))
+        self.assertEqual((by_kind["server-binary"]["binaries_target"], by_kind["server-binary"]["component"]), (True, "grdr-server"))
+        for kind in ("sbom", "checksums"):
+            self.assertIs(by_kind[kind]["binaries_target"], False)
+            self.assertNotIn("component", by_kind[kind])
+        stale = artefact("x.cdx.json", "sbom") | {"binaries_target": True, "component": "grdr-server"}
+        remarked = mt.mark_binaries_target(stale, ct.load_components_config())
+        self.assertEqual((remarked["binaries_target"], "component" in remarked), (False, False))
+        lacking = {key: value for key, value in manifest["artefacts"][0].items() if key != "binaries_target"}
+        with self.assertRaises(AssertionError):
+            _assert_matches_schema({**manifest, "artefacts": [lacking]}, schema)
+
+    def test_the_target_template_of_the_distribution_gives_the_release_asset_url(self) -> None:
+        dist = tomllib.loads((rt.ROOT / "deploy" / "release" / "dist.toml").read_text("utf-8"))
+        brand = ct.load_brand_contract()
+        sources = [s for s in dist["updates"]["sources"] if s["role"] == "targets"]
+        self.assertEqual(len(sources), 1)
+        template = sources[0]["target_template"]
+        self.assertEqual(set(re.findall(r"\{([a-z0-9_]+)\}", template)) - {"namespace", "version", "os", "arch", "component", "sha256", "file"}, set())
+        name = "grdr-0.4.0-x86_64-unknown-linux-musl-user.tar.zst"
+        url = sources[0]["uri"].rstrip("/") + "/" + template.format(
+            namespace=brand["identity"]["namespace"], version="0.4.0", os="linux", arch="x86_64",
+            component="grdr-endpoint", sha256="0" * 64, file=name,
+        )
+        self.assertEqual(url, ct.release_uri_for_asset(name, "0.4.0", "416rehman/Guardrails"))
+
+    def test_rebuilder_attestation_lists_the_assets_it_reproduced_byte_for_byte(self) -> None:
+        cfg = ct.load_components_config()
+        triple = "x86_64-pc-windows-msvc"
+        epoch = 1700000000
+
+        def build_binaries(base: Path, seed: bytes) -> dict[str, Path]:
+            targets = {"workspace": base / "ws-target", "desktop/grdr-desktop/Cargo.toml": base / "desk-target"}
+            for comp in ct.components_for_os(cfg, "windows"):
+                rel = targets["workspace" if comp["workspace"] else comp["manifest_path"]] / triple / "release"
+                rel.mkdir(parents=True, exist_ok=True)
+                (rel / ct.component_filename(comp, "windows", cfg)).write_bytes(seed + comp["package"].encode())
+            return targets
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            primary = tmp_path / "primary"
+            at.pack_release_assets(
+                "windows", triple, "0.4.0", False, epoch, primary, target_dir_override=build_binaries(tmp_path / "a", b"x")
+            )
+            rebuilt = build_binaries(tmp_path / "b", b"x")
+            out = tmp_path / "attestation.json"
+            attestation = at.verify_rebuilder_pairs(
+                "0.4.0", [(triple, False, primary)], source_date_epoch=epoch, out_file=out,
+                target_dir_overrides={triple: rebuilt},
+            )
+            self.assertEqual(json.loads(out.read_text("utf-8")), attestation)
+            archives = {
+                "grdr-0.4.0-x86_64-pc-windows-msvc-user.zip",
+                "grdr-server-0.4.0-x86_64-pc-windows-msvc.exe",
+            }
+            self.assertTrue(archives <= set(attestation["assets"]))
+            for name, digest in attestation["assets"].items():
+                self.assertEqual(digest, ct.sha256_file(primary / name))
+
+            skewed = at.verify_rebuilder_pairs(
+                "0.4.0", [(triple, False, primary)], source_date_epoch=epoch + 86400,
+                target_dir_overrides={triple: rebuilt},
+            )
+            self.assertNotIn("grdr-0.4.0-x86_64-pc-windows-msvc-user.zip", skewed["assets"])
+            self.assertIn("grdr-server-0.4.0-x86_64-pc-windows-msvc.exe", skewed["assets"])
+
+            with self.assertRaisesRegex(ValueError, "rebuilder SHA-256 mismatch"):
+                at.verify_rebuilder_pairs(
+                    "0.4.0", [(triple, False, primary)], source_date_epoch=epoch,
+                    target_dir_overrides={triple: build_binaries(tmp_path / "c", b"y")},
+                )
 
     def test_reproducible_windows_pack_manifest_and_completeness_checks(self) -> None:
         cfg = ct.load_components_config()
@@ -976,10 +1110,14 @@ class ReleaseToolsTests(unittest.TestCase):
             alt_dist.write_text(
                 "\n".join(
                     [
-                        "[endpoints]",
-                        'release_origin = "https://downloads.acme-shield.example/releases"',
                         "[registries]",
                         'homebrew_tap = "acme/tools"',
+                        "[[updates.sources]]",
+                        'id = "acme-releases"',
+                        'role = "targets"',
+                        'uri = "https://downloads.acme-shield.example/releases"',
+                        "priority = 10",
+                        "immutable_cache = true",
                     ]
                 )
                 + "\n",
@@ -1104,8 +1242,8 @@ class ReleaseToolsTests(unittest.TestCase):
             dist_copy = tmp_path / "dist.toml"
             dist_text = (rt.ROOT / "deploy" / "release" / "dist.toml").read_text("utf-8")
             dist_text = dist_text.replace(
-                'release_origin = "https://github.com/416rehman/Guardrails/releases/download"',
-                'release_origin = "https://downloads.shield.example/releases"',
+                'uri = "https://github.com/416rehman/Guardrails/releases/download"',
+                'uri = "https://downloads.shield.example/releases"',
                 1,
             )
             dist_text = dist_text.replace('workflow_repository = "416rehman/Guardrails"', 'workflow_repository = "acme/Shield"', 1)
@@ -1138,6 +1276,261 @@ class ReleaseToolsTests(unittest.TestCase):
             self.assertNotIn("grdr-daemon.service", script_text)
             self.assertIn("Description=Shield ADR User-Profile Endpoint Daemon", unit_text)
             self.assertIn("ExecStart=/usr/bin/env %h/.local/share/shield/bin/shield-daemon --profile user", unit_text)
+
+    def test_default_install_config_matches_shipped_and_partner_dist(self) -> None:
+        shipped_rendered = rt.render_default_install_config(rt.ROOT / "deploy" / "release" / "dist.toml")
+        committed = (rt.ROOT / "deploy" / "packaging" / "install.toml").read_text("utf-8").replace("\r\n", "\n")
+        self.assertEqual(committed, shipped_rendered)
+        shipped_doc = tomllib.loads(shipped_rendered)
+        self.assertEqual(shipped_doc["schema"], "grdr.install.v1alpha1")
+        self.assertEqual(shipped_doc["updates"]["channel"], "stable")
+        self.assertEqual(len(shipped_doc["updates"]["sources"]), 3)
+        self.assertEqual(shipped_doc["updates"]["project_root"], "project-root.json")
+        self.assertNotIn("trust", shipped_doc)
+
+        partner_dist = rt.ROOT / "tests" / "fixtures" / "partner-dist.toml"
+        partner_rendered = rt.render_default_install_config(partner_dist)
+        partner_doc = tomllib.loads(partner_rendered)
+        self.assertEqual(partner_doc["schema"], "grdr.install.v1alpha1")
+        self.assertEqual(partner_doc["updates"]["channel"], "beta")
+        self.assertEqual(
+            partner_doc["updates"]["sources"],
+            [
+                "https://updates.partner.example/tuf",
+                "https://downloads.partner.example/releases/download",
+                "https://mirror.partner.example/updates",
+            ],
+        )
+        self.assertEqual(partner_doc["endpoints"]["docs_origin"], "https://docs.partner.example")
+        self.assertEqual(partner_doc["endpoints"]["status_origin"], "https://status.partner.example")
+        self.assertEqual(partner_doc["endpoints"]["enrol_origin"], "https://enrol.partner.example")
+        self.assertEqual(partner_doc["endpoints"]["telemetry_origin"], "https://telemetry.partner.example")
+        self.assertEqual(partner_doc["updates"]["project_root"], "project-root.json")
+        self.assertEqual(
+            partner_doc["updates"]["pgp_keyring"],
+            "/etc/partner-shield/release-signing.asc",
+        )
+        for forbidden in ("416rehman", "guardrailshq", "jsdelivr.net", "github.com"):
+            self.assertNotIn(forbidden, partner_rendered)
+
+        base_dist = (rt.ROOT / "deploy" / "release" / "dist.toml").read_text("utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, mutated, pattern in [
+                (
+                    "dup-key",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'release_origin = "https://dup.example"\ndocs_origin = "https://416rehman.github.io/Guardrails"',
+                        1,
+                    ),
+                    "must not duplicate update origin",
+                ),
+                (
+                    "http-source",
+                    base_dist.replace(
+                        'uri = "https://416rehman.github.io/Guardrails/tuf"',
+                        'uri = "http://416rehman.github.io/Guardrails/tuf"',
+                        1,
+                    ),
+                    "https://",
+                ),
+                (
+                    "userinfo",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://u:p@docs.example"',
+                        1,
+                    ),
+                    "userinfo",
+                ),
+                (
+                    "canonical-dup",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://416REHMAN.github.io.:443/Guardrails/tuf/"',
+                        1,
+                    ),
+                    "appears twice",
+                ),
+                (
+                    "dup-id",
+                    base_dist.replace(
+                        'id = "project-github-releases"',
+                        'id = "project-github-pages"',
+                        1,
+                    ),
+                    "duplicate",
+                ),
+                (
+                    "bool-priority",
+                    base_dist.replace("priority = 10", "priority = true", 1),
+                    "u32 integer",
+                ),
+                (
+                    "negative-priority",
+                    base_dist.replace("priority = 10", "priority = -1", 1),
+                    "u32 integer",
+                ),
+                (
+                    "traversal-trust",
+                    base_dist.replace(
+                        'initial_root_path = "deploy/release/tuf/1.root.json"',
+                        'initial_root_path = "../1.root.json"',
+                        1,
+                    ),
+                    "dot segments",
+                ),
+                (
+                    "missing-targets",
+                    base_dist.replace('role = "targets"', 'role = "mirror"'),
+                    "role = 'targets'",
+                ),
+                (
+                    "dot-segment-dup",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://416rehman.github.io/Guardrails/a/../tuf"',
+                        1,
+                    ),
+                    "appears twice",
+                ),
+                (
+                    "bad-ipv6",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://[2001:db8::zzzz]/docs"',
+                        1,
+                    ),
+                    "invalid IP host",
+                ),
+                (
+                    "c1-control",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://docs.example/\u0085x"',
+                        1,
+                    ),
+                    "valid https://",
+                ),
+                (
+                    "double-slash-keyring",
+                    base_dist.replace(
+                        'linux_pgp_keyring_path = ""',
+                        'linux_pgp_keyring_path = "//server/share/key.asc"',
+                        1,
+                    ),
+                    "must not start with '//'",
+                ),
+                (
+                    "percent-host",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://docs%2eexample/x"',
+                        1,
+                    ),
+                    "percent-encoded host",
+                ),
+                (
+                    "query-string",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://docs.example/x?token=1"',
+                        1,
+                    ),
+                    "query or fragment",
+                ),
+                (
+                    "bare-query",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://docs.example/x?"',
+                        1,
+                    ),
+                    "query or fragment",
+                ),
+                (
+                    "fragment",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://docs.example/x#top"',
+                        1,
+                    ),
+                    "query or fragment",
+                ),
+                (
+                    "bare-fragment",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://docs.example/x#"',
+                        1,
+                    ),
+                    "query or fragment",
+                ),
+                (
+                    "bracketed-ipv4",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://[127.0.0.1]/x"',
+                        1,
+                    ),
+                    "invalid IP host",
+                ),
+                (
+                    "bracketed-hostname",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://[docs.example]/x"',
+                        1,
+                    ),
+                    "invalid IP host",
+                ),
+                (
+                    "bracketed-ipv6-trailing",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://[::1]junk:443/x"',
+                        1,
+                    ),
+                    "invalid IP host",
+                ),
+                (
+                    "unbracketed-ipv6",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://::1/x"',
+                        1,
+                    ),
+                    "https:// URL without userinfo",
+                ),
+            ]:
+                bad_dist = Path(tmp) / f"{label}.toml"
+                bad_dist.write_text(mutated, "utf-8")
+                with self.assertRaisesRegex(ValueError, pattern):
+                    rt.render_default_install_config(bad_dist)
+
+            ipv6_dist = Path(tmp) / "ipv6.toml"
+            ipv6_dist.write_text(
+                base_dist.replace(
+                    'docs_origin = "https://416rehman.github.io/Guardrails"',
+                    'docs_origin = "https://[2001:db8::1]:8443/docs"',
+                    1,
+                ),
+                "utf-8",
+            )
+            ipv6_rendered = rt.render_default_install_config(ipv6_dist)
+            self.assertEqual(
+                tomllib.loads(ipv6_rendered)["endpoints"]["docs_origin"],
+                "https://[2001:db8::1]:8443/docs",
+            )
+
+            unicode_dist = Path(tmp) / "unicode.toml"
+            unicode_dist.write_text(
+                base_dist.replace('channel_default = "stable"', 'channel_default = "café🔒"', 1),
+                "utf-8",
+            )
+            unicode_rendered = rt.render_default_install_config(unicode_dist)
+            self.assertNotIn("\\ud", unicode_rendered.lower())
+            self.assertEqual(tomllib.loads(unicode_rendered)["updates"]["channel"], "café🔒")
 
     def test_user_install_bundle_completeness_requires_install_script_and_sig(self) -> None:
         fixture = rt.ROOT / "deploy" / "release" / "testdata" / "user-install-manifest.json"
@@ -1305,6 +1698,8 @@ class ReleaseToolsTests(unittest.TestCase):
             calls: list[tuple[list[str], str]] = [
                 (["check-config"], "release config PASS"),
                 (["bundle-tag", "--version", "0.4.0"], "grdr-v0.4.0"),
+                (["dist-value", "--key", "trust.initial_root_path"], "deploy/release/tuf/1.root.json"),
+                (["dist-source-origin", "--role", "metadata"], "https://"),
                 (["list-packages", "--os", "linux", "--archive", "server"], "grdr-server"),
                 (["list-manifests", "--os", "windows", "--archive", "user"], "desktop/grdr-desktop/Cargo.toml"),
                 (
@@ -1353,6 +1748,460 @@ class ReleaseToolsTests(unittest.TestCase):
             upgrade_doc = json.loads(upgrade_out.read_text("utf-8"))
             self.assertEqual(upgrade_doc["version"], "0.4.0")
             self.assertEqual(upgrade_doc["tested"]["postgresql_major"], 18)
+
+    def test_build_manifest_rejects_bad_and_colliding_component_digests(self) -> None:
+        digest = "sha256:" + "1" * 64
+        artefacts = [
+            {
+                "name": "grdr-server-1.0.0-linux-x86_64",
+                "kind": "server-binary",
+                "os": "linux",
+                "arch": "x86_64",
+                "uri": "https://example.invalid/grdr-server",
+                "sha256": "2" * 64,
+                "size_bytes": 1,
+                "platform_signature_present": False,
+            }
+        ]
+        for bad_name, pattern in (
+            ("", "invalid component name"),
+            (" grdr-server", "invalid component name"),
+            ("grdr-server ", "invalid component name"),
+            ("grdr-bundle", "cannot overwrite existing component"),
+        ):
+            with self.subTest(component=bad_name), self.assertRaisesRegex(ValueError, pattern):
+                mt.build_release_manifest(
+                    "1.0.0",
+                    "a" * 40,
+                    "stable",
+                    artefacts,
+                    component_digests={bad_name: digest},
+                )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            artefacts_path = tmp_path / "artefacts.json"
+            artefacts_path.write_text(json.dumps(artefacts), "utf-8")
+            for raw, pattern in (
+                (f" grdr-server={digest}", "whitespace-padded"),
+                (f"grdr-server ={digest}", "whitespace-padded"),
+                (f"grdr-bundle={digest}", "cannot overwrite existing component"),
+            ):
+                args = rt._build_parser().parse_args([
+                    "build-manifest",
+                    "--version", "1.0.0",
+                    "--commit", "a" * 40,
+                    "--artefacts-json", str(artefacts_path),
+                    "--out-manifest", str(tmp_path / "m.json"),
+                    "--out-upgrade-path", str(tmp_path / "u.json"),
+                    "--component-digest", raw,
+                ])
+                with self.subTest(cli=raw), self.assertRaisesRegex(ValueError, pattern):
+                    rt._cmd_build_manifest(args)
+
+
+class MsixToolsTests(unittest.TestCase):
+    PUBLISHER = "CN=Test Publisher"
+    PROGRAMS = ("grdr", "grdr-hook", "grdr-daemon", "grdr-tray", "grdr-engine", "grdr-updater", "grdr-run")
+
+    def _manifest(self, arch: str = "x86_64", version: str = "1.2.3") -> ET.Element:
+        return ET.fromstring(mx.render_manifest(arch, self.PUBLISHER, version))
+
+    @staticmethod
+    def _find_all(root: ET.Element, local: str) -> list[ET.Element]:
+        return [el for el in root.iter() if el.tag.rsplit("}", 1)[-1] == local]
+
+    @staticmethod
+    def _attr(el: ET.Element, local: str) -> str | None:
+        for key, value in el.attrib.items():
+            if key.rsplit("}", 1)[-1] == local:
+                return value
+        return None
+
+    def test_manifest_names_come_from_the_brand_and_dist_files(self) -> None:
+        brand = ct.load_brand_contract()
+        root = self._manifest()
+        identity = self._find_all(root, "Identity")[0]
+        self.assertEqual(identity.get("Name"), brand["os_identity"]["windows_package_name"])
+        self.assertEqual(identity.get("Publisher"), self.PUBLISHER)
+        self.assertEqual(identity.get("Version"), "1.2.3.0")
+        self.assertEqual(identity.get("ProcessorArchitecture"), "x64")
+        self.assertEqual(self._manifest("aarch64").find(".//{*}Identity").get("ProcessorArchitecture"), "arm64")
+        self.assertEqual(self._find_all(root, "DisplayName")[0].text, brand["display"]["name"])
+        self.assertEqual(self._find_all(root, "PublisherDisplayName")[0].text, brand["identity"]["publisher"])
+        self.assertEqual([p.get("Name") for p in self._find_all(root, "Protocol")], [brand["identity"]["namespace"]])
+
+    def test_manifest_declares_aliases_startup_tasks_and_unvirtualised_writes(self) -> None:
+        root = self._manifest()
+        apps = {app.get("Id"): app for app in self._find_all(root, "Application")}
+        self.assertEqual(set(apps), {"Tray", "Daemon", "Cli", "Hook"})
+        self.assertEqual(
+            {i: self._attr(self._find_all(a, "VisualElements")[0], "AppListEntry") for i, a in apps.items()},
+            {"Tray": "default", "Daemon": "none", "Cli": "none", "Hook": "none"},
+        )
+        aliases = {a.get("Alias"): self._attr(parent, "Subsystem") for parent in self._find_all(root, "AppExecutionAlias") for a in parent}
+        self.assertEqual(aliases, {"grdr.exe": "console", "grdr-hook.exe": "console"})
+        for app_id in ("Cli", "Hook"):
+            self.assertEqual(self._attr(apps[app_id], "SupportsMultipleInstances"), "true")
+        tasks = {t.get("TaskId"): t.get("Enabled") for t in self._find_all(root, "StartupTask")}
+        self.assertEqual(tasks, {"TrayStartup": "true", "DaemonStartup": "true"})
+        self.assertEqual(len(self._find_all(apps["Tray"], "Protocol")), 1)
+        self.assertEqual([self._find_all(a, "Protocol") for i, a in apps.items() if i != "Tray"], [[], [], []])
+        self.assertEqual(self._find_all(root, "FileSystemWriteVirtualization")[0].text, "disabled")
+        self.assertEqual(self._find_all(root, "RegistryWriteVirtualization")[0].text, "disabled")
+        capabilities = {c.get("Name") for c in self._find_all(root, "Capability")}
+        self.assertEqual(capabilities, {"runFullTrust", "unvirtualizedResources"})
+
+    def test_a_rebranded_build_leaves_no_original_name_in_the_manifest(self) -> None:
+        brand = copy.deepcopy(ct.load_brand_contract())
+        brand["os_identity"]["windows_package_name"] = "Acme.Guard"
+        brand["identity"].update({"namespace": "acme", "publisher": "Acme Corp", "description": "Acme agent guard"})
+        brand["display"]["name"] = "Acme Guard"
+        brand["assets"]["icon_desktop_png"] = "contracts/interface/brand/acme-mark.png"
+        with unittest.mock.patch.object(mx, "load_brand_contract", return_value=brand), unittest.mock.patch.object(
+            ct, "load_brand_contract", return_value=brand
+        ):
+            text = mx.render_manifest("x86_64", self.PUBLISHER, "1.2.3")
+            installer = mx.render_app_installer(self.PUBLISHER, "1.2.3")
+        uncommented = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+        for original in ("Loonaro", "Guardrails", "Open-source"):
+            self.assertNotIn(original, uncommented)
+        self.assertNotIn("Loonaro", installer)
+        self.assertNotIn("grdr-v", installer)
+        self.assertIn("Assets\\acme-mark.png", text)
+        self.assertIn('Name="Acme.Guard"', text)
+        self.assertIn('<uap:Protocol Name="acme">', text)
+        self.assertIn("acme-v1.2.3/acme-1.2.3-windows.msixbundle", installer)
+
+    def test_version_is_three_release_numbers_plus_zero(self) -> None:
+        self.assertEqual(mx.msix_version("0.1.0"), "0.1.0.0")
+        for bad in ("1.2", "1.2.3-rc.1", "1.2.3.4", "01.2.3", "1.2.70000"):
+            with self.assertRaises(ValueError, msg=bad):
+                mx.msix_version(bad)
+
+    def test_publisher_comes_from_dist_subject_or_the_test_certificate(self) -> None:
+        dist = {"trust": {"windows_authenticode_subjects": []}}
+        with self.assertRaisesRegex(ValueError, "names no Authenticode subject"):
+            mx.resolve_publisher(dist, None)
+        self.assertEqual(mx.resolve_publisher(dist, " CN=Run Cert "), "CN=Run Cert")
+        with self.assertRaises(ValueError):
+            mx.resolve_publisher(dist, "  ")
+        with self.assertRaisesRegex(ValueError, "control characters"):
+            mx.resolve_publisher(dist, "CN=Bad\nName")
+        dist["trust"]["windows_authenticode_subjects"] = ["CN=Signer\r"]
+        with self.assertRaisesRegex(ValueError, "control characters"):
+            mx.resolve_publisher(dist, None)
+        dist["trust"]["windows_authenticode_subjects"] = ["CN=Signer"]
+        self.assertEqual(mx.resolve_publisher(dist, None), "CN=Signer")
+        dist["trust"]["windows_authenticode_subjects"] = ["CN=A", "CN=B"]
+        with self.assertRaisesRegex(ValueError, "several"):
+            mx.resolve_publisher(dist, None)
+
+    def test_app_installer_uris_come_from_the_targets_update_source(self) -> None:
+        dist = copy.deepcopy(ct.load_dist_contract())
+        dist["updates"]["sources"] = [
+            {"id": "slow", "role": "targets", "uri": "https://slow.example.test/dl", "priority": 90},
+            {"id": "fast", "role": "targets", "uri": "https://fast.example.test/rel/download", "priority": 5},
+            {"id": "meta", "role": "metadata", "uri": "https://meta.example.test/tuf", "priority": 1},
+        ]
+        with unittest.mock.patch.object(mx, "load_dist_contract", return_value=dist):
+            installer = ET.fromstring(mx.render_app_installer(self.PUBLISHER, "1.2.3"))
+        bundle = installer.find("{*}MainBundle")
+        self.assertEqual(installer.get("Uri"), "https://fast.example.test/rel/latest/download/grdr.appinstaller")
+        self.assertEqual(bundle.get("Uri"), "https://fast.example.test/rel/download/grdr-v1.2.3/grdr-1.2.3-windows.msixbundle")
+        self.assertEqual(installer.get("Version"), bundle.get("Version"))
+        self.assertEqual(bundle.get("Publisher"), self.PUBLISHER)
+        self.assertEqual(len(installer.findall(".//{*}AutomaticBackgroundTask")), 1)
+        self.assertEqual(installer.find(".//{*}OnLaunch").get("HoursBetweenUpdateChecks"), "24")
+
+    def test_app_installer_without_a_targets_source_is_refused(self) -> None:
+        dist = copy.deepcopy(ct.load_dist_contract())
+        dist["updates"]["sources"] = [s for s in dist["updates"]["sources"] if s["role"] != "targets"]
+        with unittest.mock.patch.object(mx, "load_dist_contract", return_value=dist):
+            with self.assertRaisesRegex(ValueError, "targets"):
+                mx.render_app_installer(self.PUBLISHER, "1.2.3")
+
+    def test_install_descriptor_declares_msix_and_managed_authority(self) -> None:
+        parsed = tomllib.loads(mx.render_install_descriptor(mx.load_msix_contents()))
+        self.assertEqual(parsed, {"install_method": "msix", "updates": {"authority": "managed"}})
+
+    def test_contents_that_break_a_rule_are_refused(self) -> None:
+        cfg = ct.load_components_config()
+        brand = ct.load_brand_contract()
+        dist = ct.load_dist_contract()
+
+        def refuse(mutate, pattern: str) -> None:
+            contents = copy.deepcopy(mx.load_msix_contents())
+            mutate(contents)
+            with self.assertRaisesRegex(ValueError, pattern):
+                mx.validate_msix_contents(contents, cfg, brand, dist)
+
+        refuse(lambda c: c["programs"].append(dict(c["programs"][0])), "twice")
+        refuse(lambda c: c["programs"].append({"stem": "grdr-server"}), "not Windows user-archive")
+        refuse(lambda c: c["applications"][1].update(program="grdr-infer"), "outside the contents list")
+        refuse(lambda c: c["applications"][1].update(id="Tray"), "invalid or repeated")
+        refuse(lambda c: c["applications"][2].update(multiple_instances=False), "multiple instances")
+        refuse(lambda c: c["applications"][1].update(app_list_entry="default"), "exactly one application")
+        refuse(lambda c: c["applications"][1].update(startup_task="TrayStartup"), "startup task id")
+        refuse(lambda c: c["descriptor"].update(update_authority="imaginary"), "update authority")
+        refuse(lambda c: c["descriptor"].update(install_method="deb"), "install_method")
+        refuse(lambda c: c["descriptor"].update(update_authority="self"), "managed update authority")
+        refuse(lambda c: c["descriptor"].update(file="../install-descriptor.toml"), "single file name")
+        refuse(lambda c: c["package"].update(assets_dir="../Assets"), "segments")
+        refuse(lambda c: c["app_installer"].update(stable_segment="latest/evil"), "safe segment")
+        refuse(lambda c: c["artefacts"].update(bundle="../{namespace}-{version}-windows.msixbundle"), "single file name")
+        refuse(lambda c: c["architectures"].pop("aarch64"), "without an MSIX mapping")
+        refuse(lambda c: c["artefacts"].update(bundle="{namespace}.msixbundle"), "artefacts.bundle")
+        refuse(lambda c: c["latency_check"].update(program="grdr-daemon"), "console alias")
+        bad_origin_dist = copy.deepcopy(dist)
+        for src in bad_origin_dist["updates"]["sources"]:
+            if src["role"] == "targets":
+                src["uri"] = "http://insecure.example.test/rel/download"
+        with unittest.mock.patch.object(mx, "load_dist_contract", return_value=bad_origin_dist):
+            with self.assertRaisesRegex(ValueError, "https://"):
+                mx.render_app_installer(self.PUBLISHER, "1.2.3")
+        bad_query_dist = copy.deepcopy(dist)
+        for src in bad_query_dist["updates"]["sources"]:
+            if src["role"] == "targets":
+                src["uri"] = "https://example.test/rel/download?token=abc"
+        with unittest.mock.patch.object(mx, "load_dist_contract", return_value=bad_query_dist):
+            with self.assertRaisesRegex(ValueError, "query or fragment"):
+                mx.render_app_installer(self.PUBLISHER, "1.2.3")
+        bad_suffix_dist = copy.deepcopy(dist)
+        for src in bad_suffix_dist["updates"]["sources"]:
+            if src["role"] == "targets":
+                src["uri"] = "https://example.test/rel/dl"
+        with self.assertRaisesRegex(ValueError, "/download"):
+            mx.validate_msix_contents(mx.load_msix_contents(), cfg, brand, bad_suffix_dist)
+        with unittest.mock.patch.object(mx, "load_dist_contract", return_value=bad_suffix_dist):
+            with self.assertRaisesRegex(ValueError, "/download"):
+                mx.render_app_installer(self.PUBLISHER, "1.2.3")
+        bad_brand = copy.deepcopy(brand)
+        bad_brand["os_identity"]["windows_package_name"] = "x"
+        with self.assertRaisesRegex(ValueError, "package identity name"):
+            mx.validate_msix_contents(mx.load_msix_contents(), cfg, bad_brand, dist)
+
+    def _program_dir(self, tmp_path: Path, skip: str | None = None) -> Path:
+        programs = tmp_path / "programs"
+        programs.mkdir()
+        for stem in self.PROGRAMS:
+            if stem != skip:
+                (programs / f"{stem}.exe").write_bytes(b"MZ")
+        return programs
+
+    def test_staged_layout_holds_every_listed_program_and_fails_without_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            written = mx.stage_msix_layout("x86_64", self._program_dir(tmp_path), tmp_path / "layout", self.PUBLISHER, "1.2.3")
+            names = {p.relative_to(tmp_path / "layout").as_posix() for p in written}
+            self.assertEqual(
+                names,
+                {f"{s}.exe" for s in self.PROGRAMS} | {"AppxManifest.xml", "install-descriptor.toml", "Assets/guardrails-mark.png"},
+            )
+            self.assertEqual(ET.parse(tmp_path / "layout" / "AppxManifest.xml").getroot().tag.rsplit("}", 1)[-1], "Package")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            with self.assertRaisesRegex(FileNotFoundError, "grdr-hook.exe"):
+                mx.stage_msix_layout("x86_64", self._program_dir(tmp_path, skip="grdr-hook"), tmp_path / "layout", self.PUBLISHER, "1.2.3")
+            self.assertFalse((tmp_path / "layout").exists())
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            programs = self._program_dir(tmp_path, skip="grdr-hook")
+            outside = tmp_path / "outside.exe"
+            outside.write_bytes(b"MZ")
+            try:
+                (programs / "grdr-hook.exe").symlink_to(outside)
+            except OSError:
+                pass
+            else:
+                with self.assertRaisesRegex(ValueError, "symlink"):
+                    mx.stage_msix_layout("x86_64", programs, tmp_path / "layout", self.PUBLISHER, "1.2.3")
+                self.assertFalse((tmp_path / "layout").exists())
+
+    def test_release_artefact_names_classify_and_the_bundle_carries_the_unsigned_label(self) -> None:
+        contents = mx.load_msix_contents()
+        names = {
+            kind: mx.artefact_name(contents, kind, namespace="grdr", version="0.1.0", arch="x86_64")
+            for kind in ("package", "bundle", "app_installer", "test_certificate")
+        }
+        expect = {
+            "bundle": ("windows-msixbundle", "windows", "multi"),
+            "app_installer": ("app-installer", "windows", "multi"),
+            "test_certificate": ("windows-test-certificate", "windows", "multi"),
+        }
+        for kind, triple in expect.items():
+            self.assertEqual(ct.classify_artefact_name(names[kind], "0.1.0"), triple, kind)
+        self.assertEqual(ct.classify_artefact_name(f"{names['bundle']}.sha256", "0.1.0")[0], "checksums")
+        self.assertIsNone(ct.classify_artefact_name(names["package"], "0.1.0"))
+        with tempfile.TemporaryDirectory() as tmp:
+            dist_dir = Path(tmp)
+            for name in (names["bundle"], names["app_installer"], names["test_certificate"]):
+                (dist_dir / name).write_bytes(name.encode("utf-8"))
+            items = {i["kind"]: i for i in mt.collect_release_artefacts(dist_dir, "0.1.0", "416rehman/Guardrails")}
+        self.assertEqual(items["windows-msixbundle"]["install_label"], "not-installable-without-developer-mode")
+        self.assertNotIn("install_label", items["app-installer"])
+        self.assertNotIn("install_label", items["windows-test-certificate"])
+        schema = json.loads((Path(__file__).resolve().parent / "release-manifest.schema.json").read_text("utf-8"))
+        _assert_matches_schema(list(items.values()), schema["properties"]["artefacts"])
+
+    def test_install_notes_name_every_labelled_artefact_and_the_certificate(self) -> None:
+        manifest = {
+            "artefacts": [
+                {"name": "pkg.msixbundle", "kind": "windows-msixbundle", "install_label": "not-installable-without-developer-mode"},
+                {"name": "pkg-test-certificate.cer", "kind": "windows-test-certificate"},
+                {"name": "x.tar.zst", "kind": "user-archive"},
+            ]
+        }
+        notes = mx.render_install_notes(manifest)
+        self.assertTrue(notes.startswith("## Install notes\n"))
+        self.assertIn("`pkg.msixbundle` is labelled `not-installable-without-developer-mode`", notes)
+        self.assertIn("Test certificate: `pkg-test-certificate.cer`", notes)
+        self.assertNotIn("x.tar.zst", notes)
+        self.assertEqual(mx.render_install_notes({"artefacts": manifest["artefacts"][2:]}), "")
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest_path = Path(tmp) / "manifest.json"
+            manifest_path.write_text(json.dumps(manifest), "utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(rt.main(["render-install-notes", "--manifest", str(manifest_path), "--out", str(Path(tmp) / "n.md")]), 0)
+            self.assertEqual((Path(tmp) / "n.md").read_text("utf-8"), notes)
+
+    def test_cli_check_passes_and_refuses_incomplete_arguments(self) -> None:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(rt.main(["render-msix-manifest", "--check"]), 0)
+        self.assertIn("render-msix-manifest PASS (2 architectures)", buf.getvalue())
+        with self.assertRaisesRegex(ValueError, "--programs-dir"):
+            rt.main(["render-msix-manifest", "--arch", "x86_64", "--publisher", self.PUBLISHER])
+        with self.assertRaisesRegex(ValueError, "pass --check"):
+            rt.main(["render-msix-manifest", "--publisher", self.PUBLISHER])
+
+    def test_bundle_build_packs_each_architecture_then_signs_the_bundle(self) -> None:
+        calls: list[list[str]] = []
+        thumbprint = "A" * 40
+
+        def fake_run(argv: list[str], extra_env: dict[str, str] | None = None) -> str:
+            calls.append(argv)
+            if "GRDR_CERT_PATH" in (extra_env or {}):
+                Path(extra_env["GRDR_CERT_PATH"]).write_bytes(b"cer")
+                return f"noise\n{thumbprint}\n"
+            if "pack" in argv:
+                Path(argv[argv.index("/p") + 1]).write_bytes(b"msix")
+            if "bundle" in argv:
+                self.assertEqual(sorted(p.name for p in Path(argv[argv.index("/d") + 1]).iterdir()), [
+                    "grdr-0.1.0-windows-aarch64.msix", "grdr-0.1.0-windows-x86_64.msix"])
+                Path(argv[argv.index("/p") + 1]).write_bytes(b"bundle")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            archives = tmp_path / "archives"
+            archives.mkdir()
+            cfg = ct.load_components_config()
+            for triple, fips in (("x86_64-pc-windows-msvc", True), ("aarch64-pc-windows-msvc", False)):
+                src = tmp_path / f"src-{triple}"
+                src.mkdir()
+                files = []
+                for stem in self.PROGRAMS:
+                    (src / f"{stem}.exe").write_bytes(b"MZ")
+                    files.append((f"{stem}.exe", src / f"{stem}.exe", 0o755))
+                stem_name = ct.archive_asset_stem("user", "0.1.0", triple, fips, components_cfg=cfg)
+                at.write_reproducible_archive(archives / f"{stem_name}.zip", "zip", stem_name, files, 1700000000)
+            with unittest.mock.patch.object(mb, "_run", fake_run), unittest.mock.patch.object(
+                mb, "find_sdk_tool", side_effect=lambda name: Path(name)
+            ):
+                written = mb.build_msix_bundle(
+                    "0.1.0",
+                    [("x86_64-pc-windows-msvc", True), ("aarch64-pc-windows-msvc", False)],
+                    archives,
+                    tmp_path / "out",
+                )
+            self.assertEqual(
+                sorted(p.name for p in written),
+                [
+                    "grdr-0.1.0-windows-test-certificate.cer",
+                    "grdr-0.1.0-windows.msixbundle",
+                    "grdr-0.1.0-windows.msixbundle.sha256",
+                    "grdr.appinstaller",
+                ],
+            )
+            digest = hashlib.sha256(b"bundle").hexdigest()
+            self.assertEqual((tmp_path / "out" / "grdr-0.1.0-windows.msixbundle.sha256").read_text("utf-8"), f"{digest}  grdr-0.1.0-windows.msixbundle\n")
+            installer = ET.parse(tmp_path / "out" / "grdr.appinstaller").getroot()
+            self.assertEqual(installer.find("{*}MainBundle").get("Publisher"), "CN=Loonaro MSIX test certificate")
+        tools = [Path(c[0]).name if c[0] != "powershell" else "powershell" for c in calls]
+        self.assertEqual(tools, ["powershell", "makeappx.exe", "makeappx.exe", "makeappx.exe", "signtool.exe", "powershell"])
+        self.assertEqual(calls[-2][-3:-1], ["/sha1", thumbprint])
+
+    def test_sdk_lookup_requires_program_files_and_sorts_versions_numerically(self) -> None:
+        with self.assertRaisesRegex(FileNotFoundError, "ProgramFiles"):
+            mb.find_sdk_tool("makeappx.exe", {})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for ver in ("10.0.9.0", "10.0.10.0", "not-a-version"):
+                tool = root / "Windows Kits" / "10" / "bin" / ver / "x64" / "makeappx.exe"
+                tool.parent.mkdir(parents=True)
+                tool.write_bytes(b"MZ")
+            picked = mb.find_sdk_tool("makeappx.exe", {"ProgramFiles(x86)": str(root)})
+            self.assertEqual(picked.parent.parent.name, "10.0.10.0")
+
+    def test_test_certificate_validation_escapes_rdn_and_cleans_up_on_failure(self) -> None:
+        self.assertEqual(mb._escape_rdn_value("Acme, Inc. <Dev>"), r"Acme\, Inc. \<Dev\>")
+        with self.assertRaises(ValueError):
+            mb._validate_valid_days(0)
+        with self.assertRaises(ValueError):
+            mb._validate_valid_days(True)
+        with self.assertRaises(ValueError):
+            mb._escape_rdn_value("Bad\nName")
+        calls: list[list[str]] = []
+
+        def fake_run(argv: list[str], extra_env: dict[str, str] | None = None) -> str:
+            calls.append(argv)
+            if "GRDR_CERT_PATH" in (extra_env or {}):
+                Path(extra_env["GRDR_CERT_PATH"]).write_bytes(b"cer")
+                return "C" * 40
+            if "pack" in argv:
+                raise RuntimeError("pack failed")
+            if "Remove-Item" in argv[-1]:
+                raise RuntimeError("cert store locked")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            archives = tmp_path / "archives"
+            archives.mkdir()
+            cfg = ct.load_components_config()
+            src = tmp_path / "src"
+            src.mkdir()
+            files = []
+            for stem in self.PROGRAMS:
+                (src / f"{stem}.exe").write_bytes(b"MZ")
+                files.append((f"{stem}.exe", src / f"{stem}.exe", 0o755))
+            stem_name = ct.archive_asset_stem("user", "0.1.0", "x86_64-pc-windows-msvc", True, components_cfg=cfg)
+            at.write_reproducible_archive(archives / f"{stem_name}.zip", "zip", stem_name, files, 1700000000)
+            with unittest.mock.patch.object(mb, "_run", fake_run), unittest.mock.patch.object(
+                mb, "find_sdk_tool", side_effect=lambda name: Path(name)
+            ), contextlib.redirect_stderr(io.StringIO()) as err:
+                with self.assertRaisesRegex(RuntimeError, "pack failed"):
+                    mb.build_msix_bundle("0.1.0", [("x86_64-pc-windows-msvc", True)], archives, tmp_path / "out")
+            self.assertIn("failed to remove test certificate", err.getvalue())
+        self.assertEqual([Path(c[0]).name if c[0] != "powershell" else "powershell" for c in calls], ["powershell", "makeappx.exe", "powershell"])
+
+    def test_bundle_build_refuses_when_dist_already_pins_a_production_subject(self) -> None:
+        dist = copy.deepcopy(ct.load_dist_contract())
+        dist["trust"]["windows_authenticode_subjects"] = ["CN=Production"]
+        with unittest.mock.patch.object(mx, "load_dist_contract", return_value=dist):
+            with self.assertRaisesRegex(ValueError, "#925"):
+                mb.build_msix_bundle("0.1.0", [], Path("unused"), Path("unused-out"))
+
+    def test_missing_archive_for_a_target_fails_before_any_tool_runs(self) -> None:
+        ran: list[list[str]] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            with unittest.mock.patch.object(
+                mb, "_run", side_effect=lambda argv, extra_env=None: ran.append(argv) or ("B" * 40)
+            ):
+                with self.assertRaisesRegex(FileNotFoundError, "user archive missing"):
+                    mb.build_msix_bundle("0.1.0", [("x86_64-pc-windows-msvc", True)], Path(tmp), Path(tmp) / "out")
+        self.assertEqual(ran, [])
 
 
 if __name__ == "__main__":

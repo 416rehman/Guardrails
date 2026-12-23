@@ -15,9 +15,14 @@ use grdr_fastpath::FastActionClass;
 use grdr_model::{ActionClass, ControlPoint};
 
 pub use crate::approval_frames::{AnswerApprovalFrame, ApprovalAnswer, GetApprovalFrame};
+pub use crate::browser_frames::{
+    BrowserEventAckFrame, BrowserEventFrame, BrowserHelloRequestFrame, BrowserHelloResponseFrame,
+    WireBrowser, WireBrowserEventKind,
+};
 pub use crate::decision_target::{decision_target, resolved_decision_target};
 pub use crate::local_messages::{
     DaemonHealthSummary, LocalCommandKind, LocalRequestFrame, LocalResponseFrame,
+    MAX_MCP_OBS_ID_BYTES, MAX_MCP_OBS_ITEMS, MAX_MCP_OBS_METHOD_BYTES, McpObservationFrame,
     RuleModeAppliedFrame, SetRuleModeFrame, WireEnforcementMode,
 };
 pub use crate::uplink_frames::{
@@ -160,6 +165,11 @@ pub struct CreditGrantFrame {
     pub delta: u32,
 }
 
+/// Maximum ordered search rules carried on a decision or engine-forward frame.
+pub const MAX_SEARCH_RULES: usize = 64;
+/// Maximum byte length of a single encoded search rule entry.
+pub const MAX_SEARCH_RULE_BYTES: usize = 1024;
+
 #[derive(Clone, PartialEq, Eq, prost::Message)]
 pub struct DecideRequestFrame {
     #[prost(string, tag = "1")]
@@ -202,6 +212,15 @@ pub struct DecideRequestFrame {
     /// `LogSafe`: optional Windows security id attributed by the supervised proxy.
     #[prost(optional, string, tag = "16")]
     pub session_owner_windows_sid: Option<String>,
+    /// `LogSafe`: read-only listing approval probe; honored only for verified broker callers.
+    #[prost(bool, tag = "17")]
+    pub dry_run: bool,
+    /// `Restricted`: bounded ordered search-tool glob/exclude rules (`"+"` include, `"-"` exclude).
+    #[prost(string, repeated, tag = "18")]
+    pub search_rules: Vec<String>,
+    /// `LogSafe`: whether a search hidden flag (or rule overflow) was set.
+    #[prost(bool, tag = "19")]
+    pub search_hidden: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -250,6 +269,8 @@ pub struct DecideVerdictFrame {
     pub claimed_session_id: Option<String>,
     #[prost(string, optional, tag = "15")]
     pub root_session_id: Option<String>,
+    #[prost(bool, tag = "16")]
+    pub approval_denied: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

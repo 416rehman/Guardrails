@@ -9,11 +9,18 @@ use grdr_model::{ActionAttempt, ActionClass, PolicyPack, SecondaryAction};
 
 use super::PolicyError;
 use super::entities::{build_entities, entity_uid, req_err};
-use super::request::RequestBuildOptions;
-use super::request_ctx::build_context;
+use super::request_ctx::{ContextSource, build_context};
 use super::signals::extract_cedar_signals;
-use crate::analyze::{TargetAnalysis, classify_target};
-use crate::session::SessionRuleState;
+use crate::analyze::{TargetAnalysis, classify_target_with_cwd};
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct EffectClassKey {
+    action_class: &'static str,
+    in_workspace: bool,
+    recursive: bool,
+    resource_classes: Vec<String>,
+    facts: Vec<String>,
+}
 
 #[derive(Debug)]
 pub struct EffectRequest {
@@ -63,39 +70,54 @@ fn derived_attempt(attempt: &ActionAttempt, effect: &SecondaryAction) -> ActionA
 }
 
 pub(crate) fn build_effect_requests(
-    attempt: &ActionAttempt,
     effects: &[SecondaryAction],
     packs: &[PolicyPack],
-    session_state: Option<&SessionRuleState>,
+    source: &ContextSource<'_>,
     granted_rule_ids: &BTreeSet<String>,
-    opts: &RequestBuildOptions,
     schema: &Schema,
 ) -> Result<Vec<EffectRequest>, PolicyError> {
     let mut out = Vec::new();
+    let can_collapse =
+        source.session_state.is_none() && source.opts.extra_session_labels.is_empty();
+    let mut seen_classes: BTreeSet<EffectClassKey> = BTreeSet::new();
     for effect in effects
         .iter()
         .filter(|e| is_file_class(e.action_class) && !e.target.trim().is_empty())
     {
-        let derived = derived_attempt(attempt, effect);
-        let analysis = classify_target(derived.action_class, &derived.target);
-        let signals = extract_cedar_signals(&derived, &analysis, packs, opts)?;
-        let graph = build_entities(&derived, &signals, opts)?;
+        let derived = derived_attempt(source.attempt, effect);
+        let analysis = classify_target_with_cwd(
+            derived.action_class,
+            &derived.target,
+            source.opts.cwd.as_deref(),
+        );
+        let signals = extract_cedar_signals(&derived, &analysis, packs, source.opts)?;
+        if can_collapse {
+            let class_key = EffectClassKey {
+                action_class: derived.action_class.as_str(),
+                in_workspace: signals.in_workspace,
+                recursive: signals.recursive,
+                resource_classes: signals.resource_classes.iter().cloned().collect(),
+                facts: signals.facts.iter().cloned().collect(),
+            };
+            if !seen_classes.insert(class_key) {
+                continue;
+            }
+        }
+        let graph = build_entities(&derived, &signals, source.opts)?;
         let action_uid = entity_uid("Grdr::Action", derived.action_class.as_str())?;
         let principal_uid = if graph.principal_is_process {
             graph.process_uid.clone()
         } else {
             graph.session_uid.clone()
         };
+        let effect_source = ContextSource {
+            attempt: &derived,
+            command_status: analysis.command_status,
+            signals: &signals,
+            ..*source
+        };
         let build = |grants: &BTreeSet<String>| -> Result<Request, PolicyError> {
-            let ctx = build_context(
-                &derived,
-                analysis.command_status,
-                &signals,
-                session_state,
-                grants,
-                opts,
-                derived.action_class,
-            )?;
+            let ctx = build_context(&effect_source, grants, derived.action_class)?;
             Request::new(
                 principal_uid.clone(),
                 action_uid.clone(),

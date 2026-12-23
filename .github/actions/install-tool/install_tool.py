@@ -632,18 +632,55 @@ def install(verified, dest, run):
     return Installed(pin, verified.row, path)
 
 
+def classify_gh_stderr(stderr):
+    if isinstance(stderr, bytes):
+        text = stderr.decode("utf-8", "replace").lower()
+    elif isinstance(stderr, str):
+        text = stderr.lower()
+    else:
+        return None
+    if "rate limit" in text:
+        return "rate limit exceeded"
+    for needle, label in (
+        ("http 429", "HTTP 429"),
+        ("429 too many", "HTTP 429"),
+        ("http 403", "HTTP 403"),
+        ("403 forbidden", "HTTP 403"),
+        ("http 401", "HTTP 401"),
+        ("401 unauthorized", "HTTP 401"),
+        ("http 404", "HTTP 404"),
+        ("release not found", "HTTP 404"),
+    ):
+        if needle in text:
+            return label
+    server_error = re.search(r"\bhttp\s+(5[0-9]{2})\b", text, re.ASCII)
+    if server_error is not None:
+        return f"HTTP {server_error.group(1)}"
+    if "timeout" in text or "timed out" in text:
+        return "timeout"
+    return None
+
+
 def release_assets(pin, run):
     command = [*RELEASE_VIEW, pin.version, "--repo", pin.repository, "--json", "assets"]
     try:
         result = run(command, pin.timeout)
-        if result.returncode != 0:
-            raise ValueError(result.returncode)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Refusal(FETCH, f"gh release view failed ({type(error).__name__})") from None
+    if result.returncode != 0:
+        detail = classify_gh_stderr(result.stderr)
+        suffix = f" ({detail})" if detail is not None else ""
+        raise Refusal(FETCH, f"gh release view exited {result.returncode}{suffix}")
+    try:
         listing = json.loads(result.stdout)
-        if not isinstance(listing, dict) or not isinstance(listing.get("assets"), list):
-            raise ValueError("no assets list")
+    except ValueError:
+        raise Refusal(FETCH, "gh release view returned invalid JSON") from None
+    if not isinstance(listing, dict) or not isinstance(listing.get("assets"), list):
+        raise Refusal(FETCH, "gh release view gave no asset list")
+    try:
         return [(asset["name"], asset["size"], asset.get("digest")) for asset in listing["assets"]]
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-        raise Refusal(FETCH, "gh release view gave no asset list") from None
+    except (KeyError, TypeError):
+        raise Refusal(FETCH, "gh release view returned invalid asset entry") from None
 
 
 def listing_problem(listed, name, pinned_size, digest):

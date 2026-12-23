@@ -25,7 +25,8 @@ use crate::auth::{
     single_header,
 };
 use crate::connect_codec::{extract_request_id, negotiate_encoding};
-use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
+use crate::connect_error::{ApiError, ConnectCode, WireEncoding, encode_connect_error};
+use crate::fleet_key::{is_missing_fleet_key, public_fleet_key_error};
 use crate::routes::gitops::GitopsStore;
 use crate::routes::rest::rate_limit::{TrafficClass, rate_limited_response};
 use crate::store::AppState;
@@ -45,6 +46,7 @@ enum ProofFailure {
         checkin_binding: Option<String>,
     },
     Request(ApiError),
+    Service(ApiError),
 }
 
 #[cfg(test)]
@@ -167,7 +169,7 @@ fn is_trusted_proxy(ip: IpAddr, trusted: &[TrustedProxyCidr]) -> bool {
     trusted.iter().any(|cidr| cidr.contains(ip))
 }
 
-fn client_ip(
+pub(crate) fn client_ip(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
     trusted: &[TrustedProxyCidr],
@@ -249,14 +251,7 @@ pub(crate) async fn require_device_admin_for(
             "Use an authorised Console account.",
         ));
     }
-    let owner = state
-        .inner
-        .read()
-        .await
-        .respond
-        .device_orgs
-        .get(device_id)
-        .cloned();
+    let owner = state.device_org_owner(device_id).await?;
     match owner {
         Some(org) if org == auth.tenant_id => Ok(()),
         Some(_) => Err(CodedError::new(
@@ -313,6 +308,9 @@ pub(crate) async fn require_device_proof(
         Err(ProofFailure::Request(err)) => {
             return encode_connect_error(encoding, &request_id, &err);
         }
+        Err(ProofFailure::Service(err)) => {
+            return encode_connect_error(encoding, &request_id, &err);
+        }
         Err(ProofFailure::Auth {
             error,
             checkin_binding,
@@ -342,6 +340,13 @@ pub(crate) async fn require_device_proof(
             };
             let response = encode_connect_error(encoding, &request_id, &ApiError::from(error));
             if let Some(binding) = sign_binding {
+                if state.app.fleet_signer().is_err() {
+                    return encode_connect_error(
+                        encoding,
+                        &request_id,
+                        &public_fleet_key_error(ConnectCode::FailedPrecondition),
+                    );
+                }
                 return crate::fleet_reply::sign_checkin_response(
                     &state.app,
                     &crate::fleet_reply::RequestBinding::Bound(binding),
@@ -422,6 +427,11 @@ async fn verify_request(
             .map(crate::rpc::inventory_checkin::parse_enrol_key)
             .transpose()
             .map_err(ProofFailure::Request)?;
+        if state.app.fleet_signer().is_err() {
+            return Err(ProofFailure::Service(public_fleet_key_error(
+                ConnectCode::FailedPrecondition,
+            )));
+        }
         state
             .app
             .preauth_enrol_endpoint(
@@ -431,14 +441,30 @@ async fn verify_request(
                 body_key.as_ref(),
             )
             .await
-            .map_err(auth_err)?;
-    } else if let Err(error) = state.app.authenticate_endpoint_with_history(&proof) {
-        let checkin_binding = (uri.path() == CHECKIN_PATH && error.code == DEVICE_NOT_ENROLLED)
-            .then_some(proof.binding);
-        return Err(ProofFailure::Auth {
-            error,
-            checkin_binding,
-        });
+            .map_err(|error| {
+                if is_missing_fleet_key(&error) {
+                    ProofFailure::Service(public_fleet_key_error(ConnectCode::FailedPrecondition))
+                } else {
+                    auth_err(error)
+                }
+            })?;
+    } else {
+        if let Err(error) = state.app.verify_enrolled_endpoint_no_nonce(&proof) {
+            let checkin_binding = (uri.path() == CHECKIN_PATH && error.code == DEVICE_NOT_ENROLLED)
+                .then_some(proof.binding);
+            return Err(ProofFailure::Auth {
+                error,
+                checkin_binding,
+            });
+        }
+        if state.app.fleet_signer().is_err() {
+            return Err(ProofFailure::Service(public_fleet_key_error(
+                ConnectCode::FailedPrecondition,
+            )));
+        }
+        if let Err(error) = state.app.claim_endpoint_nonce(&proof) {
+            return Err(auth_err(error));
+        }
     }
     Ok((
         scope,
@@ -548,13 +574,13 @@ pub(crate) async fn audit_denial<T>(
         Ok(value) => Ok(value),
         // A standby process is unavailable, not denying the device, and may not write audit.
         Err(error) if error.code == crate::store::CODE_STORE_WRITER_STANDBY => Err(error.into()),
+        Err(error) if is_missing_fleet_key(&error) => {
+            Err(public_fleet_key_error(ConnectCode::FailedPrecondition))
+        }
         Err(error) => {
             let org_id = state
-                .inner
-                .read()
-                .await
-                .org_for_device(&endpoint.proof.device_id)
-                .to_owned();
+                .org_for_device_or_credential(&endpoint.proof.device_id)
+                .await?;
             state
                 .audit_org_endpoint(
                     &org_id,

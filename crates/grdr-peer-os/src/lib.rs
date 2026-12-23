@@ -11,6 +11,7 @@ mod fs_open_trust;
 #[cfg(windows)]
 mod fs_open_win;
 mod hook_spool_claim;
+mod hook_spool_claim_owner;
 #[cfg(windows)]
 mod hook_spool_claim_win;
 #[cfg(windows)]
@@ -28,6 +29,7 @@ mod parent_chain;
 pub mod path_check;
 pub mod peer_hold;
 pub mod process_name;
+pub mod process_table;
 mod scm_probe;
 pub mod tcp_peer;
 #[cfg(unix)]
@@ -60,9 +62,11 @@ mod win_cmdline;
 pub mod win_job;
 #[cfg(windows)]
 mod win_owner;
+pub mod win_package;
 pub mod win_peer;
 #[cfg(windows)]
 mod win_proc;
+pub mod win_session_host;
 #[cfg(windows)]
 mod win_spool_acl;
 #[cfg(windows)]

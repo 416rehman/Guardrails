@@ -90,6 +90,8 @@ pub(crate) fn ensure_compliance_seeded_for(data: &mut StoreData, org_id: &str, _
             capture_level: default_capture,
             legal_holds: Vec::new(),
             pending_holds: Vec::new(),
+            pending_hold_actions: Vec::new(),
+            synced_lake_holds: std::collections::BTreeSet::new(),
             subject_requests: Vec::new(),
             connectors,
             reid_requests: Vec::new(),

@@ -7,18 +7,19 @@ use grdr_proto::common as pb;
 
 use super::bounds::{
     capped_collect, capped_collect_from_embedded, check_embedded_list_len,
-    model_repeated_item_limits,
+    model_repeated_item_limits, validate_optional_event_id,
 };
 use super::enums::{
-    action_class_to_proto, artifact_kind_to_proto, artifact_risk_to_proto, artifact_scope_to_proto,
-    assurance_to_proto, control_point_to_proto, control_strength_to_proto,
+    action_class_to_proto, artifact_kind_to_proto, artifact_scope_to_proto, assurance_to_proto,
+    control_point_to_proto, control_strength_to_proto, finding_severity_to_proto,
     install_profile_to_proto, mode_to_proto, on_failure_to_proto, proto_to_action_class,
-    proto_to_artifact_kind, proto_to_artifact_risk, proto_to_artifact_scope, proto_to_assurance,
-    proto_to_control_point, proto_to_control_strength, proto_to_install_profile, proto_to_mode,
-    proto_to_on_failure, proto_to_provenance, proto_to_span_kind, proto_to_tamper_grade,
-    proto_to_verdict, proto_to_visibility, provenance_to_proto, span_kind_to_proto,
-    tamper_grade_to_proto, validate_other_label, verdict_to_proto, visibility_to_proto,
+    proto_to_artifact_kind, proto_to_artifact_scope, proto_to_assurance, proto_to_control_point,
+    proto_to_control_strength, proto_to_install_profile, proto_to_mode, proto_to_on_failure,
+    proto_to_provenance, proto_to_span_kind, proto_to_tamper_grade, proto_to_verdict,
+    proto_to_visibility, provenance_to_proto, span_kind_to_proto, tamper_grade_to_proto,
+    validate_other_label, verdict_to_proto, visibility_to_proto,
 };
+use super::enums_ops::proto_to_artifact_risk_signals;
 use super::workload::{proto_to_workload, workload_to_proto};
 use crate::{
     ActionAttempt, ActionClass, ArtifactEntry, ArtifactKind, AssuranceRecord, CheckinRefusal,
@@ -142,27 +143,26 @@ pub fn artifact_to_proto(a: &ArtifactEntry) -> pb::ArtifactEntry {
         total_bytes: a.total_bytes,
         usage_count: a.usage_count,
         pinned: a.pinned,
-        risk_flags: a
-            .risk_flags
-            .iter()
-            .copied()
-            .map(artifact_risk_to_proto)
-            .collect(),
         device_id: a.device_id.clone(),
         device_name: a.device_name.clone(),
         user_id: a.user_id.clone(),
         detected_at: a.detected_at.to_string(),
+        risk_signals: a
+            .risk_signals
+            .iter()
+            .map(|signal| pb::ArtifactRiskSignal {
+                rule_id: signal.rule_id.clone(),
+                severity: finding_severity_to_proto(signal.severity),
+                message: signal.message.clone(),
+            })
+            .collect(),
     }
 }
 
 pub fn proto_to_artifact(a: pb::ArtifactEntry) -> Result<ArtifactEntry, String> {
     let kind = proto_to_artifact_kind(a.kind);
     let kind_other = validate_other_label(a.kind_other, kind == ArtifactKind::Other, "kind_other")?;
-    check_embedded_list_len(
-        a.risk_flags.len(),
-        |l| l.artifact_risk_flags,
-        "artifact.risk_flags",
-    )?;
+    let risk_signals = proto_to_artifact_risk_signals(a.risk_signals)?;
     check_embedded_list_len(
         a.source_agents.len(),
         |l| l.device_agents,
@@ -182,11 +182,7 @@ pub fn proto_to_artifact(a: pb::ArtifactEntry) -> Result<ArtifactEntry, String> 
         total_bytes: a.total_bytes,
         usage_count: a.usage_count,
         pinned: a.pinned,
-        risk_flags: a
-            .risk_flags
-            .into_iter()
-            .filter_map(proto_to_artifact_risk)
-            .collect(),
+        risk_signals,
         device_id: a.device_id,
         device_name: a.device_name,
         user_id: a.user_id,
@@ -305,6 +301,7 @@ pub fn attempt_to_proto(a: &ActionAttempt) -> pb::ActionAttempt {
 }
 
 pub fn proto_to_attempt(a: pb::ActionAttempt) -> Result<ActionAttempt, String> {
+    validate_optional_event_id(&a.id, "attempt.id")?;
     let secondary = capped_collect_from_embedded(
         a.secondary_actions,
         |l| l.attempt_secondary_actions,
@@ -373,6 +370,7 @@ pub fn receipt_to_proto(r: &DecisionReceipt) -> pb::DecisionReceipt {
 }
 
 pub fn proto_to_receipt(r: pb::DecisionReceipt) -> Result<DecisionReceipt, String> {
+    validate_optional_event_id(&r.attempt_id, "receipt.attempt_id")?;
     Ok(DecisionReceipt {
         receipt_id: r.receipt_id,
         attempt_id: r.attempt_id,

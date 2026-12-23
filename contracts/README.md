@@ -16,8 +16,10 @@ Contributors changing behaviour, integrators reading the API, and operators who 
 | [`interface/`](interface/) | Words, icons, colours, routes, shortcuts and brand for every screen |
 | [`scim/`](scim/) | SCIM 2.0 discovery, schemas, resource types, filter rules and endpoints |
 | [`codes/`](codes/) | The register of every `GRDR-<AREA>-<NNNN>` error code |
+| `detect-facts.toml` | How the server turns an ingested action into the fields detection rules read: log source, target fields, actor lineage and analyser tag classes |
 | `http-routes.toml` | Standards-fixed, browser BFF, vendor callback, and probe HTTP routes outside Connect RPC |
 | [`openapi/`](openapi/) | Hand-kept OpenAPI 3.1 specifications for SCIM 2.0 and OAuth 2.0 / OIDC standards routes |
+| [`ocsf/`](ocsf/) | The OCSF 1.9.0 classes and objects Guardrails writes, used to check exported events |
 | [`ops/`](ops/) | Hosted status feed JSON schema |
 | [`lifecycle/`](lifecycle/) | Deprecation schedules and known-issues registers |
 | [`plan/`](plan/) | Build-order, precondition, risk, and spike manifests |

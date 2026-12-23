@@ -60,7 +60,7 @@ fn locked_rules(
 }
 
 /// What the organisation records about a machine, as the enrolment record names it.
-fn capture_level(data: &StoreData, org_id: &str) -> CaptureLevel {
+pub(crate) fn capture_level(data: &StoreData, org_id: &str) -> CaptureLevel {
     match data.effective_compliance_for(org_id).as_ref() {
         Some(compliance) if compliance.capture_level != CAPTURE_METADATA_ONLY => {
             CaptureLevel::Structural
@@ -89,11 +89,11 @@ pub(super) fn unaudited_change(audit: &CodedError, undo: &CodedError) -> CodedEr
 
 fn device_readers(
     credentials: &super::device_credentials::DeviceCredentials,
-    deployment_key_id: &str,
+    issuer: &super::device_credentials::CredentialIssuer,
 ) -> Vec<String> {
-    credentials
-        .deployment_keys
-        .get(deployment_key_id)
+    issuer
+        .deployment_key_id()
+        .and_then(|id| credentials.deployment_keys.get(id))
         .map(|entry| entry.key.readers.clone())
         .unwrap_or_default()
 }
@@ -116,6 +116,7 @@ impl AppState {
         token: &str,
     ) -> Result<SignedEnrolmentOffer, CodedError> {
         let entry = self.active_deployment_key(token, Timestamp::now())?;
+        let fleet_signer = self.fleet_signer()?;
         let trusted = self.trusted_keys();
         let (capture_level, locked_rules) = {
             let guard = self.inner.read().await;
@@ -138,7 +139,7 @@ impl AppState {
             locked_rules,
             requires_approval: entry.key.requires_approval,
         }
-        .sign(&self.signing_key)
+        .sign(fleet_signer)
         .map_err(|_| forbidden("The enrolment offer could not be signed."))
     }
 
@@ -224,12 +225,12 @@ impl AppState {
                     }
                     let org_id = device.org_id.clone();
                     let admission = device.admission;
-                    let key_id = device.deployment_key_id.clone();
-                    let readers = device_readers(credentials, &key_id);
+                    let issuer = device.issuer.clone();
+                    let readers = device_readers(credentials, &issuer);
                     Ok((org_id, admission, readers, left_from))
                 })?
             } else {
-                let readers = device_readers(&snapshot, &device.deployment_key_id);
+                let readers = device_readers(&snapshot, &device.issuer);
                 (device.org_id.clone(), device.admission, readers, None)
             }
         };
@@ -272,7 +273,7 @@ impl AppState {
         use grdr_crypto::SigningKeypair;
         use grdr_model::{TrustedKeyInfo, error::CODE_STORE_IO};
 
-        use super::device_credentials::{CredentialStatus, DeviceCredential};
+        use super::device_credentials::{CredentialIssuer, CredentialStatus, DeviceCredential};
 
         self.update_credentials(|credentials| {
             for device in devices {
@@ -294,7 +295,7 @@ impl AppState {
                             pair.public_key_b64(),
                         ),
                         previous_keys: Vec::new(),
-                        deployment_key_id: "dk_demo".into(),
+                        issuer: CredentialIssuer::DeploymentKey("dk_demo".into()),
                         status: CredentialStatus::Active,
                         org_id: crate::auth::DEFAULT_TENANT.into(),
                         admission: DeviceAdmission::Admitted,
@@ -320,19 +321,20 @@ impl AppState {
                     && device.admission == DeviceAdmission::Pending
                     && matches!(device.status, CredentialStatus::Active)
             })
-            .map(|(id, device)| {
+            .filter_map(|(id, device)| {
+                let deployment_key_id = device.issuer.deployment_key_id()?;
                 let inventory = guard.devices.iter().find(|d| &d.id == id);
-                WaitingDevice {
+                Some(WaitingDevice {
                     device_id: id.clone(),
                     hostname: inventory.map(|d| d.hostname.clone()).unwrap_or_default(),
                     os: inventory.map(|d| d.os.clone()).unwrap_or_default(),
-                    deployment_key_id: device.deployment_key_id.clone(),
+                    deployment_key_id: deployment_key_id.to_owned(),
                     deployment_key_label: credentials
                         .deployment_keys
-                        .get(&device.deployment_key_id)
+                        .get(deployment_key_id)
                         .map(|entry| entry.key.label.clone())
                         .unwrap_or_default(),
-                }
+                })
             })
             .collect();
         waiting.sort_by(|a, b| {

@@ -3,6 +3,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use grdr_agents::{AgentCatalogue, discover_local_agents};
 use grdr_model::{AssuranceLevel, GrantScope, Mode, Verdict};
@@ -16,6 +17,8 @@ use grdr_ui_model::{
     rule_title_in,
 };
 use grdr_ui_model::{detect_locale, say};
+use grdr_wire::data_dirs::state_dir;
+use grdr_wire::host_refusal::read_host_refusal;
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{DaemonHealthSummary, LocalCommandKind, WireEnforcementMode};
 use grdr_wire::peer_auth::Profile;
@@ -110,7 +113,7 @@ pub fn poll_daemon_or_offline(
                 install_profile,
                 os_kind,
                 host,
-                err.to_string(),
+                unreachable_reason(&state_dir(profile), &err),
                 offline_agents,
             );
             app.agent_caller = agent_caller;
@@ -124,11 +127,21 @@ pub fn poll_daemon_or_offline(
                     reference: "daemon-offline".to_owned(),
                     is_shown_in_prompt: false,
                     rule_title: say(detect_locale(), MessageKey::UiNoticeServiceUnreachable, &[]),
+                    requested_by: grdr_model::RequesterContainment::Standard,
                 }],
                 daemon_connected: false,
             }
         }
     }
+}
+
+/// Why the daemon does not answer: the refusal it left behind when it declined to run on this
+/// host, else the connection error.
+pub fn unreachable_reason(state_dir: &Path, err: &TrayError) -> String {
+    read_host_refusal(state_dir).map_or_else(
+        || err.to_string(),
+        |refusal| grdr_strings::sanitize_untrusted_text(&refusal.display()),
+    )
 }
 
 fn scan_local_agents(profile: Profile) -> (Vec<LiveAgentInput>, Vec<AgentStatusVm>) {
@@ -286,6 +299,7 @@ fn query_daemon_snapshot(
             reference: approval.request.id.clone(),
             is_shown_in_prompt: false,
             rule_title: approval.request.rule_title.clone(),
+            requested_by: approval.requested_by,
         })
         .collect();
     for r in raw_receipts {
@@ -307,6 +321,7 @@ fn query_daemon_snapshot(
                 reference: r.receipt_id.clone(),
                 is_shown_in_prompt: false,
                 rule_title: rule_title_in(locale, &rules, &rule_id),
+                requested_by: grdr_model::RequesterContainment::Standard,
             });
         }
         receipts.push(LiveReceiptInput {

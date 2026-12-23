@@ -23,6 +23,7 @@ use crate::approval_ops::{
 use crate::local_queries::{
     handle_list_receipts, handle_local_status, handle_query_history, handle_query_spool,
 };
+use crate::mcp_obs::handle_mcp_observation_frame;
 use crate::p8_scrub::scrub_p8_text;
 use crate::sensor_ingest::handle_sensor_ingest_frame;
 use crate::state::{AuthenticatedClientInfo, CallerPrincipal, DaemonState, DecisionOrigin};
@@ -106,6 +107,17 @@ pub fn handle_authenticated_client<S: FrameStream>(
                     client.decide_origin,
                 );
             }
+            Some(WirePayload::McpObservation(obs)) if service == EndpointServiceKind::Decide => {
+                handle_mcp_observation_frame(
+                    &mut chan,
+                    stream_id,
+                    &obs,
+                    state,
+                    &clock,
+                    &client.principal,
+                    client.decide_origin,
+                );
+            }
             Some(WirePayload::DecideRequest(req))
                 if service == EndpointServiceKind::SensorIngest =>
             {
@@ -117,6 +129,32 @@ pub fn handle_authenticated_client<S: FrameStream>(
                     &clock,
                     &client.principal,
                 ) {
+                    break;
+                }
+            }
+            Some(WirePayload::BrowserHelloRequest(req))
+                if service == EndpointServiceKind::Decide =>
+            {
+                let reply = browser_reply(
+                    crate::browser_host::handle_browser_hello(state, &req, &client.principal),
+                    WirePayload::BrowserHelloResponse,
+                );
+                if chan
+                    .send_frame(WireFrame::with_payload(stream_id, 0, reply))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Some(WirePayload::BrowserEvent(req)) if service == EndpointServiceKind::Decide => {
+                let reply = browser_reply(
+                    crate::browser_host::handle_browser_event(state, &req, &client.principal),
+                    WirePayload::BrowserEventAck,
+                );
+                if chan
+                    .send_frame(WireFrame::with_payload(stream_id, 0, reply))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -152,6 +190,17 @@ pub fn handle_authenticated_client<S: FrameStream>(
             }
             None => break,
         }
+    }
+}
+
+fn browser_reply<T>(result: Result<T, String>, wrap: fn(T) -> WirePayload) -> WirePayload {
+    match result {
+        Ok(frame) => wrap(frame),
+        Err(err) => WirePayload::Error(ErrorFrame {
+            code: crate::browser_host::CODE_BROWSER_HOST.to_owned(),
+            message: scrub_p8_text(&err),
+            retryable: false,
+        }),
     }
 }
 
@@ -204,6 +253,7 @@ pub(crate) fn handle_decide_frame<S: FrameStream>(
             claimed_session_id: (!req.session_id.trim().is_empty())
                 .then(|| req.session_id.trim().to_owned()),
             root_session_id: None,
+            approval_denied: false,
         },
     };
     if let Err(err) = chan.send_frame(WireFrame::with_payload(

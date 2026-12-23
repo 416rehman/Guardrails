@@ -13,6 +13,14 @@ pub enum ResponseEnvelope {
     ContinuePermission,
     DecisionReason,
     PermissionDecision,
+    CancelFlag,
+}
+
+/// How the agent learns that its action is blocked; the exit status or the reply alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockSignal {
+    ExitCode,
+    Reply,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +39,7 @@ pub struct DialectSpec {
     pub event_hints: &'static [&'static str],
     pub tool_hints: &'static [&'static str],
     pub response_format: ResponseEnvelope,
+    pub block_signal: BlockSignal,
     pub observe_response: NativeResponse,
     pub modify_field: &'static str,
     pub default_event: &'static str,
@@ -43,12 +52,16 @@ pub enum FieldSlot {
     Event,
     FallbackEvent,
     Tool,
+    McpServer,
     Session,
     Command,
     FilePath,
     Url,
     Cwd,
     Prompt,
+    SearchGlob,
+    SearchExclude,
+    SearchHidden,
 }
 
 /// The keys that name one fact at the payload root and inside the tool's input object.
@@ -75,10 +88,14 @@ pub struct ActionClassificationSpec {
     pub write_exact: &'static [&'static str],
     pub write_substrings: &'static [&'static str],
     pub write_events: &'static [&'static str],
+    pub read_exact: &'static [&'static str],
     pub read_substrings: &'static [&'static str],
     pub read_events: &'static [&'static str],
     pub net_substrings: &'static [&'static str],
     pub mcp_substrings: &'static [&'static str],
+    pub spawn_exact: &'static [&'static str],
+    pub skill_exact: &'static [&'static str],
+    pub non_tool_events: &'static [&'static str],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,6 +240,7 @@ mod tests {
                 event_hints: EMPTY_LIST,
                 tool_hints: EMPTY_LIST,
                 response_format: ResponseEnvelope::DecisionReason,
+                block_signal: BlockSignal::ExitCode,
                 observe_response: NativeResponse {
                     stdout: "",
                     exit_code: 0,
@@ -239,6 +257,7 @@ mod tests {
                 event_hints: SHARED_HINT,
                 tool_hints: EMPTY_LIST,
                 response_format: ResponseEnvelope::DecisionReason,
+                block_signal: BlockSignal::ExitCode,
                 observe_response: NativeResponse {
                     stdout: "",
                     exit_code: 0,

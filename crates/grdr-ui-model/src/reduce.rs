@@ -188,7 +188,7 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
                 .first_run
                 .steps
                 .iter_mut()
-                .find(|s| s.id == "turn-on-protection")
+                .find(|s| s.id == "confirm-mode")
             {
                 step.state = SetupStepState::Done;
             }
@@ -479,18 +479,52 @@ pub fn rollback_failed_effect(app: &mut AppVm, effect: &Effect, previous: &AppVm
 #[cfg(test)]
 mod tests {
     use super::*;
+    use grdr_schema::setup::{SetupLists, SetupPersona};
+    use grdr_strings::Locale;
 
     #[test]
-    fn first_run_opens_with_three_of_six_steps_ticked() {
+    fn first_run_steps_come_from_the_declared_developer_list() {
         let vm = AppVm::demo();
-        assert_eq!(vm.first_run.steps.len(), 6);
-        let done = vm
-            .first_run
-            .steps
+        let declared = SetupLists::embedded().expect("setup list");
+        let ids: Vec<&str> = vm.first_run.steps.iter().map(|s| s.id.as_str()).collect();
+        let want: Vec<&str> = declared
+            .steps(SetupPersona::DeveloperDevice)
             .iter()
-            .filter(|s| s.state == SetupStepState::Done)
-            .count();
-        assert_eq!(done, 3);
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(ids, want);
+    }
+
+    #[test]
+    fn a_step_is_done_only_when_its_fact_is_read() {
+        let steps = crate::sync_project::build_setup_steps(
+            Locale::EnUs,
+            &crate::sync_project::SetupFacts {
+                reachable: true,
+                agents_found: 0,
+                profile: InstallProfile::User,
+                has_receipts: false,
+                grant_count: 0,
+                rules_reported: false,
+            },
+        );
+        assert!(steps.iter().all(|s| s.state != SetupStepState::Done));
+        let unreachable = crate::sync_project::build_setup_steps(
+            Locale::EnUs,
+            &crate::sync_project::SetupFacts {
+                reachable: false,
+                agents_found: 9,
+                profile: InstallProfile::Protected,
+                has_receipts: true,
+                grant_count: 3,
+                rules_reported: true,
+            },
+        );
+        assert!(
+            unreachable
+                .iter()
+                .all(|s| s.state == SetupStepState::NotChecked)
+        );
     }
 
     #[test]

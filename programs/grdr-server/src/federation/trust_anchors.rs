@@ -12,6 +12,7 @@ use grdr_egress::{EgressPolicy, HttpRequest, validate_url};
 use grdr_identity::ceiling_ref::is_safe_resource_string;
 use grdr_identity::http_security::validate_exact_endpoint_url;
 use grdr_identity::jwt_keys::{ExternalJwkSet, OkpEd25519Jwk};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -19,19 +20,28 @@ use url::{Host, Url};
 
 use crate::auth::AuthContext;
 
+use super::attestation::{self, HardwareTrustRoot};
+use super::enrol_commit::{audit_entry, audit_text};
+use super::enrol_rules::RuleSpec;
 use super::runtime::{
-    api_bad_request, api_denied, api_not_found, console_caller, update_tenant_persisted,
+    api_bad_request, api_denied, api_internal, api_not_found, auth_actor, console_caller,
+    update_tenant_persisted,
 };
 use super::types::{FedError, FederationState, TenantFederationState};
 
 const MAX_OIDC_DOCUMENT_BYTES: usize = 1_048_576;
 const MAX_KEYS_PER_ANCHOR: usize = 16;
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
+const AUDIT_ANCHOR_REGISTERED: &str = "identity.trust_anchor.registered";
+const AUDIT_ANCHOR_REMOVED: &str = "identity.trust_anchor.removed";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct WorkloadTrustAnchor {
     source: WorkloadKeySource,
     #[serde(skip)]
     cache: Arc<Mutex<Option<CachedKeys>>>,
+    #[serde(skip)]
+    refresh_lock: Arc<Mutex<()>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -53,7 +63,7 @@ struct DiscoveryDocument {
     jwks_uri: String,
 }
 
-#[derive(Debug, Copy, Clone, Deserialize, Serialize)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum TrustAnchorKind {
     IdpJag,
@@ -69,6 +79,7 @@ pub struct RegisterTrustAnchorRequest {
     jwks: Option<Value>,
     issuer_url: Option<String>,
     hardware_vendor: Option<String>,
+    certificate_pem: Option<String>,
     tenant_id: Option<String>,
 }
 
@@ -80,16 +91,30 @@ pub struct RegisterTrustAnchorResponse {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkloadAnchorRequest {
-    issuer_url: String,
+    kind: Option<TrustAnchorKind>,
+    issuer_url: Option<String>,
+    hardware_vendor: Option<String>,
+    root_id: Option<String>,
     tenant_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct WorkloadAnchorSummary {
-    issuer_url: String,
-    source: &'static str,
+    kind: TrustAnchorKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issuer_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     key_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hardware_vendor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    root_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subject: Option<String>,
 }
 
 impl fmt::Debug for RegisterTrustAnchorRequest {
@@ -100,6 +125,10 @@ impl fmt::Debug for RegisterTrustAnchorRequest {
             .field("jwks", &self.jwks.as_ref().map(|_| "[REDACTED]"))
             .field("issuer_url", &self.issuer_url)
             .field("hardware_vendor", &self.hardware_vendor)
+            .field(
+                "certificate_pem",
+                &self.certificate_pem.as_ref().map(|_| "[REDACTED]"),
+            )
             .field("tenant_id", &self.tenant_id)
             .finish()
     }
@@ -123,20 +152,23 @@ impl WorkloadTrustAnchor {
         match &self.source {
             WorkloadKeySource::Imported(keys) => Ok(Arc::new(keys.clone())),
             WorkloadKeySource::Discovery => {
-                let mut cache = self.cache.lock().await;
-                if let Some(entry) = cache
-                    .as_ref()
-                    .filter(|entry| entry.expires > Instant::now())
-                {
-                    return Ok(Arc::clone(&entry.keys));
+                if let Some(keys) = self.cached_keys().await {
+                    return Ok(keys);
+                }
+                let _refresh = self.refresh_lock.lock().await;
+                if let Some(keys) = self.cached_keys().await {
+                    return Ok(keys);
                 }
                 let discovery_url = format!(
                     "{}/.well-known/openid-configuration",
                     issuer.trim_end_matches('/')
                 );
+                let doc_bytes =
+                    tokio::time::timeout(DISCOVERY_TIMEOUT, fetch_document(&discovery_url))
+                        .await
+                        .map_err(|_| lookup_failed())??;
                 let discovery: DiscoveryDocument =
-                    serde_json::from_slice(&fetch_document(&discovery_url).await?)
-                        .map_err(|_| lookup_failed())?;
+                    serde_json::from_slice(&doc_bytes).map_err(|_| lookup_failed())?;
                 if discovery.issuer != issuer
                     || !is_safe_resource_string(&discovery.jwks_uri)
                     || validate_exact_endpoint_url(&discovery.jwks_uri, false).is_err()
@@ -145,12 +177,15 @@ impl WorkloadTrustAnchor {
                         "OIDC discovery issuer does not match registered issuer or has invalid jwks_uri",
                     ));
                 }
-                let jwks = serde_json::from_slice(&fetch_document(&discovery.jwks_uri).await?)
-                    .map_err(|_| lookup_failed())?;
+                let jwks_bytes =
+                    tokio::time::timeout(DISCOVERY_TIMEOUT, fetch_document(&discovery.jwks_uri))
+                        .await
+                        .map_err(|_| lookup_failed())??;
+                let jwks = serde_json::from_slice(&jwks_bytes).map_err(|_| lookup_failed())?;
                 let keys = ExternalJwkSet::from_public_json(&jwks).map_err(|_| lookup_failed())?;
                 let keys = Arc::new(keys);
                 let expires = Instant::now().checked_add(ttl).ok_or_else(lookup_failed)?;
-                *cache = Some(CachedKeys {
+                *self.cache.lock().await = Some(CachedKeys {
                     expires,
                     keys: Arc::clone(&keys),
                 });
@@ -159,15 +194,28 @@ impl WorkloadTrustAnchor {
         }
     }
 
+    async fn cached_keys(&self) -> Option<Arc<ExternalJwkSet>> {
+        self.cache
+            .lock()
+            .await
+            .as_ref()
+            .filter(|entry| entry.expires > Instant::now())
+            .map(|entry| Arc::clone(&entry.keys))
+    }
+
     fn summary(&self, issuer_url: String) -> WorkloadAnchorSummary {
         let (source, key_ids) = match &self.source {
             WorkloadKeySource::Imported(keys) => ("imported", keys.key_ids()),
             WorkloadKeySource::Discovery => ("discovery", Vec::new()),
         };
         WorkloadAnchorSummary {
-            issuer_url,
-            source,
+            kind: TrustAnchorKind::WorkloadOidc,
+            issuer_url: Some(issuer_url),
+            source: Some(source),
             key_ids,
+            hardware_vendor: None,
+            root_id: None,
+            subject: None,
         }
     }
 }
@@ -285,15 +333,15 @@ pub async fn register_trust_anchor(
         return Err(api_denied("cannot register trust for another organisation"));
     }
     let kind = req.kind;
+    let actor = auth_actor(auth.as_deref());
+    let now = Timestamp::now();
     let kid = if matches!(kind, TrustAnchorKind::WorkloadOidc) {
-        if req.hardware_vendor.is_some() {
+        if req.hardware_vendor.is_some() || req.certificate_pem.is_some() {
             return Err(api_bad_request(
-                "hardware_vendor applies only to hardware_ca anchors",
+                "hardware_vendor and certificate_pem apply only to hardware_ca anchors",
             ));
         }
         let issuer = issuer_url(req.issuer_url.as_deref())?;
-        let server_issuer = st.runtime.read().await.issuer_url.clone();
-        reject_self_issuer(&issuer, &server_issuer)?;
         let imported = match (req.jwks, req.jwk) {
             (Some(keys), None) => Some(keys),
             (None, Some(key)) => Some(serde_json::json!({"keys": [key]})),
@@ -311,8 +359,12 @@ pub async fn register_trust_anchor(
         let anchor = WorkloadTrustAnchor {
             source,
             cache: Arc::default(),
+            refresh_lock: Arc::default(),
         };
+        let mut store = st.app.inner.write().await;
         let mut rt = st.runtime.write().await;
+        reject_self_issuer(&issuer, &rt.issuer_url)?;
+        let prev_tenant = rt.tenants.get(&ctx.tenant_id).cloned();
         let max_workload_issuers = rt.limits.federation.max_workload_issuers;
         update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
             ensure_map_capacity(
@@ -320,20 +372,77 @@ pub async fn register_trust_anchor(
                 &issuer,
                 max_workload_issuers,
             )?;
-            tenant.workload_trust_anchors.insert(issuer, anchor);
+            tenant.workload_trust_anchors.insert(issuer.clone(), anchor);
             Ok(())
         })?;
+        append_anchor_audit_or_rollback(
+            &st,
+            &mut store,
+            &mut rt,
+            AnchorAudit {
+                tenant_id: &ctx.tenant_id,
+                prev_tenant,
+                kind: AUDIT_ANCHOR_REGISTERED,
+                actor,
+                target: &issuer,
+                summary: format!("Registered workload_oidc anchor `{}`", audit_text(&issuer)),
+                now,
+            },
+        )?;
         kid
-    } else {
+    } else if matches!(kind, TrustAnchorKind::HardwareCa) {
+        let vendor_name = req.hardware_vendor.clone().unwrap_or_default();
+        let mut store = st.app.inner.write().await;
         let mut rt = st.runtime.write().await;
+        let prev_tenant = rt.tenants.get(&ctx.tenant_id).cloned();
+        let max_vendors = attestation::VENDORS.len();
+        let max_roots = rt.limits.federation.max_hardware_roots;
+        let id = update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
+            register_hardware_root(tenant, req, max_vendors, max_roots)
+        })?;
+        append_anchor_audit_or_rollback(
+            &st,
+            &mut store,
+            &mut rt,
+            AnchorAudit {
+                tenant_id: &ctx.tenant_id,
+                prev_tenant,
+                kind: AUDIT_ANCHOR_REGISTERED,
+                actor,
+                target: &id,
+                summary: format!(
+                    "Registered hardware_ca root `{}` for `{}`",
+                    audit_text(&id),
+                    audit_text(&vendor_name)
+                ),
+                now,
+            },
+        )?;
+        Some(id)
+    } else {
+        let mut store = st.app.inner.write().await;
+        let mut rt = st.runtime.write().await;
+        let prev_tenant = rt.tenants.get(&ctx.tenant_id).cloned();
         let max_workload_issuers = rt.limits.federation.max_workload_issuers;
         let server_issuer = rt.issuer_url.clone();
-        Some(update_tenant_persisted(
+        let kid = update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
+            register_ed25519_anchor(tenant, req, max_workload_issuers, &server_issuer)
+        })?;
+        append_anchor_audit_or_rollback(
             &st,
+            &mut store,
             &mut rt,
-            &ctx.tenant_id,
-            |tenant| register_ed25519_anchor(tenant, req, max_workload_issuers, &server_issuer),
-        )?)
+            AnchorAudit {
+                tenant_id: &ctx.tenant_id,
+                prev_tenant,
+                kind: AUDIT_ANCHOR_REGISTERED,
+                actor,
+                target: &kid,
+                summary: format!("Registered {kind:?} anchor `{}`", audit_text(&kid)),
+                now,
+            },
+        )?;
+        Some(kid)
     };
     Ok(Json(RegisterTrustAnchorResponse {
         kind,
@@ -342,12 +451,98 @@ pub async fn register_trust_anchor(
     }))
 }
 
+struct AnchorAudit<'a> {
+    tenant_id: &'a str,
+    prev_tenant: Option<TenantFederationState>,
+    kind: &'a str,
+    actor: &'a str,
+    target: &'a str,
+    summary: String,
+    now: Timestamp,
+}
+
+fn append_anchor_audit_or_rollback(
+    st: &FederationState,
+    store: &mut crate::store::StoreData,
+    rt: &mut super::types::FederationRuntime,
+    audit: AnchorAudit<'_>,
+) -> Result<(), FedError> {
+    let entry = audit_entry(
+        audit.kind,
+        audit.actor,
+        audit.target,
+        audit.summary,
+        audit.tenant_id,
+        audit.now,
+    );
+    if let Err(err) = st.app.append_endpoint_audit(store, &[entry]) {
+        match audit.prev_tenant {
+            Some(previous) => {
+                rt.tenants.insert(audit.tenant_id.to_owned(), previous);
+            }
+            None => {
+                rt.tenants.remove(audit.tenant_id);
+            }
+        }
+        return Err(match st.persist_runtime(rt) {
+            Ok(()) => api_internal(&err.message),
+            Err(rb_err) => api_internal(&format!(
+                "{}; rollback failed: {}",
+                err.message,
+                rb_err.0.message()
+            )),
+        });
+    }
+    Ok(())
+}
+
+fn register_hardware_root(
+    tenant: &mut TenantFederationState,
+    req: RegisterTrustAnchorRequest,
+    max_vendors: usize,
+    max_roots: usize,
+) -> Result<String, FedError> {
+    if req.issuer_url.is_some() || req.jwk.is_some() || req.jwks.is_some() {
+        return Err(api_bad_request(
+            "a hardware_ca anchor is a certificate_pem root, not a key or issuer",
+        ));
+    }
+    let vendor = req
+        .hardware_vendor
+        .as_deref()
+        .filter(|vendor| attestation::vendor(vendor).is_some())
+        .ok_or_else(|| api_bad_request("hardware_vendor is not a supported attestation vendor"))?;
+    let pem = req
+        .certificate_pem
+        .as_deref()
+        .ok_or_else(|| api_bad_request("a hardware_ca anchor requires certificate_pem"))?;
+    let root = HardwareTrustRoot::from_pem(pem, Timestamp::now().as_second())
+        .map_err(|error| api_bad_request(error.reason()))?;
+    ensure_map_capacity(&tenant.trusted_hardware_roots, vendor, max_vendors)?;
+    let roots = tenant
+        .trusted_hardware_roots
+        .entry(vendor.to_owned())
+        .or_default();
+    if roots.len() >= max_roots && !roots.iter().any(|existing| existing.id == root.id) {
+        return Err(api_denied("per-vendor attestation root capacity reached"));
+    }
+    roots.retain(|existing| existing.id != root.id);
+    let id = root.id.clone();
+    roots.push(root);
+    Ok(id)
+}
+
 fn register_ed25519_anchor(
     tenant: &mut TenantFederationState,
     req: RegisterTrustAnchorRequest,
     max_issuers: usize,
     server_issuer: &str,
 ) -> Result<String, FedError> {
+    if req.certificate_pem.is_some() {
+        return Err(api_bad_request(
+            "certificate_pem applies only to hardware_ca anchors",
+        ));
+    }
     if req.jwks.is_some() {
         return Err(api_bad_request(
             "this trust anchor requires one JWK, not jwks",
@@ -385,25 +580,10 @@ fn register_ed25519_anchor(
             ensure_map_capacity(&tenant.trusted_ssf_keys_by_issuer, &issuer, max_issuers)?;
             tenant.trusted_ssf_keys_by_issuer.entry(issuer).or_default()
         }
-        TrustAnchorKind::HardwareCa => {
-            if req.issuer_url.is_some() {
-                return Err(api_bad_request(
-                    "issuer_url does not apply to hardware_ca anchors",
-                ));
-            }
-            let vendor = req
-                .hardware_vendor
-                .filter(|v| matches!(v.as_str(), "tpm2" | "apple_secure_enclave" | "mdm_scep_ca"))
-                .ok_or_else(|| {
-                    api_bad_request(
-                        "hardware_vendor must be tpm2, apple_secure_enclave, or mdm_scep_ca",
-                    )
-                })?;
-            ensure_map_capacity(&tenant.trusted_hardware_ca_keys, &vendor, max_issuers)?;
-            tenant.trusted_hardware_ca_keys.entry(vendor).or_default()
-        }
-        TrustAnchorKind::WorkloadOidc => {
-            return Err(api_bad_request("workload anchors require a key source"));
+        TrustAnchorKind::HardwareCa | TrustAnchorKind::WorkloadOidc => {
+            return Err(api_bad_request(
+                "this trust anchor needs its own key source",
+            ));
         }
     };
     if keys.len() >= MAX_KEYS_PER_ANCHOR && !keys.iter().any(|key| key.kid == kid) {
@@ -421,17 +601,29 @@ pub async fn list_trust_anchors(
     st.ensure_healthy()?;
     let ctx = console_caller(auth.as_deref())?;
     let rt = st.runtime.read().await;
-    Ok(Json(
-        rt.tenant(&ctx.tenant_id)
-            .map(|tenant| {
-                tenant
-                    .workload_trust_anchors
-                    .iter()
-                    .map(|(issuer, anchor)| anchor.summary(issuer.clone()))
-                    .collect()
-            })
-            .unwrap_or_default(),
-    ))
+    let mut out = Vec::new();
+    if let Some(tenant) = rt.tenant(&ctx.tenant_id) {
+        out.extend(
+            tenant
+                .workload_trust_anchors
+                .iter()
+                .map(|(issuer, anchor)| anchor.summary(issuer.clone())),
+        );
+        for (vendor, roots) in &tenant.trusted_hardware_roots {
+            for root in roots {
+                out.push(WorkloadAnchorSummary {
+                    kind: TrustAnchorKind::HardwareCa,
+                    issuer_url: None,
+                    source: None,
+                    key_ids: Vec::new(),
+                    hardware_vendor: Some(vendor.clone()),
+                    root_id: Some(root.id.clone()),
+                    subject: Some(root.subject.clone()),
+                });
+            }
+        }
+    }
+    Ok(Json(out))
 }
 
 pub async fn remove_trust_anchor(
@@ -448,15 +640,164 @@ pub async fn remove_trust_anchor(
     {
         return Err(api_denied("cannot remove trust for another organisation"));
     }
+    let actor = auth_actor(auth.as_deref());
+    let now = Timestamp::now();
+    let mut store = st.app.inner.write().await;
     let mut rt = st.runtime.write().await;
-    update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
-        tenant
-            .workload_trust_anchors
-            .remove(&req.issuer_url)
-            .ok_or_else(|| api_not_found("workload issuer not registered"))?;
-        Ok(())
-    })?;
+    let prev_tenant = rt.tenants.get(&ctx.tenant_id).cloned();
+    let has_hardware_fields = req.hardware_vendor.is_some() || req.root_id.is_some();
+    match req.kind {
+        Some(TrustAnchorKind::HardwareCa) => {
+            if req.issuer_url.is_some() {
+                return Err(api_bad_request(
+                    "provide hardware_vendor and root_id for hardware_ca removal",
+                ));
+            }
+        }
+        Some(TrustAnchorKind::WorkloadOidc) => {
+            if has_hardware_fields {
+                return Err(api_bad_request(
+                    "hardware_vendor and root_id apply only to hardware_ca removal",
+                ));
+            }
+        }
+        Some(TrustAnchorKind::IdpJag | TrustAnchorKind::SsfTransmitter) => {
+            return Err(api_bad_request(
+                "remove_trust_anchor supports workload_oidc and hardware_ca anchors",
+            ));
+        }
+        None if has_hardware_fields && req.issuer_url.is_some() => {
+            return Err(api_bad_request(
+                "provide either issuer_url or hardware_vendor and root_id",
+            ));
+        }
+        None => {}
+    }
+    let is_hardware = req.kind == Some(TrustAnchorKind::HardwareCa) || has_hardware_fields;
+    if is_hardware {
+        let vendor = req
+            .hardware_vendor
+            .as_deref()
+            .filter(|v| attestation::vendor(v).is_some())
+            .ok_or_else(|| api_bad_request("hardware_vendor is required"))?;
+        let root_id = req
+            .root_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| api_bad_request("root_id is required"))?;
+        let removed_rules = update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
+            let roots = tenant
+                .trusted_hardware_roots
+                .get_mut(vendor)
+                .ok_or_else(|| api_not_found("hardware attestation root not found"))?;
+            let before = roots.len();
+            roots.retain(|root| root.id != root_id);
+            if roots.len() == before {
+                return Err(api_not_found("hardware attestation root not found"));
+            }
+            let vendor_empty = roots.is_empty();
+            if vendor_empty {
+                tenant.trusted_hardware_roots.remove(vendor);
+            }
+            Ok(prune_hardware_rules(tenant, vendor, root_id, vendor_empty))
+        })?;
+        let summary = format!(
+            "Removed hardware_ca root `{}` for `{}` ({removed_rules} rule(s) removed)",
+            audit_text(root_id),
+            audit_text(vendor)
+        );
+        append_anchor_audit_or_rollback(
+            &st,
+            &mut store,
+            &mut rt,
+            AnchorAudit {
+                tenant_id: &ctx.tenant_id,
+                prev_tenant,
+                kind: AUDIT_ANCHOR_REMOVED,
+                actor,
+                target: root_id,
+                summary,
+                now,
+            },
+        )?;
+    } else {
+        let issuer = req
+            .issuer_url
+            .as_deref()
+            .filter(|url| !url.trim().is_empty())
+            .ok_or_else(|| api_bad_request("issuer_url is required"))?;
+        let removed_rules = update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
+            tenant
+                .workload_trust_anchors
+                .remove(issuer)
+                .ok_or_else(|| api_not_found("workload issuer not registered"))?;
+            Ok(prune_workload_rules(tenant, issuer))
+        })?;
+        let summary = format!(
+            "Removed workload_oidc anchor `{}` ({removed_rules} rule(s) removed)",
+            audit_text(issuer)
+        );
+        append_anchor_audit_or_rollback(
+            &st,
+            &mut store,
+            &mut rt,
+            AnchorAudit {
+                tenant_id: &ctx.tenant_id,
+                prev_tenant,
+                kind: AUDIT_ANCHOR_REMOVED,
+                actor,
+                target: issuer,
+                summary,
+                now,
+            },
+        )?;
+    }
     Ok(Json(()))
+}
+
+fn prune_workload_rules(tenant: &mut TenantFederationState, removed_issuer: &str) -> usize {
+    let mut removed = 0usize;
+    tenant.enrolment_rules.retain(|_, rule| match &rule.spec {
+        RuleSpec::WorkloadOidc { issuer, .. } if issuer == removed_issuer => {
+            removed = removed.saturating_add(1);
+            false
+        }
+        _ => true,
+    });
+    removed
+}
+
+fn prune_hardware_rules(
+    tenant: &mut TenantFederationState,
+    vendor: &str,
+    removed_root_id: &str,
+    vendor_empty: bool,
+) -> usize {
+    let mut removed = 0usize;
+    tenant
+        .enrolment_rules
+        .retain(|_, rule| match &mut rule.spec {
+            RuleSpec::AttestedHardware {
+                hardware_vendor,
+                accepted_root_ids,
+                ..
+            } if hardware_vendor == vendor => {
+                if vendor_empty {
+                    removed = removed.saturating_add(1);
+                    return false;
+                }
+                if !accepted_root_ids.is_empty() {
+                    accepted_root_ids.retain(|id| id != removed_root_id);
+                    if accepted_root_ids.is_empty() {
+                        removed = removed.saturating_add(1);
+                        return false;
+                    }
+                }
+                true
+            }
+            _ => true,
+        });
+    removed
 }
 
 #[cfg(test)]

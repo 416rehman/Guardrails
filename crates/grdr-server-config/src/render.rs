@@ -140,6 +140,7 @@ pub fn is_unconfigured_defaults(path: &Path, trust: BootFileTrust<'_>) -> Result
         None | Some("127.0.0.1:44444" | "0.0.0.0:44444")
     );
     let storage_empty = parsed.storage.database.dsn_file.is_none()
+        && parsed.storage.database.operator_dsn_file.is_none()
         && parsed.storage.bus.url.is_none()
         && parsed.storage.bus.credentials_file.is_none()
         && parsed.storage.outbox.key_file.is_none()
@@ -148,6 +149,8 @@ pub fn is_unconfigured_defaults(path: &Path, trust: BootFileTrust<'_>) -> Result
         && parsed.storage.object_store.bucket.is_none()
         && parsed.storage.object_store.backup_bucket.is_none()
         && parsed.storage.object_store.region.is_none()
+        && parsed.storage.object_store.prefix.is_none()
+        && parsed.storage.object_store.credentials_file.is_none()
         && parsed.storage.object_store.path_style.is_none();
     let tls_empty = parsed.tls.cert_file.is_none()
         && parsed.tls.key_file.is_none()

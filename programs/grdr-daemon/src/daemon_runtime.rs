@@ -18,10 +18,10 @@ use grdr_wire::messages::EndpointServiceKind;
 use grdr_wire::peer_auth::Profile;
 
 use crate::brand::{BrandIdentity, brand_identity};
-use crate::child_loop::{
-    UpdaterSpecConfig, build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child,
-    resolve_engine_bin, retire_slot, supervise_children,
+use crate::child_args::{
+    UpdaterSpecConfig, build_engine_args, build_updater_spec, reconcile_updater_child,
 };
+use crate::child_loop::{kill_slot, resolve_engine_bin, retire_slot, supervise_children};
 use crate::cli_startup::{has_protected_override, resolve_dirs, resolve_profile};
 use crate::engine_snapshot::initialize_engine_child;
 use crate::enrolment_record::UplinkOverrides;
@@ -75,12 +75,10 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     let engine_bin =
         resolve_engine_bin(args.engine_bin.clone(), install_profile, Some(&state_dir))?;
     let key_scope = crate::dir_guard::key_scope_for_profile(install_profile);
-    crate::dir_guard::ensure_data_dir_for_state(
-        &data_dir,
-        &state_dir,
-        crate::dir_guard::DirTrust::for_profile(install_profile),
-    )
-    .map_err(DaemonError::InitFailed)?;
+    let dir_trust = crate::dir_guard::DirTrust::for_profile(install_profile);
+    crate::dir_guard::ensure_data_dir_for_state(&data_dir, &state_dir, dir_trust)
+        .map_err(DaemonError::InitFailed)?;
+    crate::session_host::refuse_multi_session_host(&state_dir, dir_trust)?;
     let data_dir_lock = crate::data_dir_lock::lock_data_dir(
         &data_dir,
         crate::dir_guard::DirTrust::for_profile(install_profile),
@@ -106,6 +104,15 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     report_scm_state(ScmState::StartPending, 0)
         .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
     let is_protected = profile == Profile::Protected;
+    #[cfg(windows)]
+    let win_egress = if is_protected {
+        Some(Arc::new(
+            crate::win_egress::DaemonWfpEgress::activate_protected()
+                .map_err(DaemonError::InitFailed)?,
+        ))
+    } else {
+        None
+    };
     let update_authority = resolve_effective_update_authority(is_protected, &data_dir, &state_dir);
     let workers = resolve_worker_bins(
         WorkerOverrides {
@@ -130,10 +137,15 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         },
     )
     .map_err(DaemonError::InitFailed)?;
+    #[cfg(windows)]
+    {
+        uplink = uplink.with_windows_egress(win_egress.clone());
+    }
     crate::enrol_join::resume_at_boot(&state);
     uplink
         .start(&state, &cli_pinned_keys)
         .map_err(DaemonError::InitFailed)?;
+    state.reload_provider_broker();
     let device_id = state.device_id();
     let hostname = state
         .inner
@@ -172,6 +184,8 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             ladder_path: data_dir.join("engine-ladder.bin"),
             protected_profile: is_protected,
             helper_bins: workers.infer.iter().cloned().collect(),
+            #[cfg(windows)]
+            windows_egress: win_egress.clone(),
         };
         let child = SupervisedChild::spawn(&spec, now_wall())
             .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
@@ -192,7 +206,8 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             .effective_deployment_id()
             .map_err(DaemonError::InitFailed)?
             .map(ToOwned::to_owned);
-        let spec = build_updater_spec(
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut spec = build_updater_spec(
             updater_path,
             UpdaterSpecConfig {
                 state_dir: &state_dir,
@@ -202,6 +217,10 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
                 authority: update_authority,
             },
         )?;
+        #[cfg(windows)]
+        {
+            spec.windows_egress = win_egress.clone();
+        }
         let child = SupervisedChild::spawn(&spec, now_wall())
             .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
         if let Ok(mut slot) = state.updater_child.lock() {
@@ -222,6 +241,8 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             http_port: args.proxy_http_port,
             tunnel_port: args.proxy_tunnel_port,
             state_dir: state_dir.clone(),
+            #[cfg(windows)]
+            windows_egress: win_egress.clone(),
         });
     }
 

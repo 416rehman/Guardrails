@@ -1,0 +1,13 @@
+id = "grdr.artifact-inspection"
+version = "1.0.0"
+kind = "intel"
+per_person_scoring = false
+commands = []
+executables = []
+urls = []
+env_vars_to_set = []
+mcp_servers_to_start = []
+
+[[reads]]
+path = "artifact.digest"
+data_class = "structural"

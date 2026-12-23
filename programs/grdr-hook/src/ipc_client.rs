@@ -448,6 +448,8 @@ fn build_bounded_decide_request(
             emitted_mono_ms: now_mono,
             tool_name: input.tool_name.clone(),
             raw_payload: input.raw_payload.clone().into_bytes(),
+            search_rules: input.search_rules.clone(),
+            search_hidden: input.search_hidden,
             ..Default::default()
         }),
     );
@@ -459,7 +461,9 @@ fn build_bounded_decide_request(
     Ok(frame)
 }
 
-fn recv_non_credit_frame<S: grdr_wire::peer_auth::FrameStream + TimeoutConfigurableStream>(
+pub(crate) fn recv_non_credit_frame<
+    S: grdr_wire::peer_auth::FrameStream + TimeoutConfigurableStream,
+>(
     chan: &mut grdr_wire::peer_auth::AuthenticatedChannel<S>,
     deadline: Instant,
     timeout_label: &str,

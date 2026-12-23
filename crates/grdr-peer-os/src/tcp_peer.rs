@@ -276,7 +276,8 @@ mod tests {
         pid: 4242,
         started_at_ticks: 987_654_321,
     };
-    const SERVICE_PROXY_SID: &str = "S-1-5-80-2776176034-213987419-1168039080-462162903-2092057425";
+    const DAEMON_SERVICE_SID: &str =
+        "S-1-5-80-1751213514-2280101633-2305769311-3210639084-774841110";
     const DESKTOP_USER_A_SID: &str = "S-1-5-21-100-200-300-1001";
     const DESKTOP_USER_B_SID: &str = "S-1-5-21-100-200-300-1002";
     const ENTRA_USER_SID: &str = "S-1-12-1-100-200-300-400";
@@ -284,7 +285,7 @@ mod tests {
     #[test]
     fn windows_sid_parse_accepts_valid_and_rejects_broad_or_malformed() {
         assert!(WindowsSid::parse("S-1-5-18").is_some());
-        assert!(WindowsSid::parse(SERVICE_PROXY_SID).is_some());
+        assert!(WindowsSid::parse(DAEMON_SERVICE_SID).is_some());
         assert!(WindowsSid::parse(DESKTOP_USER_A_SID).is_some());
         assert!(WindowsSid::parse(ENTRA_USER_SID).is_some());
         assert_ne!(
@@ -316,17 +317,8 @@ mod tests {
     fn service_account_sid_matches_declared_guardrails_identities_only() {
         let declared_daemon =
             grdr_wire::windows_identity::derive_windows_service_sid("grdr-daemon").unwrap();
-        let declared_engine =
-            grdr_wire::windows_identity::derive_windows_service_sid("grdr-engine").unwrap();
-        let declared_uplink =
-            grdr_wire::windows_identity::derive_windows_service_sid("grdr-uplink").unwrap();
-        for service_sid in [
-            "S-1-5-18",
-            declared_daemon.as_str(),
-            declared_engine.as_str(),
-            declared_uplink.as_str(),
-            SERVICE_PROXY_SID,
-        ] {
+        assert_eq!(declared_daemon, DAEMON_SERVICE_SID);
+        for service_sid in ["S-1-5-18", declared_daemon.as_str()] {
             assert!(
                 is_windows_service_account_sid(service_sid),
                 "expected declared service SID match: {service_sid}"
@@ -334,7 +326,11 @@ mod tests {
         }
         let spooler_sid =
             grdr_wire::windows_identity::derive_windows_service_sid("Spooler").unwrap();
-        for non_service_sid in [
+        let retired_sids: Vec<String> = ["grdr-engine", "grdr-uplink", "grdr-proxy"]
+            .into_iter()
+            .map(|name| grdr_wire::windows_identity::derive_windows_service_sid(name).unwrap())
+            .collect();
+        for non_service_sid in retired_sids.iter().map(String::as_str).chain([
             DESKTOP_USER_A_SID,
             ENTRA_USER_SID,
             "S-1-5-32-544",
@@ -345,7 +341,7 @@ mod tests {
             "S-1-5-20",
             "S-1-5-11",
             "S-1-1-0",
-        ] {
+        ]) {
             assert!(
                 !is_windows_service_account_sid(non_service_sid),
                 "expected non-declared SID rejection: {non_service_sid}"
@@ -379,20 +375,11 @@ mod tests {
             {
               "role": "daemon",
               "brand_key": "windows_daemon_service",
-              "account_kind": "local_system",
+              "account_kind": "network_service",
               "start_type": "auto",
               "sid_type": "unrestricted",
               "network": "none",
               "outbound_network": false
-            },
-            {
-              "role": "uplink",
-              "brand_key": "windows_uplink_service",
-              "account_kind": "network_service",
-              "start_type": "demand",
-              "sid_type": "restricted",
-              "network": "outbound_server_and_updates",
-              "outbound_network": true
             }
           ]
         }"#;
@@ -427,7 +414,7 @@ mod tests {
 
     #[test]
     fn protected_service_caller_attributes_desktop_and_entra_users_with_low_or_higher_integrity() {
-        for service_sid in [SERVICE_PROXY_SID, "S-1-5-18"] {
+        for service_sid in [DAEMON_SERVICE_SID, "S-1-5-18"] {
             for (user_sid, integrity_rid) in [
                 (DESKTOP_USER_A_SID, 0x2000),
                 (DESKTOP_USER_B_SID, 0x3000),
@@ -461,8 +448,8 @@ mod tests {
             LoopbackPeerPolicy::ServiceToDesktopUser,
         ] {
             let classified = classify_windows_peer_sid(
-                SERVICE_PROXY_SID,
-                SERVICE_PROXY_SID,
+                DAEMON_SERVICE_SID,
+                DAEMON_SERVICE_SID,
                 Some(0x4000),
                 policy,
                 TEST_PROCESS,
@@ -483,7 +470,7 @@ mod tests {
         // Default SamePrincipalOnly refuses desktop users even when called by a service.
         assert_eq!(
             classify_windows_peer_sid(
-                SERVICE_PROXY_SID,
+                DAEMON_SERVICE_SID,
                 DESKTOP_USER_A_SID,
                 Some(0x2000),
                 LoopbackPeerPolicy::SamePrincipalOnly,
@@ -497,7 +484,7 @@ mod tests {
         for bad_integrity in [Some(0x0000), Some(0x0FFF), None] {
             assert_eq!(
                 classify_windows_peer_sid(
-                    SERVICE_PROXY_SID,
+                    DAEMON_SERVICE_SID,
                     DESKTOP_USER_A_SID,
                     bad_integrity,
                     LoopbackPeerPolicy::ServiceToDesktopUser,
@@ -537,7 +524,7 @@ mod tests {
         ] {
             assert_eq!(
                 classify_windows_peer_sid(
-                    SERVICE_PROXY_SID,
+                    DAEMON_SERVICE_SID,
                     disallowed_peer,
                     Some(0x3000),
                     LoopbackPeerPolicy::ServiceToDesktopUser,

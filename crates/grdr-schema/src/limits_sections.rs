@@ -3,7 +3,10 @@
 
 use crate::limits_activity::{ACTIVITY_KEYS, ACTIVITY_SECTION};
 use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
+use crate::limits_attribution::{ATTRIBUTION_KEYS, ATTRIBUTION_SECTION};
 use crate::limits_connector_wasm::{CONNECTOR_WASM_KEYS, CONNECTOR_WASM_SECTION};
+use crate::limits_detect::{DETECT_TUNING_KEYS, DETECT_TUNING_SECTION};
+use crate::limits_discovery::{DISCOVERY_KEYS, DISCOVERY_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
 use crate::limits_filter::{FILTER_KEYS, FILTER_SECTION};
 use crate::limits_mcp::{MCP_KEYS, MCP_SECTION};
@@ -12,6 +15,7 @@ use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
 use crate::limits_sections_server::SERVER_SECTIONS;
 use crate::limits_session_join::{SESSION_JOIN_KEYS, SESSION_JOIN_SECTION};
 use crate::limits_updater::{UPDATER_KEYS, UPDATER_SECTION};
+use crate::limits_workspace_baseline::{WORKSPACE_BASELINE_KEYS, WORKSPACE_BASELINE_SECTION};
 
 const RETRY_KEYS: &[&str] = &[
     "max_attempts",
@@ -117,10 +121,17 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "helper_exec_wait_ms",
         ],
     ),
+    (DISCOVERY_SECTION, DISCOVERY_KEYS),
     (PROXY_MITM_SECTION, PROXY_MITM_KEYS),
     (MCP_SECTION, MCP_KEYS),
+    (
+        crate::limits_session::SESSION_SECTION,
+        crate::limits_session::SESSION_KEYS,
+    ),
     (SESSION_JOIN_SECTION, SESSION_JOIN_KEYS),
+    (ATTRIBUTION_SECTION, ATTRIBUTION_KEYS),
     (EGRESS_DELIVERY_SECTION, EGRESS_DELIVERY_KEYS),
+    (DETECT_TUNING_SECTION, DETECT_TUNING_KEYS),
     (
         "packs",
         &[
@@ -129,6 +140,14 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "intel_base_max_mb",
             "intel_daily_segment_max_kb",
             "max_pack_bundle_mb",
+            "artifact_inspection_max_kb",
+            "artifact_scan_max_mb",
+            "artifact_scan_max_files",
+            "schedule_windows_per_layer_max",
+            "schedule_ranges_per_window_max",
+            "schedule_windows_per_bundle_max",
+            "org_intel_max_kb",
+            "org_intel_max_files",
             "instruction_max_scan_bytes",
         ],
     ),
@@ -164,6 +183,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ("cli", &["lineage_query_timeout_ms"]),
     (ACTIVITY_SECTION, ACTIVITY_KEYS),
     (FILTER_SECTION, FILTER_KEYS),
+    (WORKSPACE_BASELINE_SECTION, WORKSPACE_BASELINE_KEYS),
     ("broker", &["max_worker_threads"]),
     (
         "broker.circuit_breaker",
@@ -180,6 +200,10 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     (
         crate::limits_docs::DOCS_SECTION,
         crate::limits_docs::DOCS_KEYS,
+    ),
+    (
+        crate::limits_release_tuf::RELEASE_TUF_SECTION,
+        crate::limits_release_tuf::RELEASE_TUF_KEYS,
     ),
 ];
 

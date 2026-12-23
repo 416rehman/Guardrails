@@ -12,15 +12,17 @@ use uuid::Uuid;
 use grdr_broker::{BrokerOutcome, McpBroker};
 use grdr_core::analyze::effects::attach_tool_effects;
 use grdr_core::compile::evaluate_compiled_floor;
-use grdr_core::policy::{ReceiptDigestInput, compute_receipt_digest};
+use grdr_core::policy::{
+    ReceiptDigestInput, compute_receipt_digest, default_mcp_approval_rule_ids,
+};
 use grdr_mcp_proto::{
     McpAttemptContext, McpMethod, McpRequest, ToolDescriptor, mcp_call_to_attempt,
 };
 use grdr_model::eval::ObligationKind;
 use grdr_model::{
     ActionAttempt, ActionClass, CodedError, CompiledFloorTable, ControlPoint, DecisionReceipt,
-    Grant, Mode, PolicyPack, ProvenanceSource, SignatureStatus, TrustedKeyInfo, Verdict,
-    verify_floor_table,
+    Grant, McpAttemptFacts, McpTransport, Mode, PolicyPack, ProvenanceSource, SignatureStatus,
+    TrustedKeyInfo, Verdict, canonicalize_mcp_server_id, verify_floor_table,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_ports::DecisionEnginePort;
@@ -29,14 +31,40 @@ use crate::McpBrokerError;
 use crate::egress_controls::McpRuntimeControls;
 pub use crate::ipc_client::IpcDaemonDecisionSource;
 use crate::pinning::{PinApprovalState, PinRegistry};
+use crate::response_scan::McpResponseObservation;
 
 pub const DEFAULT_DECIDE_TIMEOUT_MS: u64 = 1_500;
 
 pub type DecideFuture<'a> =
     Pin<Box<dyn Future<Output = Result<DecisionReceipt, McpBrokerError>> + Send + 'a>>;
+pub type NotifyFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
+pub type ApprovalProbeFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<bool, McpBrokerError>> + Send + 'a>>;
 
 pub trait AsyncDecisionSource: Send + Sync {
     fn evaluate_attempt<'a>(&'a self, attempt: &'a ActionAttempt) -> DecideFuture<'a>;
+
+    /// Dry-run approval probe used for `tools/list` filtering without recording call receipts.
+    /// Returns `true` when denied by an active MCP approval rule.
+    fn check_mcp_listing_approval<'a>(
+        &'a self,
+        attempt: &'a ActionAttempt,
+    ) -> ApprovalProbeFuture<'a> {
+        Box::pin(async move {
+            let receipt = self.evaluate_attempt(attempt).await?;
+            let approval_rules = default_mcp_approval_rule_ids();
+            Ok(receipt.verdict == Verdict::Deny
+                && receipt
+                    .rule_id
+                    .as_deref()
+                    .is_some_and(|rule| approval_rules.contains(rule)))
+        })
+    }
+
+    fn record_response_facts<'a>(&'a self, _obs: &'a McpResponseObservation) -> NotifyFuture<'a> {
+        Box::pin(async {})
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -45,6 +73,15 @@ pub struct MediationResult {
     pub pin_state: PinApprovalState,
     pub manifest_pinned: bool,
     pub degraded: bool,
+}
+
+/// What the broker holds besides the request: how the server is reached, the signed floor for
+/// degraded mode, and the runtime egress controls.
+#[derive(Clone, Copy)]
+pub struct MediationEnv<'a> {
+    pub transport: McpTransport,
+    pub floor: Option<(&'a CompiledFloorTable, &'a [TrustedKeyInfo])>,
+    pub controls: Option<&'a McpRuntimeControls>,
 }
 
 struct PreResolvedEngine {
@@ -66,29 +103,22 @@ impl DecisionEnginePort for PreResolvedEngine {
 }
 
 /// Evaluates an MCP request through pin verification, shadowing check, poisoning check,
-/// async daemon decision (or verified D-14 signed floor fallback), and `grdr_broker::McpBroker`.
-pub async fn mediate_mcp_request<S: AsyncDecisionSource>(
-    source: &S,
-    pins: &PinRegistry,
-    req: &McpRequest,
-    desc: Option<&ToolDescriptor>,
-    ctx: &McpAttemptContext,
-    floor: Option<(&CompiledFloorTable, &[TrustedKeyInfo])>,
-) -> Result<MediationResult, McpBrokerError> {
-    mediate_mcp_request_with_controls(source, pins, req, desc, ctx, floor, None).await
-}
-
-/// Evaluates an MCP request with runtime egress controls (honeytokens, clipboard-write `ui.act`,
-/// production targets, and CoW `snapshot` obligation enforcement).
+/// async daemon decision (or verified D-14 signed floor fallback), and `grdr_broker::McpBroker`,
+/// with runtime egress controls (honeytokens, clipboard-write `ui.act`, production targets, and
+/// CoW `snapshot` obligation enforcement). The attempt carries the server's identity and approval.
 pub async fn mediate_mcp_request_with_controls<S: AsyncDecisionSource>(
     source: &S,
     pins: &PinRegistry,
     req: &McpRequest,
     desc: Option<&ToolDescriptor>,
     ctx: &McpAttemptContext,
-    floor: Option<(&CompiledFloorTable, &[TrustedKeyInfo])>,
-    controls: Option<&McpRuntimeControls>,
+    env: MediationEnv<'_>,
 ) -> Result<MediationResult, McpBrokerError> {
+    let MediationEnv {
+        transport,
+        floor,
+        controls,
+    } = env;
     let manifest_pinned = pins.is_manifest_pinned(&ctx.server_name);
     let pin_state = if req.method == McpMethod::ToolsCall {
         let tool = req.tool_name.as_deref().unwrap_or("");
@@ -108,6 +138,14 @@ pub async fn mediate_mcp_request_with_controls<S: AsyncDecisionSource>(
         )
         .map_err(|e| McpBrokerError::FailClosed(e.to_string()))?;
     }
+    attempt_facts(
+        pins,
+        ctx,
+        transport,
+        pin_state == PinApprovalState::ApprovedMatched,
+    )?
+    .stamp(&mut attempt)
+    .map_err(|e| McpBrokerError::Transport(format!("invalid MCP server id: {e}")))?;
 
     let arg_text = format!(
         "{} {} {}",
@@ -115,6 +153,7 @@ pub async fn mediate_mcp_request_with_controls<S: AsyncDecisionSource>(
         req.target_hint.as_deref().unwrap_or(""),
         req.arguments
     );
+    let mut is_prod_target = false;
     if let Some(ctrl) = controls {
         let decoy_hit = ctrl
             .check_honeytokens(&arg_text)
@@ -171,15 +210,23 @@ pub async fn mediate_mcp_request_with_controls<S: AsyncDecisionSource>(
             }
         }
         let target_probe = req.target_hint.as_deref().unwrap_or(&attempt.target);
-        if ctrl.is_production_target(target_probe)
-            || json_has_production_target(&req.arguments, ctrl, 0)
-        {
-            attempt.action_class = ActionClass::DataFlow;
-            attempt.summary = format!("production-target {}", attempt.summary);
-        }
+        is_prod_target = ctrl.is_production_target(target_probe)
+            || json_has_production_target(&req.arguments, ctrl, 0);
     }
 
-    let (mut receipt, degraded) = resolve_with_floor_fallback(source, &attempt, floor).await?;
+    let (mut receipt, mut degraded) = resolve_with_floor_fallback(source, &attempt, floor).await?;
+    if is_prod_target && receipt.verdict != Verdict::Deny {
+        let mut df_attempt = attempt.clone();
+        df_attempt.id = format!("att_{}", Uuid::now_v7().simple());
+        df_attempt.action_class = ActionClass::DataFlow;
+        df_attempt.summary = format!("production-target {}", attempt.summary);
+        let (df_receipt, df_degraded) =
+            resolve_with_floor_fallback(source, &df_attempt, floor).await?;
+        degraded |= df_degraded;
+        if verdict_rank(df_receipt.verdict) > verdict_rank(receipt.verdict) {
+            receipt = df_receipt;
+        }
+    }
 
     let req_needs_snapshot = req
         .arguments
@@ -191,12 +238,26 @@ pub async fn mediate_mcp_request_with_controls<S: AsyncDecisionSource>(
     if let Some(ctrl) = controls
         && receipt.verdict == Verdict::Allow
         && (req_needs_snapshot || receipt_needs_snapshot)
-        && let Err((rule_code, detail)) =
-            ctrl.enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], receipt.verdict)
     {
-        receipt.verdict = Verdict::Deny;
-        receipt.rule_id = Some(rule_code.to_owned());
-        receipt.reason = detail;
+        match grdr_llm_proto::egress_controls::extract_file_targets_from_json(&req.arguments) {
+            Ok(snapshot_targets) => {
+                if let Err((rule_code, detail)) = ctrl.enforce_cow_snapshot_obligation(
+                    &[ObligationKind::Snapshot],
+                    receipt.verdict,
+                    &ctx.session_id,
+                    &snapshot_targets,
+                ) {
+                    receipt.verdict = Verdict::Deny;
+                    receipt.rule_id = Some(rule_code.to_owned());
+                    receipt.reason = detail;
+                }
+            }
+            Err(reason) => {
+                receipt.verdict = Verdict::Deny;
+                receipt.rule_id = Some("policy.obligation-unmet".to_owned());
+                receipt.reason = format!("GRDR-MCP-0007: {reason}");
+            }
+        }
     }
 
     let mut broker = McpBroker::new(PreResolvedEngine { receipt });
@@ -274,6 +335,108 @@ async fn resolve_with_floor_fallback<S: AsyncDecisionSource>(
         ),
         true,
     ))
+}
+
+fn attempt_facts(
+    pins: &PinRegistry,
+    ctx: &McpAttemptContext,
+    transport: McpTransport,
+    tool_approved: bool,
+) -> Result<McpAttemptFacts, McpBrokerError> {
+    let server_id = canonicalize_mcp_server_id(&ctx.server_name)
+        .map_err(|e| McpBrokerError::Transport(format!("invalid MCP server id: {e}")))?;
+    Ok(McpAttemptFacts {
+        server_id,
+        transport,
+        server_pinned: pins.is_manifest_pinned(&ctx.server_name),
+        server_approved: pins.is_server_approved(&ctx.server_name),
+        tool_approved,
+        manifest_hash: pins.manifest_hash(&ctx.server_name).map(str::to_owned),
+    })
+}
+
+const fn verdict_rank(verdict: Verdict) -> u8 {
+    match verdict {
+        Verdict::Allow => 0,
+        Verdict::Modify => 1,
+        Verdict::Defer => 2,
+        Verdict::StepUp => 3,
+        Verdict::Deny => 4,
+    }
+}
+
+/// Checks via a dry-run `tools/list` (`mcp.connect`) probe whether policy denies the server by
+/// one of the pack's approval rules. Fails closed on probe error.
+pub async fn denies_unapproved_server<S: AsyncDecisionSource>(
+    source: &S,
+    pins: &PinRegistry,
+    ctx: &McpAttemptContext,
+    transport: McpTransport,
+) -> bool {
+    let probe = McpRequest {
+        id: None,
+        method: McpMethod::ToolsList,
+        tool_name: None,
+        arguments: serde_json::Value::Null,
+        target_hint: None,
+    };
+    let Ok(mut attempt) = mcp_call_to_attempt(&probe, ctx) else {
+        return true;
+    };
+    attempt.summary = "MCP tools/list server approval check".to_owned();
+    let Ok(facts) = attempt_facts(pins, ctx, transport, false) else {
+        return true;
+    };
+    if facts.stamp(&mut attempt).is_err() {
+        return true;
+    }
+    is_denied_by_approval_rule(source, &attempt).await
+}
+
+/// Checks via a dry-run probe whether policy denies calling `tool` on a server when the tool is
+/// not in the approved manifest. Fails closed on probe error so unapproved tools stay hidden.
+pub async fn denies_unapproved_tool<S: AsyncDecisionSource>(
+    source: &S,
+    pins: &PinRegistry,
+    ctx: &McpAttemptContext,
+    transport: McpTransport,
+    tool: &str,
+) -> bool {
+    let probe = McpRequest {
+        id: None,
+        method: McpMethod::ToolsCall,
+        tool_name: Some(tool.to_owned()),
+        arguments: serde_json::Value::Null,
+        target_hint: None,
+    };
+    let Ok(mut attempt) = mcp_call_to_attempt(&probe, ctx) else {
+        return true;
+    };
+    attempt.summary = "MCP tools/list approval check".to_owned();
+    let Ok(facts) = attempt_facts(pins, ctx, transport, false) else {
+        return true;
+    };
+    if facts.stamp(&mut attempt).is_err() {
+        return true;
+    }
+    is_denied_by_approval_rule(source, &attempt).await
+}
+
+async fn is_denied_by_approval_rule<S: AsyncDecisionSource>(
+    source: &S,
+    attempt: &ActionAttempt,
+) -> bool {
+    match source.check_mcp_listing_approval(attempt).await {
+        Ok(denied) => denied,
+        Err(err) => {
+            tracing::warn!(
+                code = "GRDR-MCP-0007",
+                error = %err,
+                "approval check for tools/list failed; hiding unapproved tool"
+            );
+            true
+        }
+    }
 }
 
 #[must_use]

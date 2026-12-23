@@ -253,6 +253,8 @@ async fn mcp_secrecy_untrusted_wrapping_and_propose_only_mutations() {
     // Direct policy / grant / privacy RPCs via call_read_method are blocked!
     for blocked_rpc in [
         "/grdr.api.policy.v1alpha1.PolicyService/ListPacks",
+        "/grdr.api.policy.v1alpha1.PolicyService/ListOrgIntelPacks",
+        "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
         "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",
         "/grdr.api.tenancy.v1alpha1.UserService/UpdatePrivacyConfig",
     ] {
@@ -1001,7 +1003,7 @@ async fn mcp_inventory_and_coverage_isolate_tenants_and_exclude_unenrolled_devic
             total_bytes: 128,
             usage_count: 1,
             pinned: false,
-            risk_flags: Vec::new(),
+            risk_signals: Vec::new(),
             device_id: id.into(),
             device_name: hostname.into(),
             user_id: Some(user_id.into()),

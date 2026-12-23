@@ -6,7 +6,8 @@
 use grdr_schema::limits::MAX_INSTRUCTION_SCAN_BYTES_CAP;
 use unicode_normalization::UnicodeNormalization as _;
 
-use crate::analyze::mcp_diff::{is_combining_mark, is_invisible_or_bidi_char, map_confusable_char};
+use crate::analyze::mcp_content::is_invisible_or_bidi_char;
+use crate::analyze::mcp_diff::{is_combining_mark, map_confusable_char};
 
 const RAW_SCAN_MULTIPLIER: usize = 4;
 const MAX_PHRASE_NORM_BYTES: usize = 512;

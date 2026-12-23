@@ -36,7 +36,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 | --- | --- | --- |
 | `grdr-kit-schema` | `experimental` | `Verdict-free telemetry kit protobuf and ProtoJSON codecs (contracts/proto/grdr/kit/*).` |
 | `grdr-proto` | `experimental` | `Generated protobuf wire and contract messages (contracts/proto/grdr/*).` |
-| `grdr-schema` | `experimental` | `Embedded Cedar schemas (v1alpha1), operational limits loader, and validation contracts.` |
+| `grdr-schema` | `experimental` | `Embedded Cedar schemas (v1alpha2 runtime), operational limits loader, and validation contracts.` |
 | `grdr-model` | `experimental` | `Domain vocabulary, LogSafe data classification, verdicts, and policy signing extensions.` |
 | `grdr-core` | `experimental` | `Pure evaluation, session state, fastpath compilation, and audit chain verification; Cedar types tracked.` |
 | `grdr-crypto` | `experimental` | `Sole workspace consumer of sha2, ed25519-dalek, chacha20poly1305, and getrandom.` |
@@ -59,7 +59,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 | `grdr-approve` | `experimental` | `OS-native out-of-band and local step-up approval prompt binary.` |
 | `grdr-tray` | `experimental` | `Status indicator tray client binary.` |
 | `protocol:wire` | `experimental` | `crates/grdr-wire (1)` |
-| `protocol:cedar_schema` | `experimental` | `contracts/cedar/v1alpha1.cedarschema (grdr.cedar.v1alpha1)` |
+| `protocol:cedar_schema` | `experimental` | `contracts/cedar/v1alpha2.cedarschema (grdr.cedar.v1alpha2)` |
 | `protocol:limits` | `experimental` | `contracts/limits.toml (grdr.limits.v1alpha1)` |
 | `proto:common.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:entity.v1alpha1` | `experimental` | `contracts/proto/grdr` |
@@ -78,7 +78,6 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 | `proto:ingest.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:fleet.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:bootstrap.v1` | `experimental` | `contracts/proto/grdr` |
-| `proto:embed.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:operator.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:api.activity.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:api.inventory.v1alpha1` | `experimental` | `contracts/proto/grdr` |

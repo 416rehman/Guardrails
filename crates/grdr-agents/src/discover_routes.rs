@@ -17,11 +17,13 @@ use grdr_model::{
 };
 use grdr_ports::{LocalFsPort, validate_safe_rel_path};
 
-use crate::catalogue::AgentManifest;
+use crate::catalogue::{AgentManifest, HookInstallLayout};
+use crate::install_layout;
 use crate::parse::{
     display_path, extract_mcp_servers_by_key, extract_toml_mcp_headers, json_contains_hook_command,
-    read_json,
+    read_json, redact_display_path,
 };
+use crate::parse_yaml_mcp::extract_yaml_mcp_servers;
 use crate::resolved_set::{ResolvedSet, resolved_path};
 use crate::windows_process_parse::{WindowsProcessEntry, executable_basename};
 
@@ -118,7 +120,19 @@ pub(crate) fn scan_manifest_filesystem_routes(
         && validate_safe_rel_path(&manifest.hook.config_rel, false, false, false).is_ok()
     {
         let hook_cfg = home_dir.join(&manifest.hook.config_rel);
-        if fs.is_regular_file_nofollow(&hook_cfg) {
+        if manifest.hook.install_layout != HookInstallLayout::JsonFile {
+            match install_layout::status_installed(manifest, home_dir, hook_command, fs) {
+                Ok(true) => {
+                    matched_routes.push(format!("hook:{}", manifest.hook.config_rel));
+                    *hook_installed = true;
+                }
+                Ok(false) => {}
+                Err(err) => warnings.push(format!(
+                    "Could not inspect hook layout at {} ({err})",
+                    hook_cfg.display()
+                )),
+            }
+        } else if fs.is_regular_file_nofollow(&hook_cfg) {
             matched_routes.push(format!("hook:{}", manifest.hook.config_rel));
             if let Ok(val) = read_json(&hook_cfg, fs)
                 && json_contains_hook_command(&val, &manifest.hook.root_key, hook_command)
@@ -129,19 +143,37 @@ pub(crate) fn scan_manifest_filesystem_routes(
     }
 }
 
-/// Adds one agent's MCP servers to the device inventory and returns how many distinct servers it
-/// declares. A server read from the same real file under the same name, whether through two
-/// routes of one agent or through two agents, is one entry that lists every agent.
+fn is_valid_mcp_server(server: &McpServerEntry, max_field_len: usize) -> bool {
+    !server.name.is_empty()
+        && server.name.len() <= max_field_len
+        && !server.name.chars().any(char::is_control)
+        && server.config_path.len() <= max_field_len
+        && !server.config_path.chars().any(char::is_control)
+}
+
+/// Adds one agent's MCP servers to the device inventory and returns how many distinct valid
+/// servers it declares. A server read from the same real file under the same name, whether through
+/// two routes of one agent or through two agents, is one entry that lists every agent.
+/// Entries with an empty name, fields over `max_field_len` bytes, or control characters are
+/// dropped and counted in `dropped`.
 pub(crate) fn absorb_mcp_servers(
+    fs: &dyn LocalFsPort,
     inventory: &mut ResolvedSet<McpServerEntry>,
     declared: Vec<McpServerEntry>,
+    max_field_len: usize,
+    dropped: &mut usize,
 ) -> usize {
     declared
         .into_iter()
-        .map(|server| {
-            let file = resolved_path(Path::new(&server.config_path));
+        .filter_map(|mut server| {
+            let file = resolved_path(fs, Path::new(&server.config_path));
+            server.config_path = redact_display_path(&server.config_path);
+            if !is_valid_mcp_server(&server, max_field_len) {
+                *dropped = dropped.saturating_add(1);
+                return None;
+            }
             let name = server.name.clone();
-            inventory.absorb(file, &name, server)
+            Some(inventory.absorb(file, &name, server))
         })
         .collect::<BTreeSet<_>>()
         .len()
@@ -202,7 +234,26 @@ fn inspect_config_file(
         }
         return;
     }
+    if ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml") {
+        let safe_path = redact_display_path(&display_path(path));
+        match fs.read_bounded_regular_string(path, MAX_CONFIG_READ_BYTES) {
+            Ok(raw) => {
+                if let Err(err) = extract_yaml_mcp_servers(
+                    &raw,
+                    &manifest.routes.mcp_config_key,
+                    &manifest.name,
+                    path,
+                    mcp_servers,
+                ) {
+                    warnings.push(format!("Could not parse {safe_path} ({err})"));
+                }
+            }
+            Err(_) => warnings.push(format!("Could not read {safe_path} (read error)")),
+        }
+        return;
+    }
     if ext.eq_ignore_ascii_case("json") {
+        let safe_path = redact_display_path(&display_path(path));
         match read_json(path, fs) {
             Ok(val) => {
                 if json_contains_hook_command(&val, &manifest.hook.root_key, hook_command) {
@@ -216,7 +267,7 @@ fn inspect_config_file(
                     mcp_servers,
                 );
             }
-            Err(err) => warnings.push(format!("Could not parse {} ({err})", path.display())),
+            Err(err) => warnings.push(format!("Could not parse {safe_path} ({err})")),
         }
     }
 }
@@ -336,5 +387,74 @@ pub(crate) fn empty_report(device_name: &str, profile: InstallProfile) -> Discov
         scanned_paths: Vec::new(),
         warnings: vec!["Failed loading embedded P14 agent catalogue.".into()],
         scanned_at: Timestamp::now(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalogue::AgentCatalogue;
+    use grdr_ports::RegularEntryKind;
+
+    struct ErrOnInspectFs;
+    impl LocalFsPort for ErrOnInspectFs {
+        fn check_no_ancestor_symlinks(&self, _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn inspect_nofollow(&self, _: &Path) -> Result<RegularEntryKind, String> {
+            Err("permission denied".into())
+        }
+        fn read_bounded_regular_bytes(&self, _: &Path, _: u64) -> Result<Vec<u8>, String> {
+            Err("permission denied".into())
+        }
+        fn read_bounded_regular_string(&self, _: &Path, _: u64) -> Result<String, String> {
+            Err("permission denied".into())
+        }
+        fn read_dir_entries(&self, _: &Path) -> Result<Vec<PathBuf>, String> {
+            Err("permission denied".into())
+        }
+        fn ensure_dir_nofollow(&self, _: &Path, _: bool) -> Result<(), String> {
+            Err("permission denied".into())
+        }
+        fn atomic_write_nofollow(&self, _: &Path, _: &[u8], _: bool) -> Result<(), String> {
+            Err("permission denied".into())
+        }
+        fn remove_regular_file_nofollow(&self, _: &Path) -> Result<(), String> {
+            Err("permission denied".into())
+        }
+    }
+
+    #[test]
+    fn layout_status_errors_are_recorded_in_warnings() {
+        let cat = AgentCatalogue::embedded().unwrap();
+        let cline = cat.resolve("cline").unwrap();
+        let mut matched = Vec::new();
+        let mut primary = None;
+        let mut installed = false;
+        let mut mcp = Vec::new();
+        let mut scanned = Vec::new();
+        let mut warnings = Vec::new();
+        scan_manifest_filesystem_routes(
+            cline,
+            Some(Path::new("/home/u")),
+            None,
+            None,
+            "grdr-hook",
+            &ErrOnInspectFs,
+            &mut matched,
+            &mut primary,
+            &mut installed,
+            &mut mcp,
+            &mut scanned,
+            &mut warnings,
+        );
+        assert!(!installed);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("Could not inspect hook layout")
+                    && w.contains("permission denied")),
+            "{warnings:?}"
+        );
     }
 }

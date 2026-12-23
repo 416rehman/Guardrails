@@ -271,7 +271,10 @@ pub fn parse_posix_with_depth(
                         &mut expanded_total,
                         limits,
                     ) {
-                        Ok(clause) => clauses.push(clause),
+                        Ok(mut clause) => {
+                            clause.subshell_depth = paren_depth;
+                            clauses.push(clause);
+                        }
                         Err(res) => return res,
                     }
                     words.clear();
@@ -365,7 +368,10 @@ pub fn parse_posix_with_depth(
                         &mut expanded_total,
                         limits,
                     ) {
-                        Ok(clause) => clauses.push(clause),
+                        Ok(mut clause) => {
+                            clause.subshell_depth = paren_depth;
+                            clauses.push(clause);
+                        }
                         Err(res) => return res,
                     }
                     words.clear();

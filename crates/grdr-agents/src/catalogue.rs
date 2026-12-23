@@ -11,12 +11,14 @@ use serde::{Deserialize, Serialize};
 use grdr_discover::yaml::parse_yaml;
 use grdr_model::CodedError;
 use grdr_ports::{LocalFsPort, RegularEntryKind};
+use grdr_session_join::HostExclusivity;
 
-use crate::hook_dialects::HookResponseFormat;
+use crate::hook_dialects::{BlockSignal, HookResponseFormat};
 
 pub use crate::blocks_catalogue::{
     BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages,
 };
+pub use crate::catalogue_attribution::{AgentAttributionSpec, HostPlatform, SharedHostSurfaceSpec};
 pub(crate) use crate::catalogue_parse::{
     cat_err, opt_str, parse_agent_map, read_bounded_regular_yaml, req_str, str_list,
     validate_slug_id,
@@ -27,6 +29,15 @@ include!(concat!(env!("OUT_DIR"), "/embedded_agent_catalogue.rs"));
 /// The one extension of a catalogue entry file; the build script and the generators read the same.
 pub const AGENT_ENTRY_EXT: &str = "yaml";
 
+/// The embedded script a catalogue entry names in `hook.script`.
+#[must_use]
+pub fn embedded_hook_script(name: &str) -> Option<&'static str> {
+    EMBEDDED_HOOK_SCRIPTS
+        .iter()
+        .find(|(script, _)| *script == name)
+        .map(|(_, text)| *text)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminConfigPaths {
     pub macos: Option<String>,
@@ -34,13 +45,34 @@ pub struct AdminConfigPaths {
     pub windows: Option<String>,
 }
 
+/// How the scanner reads the path of an artifact route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub enum ArtifactRouteMode {
+    /// Each child folder holding a `SKILL.md` is one artifact.
+    SkillDirs,
+    /// Each child folder is one artifact.
+    PluginDirs,
+    /// Each child file with this extension is one artifact.
+    Files { extension: String },
+    /// The path itself is one artifact file.
+    File,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactRoute {
+    pub path: String,
+    #[serde(flatten)]
+    pub mode: ArtifactRouteMode,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentArtifactRoutes {
-    pub skills: Vec<String>,
-    pub plugins: Vec<String>,
-    pub rules: Vec<String>,
-    pub commands: Vec<String>,
-    pub subagents: Vec<String>,
+    pub skills: Vec<ArtifactRoute>,
+    pub plugins: Vec<ArtifactRoute>,
+    pub rules: Vec<ArtifactRoute>,
+    pub commands: Vec<ArtifactRoute>,
+    pub subagents: Vec<ArtifactRoute>,
     pub transcripts: Vec<String>,
 }
 
@@ -82,12 +114,17 @@ pub enum TimeoutUnit {
     Seconds,
 }
 
+/// Where the agent loads a hook from, and so what the installer writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentFlagMode {
+#[serde(rename_all = "kebab-case")]
+pub enum HookInstallLayout {
+    /// Entries merged into one JSON hooks file at `config_rel`.
     #[default]
-    Append,
-    Omit,
+    JsonFile,
+    /// One executable per event in the directory `config_rel`, named after the event.
+    PerEventExecutable,
+    /// One script module at `config_rel` that the agent loads as a plugin.
+    PluginModule,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +150,7 @@ pub struct HookFormat {
     pub default_event: String,
     pub event_hints: Vec<String>,
     pub tool_hints: Vec<String>,
+    pub block_signal: BlockSignal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +161,10 @@ pub struct HookSpec {
     pub config_format: String,
     pub root_key: String,
     pub version_field: Option<u32>,
+    pub install_layout: HookInstallLayout,
+    /// Name of the embedded script in `packs/catalogue/hook-scripts/` that the installer writes
+    /// for the `per-event-executable` and `plugin-module` layouts.
+    pub script: Option<String>,
     pub entry_style: HookEntryStyle,
     pub matcher: Option<String>,
     pub entry_name: Option<String>,
@@ -131,7 +173,6 @@ pub struct HookSpec {
     pub payload_session_keys: Vec<String>,
     pub timeout_ms: u32,
     pub timeout_unit: TimeoutUnit,
-    pub agent_flag: AgentFlagMode,
     pub fail_mode: String,
     pub mdm_ids: MdmIds,
 }
@@ -195,6 +236,7 @@ pub struct AgentManifest {
     pub adapter: String,
     pub routes: AgentRoutes,
     pub hook: HookSpec,
+    pub attribution: AgentAttributionSpec,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,6 +253,8 @@ impl Default for HookSpec {
             config_format: String::new(),
             root_key: String::new(),
             version_field: None,
+            install_layout: HookInstallLayout::JsonFile,
+            script: None,
             entry_style: HookEntryStyle::MatcherHooks,
             matcher: None,
             entry_name: None,
@@ -219,7 +263,6 @@ impl Default for HookSpec {
             payload_session_keys: Vec::new(),
             timeout_ms: 250,
             timeout_unit: TimeoutUnit::Milliseconds,
-            agent_flag: AgentFlagMode::Append,
             fail_mode: String::new(),
             mdm_ids: MdmIds::default(),
         }
@@ -243,7 +286,7 @@ impl AgentCatalogue {
         Self::from_agents(agents)
     }
 
-    fn from_agents(mut agents: Vec<AgentManifest>) -> Result<Self, CodedError> {
+    pub(crate) fn from_agents(mut agents: Vec<AgentManifest>) -> Result<Self, CodedError> {
         if agents.is_empty() {
             return Err(cat_err(
                 "GRDR-AGENTS-0004",
@@ -396,5 +439,20 @@ impl AgentCatalogue {
     #[must_use]
     pub fn hook_targets(&self) -> Vec<&AgentManifest> {
         self.agents.iter().filter(|a| a.hook.supported).collect()
+    }
+
+    #[must_use]
+    pub fn shared_host_entries(&self) -> Vec<(&AgentManifest, &SharedHostSurfaceSpec)> {
+        self.agents
+            .iter()
+            .flat_map(|agent| {
+                agent
+                    .attribution
+                    .hosts
+                    .iter()
+                    .filter(|host| host.exclusivity == HostExclusivity::SharedHost)
+                    .map(move |host| (agent, host))
+            })
+            .collect()
     }
 }

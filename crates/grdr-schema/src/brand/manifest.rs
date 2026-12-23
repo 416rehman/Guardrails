@@ -78,9 +78,6 @@ pub struct BrandOsIdentity {
     pub macos_esext_bundle_id: String,
     pub windows_service_prefix: String,
     pub windows_daemon_service: String,
-    pub windows_engine_service: String,
-    pub windows_uplink_service: String,
-    pub windows_proxy_service: String,
     pub windows_program_dir: String,
     pub windows_data_dir: String,
     pub windows_driver_altitude: String,
@@ -90,6 +87,8 @@ pub struct BrandOsIdentity {
     /// Folder next to the WSL plug-in that holds the guest helper on the host.
     pub windows_wsl_guest_install_dir: String,
     pub windows_msi_upgrade_code: String,
+    /// Package identity `Name` of the per-user MSIX (design/24 section 3).
+    pub windows_package_name: String,
     pub windows_etw_session_name: String,
     pub windows_etw_session_guid: String,
     pub linux_systemd_unit_prefix: String,
@@ -187,17 +186,12 @@ impl BrandManifest {
         }
     }
 
-    /// The Windows services the installer creates (`deploy/packaging/wix/Package.wxs`), in the
-    /// order a client probes them. Only these names are trusted to host the product's pipe.
+    /// The Windows services the installer creates (`deploy/packaging/wix/Package.wxs`): only the
+    /// daemon, which starts every other program itself. Only this name is trusted to host the
+    /// product's pipe.
     #[must_use]
     pub fn windows_scm_services(&self) -> Vec<String> {
-        let os = &self.os_identity;
-        vec![
-            os.windows_daemon_service.clone(),
-            os.windows_engine_service.clone(),
-            os.windows_uplink_service.clone(),
-            os.windows_proxy_service.clone(),
-        ]
+        vec![self.os_identity.windows_daemon_service.clone()]
     }
 
     /// Registry subkey under `HKLM` where the Windows installer stores product settings

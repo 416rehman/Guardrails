@@ -38,7 +38,10 @@ routes:
   artifacts:
     skills: [.claude/skills, $WORKSPACE/.claude/skills]
     plugins: [.claude/plugins]
-    rules: [.claude/CLAUDE.md, $WORKSPACE/CLAUDE.md, $WORKSPACE/AGENTS.md]
+    rules:
+      - {path: .claude/CLAUDE.md, mode: file}
+      - {path: $WORKSPACE/CLAUDE.md, mode: file}
+      - {path: $WORKSPACE/AGENTS.md, mode: file}
     commands: [.claude/commands, $WORKSPACE/.claude/commands]
     subagents: [.claude/agents, $WORKSPACE/.claude/agents]
     transcripts: [.claude/projects]
@@ -49,21 +52,38 @@ hook:
   config_format: json
   root_key: hooks
   entry_style: matcher-hooks
-  matcher: 'Bash|PowerShell|Read|Write|Edit|MultiEdit|WebFetch|mcp__.*'
-  events: [PreToolUse]
-  all_events: [PreToolUse, PostToolUse, SessionStart, SessionEnd]
+  matcher: '.*'
+  events: [PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SubagentStart, ConfigChange]
+  all_events: [PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SessionEnd, SubagentStart, ConfigChange]
   payload_session_keys: [session_id, sessionId]
   response_format: hook-specific-output
+  block_signal: reply
   observe_response:
     stdout: ""
     exit_code: 0
   modify_field: updatedInput
   default_event: PreToolUse
   event_hints: [UserPromptSubmit, PermissionRequest, ConfigChange]
-  timeout_ms: 250
+  timeout_ms: 5000
   timeout_unit_secs: true
-  append_agent_flag: false
   fail_mode: closed
   mdm_ids:
     plist_domain: com.anthropic.claude-code
     registry_subkey: 'Software\Policies\Anthropic\ClaudeCode'
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: [CLAUDE_CODE_SESSION_ID, TRACEPARENT]
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child
+    - surface: ide-extension
+      shared_host: vscode
+      exclusivity: shared-host
+      min_attribution_grade: 2
+      attribution_scope: instance-level
+      binding_mode: strict-k5-and-direct-child

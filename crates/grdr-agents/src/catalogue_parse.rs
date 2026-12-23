@@ -11,12 +11,14 @@ use grdr_model::CodedError;
 use grdr_ports::LocalFsPort;
 
 use crate::catalogue::{
-    AdminConfigPaths, AgentArtifactRoutes, AgentFlagMode, AgentIcon, AgentManifest, AgentRoutes,
-    AgentSupportTier, HookEntryStyle, HookSpec, MacosSandbox, MdmIds, NativeSandbox,
-    SandboxDelegation, TimeoutUnit,
+    AdminConfigPaths, AgentArtifactRoutes, AgentIcon, AgentManifest, AgentRoutes, AgentSupportTier,
+    HookEntryStyle, HookSpec, MacosSandbox, MdmIds, NativeSandbox, SandboxDelegation, TimeoutUnit,
 };
+use crate::catalogue_attribution::parse_attribution_spec;
+use crate::catalogue_hook::{all_registered_events, parse_hook_script, parse_install_layout};
 use crate::catalogue_keys::check_entry_keys;
 use crate::catalogue_parse_hook::parse_hook_format;
+use crate::catalogue_routes::{SectionDefault, parse_route_list};
 use crate::fs_safe;
 
 const MAX_MANIFEST_BYTES: u64 = 1_048_576;
@@ -266,19 +268,19 @@ pub(crate) fn parse_agent_map(
     } else {
         TimeoutUnit::Milliseconds
     };
-    let agent_flag = if opt_bool(hook_map, "append_agent_flag", true, "GRDR-AGENTS-0004")? {
-        AgentFlagMode::Append
-    } else {
-        AgentFlagMode::Omit
-    };
-
-    let format = parse_hook_format(hook_map, &id)?;
+    let install_layout = parse_install_layout(hook_map, &id)?;
+    let script = parse_hook_script(hook_map, install_layout, &id)?;
+    let events = hook_event_list(hook_map, "events")?;
+    let format = parse_hook_format(hook_map, install_layout, &id)?;
     if format.is_some() && !supported {
         return Err(cat_err(
             "GRDR-AGENTS-0004",
             format!("agent `{id}` declares a hook response_format but hook.supported is false"),
         ));
     }
+
+    let surfaces = str_list(m, "surfaces");
+    let attribution = parse_attribution_spec(m, &id, &surfaces)?;
 
     Ok(AgentManifest {
         support_tier: parse_support_tier(m, &id)?,
@@ -290,7 +292,7 @@ pub(crate) fn parse_agent_map(
         vendor: opt_str(m, "vendor"),
         kind: opt_str(m, "kind"),
         catalogue_tier: opt_str(m, "catalogue_tier"),
-        surfaces: str_list(m, "surfaces"),
+        surfaces,
         declared_action_classes: str_list(m, "declared_action_classes"),
         containment_default: opt_str(m, "containment_default"),
         adapter: opt_str(m, "adapter"),
@@ -302,11 +304,13 @@ pub(crate) fn parse_agent_map(
             config_format: opt_str(hook_map, "config_format"),
             root_key: opt_clean_str(hook_map, "root_key", "GRDR-AGENTS-0004")?.unwrap_or_default(),
             version_field,
+            install_layout,
+            script,
             entry_style,
             matcher: opt_clean_str(hook_map, "matcher", "GRDR-AGENTS-0004")?,
             entry_name: opt_clean_str(hook_map, "entry_name", "GRDR-AGENTS-0004")?,
-            events: hook_event_list(hook_map, "events")?,
-            all_events: hook_event_list(hook_map, "all_events")?,
+            all_events: all_registered_events(&events, hook_event_list(hook_map, "all_events")?),
+            events,
             payload_session_keys: clean_str_list(
                 hook_map,
                 "payload_session_keys",
@@ -314,13 +318,13 @@ pub(crate) fn parse_agent_map(
             )?,
             timeout_ms,
             timeout_unit,
-            agent_flag,
             fail_mode: opt_str(hook_map, "fail_mode"),
             mdm_ids: MdmIds {
                 plist_domain,
                 registry_subkey,
             },
         },
+        attribution,
     })
 }
 
@@ -337,22 +341,15 @@ fn parse_routes_map(
     validate_rel_list(&mcp_config_paths, true, true)?;
 
     let artifacts = AgentArtifactRoutes {
-        skills: art_map.map(|a| str_list(a, "skills")).unwrap_or_default(),
-        plugins: art_map.map(|a| str_list(a, "plugins")).unwrap_or_default(),
-        rules: art_map.map(|a| str_list(a, "rules")).unwrap_or_default(),
-        commands: art_map.map(|a| str_list(a, "commands")).unwrap_or_default(),
-        subagents: art_map
-            .map(|a| str_list(a, "subagents"))
-            .unwrap_or_default(),
+        skills: parse_route_list(art_map, "skills", SectionDefault::SkillDirs)?,
+        plugins: parse_route_list(art_map, "plugins", SectionDefault::PluginDirs)?,
+        rules: parse_route_list(art_map, "rules", SectionDefault::Explicit)?,
+        commands: parse_route_list(art_map, "commands", SectionDefault::MarkdownFiles)?,
+        subagents: parse_route_list(art_map, "subagents", SectionDefault::MarkdownFiles)?,
         transcripts: art_map
             .map(|a| str_list(a, "transcripts"))
             .unwrap_or_default(),
     };
-    validate_rel_list(&artifacts.skills, true, false)?;
-    validate_rel_list(&artifacts.plugins, true, false)?;
-    validate_rel_list(&artifacts.rules, true, false)?;
-    validate_rel_list(&artifacts.commands, true, false)?;
-    validate_rel_list(&artifacts.subagents, true, false)?;
     validate_rel_list(&artifacts.transcripts, true, false)?;
 
     let admin_config_paths = AdminConfigPaths {

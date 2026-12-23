@@ -175,7 +175,11 @@ pub(crate) fn build_attempt(
         },
         session_id: derived_session,
         device_id,
-        device_name: hostname.to_owned(),
+        device_name: if fwd.device_name.is_empty() {
+            hostname.to_owned()
+        } else {
+            fwd.device_name.clone()
+        },
         agent_name: fwd.agent.clone(),
         action_class,
         control_point,
@@ -393,6 +397,7 @@ pub(crate) fn scrub_grants_bundle(
         version: "0.0.0".to_owned(),
         channel: "internal".to_owned(),
         rules: Vec::new(),
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };

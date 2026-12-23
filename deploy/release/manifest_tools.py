@@ -17,6 +17,8 @@ _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+from asset_kind_tools import binaries_target_component
+from chart_tools import validate_oci_digest
 from component_tools import (
     REPO_SLUG_RE,
     ROOT,
@@ -134,12 +136,25 @@ def compute_upgrade_hops(
     return hops
 
 
+def mark_binaries_target(
+    artefact: dict[str, Any], components_cfg: dict[str, Any]
+) -> dict[str, Any]:
+    """Adds the release component file's answer: may a self-updating install install this asset."""
+    component = binaries_target_component(components_cfg, str(artefact["kind"]))
+    marked = {key: value for key, value in artefact.items() if key not in ("binaries_target", "component")}
+    marked["binaries_target"] = component is not None
+    if component is not None:
+        marked["component"] = component
+    return marked
+
+
 def build_release_manifest(
     bundle_version: str,
     commit_sha: str,
     channel: str,
     artefacts: list[dict[str, Any]],
     root: Path = ROOT,
+    component_digests: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     lifecycle = load_lifecycle_contract(root)
     allowed_channels = lifecycle["channels"]["allowed"]
@@ -151,6 +166,8 @@ def build_release_manifest(
         raise ValueError("release manifest requires at least one artefact")
 
     support = load_support_contract(root)
+    components_cfg = load_components_config(root)
+    artefacts = [mark_binaries_target(a, components_cfg) for a in artefacts]
     dist = tomllib.loads((root / "deploy" / "release" / "dist.toml").read_text("utf-8"))
     fips = load_fips_policy(root)
     tuf_path = _confine_repo_path(root, dist["trust"]["initial_root_path"])
@@ -189,6 +206,28 @@ def build_release_manifest(
     min_upgrade_from = f"{t_maj}.{max(0, t_min - max_hop)}.0"
     oidc = _extract_dist_oidc(dist)
 
+    signed_all = all(bool(a.get("sigstore_bundle")) for a in artefacts)
+    components: dict[str, dict[str, Any]] = {
+        "grdr-bundle": {
+            "version": bundle_version,
+            "sha256": bundle_sha256,
+            "signed": signed_all,
+        }
+    }
+    if component_digests:
+        for comp_name, raw_digest in sorted(component_digests.items()):
+            if not isinstance(comp_name, str) or not comp_name or comp_name != comp_name.strip():
+                raise ValueError(f"invalid component name for oci_digest: {comp_name!r}")
+            if comp_name in components:
+                raise ValueError(f"component oci_digest cannot overwrite existing component {comp_name!r}")
+            digest = validate_oci_digest(raw_digest, f"component {comp_name!r} oci_digest")
+            components[comp_name] = {
+                "version": bundle_version,
+                "sha256": digest.removeprefix("sha256:"),
+                "oci_digest": digest,
+                "signed": signed_all,
+            }
+
     return {
         "schema_version": "grdr.release-manifest.v1",
         "bundle_version": bundle_version,
@@ -215,13 +254,7 @@ def build_release_manifest(
             "kubernetes_min": str(support["platform"]["kubernetes"]["supported_versions"][0]),
             "helm_min": str(support["platform"]["kubernetes"]["helm_min_v3"]),
         },
-        "components": {
-            "grdr-bundle": {
-                "version": bundle_version,
-                "sha256": bundle_sha256,
-                "signed": all(bool(a.get("sigstore_bundle")) for a in artefacts),
-            }
-        },
+        "components": components,
         "artefacts": artefacts,
         "upgrade_paths": [
             {
@@ -251,6 +284,13 @@ def build_upgrade_path_doc(
             "helm_min": manifest["compat"]["helm_min"],
         },
     }
+
+
+def unsigned_install_label(components_cfg: dict[str, Any], kind: str) -> str | None:
+    for spec in components_cfg.get("artefact_kinds", {}).values():
+        if spec["kind"] == kind and spec.get("unsigned_label"):
+            return str(spec["unsigned_label"])
+    return None
 
 
 def collect_release_artefacts(
@@ -290,7 +330,10 @@ def collect_release_artefacts(
         }
         if sig_path.is_file():
             entry["sigstore_bundle"] = sig_path.name
-        items.append(entry)
+        label = unsigned_install_label(cfg, kind)
+        if label and not entry["platform_signature_present"]:
+            entry["install_label"] = label
+        items.append(mark_binaries_target(entry, cfg))
 
     if out_file is not None:
         out_file.parent.mkdir(parents=True, exist_ok=True)

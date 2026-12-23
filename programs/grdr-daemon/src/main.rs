@@ -16,13 +16,18 @@ mod approval_streaks;
 mod approvals;
 mod approver_roster;
 mod brand;
+mod browser_host;
+mod browser_policy;
 mod catalogue_guard;
+mod catalogue_packs;
+mod child_args;
 mod child_loop;
 mod cli_args;
 mod cli_startup;
 mod daemon_runtime;
 mod data_dir_lock;
 mod decision;
+mod decision_mcp;
 mod decision_outcome;
 mod dir_guard;
 mod engine_bundle;
@@ -31,7 +36,9 @@ mod engine_snapshot;
 mod enrol_files;
 mod enrol_join;
 mod enrol_settle;
+mod enrol_shed;
 mod enrolment_record;
+mod fleet_root;
 mod fleet_trust;
 mod floor_compiler;
 #[cfg(test)]
@@ -39,11 +46,17 @@ mod floor_grant_tests;
 mod grant_ops;
 mod grant_signer;
 mod intel_packs;
+mod intel_packs_plan;
+mod inventory;
+mod inventory_observations;
+mod inventory_probe;
+mod inventory_scan;
 mod ipc_server;
 mod ladder_codec;
 mod local_dispatch;
 mod local_queries;
 mod managed_config;
+mod mcp_obs;
 #[cfg(target_os = "linux")]
 mod node_fronts;
 #[cfg(target_os = "linux")]
@@ -54,11 +67,14 @@ mod p8_scrub;
 mod peer_lineage;
 mod peer_transport;
 mod pinned_keys;
+mod provider_ipc;
 mod queued_proofs;
 mod receipt_audit;
 #[cfg(test)]
 mod receipt_ownership_tests;
+mod reconcile;
 mod rule_ops;
+mod rule_state_backup;
 mod runtime_loops;
 mod self_test;
 mod sensor_health;
@@ -66,6 +82,7 @@ mod sensor_ingest;
 mod sensor_loop;
 mod server_pins;
 mod session_claims;
+mod session_host;
 mod session_lineage;
 mod session_owners;
 mod snapshot_custody;
@@ -85,6 +102,8 @@ mod update_stage;
 mod uplink;
 mod uplink_launch;
 mod uplink_transport;
+#[cfg(windows)]
+mod win_egress;
 
 use std::process::ExitCode;
 
