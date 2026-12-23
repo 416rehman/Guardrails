@@ -71,14 +71,21 @@ pub fn device_v1_router() -> Router<AppState> {
     Router::new().nest("/v1", route_table::mount_plane(EndpointPlane::Device))
 }
 
-pub fn v1_router(auth_state: AuthLayerState) -> Router<AppState> {
-    let protected = attach_v1_layers(
+pub(crate) fn v1_router_with_guard(
+    auth_state: AuthLayerState,
+    cell_guard: Option<crate::router::CellGuard>,
+) -> Router<AppState> {
+    let inner = attach_v1_layers(
         route_table::mount_plane(EndpointPlane::Console).route_layer(
             middleware::from_fn_with_state(auth_state.app.clone(), authz::rest_confirm_middleware),
         ),
         &auth_state,
-    )
-    .route_layer(middleware::from_fn_with_state(
+    );
+    let guarded = match cell_guard {
+        Some(guard) => guard.wrap_route_layer(inner),
+        None => inner,
+    };
+    let protected = guarded.route_layer(middleware::from_fn_with_state(
         auth_state,
         require_console_auth,
     ));
