@@ -164,6 +164,7 @@ service_stop_poll_ms = 250
 home_roots = []
 product_code_key = "HKLM\\X"
 product_code_value = "ProductCode"
+journal_key_command = ["grdr-updater.exe", "remove-journal-key"]
 "#,
         etc = root.join("etc-grdr")
     ))
@@ -652,6 +653,7 @@ service_stop_poll_ms = 250
 home_roots = []
 product_code_key = "HKLM\\X"
 product_code_value = "ProductCode"
+journal_key_command = ["grdr-updater.exe", "remove-journal-key"]
 "#,
         hr = homes_root
     ))
@@ -788,6 +790,7 @@ service_stop_poll_ms = 250
 home_roots = []
 product_code_key = "HKLM\\X"
 product_code_value = "ProductCode"
+journal_key_command = ["grdr-updater.exe", "remove-journal-key"]
 "#,
     )
     .unwrap();

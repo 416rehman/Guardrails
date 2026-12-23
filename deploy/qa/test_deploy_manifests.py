@@ -598,18 +598,15 @@ class DeployManifestTests(unittest.TestCase):
         stop = rpm_pre.index("systemctl disable --now grdr-daemon.service")
         self.assertGreater(rpm_pre.find(remove), stop, "rpm removes the key after the stop")
 
-        ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
-        wxs_tree = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs")
-        action = wxs_tree.find(".//w:CustomAction[@Id='GrdrRemoveJournalKey']", ns)
-        self.assertIsNotNone(action)
-        self.assertEqual(action.attrib["FileRef"], "GrdrUpdaterExe")
-        self.assertEqual(action.attrib["ExeCommand"], "remove-journal-key --install-profile protected")
-        self.assertEqual(action.attrib["Impersonate"], "no")
-        custom = wxs_tree.find(".//w:InstallExecuteSequence/w:Custom[@Action='GrdrRemoveJournalKey']", ns)
-        self.assertEqual(custom.attrib["After"], "GrdrUninstall")
-        self.assertIn('REMOVE~="ALL"', custom.attrib["Condition"])
-        self.assertIn("NOT UPGRADINGPRODUCTCODE", custom.attrib["Condition"])
-        self.assertIn("NOT GRDR_KEEP_DATA", custom.attrib["Condition"])
+        # Windows runs it from `grdr uninstall`'s plan, which has the state still on disk; an MSI
+        # action after GrdrUninstall would find the key file already deleted.
+        wxs = (ROOT / "deploy/packaging/wix/Package.wxs").read_text("utf-8")
+        self.assertNotIn("remove-journal-key", wxs)
+        manifest = tomllib.loads((ROOT / "deploy/packaging/uninstall.toml").read_text("utf-8"))
+        self.assertEqual(
+            manifest["windows"]["journal_key_command"],
+            ["grdr-updater.exe", "remove-journal-key", "--install-profile", "protected"],
+        )
 
     def test_macos_programs_claim_no_restricted_keychain_entitlement(self) -> None:
         # A bare command-line binary cannot embed the provisioning profile this entitlement

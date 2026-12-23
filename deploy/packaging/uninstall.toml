@@ -39,3 +39,7 @@ home_roots = ['C:\Users']
 # The installer writes its product code here; `msiexec /x` removes the package.
 product_code_key = 'HKLM\SOFTWARE\GuardrailsADR'
 product_code_value = "ProductCode"
+# Run after the services stop and before any data is deleted: the command finds the install's key
+# file under the state it is about to remove, and without it cannot tell a host that never held a
+# store key from one whose TPM is off. It sits beside `grdr.exe`; a failure is a note, never fatal.
+journal_key_command = ["grdr-updater.exe", "remove-journal-key", "--install-profile", "protected"]
