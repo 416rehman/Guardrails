@@ -17,3 +17,22 @@ reason = "Informational unmaintained notice for paste; build-time proc-macro dep
 id = "RUSTSEC-2026-0555"
 ignoreUntil = 2027-06-01
 reason = "Informational unmaintained notice for chrono-tz; transitive dep of arrow and datafusion for time zone parsing; the lake stores UTC milliseconds only and upstream has no replacement yet."
+
+# domutils below 4.1.0 is pulled in only by development and build tooling that never ships:
+# the browser extension linter (web-ext > addons-linter > cheerio 1.2.0) and the docs website
+# generator. cheerio's newest release still requires domutils 3, so no compatible fix exists yet.
+[[PackageOverrides]]
+name = "domutils"
+version = "3.2.2"
+ecosystem = "npm"
+effectiveUntil = 2027-02-01
+vulnerability.ignore = true
+reason = "Dev and build tooling only (browser-ext web-ext lint via addons-linter > cheerio 1.2.0, Docusaurus website build); never shipped; no cheerio release on domutils 4 yet; remove per #1470."
+
+[[PackageOverrides]]
+name = "domutils"
+version = "2.8.0"
+ecosystem = "npm"
+effectiveUntil = 2027-02-01
+vulnerability.ignore = true
+reason = "Docusaurus website build tooling only; never shipped; website/ is deleted by #914; remove per #1470."
