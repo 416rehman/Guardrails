@@ -66,6 +66,7 @@ mod rpc;
 mod rpc_contract_tests;
 mod shutdown;
 mod startup;
+mod startup_degraded;
 mod step_up;
 mod store;
 #[cfg(test)]
@@ -93,7 +94,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::auth::{AuthPlane, SecretToken};
 use crate::cli_args::Args;
-use crate::store::{AppState, BackendTrust, SeedMode, StorageBackend};
+use crate::store::{BackendTrust, SeedMode, StorageBackend};
 use crate::tls_listener::Transport;
 
 pub(crate) const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
@@ -253,7 +254,8 @@ async fn main() -> ExitCode {
     };
     #[cfg(not(feature = "demo-seed"))]
     let seed_mode = SeedMode::Empty;
-    let mut state = match AppState::init_with_boot_trust(
+    let mut state = match startup_degraded::open_state(
+        &boot,
         profile,
         backend,
         seed_mode,
@@ -263,17 +265,12 @@ async fn main() -> ExitCode {
             object_store_endpoint: boot.object_store.endpoint.as_deref(),
             keys_config: keys_config.as_deref(),
         },
-    ) {
-        Ok(s) => s,
-        Err(err) => {
-            error!(
-                code = %err.code,
-                message = %err.message,
-                next_step = %err.next_step,
-                "Failed initializing server state"
-            );
-            return ExitCode::FAILURE;
-        }
+    )
+    .await
+    {
+        Ok(Some(state)) => state,
+        Ok(None) => return ExitCode::SUCCESS,
+        Err(err) => return startup_degraded::refuse(&err),
     };
     let _release_writer = state.release_store_writer_on_return();
     state.ephemeral_outbox = args.ephemeral_outbox;
@@ -491,6 +488,7 @@ async fn main() -> ExitCode {
         Err(code) => return code,
     };
     access::custom_roles::recover_pending_audit(&state).await;
+    state.recover_interrupted_apply().await;
     access::service_accounts::recover_pending_audit(&state).await;
     access::custom_roles::warn_unresolved(&state);
     let bootstrap_notice = services.start(&state);

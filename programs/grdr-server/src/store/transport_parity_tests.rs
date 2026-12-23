@@ -7,7 +7,7 @@ use grdr_ports::ProfileKind;
 use grdr_ports_testkit::transport_cases::{
     BACKEND_TRANSPORT_CASES, BackendTransportCase, DEPLOYMENT_CA_PEM,
 };
-use grdr_rel_postgres::CODE_PG_WIRE;
+use grdr_rel_postgres::CODE_PG_UNREACHABLE;
 use zeroize::Zeroizing;
 
 use super::{AppState, BackendTrust, SeedMode, StorageBackend, validate_backend_endpoints};
@@ -84,7 +84,11 @@ fn startup_judges_shared_backend_transport_cases() {
         .err()
         .map(|err| err.code);
         // Accepted settings get as far as dialing 127.0.0.1:1, which nothing answers.
-        let expected = case.refusals.first().copied().unwrap_or(CODE_PG_WIRE);
+        let expected = case
+            .refusals
+            .first()
+            .copied()
+            .unwrap_or(CODE_PG_UNREACHABLE);
         assert_eq!(started.as_deref(), Some(expected), "{case:?}");
     }
     let _ = std::fs::remove_dir_all(&base);

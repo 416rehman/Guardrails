@@ -24,6 +24,15 @@ pub(crate) enum TargetProbe {
     TelemetryExporter,
 }
 
+/// Whether a target's health decides the fate of a configuration revision just applied. A
+/// target whose health is itself an operator setting, such as an exporter the revision may
+/// switch off, only reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApplyHealth {
+    Gating,
+    Informational,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TargetSpec {
     pub id: &'static str,
@@ -31,6 +40,7 @@ pub(crate) struct TargetSpec {
     pub tier: u32,
     pub kind: &'static str,
     pub probe: TargetProbe,
+    pub apply_health: ApplyHealth,
 }
 
 pub(crate) const OPERATOR_TARGETS: &[TargetSpec] = &[
@@ -40,6 +50,7 @@ pub(crate) const OPERATOR_TARGETS: &[TargetSpec] = &[
         tier: 0,
         kind: "Tier 0 core",
         probe: TargetProbe::OperatorStore,
+        apply_health: ApplyHealth::Gating,
     },
     TargetSpec {
         id: "target-operator-audit",
@@ -47,6 +58,7 @@ pub(crate) const OPERATOR_TARGETS: &[TargetSpec] = &[
         tier: 0,
         kind: "Tier 0 core",
         probe: TargetProbe::OperatorAudit,
+        apply_health: ApplyHealth::Gating,
     },
     TargetSpec {
         id: "target-object-store",
@@ -54,6 +66,7 @@ pub(crate) const OPERATOR_TARGETS: &[TargetSpec] = &[
         tier: 1,
         kind: "Tier 1 storage",
         probe: TargetProbe::ObjectStore,
+        apply_health: ApplyHealth::Gating,
     },
     TargetSpec {
         id: "target-lake-blob",
@@ -61,6 +74,7 @@ pub(crate) const OPERATOR_TARGETS: &[TargetSpec] = &[
         tier: 1,
         kind: "Tier 1 storage",
         probe: TargetProbe::EventLake,
+        apply_health: ApplyHealth::Gating,
     },
     TargetSpec {
         id: "target-otlp-fanout",
@@ -68,6 +82,7 @@ pub(crate) const OPERATOR_TARGETS: &[TargetSpec] = &[
         tier: 2,
         kind: "Tier 2 exporter",
         probe: TargetProbe::TelemetryExporter,
+        apply_health: ApplyHealth::Informational,
     },
 ];
 
@@ -138,6 +153,8 @@ pub(crate) fn seeded_operator_governance(
             summary: baseline.summary.clone(),
             created_at: now.to_string(),
             applied_at: Some(now.to_string()),
+            previous_revision_id: None,
+            apply_deadline_at: None,
             diff_lines: Vec::new(),
             config: baseline,
         }],
