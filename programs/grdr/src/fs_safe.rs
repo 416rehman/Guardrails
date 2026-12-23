@@ -22,7 +22,7 @@ use non_unix::{
     atomic_write_bytes_not_unix, ensure_safe_dir_all_not_unix, open_regular_not_unix,
     read_bounded_regular_not_unix,
 };
-pub(crate) use os::is_symlink_or_reparse;
+pub use os::is_symlink_or_reparse;
 use os::{
     apply_nofollow_flags, apply_private_append_flags, apply_private_rw_flags, is_os_root_alias,
     set_private_file_handle_mode, verify_same_file_identity,
@@ -44,6 +44,8 @@ pub enum FsSafeError {
     PolicyViolation { path: String, detail: String },
     #[error("GRDR-FS-0004: cryptographic key error on `{path}`: {detail}")]
     Crypto { path: String, detail: String },
+    #[error("GRDR-FS-0005: parent directory component '..' refused at `{0}`")]
+    ParentDirForbidden(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,7 +210,7 @@ pub(super) fn is_valid_os_root_alias_ancestor(
 
 pub fn reject_symlinks_on_existing_prefixes(path: &Path) -> Result<(), FsSafeError> {
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
+        return Err(FsSafeError::ParentDirForbidden(path.display().to_string()));
     }
     let mut acc = PathBuf::new();
     let mut comps = path.components().peekable();
@@ -676,7 +678,7 @@ pub(crate) mod tests {
         fs::write(&secret, b"super-secret-value").unwrap();
         assert!(matches!(
             reject_symlinks_on_existing_prefixes(&base.join("missing/../token.secret")),
-            Err(FsSafeError::SymlinkForbidden(_))
+            Err(FsSafeError::ParentDirForbidden(_))
         ));
         #[cfg(unix)]
         {

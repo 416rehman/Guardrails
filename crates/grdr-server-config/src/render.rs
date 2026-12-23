@@ -128,7 +128,11 @@ pub fn is_unconfigured_defaults(path: &Path, trust: BootFileTrust<'_>) -> Result
     read_bounded_into(path, BootFileKind::BootConfig, &mut text, trust)?;
     let shown = path.display().to_string();
     let table = parse_table(&text, &shown)?;
-    let parsed: BootFile = toml::Value::Table(table).try_into().map_err(schema_error)?;
+    let mut overlay_paths = std::collections::BTreeSet::new();
+    crate::collect_all_keys(&table, "", &mut overlay_paths);
+    let parsed: BootFile = toml::Value::Table(table)
+        .try_into()
+        .map_err(|err| schema_error(err, &overlay_paths))?;
 
     let profile_default = matches!(parsed.server.profile, None | Some(ProfileKind::Embedded));
     let api_listen_default = matches!(
