@@ -1039,3 +1039,171 @@ desc = "Default label of the button that asks a failed view to load again"
 max = 16
 risk = "normal"
 msg = "Retry"
+
+["kit.trace.list_title"]
+desc = "Heading of the session list in the trace viewer"
+max = 32
+risk = "normal"
+msg = "Sessions"
+
+["kit.trace.list_search_label"]
+desc = "Accessible label of the session filter"
+max = 48
+risk = "normal"
+msg = "Filter sessions"
+
+["kit.trace.list_search_placeholder"]
+desc = "Placeholder of the session filter"
+max = 64
+risk = "normal"
+msg = "Session, agent, host or user"
+
+["kit.trace.list_empty"]
+desc = "Shown when the trace source holds no sessions"
+max = 64
+risk = "normal"
+msg = "No sessions recorded yet"
+
+["kit.trace.list_no_match"]
+desc = "Shown when the filter matches no session"
+max = 64
+risk = "normal"
+msg = "No session matches this filter"
+
+["kit.trace.list_next"]
+desc = "Button that loads the next page of sessions"
+max = 24
+risk = "normal"
+msg = "Next page"
+
+["kit.trace.list_previous"]
+desc = "Button that loads the previous page of sessions"
+max = 24
+risk = "normal"
+msg = "Previous page"
+
+["kit.trace.list_denied"]
+desc = "Count badge of denied calls in a session row"
+max = 32
+risk = "normal"
+msg = "{$count} denied"
+
+["kit.trace.list_asked"]
+desc = "Count badge of calls that asked for approval in a session row"
+max = 32
+risk = "normal"
+msg = "{$count} ask"
+
+["kit.trace.detail_empty"]
+desc = "Shown beside the list before a session is selected"
+max = 64
+risk = "normal"
+msg = "Select a session to see its trace"
+
+["kit.trace.turn_all"]
+desc = "Button that shows every turn of a session"
+max = 32
+risk = "normal"
+msg = "All turns ({$count})"
+
+["kit.trace.turn_one"]
+desc = "Button that shows one turn of a session"
+max = 24
+risk = "normal"
+msg = "Turn {$index}"
+
+["kit.trace.turns_label"]
+desc = "Accessible label of the turn selector"
+max = 32
+risk = "normal"
+msg = "Turns"
+
+["kit.trace.scale"]
+desc = "Time scale of the span bars"
+max = 48
+risk = "normal"
+msg = "Scale: 0 ms to {$max} ms"
+
+["kit.trace.duration"]
+desc = "Duration of one span in milliseconds"
+max = 16
+risk = "normal"
+msg = "{$ms} ms"
+
+["kit.trace.no_receipt"]
+desc = "Badge of a span with no decision receipt"
+max = 24
+risk = "normal"
+msg = "No receipt"
+
+["kit.trace.span.agent_turn"]
+desc = "Span kind: one turn of the agent"
+max = 24
+risk = "normal"
+msg = "Agent turn"
+
+["kit.trace.span.model_call"]
+desc = "Span kind: a call to the model"
+max = 24
+risk = "normal"
+msg = "Model call"
+
+["kit.trace.span.mcp_call"]
+desc = "Span kind: a call to an MCP server"
+max = 24
+risk = "normal"
+msg = "MCP call"
+
+["kit.trace.span.os_effect"]
+desc = "Span kind: an effect on the operating system"
+max = 24
+risk = "normal"
+msg = "OS effect"
+
+["kit.trace.span.subagent"]
+desc = "Span kind: a hand-off to a sub-agent"
+max = 32
+risk = "normal"
+msg = "Sub-agent handoff"
+
+["kit.trace.span.compaction"]
+desc = "Span kind: the agent compacted its context"
+max = 32
+risk = "normal"
+msg = "Context compaction"
+
+["kit.trace.span.tool_call"]
+desc = "Span kind: a tool call"
+max = 24
+risk = "normal"
+msg = "Tool call"
+
+["kit.trace.shell_steps"]
+desc = "Toggle that lists the shell actions a call was split into"
+max = 64
+risk = "normal"
+msg = "Decomposed shell actions ({$count})"
+
+["kit.trace.rule"]
+desc = "Label before the rule that decided a span"
+max = 16
+risk = "normal"
+msg = "Rule"
+
+["kit.trace.on_device"]
+desc = "Joins an agent name and its device, as in agent on device"
+max = 8
+risk = "normal"
+msg = "on"
+
+["kit.trace.loading"]
+desc = "Shown while the trace viewer loads"
+max = 32
+risk = "normal"
+msg = "Loading traces"
+
+["kit.trace.could_not_load"]
+desc = "Heading when the trace source cannot be read"
+max = 48
+risk = "normal"
+msg = "Could not load traces"
