@@ -1,0 +1,34 @@
+# expect: no entity declares
+# target: routes
+[[route]]
+id = "inventory.widgets"
+parent = "inventory"
+kind = "page"
+segment = "widgets"
+template = "collection"
+order = 9
+title = "route.tab.rules"
+purpose = "route.protect.rules.purpose"
+icon = "nav.rules"
+
+[[route]]
+id = "inventory.widgets.widget"
+parent = "inventory.widgets"
+kind = "object"
+segment = "$widgetId"
+template = "object"
+title = "route.tab.rules"
+purpose = "route.protect.rules.purpose"
+icon = "nav.rules"
+object_type = "widget"
+default_child = "inventory.widgets.widget.overview"
+
+[[route]]
+id = "inventory.widgets.widget.overview"
+parent = "inventory.widgets.widget"
+kind = "tab"
+segment = "overview"
+template = "object"
+order = 1
+title = "route.tab.overview"
+purpose = "route.protect.rules.purpose"

@@ -1,0 +1,4 @@
+# Seeded cargo-deny fixture control: mpl-closure with mpl-dep declared Apache-2.0 (passes licenses check).
+[workspace]
+resolver = "3"
+members = ["layer1-lib", "layer2-clean", "layer4-prog"]

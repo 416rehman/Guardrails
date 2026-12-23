@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { formatOsName, presentAgentName, t, type CatalogHarnessPresentation } from "@grdr/i18n";
-import { GrdrIcon, HarnessIcon, HStack, OsIcon, useGrdrLocale } from "@grdr/ui";
+import {
+  ENTITIES,
+  formatOsName,
+  presentAgentName,
+  t,
+  type CatalogHarnessPresentation,
+  type EntityKind,
+} from "@grdr/i18n";
+import { GrdrIcon, HarnessIcon, HStack, OsIcon, iconKeyToName, useGrdrLocale } from "@grdr/ui";
 
-export type EntityKind =
-  | "device"
-  | "agent"
-  | "session"
-  | "rule"
-  | "mcp"
-  | "user"
-  | "artifact";
+export type { EntityKind };
 
 export interface EntityTarget {
   kind: EntityKind;
@@ -75,22 +75,7 @@ export function EntityLink({
     ) : kind === "device" && os ? (
       <OsIcon os={os} size={iconSize} />
     ) : (
-      <GrdrIcon
-        name={
-          kind === "device"
-            ? "hard-drive"
-            : kind === "session"
-              ? "activity"
-              : kind === "rule"
-                ? "shield"
-                : kind === "user"
-                  ? "user"
-                  : kind === "artifact"
-                    ? "file-code"
-                    : "plug"
-        }
-        size={iconSize}
-      />
+      <GrdrIcon name={iconKeyToName(ENTITIES[kind].icon)} size={iconSize} />
     );
 
   return (
@@ -98,7 +83,7 @@ export function EntityLink({
       type="button"
       className={compact ? "grdr-entity-link compact" : "grdr-entity-link"}
       data-entity-kind={kind}
-      title={t("kit.entity.open_label", { kind, label: displayLabel }, locale)}
+      title={t("kit.entity.open_label", { kind: t(ENTITIES[kind].noun, undefined, locale), label: displayLabel }, locale)}
       onClick={(e) => {
         e.stopPropagation();
         onSelect?.({ kind, id: targetId, label: displayLabel });
