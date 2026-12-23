@@ -238,6 +238,15 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
       - name: Run the light_areas gates of .github/ci-jobs.json for the changed files
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}

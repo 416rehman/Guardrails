@@ -122,11 +122,11 @@ jobs:
           if [ -n "$range" ]; then args+=("--log-opts=$range"); fi
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/repo" "$IMAGE" "${args[@]}" /repo
       - id: zizmor-pins
-        if: steps.scope.outputs.run_zizmor == 'true'
         uses: $/.github/actions/pins
         with:
           tool: zizmor
           keys: version
+        if: steps.scope.outputs.run_zizmor == 'true'
       - name: Workflows (zizmor)
         if: steps.scope.outputs.run_zizmor == 'true'
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2

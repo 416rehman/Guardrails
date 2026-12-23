@@ -46,14 +46,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - id: lane
-        name: Pick the lane
-        env:
-          EVENT: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-        run: node scripts/dev/ci-plan.mjs lane --event "$EVENT" --base "$PR_BASE" --head "$PR_HEAD" --labels "$LABELS" | tee -a "$GITHUB_OUTPUT"
       - id: toolchain
         uses: $/.github/actions/tree-paths
         with:
@@ -63,6 +55,14 @@ jobs:
         env:
           CHANNEL: ${{ steps.toolchain.outputs.channel }}
         run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - id: lane
+        name: Pick the lane
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: node scripts/dev/ci-plan.mjs lane --event "$EVENT" --base "$PR_BASE" --head "$PR_HEAD" --labels "$LABELS" | tee -a "$GITHUB_OUTPUT"
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
