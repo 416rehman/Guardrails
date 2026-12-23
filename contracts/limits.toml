@@ -316,6 +316,21 @@ service_account_name_max_chars = 80
 service_account_token_default_days = 30
 service_account_token_max_days = 90
 
+# `grdr server backup`, `restore` and `verify` and the backup drill (design/20 section 9).
+# chunk_bytes: plaintext sealed per chunk. kdf_iterations: PBKDF2-HMAC-SHA256 rounds that turn the
+# passphrase into the sealing key. restore_max_age_days: a backup older than this restores only with
+# a newer state-log, because erasures since then would otherwise come back.
+[server.backup]
+chunk_bytes = 1048576
+kdf_iterations = 600000
+passphrase_min_bytes = 12
+passphrase_max_bytes = 4096
+max_manifest_bytes = 16777216
+max_entries = 2000000
+max_state_log_record_bytes = 65536
+max_state_log_records = 1000000
+restore_max_age_days = 35
+
 [server.preflight]
 backup_max_age_hours = 24
 wal_lag_max_minutes = 5

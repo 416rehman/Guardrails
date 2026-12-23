@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
 use std::time::Instant;
 
 use jiff::Timestamp;
@@ -10,20 +9,16 @@ use uuid::Uuid;
 use grdr_compat::{
     CompatError, ReleaseCatalogue, SemVer, UpgradePreflightStatus, evaluate_release_upgrade,
 };
-use grdr_crypto::{domain_sha256_hex, sha256_hex};
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
 use grdr_ports::operator_namespaces::OPERATOR_HEALTH;
 use grdr_proto::api::operator::{
     BackupDrillRecord, CompatCheckEntry, RunUpgradePreflightResponse, TargetHealthEntry,
 };
-use grdr_proto::common::{
-    BackupDrillStatus, CompatOutcomeKind, ErrorClass, RevisionMeta, TargetHealthStatus,
-};
-use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
+use grdr_proto::common::{BackupDrillStatus, CompatOutcomeKind, RevisionMeta, TargetHealthStatus};
 
 use crate::auth::AuthContext;
-use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
+use crate::connect_error::ApiError;
 
 use super::AppState;
 use super::kv::Expect;
@@ -35,19 +30,7 @@ use super::surfaces_types::{
     TargetHealthRecord,
 };
 
-const CODE_RESTORE_DRILL_UNAVAILABLE: &str = "GRDR-OPERATOR-0002";
-const SNAPSHOT_DOMAIN: &str = "grdr.operator.backup-drill.v1";
 const KEY_HEALTH_PROBE: &str = "probe";
-const DEFAULT_DRILL_NOTE: &str =
-    "Metadata check: operator records, audit ledger and event lake manifest";
-
-/// What a backup drill checked. Every input is metadata: no tenant content is read.
-struct BackupCheck {
-    snapshot_digest: String,
-    record_count: u32,
-    verified_tables: u32,
-    passed: bool,
-}
 
 impl AppState {
     pub async fn run_upgrade_preflight(
@@ -255,151 +238,6 @@ impl AppState {
             .map_err(|err| format!("The object store folder refused a delete: {err}"))?;
         Ok("Write and delete in the object store folder succeeded".to_owned())
     }
-
-    /// Checks backup metadata: the operator records serialise and parse, the operator audit
-    /// ledger verifies, the operator store round-trips and the event lake manifest loads.
-    fn check_backup_metadata(&self) -> BackupCheck {
-        let governance = self.operator_realm.snapshot_governance(&self.operator_kv);
-        let governance_bytes = governance
-            .as_ref()
-            .ok()
-            .and_then(|(_, gov)| serde_json::to_vec(gov).ok());
-        let governance_ok = governance_bytes
-            .as_deref()
-            .is_some_and(|b| serde_json::from_slice::<OperatorGovernanceState>(b).is_ok());
-        let ledger = self.operator_realm.verified_history(&self.operator_kv);
-        let ledger_head = ledger
-            .as_ref()
-            .ok()
-            .and_then(|history| history.first())
-            .map(|newest| (newest.chain_digest.clone(), newest.seq));
-        let store_ok = self.probe_operator_store().is_ok();
-        let manifest = match &self.storage {
-            None => Ok(None),
-            Some(_) => self.lake_manifest(),
-        };
-        let manifest_ref = manifest.as_ref().ok().and_then(|m| m.as_ref());
-
-        let governance_records = governance.as_ref().map_or(0, |(_, gov)| {
-            gov.revisions
-                .len()
-                .saturating_add(gov.targets.len())
-                .saturating_add(gov.drills.len())
-        });
-        let lake_segments = manifest_ref.map_or(0, |m| m.entries.len());
-        let total = u64::try_from(governance_records.saturating_add(lake_segments))
-            .unwrap_or(u64::MAX)
-            .saturating_add(
-                ledger
-                    .as_ref()
-                    .map_or(0, |l| u64::try_from(l.len()).unwrap_or(u64::MAX)),
-            );
-        let checks = [governance_ok, ledger.is_ok(), store_ok, manifest.is_ok()];
-        let digest_input = serde_json::to_vec(&(
-            governance_bytes.as_deref().map(sha256_hex),
-            ledger_head,
-            manifest_ref.map(|m| (m.manifest_seq, m.manifest_digest.clone())),
-        ))
-        .unwrap_or_default();
-        BackupCheck {
-            snapshot_digest: domain_sha256_hex(SNAPSHOT_DOMAIN, &digest_input),
-            record_count: u32::try_from(total).unwrap_or(u32::MAX),
-            verified_tables: u32::try_from(checks.iter().filter(|ok| **ok).count())
-                .unwrap_or(u32::MAX),
-            passed: checks.iter().all(|ok| *ok),
-        }
-    }
-
-    pub async fn run_backup_drill(
-        &self,
-        kind: &str,
-        note: Option<&str>,
-        auth: &AuthContext,
-        if_match: Option<&str>,
-    ) -> Result<(BackupDrillRecord, RevisionMeta), ApiError> {
-        let now = Timestamp::now();
-        match kind.trim().to_ascii_lowercase().as_str() {
-            "backup" => {}
-            "restore" => return Err(restore_drill_unavailable()),
-            _ => {
-                return Err(CodedError::new(
-                    CODE_INVALID_INPUT,
-                    format!("Unsupported drill kind `{kind}`."),
-                    "Choose `backup`.",
-                )
-                .into());
-            }
-        }
-        let clean_note = validate_operator_text_len(
-            &sanitize_inert_text(
-                note.map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(DEFAULT_DRILL_NOTE),
-            ),
-            self.limits.server.operator.max_operator_note_chars,
-            "note",
-        )?;
-        let started = Instant::now();
-        let check = self.check_backup_metadata();
-        let duration_ms = u32::try_from(started.elapsed().as_millis().max(1)).unwrap_or(u32::MAX);
-        let max_drills = self.limits.server.operator.max_backup_drills;
-        let precondition = Some(OperatorPrecondition {
-            tenant_id: &auth.tenant_id,
-            if_match,
-        });
-
-        let mutated = self
-            .operator_realm
-            .mutate_with_audit(&self.operator_kv, precondition, |op| {
-                let rec = BackupDrillStateRecord {
-                    drill_id: format!("drill_{}", Uuid::now_v7().simple()),
-                    kind: "backup".to_owned(),
-                    status: if check.passed {
-                        DrillLifecycle::Passed
-                    } else {
-                        DrillLifecycle::Failed
-                    },
-                    snapshot_digest: check.snapshot_digest.clone(),
-                    record_count: check.record_count,
-                    verified_tables: check.verified_tables,
-                    duration_ms,
-                    executed_at: now.to_string(),
-                    actor: auth.principal_id.clone(),
-                    note: clean_note.clone(),
-                };
-                op.drills.insert(0, rec.clone());
-                op.drills.truncate(max_drills);
-                let spec = OperatorAuditSpec {
-                    actor: auth.principal_id.clone(),
-                    kind: "operator.drill.backup".to_owned(),
-                    summary: auth.with_confirm_note(format!(
-                        "Completed backup metadata drill {} ({} records, status={:?})",
-                        rec.drill_id, rec.record_count, rec.status
-                    )),
-                    target: rec.drill_id.clone(),
-                };
-                Ok((rec, spec))
-            })
-            .await?;
-
-        auth.mark_confirm_audit_recorded();
-        Ok((
-            drill_to_proto(&mutated.outcome),
-            operator_state_revision(&auth.tenant_id, mutated.version),
-        ))
-    }
-}
-
-fn restore_drill_unavailable() -> ApiError {
-    ApiError::new(ApiErrorInner {
-        code: ConnectCode::FailedPrecondition,
-        grdr_code: CODE_RESTORE_DRILL_UNAVAILABLE.into(),
-        reason: "RESTORE_DRILL_UNAVAILABLE".into(),
-        class: ErrorClass::Conflict,
-        message: "Restore drills are not available yet: this server checks backup metadata but has no scratch target to restore into.".into(),
-        fix: "Run a backup drill to check backup metadata.".into(),
-        metadata: BTreeMap::new(),
-    })
 }
 
 /// What the server read about itself and its fleet before judging an upgrade.

@@ -12,6 +12,8 @@ where export secrets live in the OS keystore and environment, `outbox_key` reads
 file, `outbox_queries` shares the pending-job and event-feed SQL rules, and `outbox_sink` names where a destination keeps its sink and event feed streams, for the same reason. A cluster server refuses
 a database an embedded import has not finished (`GRDR-STORE-0004`).
 
+`backup` is the one engine behind `grdr server backup`, `verify` and `restore` and the operator's backup drill. It reads what to capture from `state_layout`, so state declared there is backed up without a second list: databases through SQLite's online copy, files and lake objects as they are, host-bound secrets and runtime files left out and reported. A backup is a folder of chunk-sealed parts under a manifest signed by the deployment key (`GRDR-BACKUP-0001` to `0009`). A restore stages and checks everything, replays newer state-log erasures through a `StateLogApplier` the calling program supplies, mints a signed, higher server epoch (`server-epoch.json`), and only then places the files. Its bounds are `[server.backup]` in `contracts/limits.toml`.
+
 The operator audit anchor (`operator-audit.anchor`) is one of those files: the signed count of operator audit entries the server has seen, kept outside the database so a database rollback cannot hide an audit rollback. `storage.database.operator_dsn_file` (`GRDR_OPERATOR_POSTGRES_DSN_FILE` / `GRDR_OPERATOR_POSTGRES_DSN`) names the DSN of the `grdr_operator` login the Operator Plane connects as; `ha` and `distributed` require it.
 
 `identity` resolves the deployment identity directory (the data directory for

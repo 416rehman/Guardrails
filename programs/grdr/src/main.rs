@@ -42,6 +42,8 @@ mod release_tuf;
 mod restore;
 mod runner;
 mod sensor_coverage;
+mod server_backup;
+mod server_backup_replay;
 mod server_cmd;
 mod server_init;
 mod server_lake;

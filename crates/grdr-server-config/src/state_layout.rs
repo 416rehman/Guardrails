@@ -35,6 +35,11 @@ pub const FEDERATION_FILE: &str = "federation.json";
 pub const RESPOND_FILE: &str = "respond-ops.json";
 pub const LAKE_CATALOGUE_FILE: &str = "lake-catalogue.sqlite3";
 pub const JOBS_FILE: &str = "jobs.sqlite3";
+/// The signed count of restores this deployment has been through, raised by every restore so a
+/// command issued after one is never mistaken for a replay from before it.
+pub const SERVER_EPOCH_FILE: &str = "server-epoch.json";
+/// Where the backup drill writes and restores its scratch copy while it runs.
+pub const BACKUP_SCRATCH_DIR: &str = "backup-drill";
 pub const OUTBOX_JOBS_FILE: &str = "outbox-jobs.sqlite3";
 pub const OUTBOX_SECRETS_DIR: &str = "outbox-secrets";
 /// Locked by the running server ([`crate::dir_lock::DirLock`]).
@@ -168,6 +173,12 @@ pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
     entry(OUTBOX_JOBS_FILE, EntryKind::Sqlite, Migration::Outbox),
     entry(OUTBOX_SECRETS_DIR, EntryKind::Dir, Migration::HostBound),
     entry(SERVER_LOCK_FILE, EntryKind::File, Migration::Runtime),
+    entry(BACKUP_SCRATCH_DIR, EntryKind::Dir, Migration::Runtime),
+    entry(
+        SERVER_EPOCH_FILE,
+        EntryKind::File,
+        state(ClusterHome::StateDir),
+    ),
 ];
 
 const fn entry(name: &'static str, kind: EntryKind, migration: Migration) -> LayoutEntry {

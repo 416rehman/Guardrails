@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 use crate::limits_airgap::parse_airgap;
 pub use crate::limits_attribution::EndpointAttributionLimits;
 use crate::limits_attribution::parse_attribution;
+pub use crate::limits_backup::ServerBackupLimits;
 pub use crate::limits_connector_wasm::WasmComponentLimits;
 pub use crate::limits_discovery::EndpointDiscoveryLimits;
 use crate::limits_discovery::parse_discovery;

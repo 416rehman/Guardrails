@@ -11,6 +11,8 @@ mod aip;
 mod auth;
 mod auth_context;
 mod auth_principals;
+#[cfg(test)]
+mod backup_drill_tests;
 mod bff;
 mod boot_config;
 mod chat;

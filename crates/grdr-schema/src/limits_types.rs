@@ -381,6 +381,7 @@ pub struct RetryPolicy {
 pub struct ServerLimits {
     pub federation: ServerFederationLimits,
     pub connector_wasm: crate::limits_connector_wasm::WasmComponentLimits,
+    pub backup: crate::limits_backup::ServerBackupLimits,
     pub ingest: ServerIngestLimits,
     pub detect: ServerDetectLimits,
     pub lake: ServerLakeLimits,

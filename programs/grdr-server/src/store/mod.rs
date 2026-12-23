@@ -87,6 +87,7 @@ pub(crate) mod surfaces_comply_seed;
 mod surfaces_exports;
 mod surfaces_holds;
 mod surfaces_operator;
+mod surfaces_operator_drill;
 mod surfaces_operator_helpers;
 mod surfaces_operator_ops;
 mod surfaces_operator_releases;
