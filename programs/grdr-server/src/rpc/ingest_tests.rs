@@ -20,7 +20,9 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router(state.clone(), None);
     let endpoint = TestEndpoint::named(&state, "ingest-rpc");
     endpoint.enrol(&app, &state, "ingest-rpc-host").await;
@@ -260,7 +262,10 @@ fn the_verdict_service_serves_decisions_only_and_telemetry_has_one_entry_point()
         .filter(|m| m.service == "grdr.api.verdict.v1alpha1.VerdictService")
         .map(|m| m.method)
         .collect();
-    assert_eq!(verdict_methods, vec!["Evaluate", "EvaluateBrowser"]);
+    assert_eq!(
+        verdict_methods,
+        vec!["Evaluate", "EvaluateDryRun", "EvaluateBrowser"]
+    );
     assert_eq!(
         PUSH_BATCH_PATH,
         "/grdr.ingest.v1alpha1.IngestService/PushBatch"
