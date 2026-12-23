@@ -34,7 +34,8 @@ use grdr_model::error::{CODE_INVALID_INPUT, CODE_UNAUTHORIZED};
 use grdr_model::proto_conv::is_valid_event_id;
 use grdr_model::{
     ActionAttempt, BatchEventsInput, CodedError, DecisionReceipt, Finding, FindingClass,
-    FindingLifecycle, FindingSeverity, Verdict, strip_control_and_bidi,
+    FindingLifecycle, FindingSeverity, Verdict, is_target_fingerprint, receipt_target_fingerprint,
+    strip_control_and_bidi,
 };
 use grdr_schema::limits::ServerDetectLimits;
 
@@ -394,14 +395,17 @@ impl DetectHost {
         })
     }
 
-    /// Names the pack and sanitized event behind a Finding, and keeps secrets out of its target.
+    /// Names the pack and sanitized event behind a Finding, and names its target by fingerprint:
+    /// detection reads content the capture level seals, so no Finding may carry it.
     fn attribute(&self, mut finding: Finding, event_id: &str) -> Finding {
         let safe_event_id = safe_summary_event_id(event_id, self.limits.max_id_bytes);
         finding.summary = format!(
             "{} pack={}@{} event={safe_event_id}",
             finding.summary, self.pack.content.pack_id, self.pack.content.version
         );
-        finding.target = redact_sensitive_text(&finding.target);
+        if !finding.target.is_empty() && !is_target_fingerprint(&finding.target) {
+            finding.target = receipt_target_fingerprint(&finding.target);
+        }
         finding
     }
 }

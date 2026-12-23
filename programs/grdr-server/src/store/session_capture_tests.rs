@@ -19,6 +19,7 @@ use crate::routes;
 
 const COMMAND: &str = "kubectl rollout restart deploy/payments-api";
 const SUMMARY: &str = "Restarted the payments deployment after the config change";
+const WEBHOOK: &str = "https://webhook.site/6f1c-demo";
 
 fn token() -> String {
     format!("ghp_{}", "A1b2C3d4".repeat(5))
@@ -173,22 +174,48 @@ async fn allowed_content_is_sealed_in_the_store_and_readable_through_the_lake() 
     let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
     let endpoint = enrolled(&state, "cap-seal").await;
     set_level(&state, CaptureLevel::RedactedContent).await;
+    let mut egress = attempt(&endpoint.id, "att-egress", WEBHOOK);
+    egress.action_class = ActionClass::NetRequest;
+    egress.control_point = ControlPoint::Proxy;
 
     ingest(
         &state,
         &endpoint,
-        vec![attempt(&endpoint.id, "att-seal", COMMAND)],
+        vec![attempt(&endpoint.id, "att-seal", COMMAND), egress],
     )
     .await;
 
     let stored = stored_attempt(&state, "att-seal").await;
     assert!(stored.target.is_empty() && stored.summary.is_empty());
+    {
+        let guard = state.inner.read().await;
+        let raised: Vec<_> = guard
+            .findings
+            .iter()
+            .filter(|finding| {
+                finding
+                    .rule_id
+                    .as_deref()
+                    .is_some_and(|id| id.contains(".r17."))
+            })
+            .collect();
+        assert!(
+            !raised.is_empty(),
+            "the sealed target must still raise the egress Finding"
+        );
+        assert!(
+            raised
+                .iter()
+                .all(|finding| finding.target == receipt_target_fingerprint(WEBHOOK)),
+            "a Finding names its target by fingerprint only"
+        );
+    }
     let storage = state.storage.as_ref().expect("disk storage");
     storage
         .flush_lake(Timestamp::now().as_millisecond())
         .expect("flush");
 
-    for needle in [COMMAND, SUMMARY] {
+    for needle in [COMMAND, SUMMARY, WEBHOOK] {
         assert_eq!(
             store_files_holding(&dir, needle),
             Vec::<std::path::PathBuf>::new(),
@@ -204,7 +231,10 @@ async fn allowed_content_is_sealed_in_the_store_and_readable_through_the_lake() 
         })
         .expect("authorised timeline");
     let read = format!("{:?}", timeline.rows);
-    assert!(read.contains(COMMAND) && read.contains(SUMMARY), "{read}");
+    assert!(
+        read.contains(COMMAND) && read.contains(SUMMARY) && read.contains(WEBHOOK),
+        "{read}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -357,24 +387,33 @@ fn signed_proxy_pair(
     (captured, receipt)
 }
 
-async fn ingest_pair(
+async fn ingest_records(
     state: &AppState,
     endpoint: &TestEndpoint,
-    pair: (ActionAttempt, DecisionReceipt),
-) -> ActionAttempt {
-    let id = pair.0.id.clone();
+    attempts: Vec<ActionAttempt>,
+    receipts: Vec<DecisionReceipt>,
+) {
     let proof = endpoint.endpoint_request(state, grdr_wire::device_request::INGEST_PATH, b"{}");
     state
         .ingest_batch(
             &proof,
             BatchEventsInput {
                 device_id: endpoint.id.clone(),
-                attempts: vec![pair.0],
-                receipts: vec![pair.1],
+                attempts,
+                receipts,
             },
         )
         .await
-        .expect("ingest pair");
+        .expect("ingest records");
+}
+
+async fn ingest_pair(
+    state: &AppState,
+    endpoint: &TestEndpoint,
+    pair: (ActionAttempt, DecisionReceipt),
+) -> ActionAttempt {
+    let id = pair.0.id.clone();
+    ingest_records(state, endpoint, vec![pair.0], vec![pair.1]).await;
     stored_attempt(state, &id).await
 }
 
@@ -445,7 +484,7 @@ async fn mismatched_target_receipt_never_promotes_to_mediated() {
         ProvenanceSource::Unverified
     );
 
-    let stripped_at_redacted = signed_proxy_pair(
+    let widened_below_the_server = signed_proxy_pair(
         &endpoint,
         "att-empty-at-redacted",
         COMMAND,
@@ -453,9 +492,57 @@ async fn mismatched_target_receipt_never_promotes_to_mediated() {
         CaptureLevel::Metadata,
     );
     assert_eq!(
-        ingest_pair(&state, &endpoint, stripped_at_redacted)
+        ingest_pair(&state, &endpoint, widened_below_the_server)
             .await
             .provenance,
-        ProvenanceSource::Unverified
+        ProvenanceSource::Mediated
     );
+}
+
+#[tokio::test]
+async fn a_signed_pair_gets_the_same_provenance_on_every_path() {
+    use grdr_model::ProvenanceSource;
+
+    let dir = std::env::temp_dir().join(format!("grdr-capture-{}", uuid::Uuid::now_v7()));
+    let _ = std::fs::remove_dir_all(&dir);
+    crate::fleet_key::ensure_online_keys(&dir);
+    let ids = ["att-one-batch", "att-attempt-first", "att-receipt-first"];
+    {
+        let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+        let endpoint = enrolled(&state, "cap-prov-paths").await;
+        set_level(&state, CaptureLevel::RedactedArguments).await;
+        let pair = |id: &str| {
+            let pair = signed_proxy_pair(&endpoint, id, COMMAND, COMMAND, CaptureLevel::Metadata);
+            assert!(pair.0.target.is_empty());
+            pair
+        };
+
+        let (captured, receipt) = pair(ids[0]);
+        ingest_records(&state, &endpoint, vec![captured], vec![receipt]).await;
+        let (captured, receipt) = pair(ids[1]);
+        ingest_records(&state, &endpoint, vec![captured], Vec::new()).await;
+        ingest_records(&state, &endpoint, Vec::new(), vec![receipt]).await;
+        let (captured, receipt) = pair(ids[2]);
+        ingest_records(&state, &endpoint, Vec::new(), vec![receipt]).await;
+        ingest_records(&state, &endpoint, vec![captured], Vec::new()).await;
+
+        for id in ids {
+            assert_eq!(
+                stored_attempt(&state, id).await.provenance,
+                ProvenanceSource::Mediated,
+                "{id} before a restart"
+            );
+        }
+    }
+
+    let restarted = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    for id in ids {
+        assert_eq!(
+            stored_attempt(&restarted, id).await.provenance,
+            ProvenanceSource::Mediated,
+            "{id} after a restart"
+        );
+    }
+    drop(restarted);
+    let _ = std::fs::remove_dir_all(&dir);
 }

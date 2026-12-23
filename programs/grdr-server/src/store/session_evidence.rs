@@ -14,14 +14,24 @@ use super::StoreData;
 
 type ReceiptsByAttempt<'a> = HashMap<&'a str, Vec<&'a DecisionReceipt>>;
 
-/// How a receipt's target must tie to its attempt. A stored attempt may have lost its target to
-/// the organisation's capture level, so only its receipt's fingerprint is left to bind it.
+/// How a receipt's target fingerprint ties to its attempt. An empty target always binds: the
+/// device or the server withheld it, and the fingerprint is all that is left. A scrubbed target
+/// binds only where the organisation's capture level passes the target.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TargetBinding {
-    #[cfg(test)]
-    Required,
-    MayBeWithheld,
-    ForCaptureLevel(CaptureDisposition),
+    EmptyOnly,
+    EmptyOrScrubbed,
+}
+
+impl TargetBinding {
+    fn for_disposition(disposition: CaptureDisposition) -> Self {
+        match disposition {
+            CaptureDisposition::Withheld
+            | CaptureDisposition::DigestOnly
+            | CaptureDisposition::Pseudonymous => Self::EmptyOnly,
+            CaptureDisposition::Redacted | CaptureDisposition::Full => Self::EmptyOrScrubbed,
+        }
+    }
 }
 
 pub(super) fn resolve_stored_provenance(
@@ -40,8 +50,7 @@ pub(super) fn resolve_stored_provenance(
             .push(receipt);
     }
     for attempt in &mut data.attempts {
-        attempt.provenance =
-            resolve_source(attempt, &receipts, |_| true, TargetBinding::MayBeWithheld);
+        attempt.provenance = resolve_source(attempt, &receipts, |_| true, TargetBinding::EmptyOnly);
     }
 }
 
@@ -76,7 +85,7 @@ pub(super) fn resolve_batch_provenance(
             attempt,
             &receipts,
             |receipt| is_signed_by(receipt, keys),
-            TargetBinding::MayBeWithheld,
+            TargetBinding::EmptyOnly,
         ) && source != attempt.provenance
         {
             attempt.provenance = source;
@@ -105,7 +114,7 @@ pub(super) fn resolve_batch_provenance(
             attempt,
             &receipts,
             |receipt| is_signed_by(receipt, keys),
-            TargetBinding::ForCaptureLevel(target_disposition),
+            TargetBinding::for_disposition(target_disposition),
         );
     }
     updated
@@ -174,19 +183,8 @@ fn target_binds(
     if !is_target_fingerprint(&receipt.target) {
         return false;
     }
-    match binding {
-        #[cfg(test)]
-        TargetBinding::Required => false,
-        TargetBinding::MayBeWithheld => attempt.target.is_empty(),
-        TargetBinding::ForCaptureLevel(
-            CaptureDisposition::Withheld
-            | CaptureDisposition::DigestOnly
-            | CaptureDisposition::Pseudonymous,
-        ) => attempt.target.is_empty(),
-        TargetBinding::ForCaptureLevel(CaptureDisposition::Redacted | CaptureDisposition::Full) => {
-            is_scrubbed_content(&attempt.target)
-        }
-    }
+    attempt.target.is_empty()
+        || (binding == TargetBinding::EmptyOrScrubbed && is_scrubbed_content(&attempt.target))
 }
 
 fn is_signed_by(receipt: &DecisionReceipt, keys: &[TrustedKeyInfo]) -> bool {
@@ -244,7 +242,7 @@ mod tests {
         let matching_receipt = receipt_for(&claimed);
         let receipts = ReceiptsByAttempt::from([("att-claimed", vec![&matching_receipt])]);
         assert_eq!(
-            resolve_source(&claimed, &receipts, |_| true, TargetBinding::Required),
+            resolve_source(&claimed, &receipts, |_| true, TargetBinding::EmptyOnly),
             ProvenanceSource::Claimed
         );
 
@@ -261,7 +259,7 @@ mod tests {
                 &unverified,
                 &receipts_unverified,
                 |_| true,
-                TargetBinding::Required
+                TargetBinding::EmptyOnly
             ),
             ProvenanceSource::Mediated
         );
