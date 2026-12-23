@@ -908,6 +908,15 @@ components:
           type: string
           title: timestamp
           description: RFC 3339 emission timestamp.
+        sequence:
+          type: string
+          title: sequence
+          format: int64
+          description: Position in the organisation's stream, repeated as the SSE id so a reconnecting client resumes after it.
+        organisationId:
+          type: string
+          title: organisation_id
+          description: Organisation the event belongs to; empty for operator plane events.
       title: LiveEvent
       additionalProperties: false
       description: Real-time event broadcast message streamed to console subscribers.

@@ -171,7 +171,7 @@ impl AppState {
         }
 
         let page_key = signing_key.derive_aead_key("aip158.page_token");
-        let (live_tx, _) = broadcast::channel(256);
+        let live = Arc::new(live::LiveHub::new(limits.server.live_stream)?);
         let kv = kv::DurableKv::new(storage.clone())?;
         let operator_kv = kv::DurableKv::new_operator(storage.clone())?;
         let identity_dir = match &backend {
@@ -253,7 +253,7 @@ impl AppState {
             console_writes,
             operator_writes,
             inner: Arc::new(RwLock::new(data)),
-            live_tx,
+            live,
             storage,
             schema_health: Arc::new(RwLock::new(match &without_store {
                 None => Ok(schema_version),
@@ -269,7 +269,6 @@ impl AppState {
             page_key,
             revisions: Arc::new(RevisionTable::new()),
             operator_revisions: Arc::new(RevisionTable::new()),
-            live_tickets: Arc::new(Mutex::new(BTreeMap::new())),
             feed: Arc::new(EventFeed::new()),
             vpa: Arc::new(VpaHooks::new(signed_essentials)),
             chat: Arc::new(ChatCallbacks::default()),

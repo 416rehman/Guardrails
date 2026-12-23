@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_model::live_topic::LiveTopic;
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -234,7 +235,7 @@ impl AppState {
                 self.emit_live(
                     &auth.tenant_id,
                     crate::access::perm::PRIVACY_SETTINGS_READ,
-                    "privacy.updated",
+                    LiveTopic::PrivacyUpdated,
                     "Proposed works-council downgrade awaiting co-approver quorum".to_owned(),
                     None,
                 );
@@ -314,7 +315,7 @@ impl AppState {
         self.emit_live(
             &auth.tenant_id,
             crate::access::perm::PRIVACY_SETTINGS_READ,
-            "privacy.updated",
+            LiveTopic::PrivacyUpdated,
             "Updated compliance privacy profile and retention windows".to_owned(),
             None,
         );
@@ -370,7 +371,7 @@ impl AppState {
         self.emit_live(
             &auth.tenant_id,
             crate::access::perm::INVENTORY_READ,
-            "inventory.device",
+            LiveTopic::InventoryDevice,
             "Set the organisation's target install mode".to_owned(),
             None,
         );

@@ -66,6 +66,30 @@ max = 60
 risk = "normal"
 msg = "Live updates paused, reconnecting"
 
+["console.stream.live"]
+desc = "Live updates indicator in the navigation rail and top bar while the stream is connected"
+max = 24
+risk = "normal"
+msg = "Live"
+
+["console.stream.connecting"]
+desc = "Live updates indicator while the first connection is being opened"
+max = 24
+risk = "normal"
+msg = "Connecting"
+
+["console.stream.reconnecting_short"]
+desc = "Live updates indicator while the stream is down and being reopened"
+max = 24
+risk = "normal"
+msg = "Reconnecting"
+
+["console.stream.updated"]
+desc = "Live updates indicator naming the time of the last change received; time is a clock time in the viewer's zone"
+max = 32
+risk = "normal"
+msg = "Updated {$time}"
+
 ["console.coverage.title"]
 desc = "Coverage page heading"
 max = 32

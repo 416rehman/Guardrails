@@ -9,6 +9,7 @@ export * from "./types-surfaces";
 export * from "./types-suppressions";
 export * from "./connect";
 export * from "./bff";
+export * from "./liveStream";
 export * from "./client";
 export { buildDecideApprovalRequest } from "./client";
 export {

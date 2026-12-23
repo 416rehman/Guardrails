@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tower::ServiceExt as _;
 
+use grdr_model::live_topic::LiveTopic;
 use grdr_model::proto_conv::{
     action_class_to_proto, browser_dlp_to_proto, grant_scope_to_proto, identity_mode_to_proto,
     key_to_proto, mdm_format_to_proto, mode_to_proto, signed_org_intel_pack_to_proto,
@@ -2048,7 +2049,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
     };
     let app = routes::build_router_with_security(state.clone(), None, security.clone());
     let operator = routes::build_operator_router_with_security(state.clone(), None, security);
-    let mut live_rx = state.live_tx.subscribe();
+    let mut live_rx = state.live.firehose();
 
     let ep_a = crate::device_auth_tests::TestEndpoint::named(&state, "dev-iso-a");
     ep_a.enrol(&app, &state, "host-a").await;
@@ -2353,7 +2354,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
             assert_eq!(ev.permission, crate::access::perm::POLICY_READ);
             assert!(crate::access::permits(&state, &reader_auth, ev.permission));
             assert!(!crate::access::permits(&state, &denied_auth, ev.permission));
-            live_tenants.push(ev.tenant);
+            live_tenants.push(ev.event.organisation_id);
         }
     }
     assert!(live_tenants.contains(&crate::auth::DEFAULT_TENANT.to_owned()));
@@ -2952,8 +2953,9 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
         )
         .await
         .unwrap();
+    assert_eq!(gateway_sse.status(), StatusCode::UNAUTHORIZED);
 
-    let mut live_rx = state.live_tx.subscribe();
+    let mut live_rx = state.live.firehose();
 
     let post_with = |token: &'static str, path: &'static str, body: serde_json::Value| {
         let app = app.clone();
@@ -3039,21 +3041,14 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
     state.emit_live(
         crate::auth::DEFAULT_TENANT,
         crate::access::perm::OVERVIEW_READ,
-        "overview.marker",
+        LiveTopic::Resync,
         "overview-marker".into(),
-        None,
-    );
-    state.emit_live(
-        crate::auth::DEFAULT_TENANT,
-        crate::access::perm::ACCESS_EVALUATE_ANY,
-        "access.marker",
-        "gateway-marker".into(),
         None,
     );
     state.emit_live(
         org_b,
         crate::access::perm::OVERVIEW_READ,
-        "overview.marker",
+        LiveTopic::Resync,
         "org-b-marker".into(),
         None,
     );
@@ -3112,16 +3107,15 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
     }
     assert_eq!(org_intel_events, 3);
 
-    let (reader_frames, overview_frames, gateway_frames, other_org_frames) = tokio::join!(
+    let (reader_frames, overview_frames, other_org_frames) = tokio::join!(
         read_sse_until_marker(reader_sse, "overview-marker"),
         read_sse_until_marker(overview_only_sse, "overview-marker"),
-        read_sse_until_marker(gateway_sse, "gateway-marker"),
         read_sse_until_marker(other_org_sse, "org-b-marker"),
     );
 
     let reader_org_intel: Vec<&String> = reader_frames
         .iter()
-        .filter(|f| f.contains("event: policy.org_intel"))
+        .filter(|f| f.contains("\"topic\":\"policy.org_intel\""))
         .collect();
     assert_eq!(reader_org_intel.len(), 3, "{reader_frames:?}");
     assert!(
@@ -3145,12 +3139,6 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
             .iter()
             .all(|f| !f.contains("policy.org_intel") && !f.contains("org-intel")),
         "overview-only role must not receive policy.org_intel events: {overview_frames:?}"
-    );
-    assert!(
-        gateway_frames
-            .iter()
-            .all(|f| !f.contains("policy.org_intel") && !f.contains("org-intel")),
-        "gateway role must not receive policy.org_intel events: {gateway_frames:?}"
     );
     assert!(
         other_org_frames

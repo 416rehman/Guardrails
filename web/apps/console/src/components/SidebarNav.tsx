@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useEffect, useState } from "react";
+import type { LiveStreamStatus } from "@grdr/api";
+import { LiveStatus } from "./LiveStatus";
 import {
   CONSOLE_RAIL,
   CONSOLE_ROUTES,
@@ -29,7 +31,7 @@ export interface SidebarNavProps {
   onToggleCollapse: () => void;
   onSelectArea: (area: ConsoleRouteId) => void;
   attention: AttentionCounts;
-  streamDisconnected: boolean;
+  streamStatus: LiveStreamStatus;
   deviceCount: number;
   sessionCount: number;
 }
@@ -41,7 +43,7 @@ export function SidebarNav({
   onToggleCollapse,
   onSelectArea,
   attention,
-  streamDisconnected,
+  streamStatus,
   deviceCount,
   sessionCount,
 }: SidebarNavProps) {
@@ -158,9 +160,7 @@ export function SidebarNav({
 
       {!collapsed && (
         <div className="rail-footer">
-          {streamDisconnected && (
-            <div style={{ color: "var(--tone-ask)" }}>{t("console.stream.reconnecting")}</div>
-          )}
+          <LiveStatus status={streamStatus} />
           <div className="tabular">
             {`${pluralize(deviceCount, "endpoint")}, ${pluralize(sessionCount, "session")}`}
           </div>
