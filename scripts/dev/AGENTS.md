@@ -10,6 +10,7 @@ Developer and agent workflow scripts. They are dev-meta: a change made only of t
 - Ship in about 15 seconds without waiting on LLM CI: `node scripts/dev/ship.mjs --issue <n> --cwd <wt> --branch <branch> --commit "<subject>" --body-file <file>` (UI PRs add `--screenshots p1,p2`). It validates, commits, merges `origin/latest-main`, pushes, opens or updates the PR and enqueues it.
 - A pull request that conflicts with `main` only in generated files (error-code docs, the proto descriptor) needs no agent: `node scripts/dev/resolve-generated.mjs --pr <n>` merges main, rebuilds them and pushes.
 - Run `node scripts/dev/merge-queue.mjs --watch --include-open` asynchronously: it updates behind PRs, squash-merges green ones, prunes merged worktrees and flags due wave audits.
+- When many ready PRs wait on Actions capacity, run `node scripts/dev/merge-train.mjs --watch` beside the merge queue: it tests up to six PRs in one CI run and merges each, so a backlog drains several PRs per run instead of one.
 - PRs ship on green deterministic local and CI gates with no synchronous per-PR LLM judge (ADR-0043). LLM security, architecture and UI visual reviews run asynchronously across merged waves (default 20 commits, 10 for trust core; blocker and major findings only): `node scripts/dev/batch-audit.mjs plan --write` or `run-codex`. File actionable findings as neutral fix issues, and as D-62 private advisories when security-sensitive.
 - Scripts that start agent sessions set `GRDR_CONTEXT_SUGGEST=0` so the end-of-turn context hook stays quiet.
 
