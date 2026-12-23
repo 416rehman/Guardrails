@@ -1,0 +1,9 @@
+# expect: presentation.toml does not define
+# target: actions
+[[action]]
+id = "x.nope"
+title = "actions.filter.focus.title"
+icon = "action.filter"
+area = "console"
+params = [{ name = "m", type = "enum:Teleport" }]
+effect = { kind = "client", verb = "toggle-theme" }
