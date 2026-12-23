@@ -1,0 +1,212 @@
+# Names and one-line summaries of the kinds of object (design/27 section 15.5).
+
+["entities.device.noun"]
+desc = "Kind name of an object: Device"
+max = 28
+risk = "normal"
+msg = "Device"
+
+["entities.device.subtitle"]
+desc = "Second line under a Device in search results and links: its os"
+max = 64
+risk = "normal"
+msg = '''
+.input {$os :string}
+{{{$os}}}
+'''
+
+["entities.agent.noun"]
+desc = "Kind name of an object: Agent"
+max = 28
+risk = "normal"
+msg = "Agent"
+
+["entities.agent.subtitle"]
+desc = "Second line under an Agent in search results and links: its publisher"
+max = 64
+risk = "normal"
+msg = '''
+.input {$publisher :string}
+{{{$publisher}}}
+'''
+
+["entities.session.noun"]
+desc = "Kind name of an object: Session"
+max = 28
+risk = "normal"
+msg = "Session"
+
+["entities.session.subtitle"]
+desc = "Second line under a Session in search results and links: its device"
+max = 64
+risk = "normal"
+msg = '''
+.input {$device :string}
+{{{$device}}}
+'''
+
+["entities.event.noun"]
+desc = "Kind name of an object: Event"
+max = 28
+risk = "normal"
+msg = "Event"
+
+["entities.event.subtitle"]
+desc = "Second line under an Event in search results and links: its action"
+max = 64
+risk = "normal"
+msg = '''
+.input {$action :string}
+{{{$action}}}
+'''
+
+["entities.approval.noun"]
+desc = "Kind name of an object: Approval"
+max = 28
+risk = "normal"
+msg = "Approval"
+
+["entities.approval.subtitle"]
+desc = "Second line under an Approval in search results and links: its agent"
+max = 64
+risk = "normal"
+msg = '''
+.input {$agent :string}
+{{{$agent}}}
+'''
+
+["entities.finding.noun"]
+desc = "Kind name of an object: Finding"
+max = 28
+risk = "normal"
+msg = "Finding"
+
+["entities.finding.subtitle"]
+desc = "Second line under a Finding in search results and links: its severity"
+max = 64
+risk = "normal"
+msg = '''
+.input {$severity :string}
+{{{$severity}}}
+'''
+
+["entities.incident.noun"]
+desc = "Kind name of an object: Incident"
+max = 28
+risk = "normal"
+msg = "Incident"
+
+["entities.incident.subtitle"]
+desc = "Second line under an Incident in search results and links: its severity"
+max = 64
+risk = "normal"
+msg = '''
+.input {$severity :string}
+{{{$severity}}}
+'''
+
+["entities.receipt.noun"]
+desc = "Kind name of an object: Receipt"
+max = 28
+risk = "normal"
+msg = "Receipt"
+
+["entities.receipt.subtitle"]
+desc = "Second line under a Receipt in search results and links: its verdict"
+max = 64
+risk = "normal"
+msg = '''
+.input {$verdict :string}
+{{{$verdict}}}
+'''
+
+["entities.rule.noun"]
+desc = "Kind name of an object: Rule"
+max = 28
+risk = "normal"
+msg = "Rule"
+
+["entities.rule.subtitle"]
+desc = "Second line under a Rule in search results and links: its pack"
+max = 64
+risk = "normal"
+msg = '''
+.input {$pack :string}
+{{{$pack}}}
+'''
+
+["entities.pack.noun"]
+desc = "Kind name of an object: Pack"
+max = 28
+risk = "normal"
+msg = "Pack"
+
+["entities.pack.subtitle"]
+desc = "Second line under a Pack in search results and links: its version"
+max = 64
+risk = "normal"
+msg = '''
+.input {$version :string}
+{{{$version}}}
+'''
+
+["entities.mcp_server.noun"]
+desc = "Kind name of an object: MCP server"
+max = 28
+risk = "normal"
+msg = "MCP server"
+
+["entities.mcp_server.subtitle"]
+desc = "Second line under a MCP server in search results and links: its transport"
+max = 64
+risk = "normal"
+msg = '''
+.input {$transport :string}
+{{{$transport}}}
+'''
+
+["entities.skill.noun"]
+desc = "Kind name of an object: Skill"
+max = 28
+risk = "normal"
+msg = "Skill"
+
+["entities.skill.subtitle"]
+desc = "Second line under a Skill in search results and links: its scope"
+max = 64
+risk = "normal"
+msg = '''
+.input {$scope :string}
+{{{$scope}}}
+'''
+
+["entities.user.noun"]
+desc = "Kind name of an object: User"
+max = 28
+risk = "normal"
+msg = "User"
+
+["entities.user.subtitle"]
+desc = "Second line under a User in search results and links: its department"
+max = 64
+risk = "normal"
+msg = '''
+.input {$department :string}
+{{{$department}}}
+'''
+
+["entities.integration.noun"]
+desc = "Kind name of an object: Integration"
+max = 28
+risk = "normal"
+msg = "Integration"
+
+["entities.integration.subtitle"]
+desc = "Second line under an Integration in search results and links: its category"
+max = 64
+risk = "normal"
+msg = '''
+.input {$category :string}
+{{{$category}}}
+'''
+

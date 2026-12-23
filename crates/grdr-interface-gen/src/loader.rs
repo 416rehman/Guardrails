@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use crate::action_bundle::load_action_registry;
 use crate::catalogue_icons::{AGENT_KIND, load_catalogue_harness_icons};
 use crate::loader_extra::{
     ensure_not_symlink, load_optional_cli, load_optional_notifications, load_optional_shortcuts,
@@ -40,6 +41,14 @@ pub fn load_interface_bundle(repo_root: &Path) -> Result<InterfaceBundle, GenErr
     let routes = load_route_tree(&iface, &icon_catalog.icons, &messages)?;
     let cli = load_optional_cli(&iface.join("cli.toml"))?;
     let shortcuts = load_optional_shortcuts(&iface.join("shortcuts.toml"))?;
+    let actions = load_action_registry(
+        &iface,
+        &icon_catalog.icons,
+        &messages,
+        &presentations,
+        &routes,
+        &shortcuts,
+    )?;
     let notifications = load_optional_notifications(&iface.join("notifications.toml"))?;
 
     let bundle = InterfaceBundle {
@@ -57,6 +66,7 @@ pub fn load_interface_bundle(repo_root: &Path) -> Result<InterfaceBundle, GenErr
         routes,
         cli,
         shortcuts,
+        actions,
         notifications,
     };
     validate_bundle(&bundle)?;
