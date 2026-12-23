@@ -27,7 +27,7 @@ use grdr_server_config::{
 use grdr_wire::x509_ca::x509_spki_sha256_hex;
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose, IsCa,
-    KeyPair, KeyUsagePurpose,
+    KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
 };
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject as _;
@@ -415,7 +415,8 @@ fn private_ca(
     params.not_before = now - Duration::minutes(5);
     params.not_after = now + Duration::days(3650);
 
-    let ca_key = KeyPair::generate().map_err(|_| setup_failure("failed to generate CA keypair"))?;
+    let ca_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
+        .map_err(|_| setup_failure("failed to generate CA keypair"))?;
     ca_keys.store_ca_key(&Zeroizing::new(ca_key.serialize_der()))?;
     let issuer = CertifiedIssuer::self_signed(params, ca_key)
         .map_err(|_| setup_failure("failed to self-sign CA certificate"))?;
@@ -448,7 +449,8 @@ fn issue_leaf(
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     params.not_before = now - Duration::minutes(5);
     params.not_after = now + Duration::days(i64::from(leaf_days));
-    let key = KeyPair::generate().map_err(|_| setup_failure("failed to generate leaf keypair"))?;
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
+        .map_err(|_| setup_failure("failed to generate leaf keypair"))?;
     let cert = params
         .signed_by(&key, issuer)
         .map_err(|_| setup_failure("failed to sign leaf certificate"))?;

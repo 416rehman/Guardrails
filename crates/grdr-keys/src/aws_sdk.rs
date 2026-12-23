@@ -9,9 +9,9 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use aws_config::BehaviorVersion;
 use aws_config::retry::RetryConfig;
 use aws_config::timeout::TimeoutConfig;
+use aws_config::{BehaviorVersion, ConfigLoader};
 use aws_credential_types::provider::error::CredentialsError;
 use aws_sdk_kms::Client;
 use aws_sdk_kms::config::{Region, SharedCredentialsProvider};
@@ -74,10 +74,7 @@ impl AwsSdkKms {
             .connect_timeout(Duration::from_millis(limits.kms_connect_timeout_ms))
             .operation_attempt_timeout(Duration::from_millis(limits.kms_request_timeout_ms))
             .build();
-        let mut loader = aws_config::defaults(BehaviorVersion::v2026_11_17())
-            .region(Region::new(region))
-            .timeout_config(timeouts)
-            .retry_config(RetryConfig::disabled());
+        let mut loader = sdk_defaults(region, timeouts);
         if let Some(endpoint) = endpoint {
             loader = loader.endpoint_url(endpoint.as_str());
         }
@@ -198,6 +195,15 @@ impl AwsKmsApi for AwsSdkKms {
     }
 }
 
+/// The SDK settings every client shares. The behaviour version is pinned so a dependency
+/// update never changes timeouts, retries or the identity cache under the Keys back end.
+fn sdk_defaults(region: String, timeouts: TimeoutConfig) -> ConfigLoader {
+    aws_config::defaults(BehaviorVersion::v2026_12_14())
+        .region(Region::new(region))
+        .timeout_config(timeouts)
+        .retry_config(RetryConfig::disabled())
+}
+
 const MALFORMED: CloudFault = CloudFault::Transport(TransportFault::MalformedReply);
 
 /// A service answer keeps only its exception name; the message is untrusted. Anything else
@@ -232,4 +238,42 @@ fn caused_by_credentials(err: &(dyn std::error::Error + 'static)) -> bool {
         next = err.source();
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use aws_credential_types::Credentials;
+
+    use super::*;
+
+    #[test]
+    fn clients_pin_the_behaviour_version_and_keep_the_configured_timeouts_with_retries_off() {
+        let timeouts = TimeoutConfig::builder()
+            .connect_timeout(Duration::from_millis(1500))
+            .operation_attempt_timeout(Duration::from_millis(2500))
+            .build();
+        let credentials =
+            SharedCredentialsProvider::new(Credentials::new("id", "secret", None, None, "test"));
+        let loader =
+            sdk_defaults("eu-west-1".to_owned(), timeouts).credentials_provider(credentials);
+        let runtime = ClientRuntime::new("grdr-keys-aws-test", 1, Duration::from_secs(30))
+            .expect("test runtime");
+        let config = runtime.run(loader.load()).expect("config loads");
+
+        assert!(config.behavior_version() == Some(BehaviorVersion::v2026_12_14()));
+        assert_eq!(config.region().map(Region::as_ref), Some("eu-west-1"));
+        let timeouts = config.timeout_config().expect("timeouts set");
+        assert_eq!(
+            timeouts.connect_timeout(),
+            Some(Duration::from_millis(1500))
+        );
+        assert_eq!(
+            timeouts.operation_attempt_timeout(),
+            Some(Duration::from_millis(2500))
+        );
+        assert_eq!(
+            config.retry_config().map(RetryConfig::max_attempts),
+            Some(1)
+        );
+    }
 }

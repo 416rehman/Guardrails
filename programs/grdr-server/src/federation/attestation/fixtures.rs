@@ -9,8 +9,8 @@ use base64::engine::general_purpose::STANDARD as B64;
 use grdr_crypto::{SigningKeypair, sha256_digest};
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, CustomExtension, DnType,
-    ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose, PKCS_RSA_SHA256, RsaKeySize,
-    SigningKey,
+    ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
+    PKCS_RSA_SHA256, RsaKeySize, SigningKey,
 };
 use serde_json::json;
 
@@ -64,8 +64,7 @@ impl Ca {
         params.distinguished_name.push(DnType::CommonName, name);
         params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
-        let issuer = CertifiedIssuer::self_signed(params, KeyPair::generate().expect("ca key"))
-            .expect("ca cert");
+        let issuer = CertifiedIssuer::self_signed(params, p256_key()).expect("ca cert");
         Self { issuer }
     }
 
@@ -75,7 +74,7 @@ impl Ca {
 
     pub(crate) fn tpm_ak(&self, kind: AkKey, model: Option<&str>) -> Ak {
         let key = match kind {
-            AkKey::Ecdsa => KeyPair::generate().expect("ak key"),
+            AkKey::Ecdsa => p256_key(),
             AkKey::Rsa => {
                 KeyPair::generate_rsa_for(&PKCS_RSA_SHA256, RsaKeySize::_2048).expect("rsa ak key")
             }
@@ -138,7 +137,7 @@ impl Ca {
                     der(0x13, udid.as_bytes()),
                 ));
         }
-        let key = KeyPair::generate().expect("leaf key");
+        let key = p256_key();
         let cert = params.signed_by(&key, &self.issuer).expect("leaf cert");
         (key, vec![cert.der().to_vec()])
     }
@@ -162,6 +161,11 @@ pub(crate) fn sign_tpm_key_pop(certified_key: &KeyPair, binding: &[u8; 32]) -> S
     let msg = super::tpm_certify::tpm_key_pop_message(binding);
     let sig = certified_key.sign(&msg).expect("tpm key pop");
     B64.encode(sig)
+}
+
+/// `KeyPair::generate` defaults to P-384 from rcgen 0.14.12; TPM and Apple evidence is P-256.
+pub(crate) fn p256_key() -> KeyPair {
+    KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("p256 key")
 }
 
 pub(crate) fn der(tag: u8, body: &[u8]) -> Vec<u8> {
@@ -302,7 +306,7 @@ pub(crate) fn certify_info_with_names(
 }
 
 pub(crate) fn tpm_evidence_json(kind: &AkKey, ak: &Ak, binding: &[u8; 32]) -> String {
-    let certified_key = KeyPair::generate().expect("certified p256 key");
+    let certified_key = p256_key();
     let certified_pub =
         tpmt_public_ecc(TPM_ECC_NIST_P256, REQUIRED_CERTIFIED_ATTRS, &certified_key);
     let quote_bytes = quote(binding);

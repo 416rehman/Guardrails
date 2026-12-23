@@ -13,7 +13,7 @@ use serde_json::json;
 use super::fixtures::{
     APPLE_FRESHNESS_OID, APPLE_SERIAL_OID, APPLE_UDID_OID, Ak, AkKey, Ca, DEFAULT_QUALIFIED_SIGNER,
     REQUIRED_CERTIFIED_ATTRS, TPM_ALG_ECC, TPM_ALG_NULL, TPM_ECC_NIST_P256, certify_info,
-    certify_info_with_names, der, now, quote, quote_with_signer, sign_apple_leaf_pop,
+    certify_info_with_names, der, now, p256_key, quote, quote_with_signer, sign_apple_leaf_pop,
     sign_device_pop, sign_quote, sign_tpm_key_pop, tpm_name_sha256, tpmt_public_ecc,
     tpmt_public_ecc_with_policy,
 };
@@ -59,7 +59,7 @@ fn tpm_evidence_parts(
 
 fn tpm_evidence(kind: &AkKey, ak: &Ak, quote_bytes: &[u8]) -> String {
     let b = binding("tpm2");
-    let certified_key = KeyPair::generate().expect("certified key");
+    let certified_key = p256_key();
     let certified_pub =
         tpmt_public_ecc(TPM_ECC_NIST_P256, REQUIRED_CERTIFIED_ATTRS, &certified_key);
     let cert_bytes = certify_info(DEFAULT_QUALIFIED_SIGNER, &b, &certified_pub);
@@ -120,7 +120,7 @@ fn a_tpm_quote_and_certify_over_the_challenge_verify_for_both_ak_types() {
     let ca = Ca::new("TPM policy root");
     let ak = ca.tpm_ak(AkKey::Ecdsa, None);
     let b = binding("tpm2");
-    let cert_key = KeyPair::generate().expect("cert key");
+    let cert_key = p256_key();
     let raw = cert_key.public_key_raw();
     let policy_attrs = (REQUIRED_CERTIFIED_ATTRS & !(1 << 6)) | (1 << 7);
     let pub_bytes = tpmt_public_ecc_with_policy(
@@ -156,7 +156,7 @@ fn tpm_rejects_restricted_reserved_self_cert_bad_pop_and_bad_policy() {
     let ak = ca.tpm_ak(AkKey::Ecdsa, None);
     let b = binding("tpm2");
     let good_quote = quote(&b);
-    let cert_key = KeyPair::generate().expect("cert key");
+    let cert_key = p256_key();
     let raw = cert_key.public_key_raw();
     let good_pop = sign_tpm_key_pop(&cert_key, &b);
 
@@ -423,11 +423,7 @@ fn tpm_rejects_restricted_reserved_self_cert_bad_pop_and_bad_policy() {
 
     // Missing, wrong-key, wrong-binding, whitespace-padded, and malformed certified key PoP.
     let good_certify = certify_info(DEFAULT_QUALIFIED_SIGNER, &b, &good_pub);
-    let other_pub = tpmt_public_ecc(
-        TPM_ECC_NIST_P256,
-        REQUIRED_CERTIFIED_ATTRS,
-        &KeyPair::generate().expect("other"),
-    );
+    let other_pub = tpmt_public_ecc(TPM_ECC_NIST_P256, REQUIRED_CERTIFIED_ATTRS, &p256_key());
     assert!(
         check(
             "tpm2",
@@ -445,7 +441,7 @@ fn tpm_rejects_restricted_reserved_self_cert_bad_pop_and_bad_policy() {
         .is_err()
     );
 
-    let intruder = KeyPair::generate().expect("intruder");
+    let intruder = p256_key();
     assert!(
         check(
             "tpm2",
@@ -513,7 +509,7 @@ fn tpm_rejects_restricted_reserved_self_cert_bad_pop_and_bad_policy() {
         Err(AttestationError::Malformed(_))
     ));
 
-    let wrong_key = KeyPair::generate().expect("wrong key");
+    let wrong_key = p256_key();
     for bad_pop in [
         String::new(),
         "not-base64!!!".to_owned(),
@@ -581,10 +577,10 @@ fn a_tpm_quote_for_another_challenge_vendor_domain_or_key_is_refused() {
 fn a_tpm_quote_signed_by_another_key_is_refused() {
     let ca = Ca::new("TPM vendor root");
     let ak = ca.tpm_ak(AkKey::Ecdsa, None);
-    let intruder = KeyPair::generate().expect("intruder");
+    let intruder = p256_key();
     let b = binding("tpm2");
     let quote_bytes = quote(&b);
-    let cert_key = KeyPair::generate().expect("cert key");
+    let cert_key = p256_key();
     let cert_pub = tpmt_public_ecc(TPM_ECC_NIST_P256, REQUIRED_CERTIFIED_ATTRS, &cert_key);
     let cert_bytes = certify_info(DEFAULT_QUALIFIED_SIGNER, &b, &cert_pub);
     let forged = json!({
@@ -662,7 +658,7 @@ fn apple_rejects_bad_pop_missing_or_forged_props_non_p256_and_missing_ku() {
         ca.apple_leaf_chain_with_props(Some(&freshness), Some(SERIAL), Some(UDID));
     let good_pop = sign_apple_leaf_pop(&leaf_key, &b);
 
-    let wrong_key = KeyPair::generate().expect("wrong key");
+    let wrong_key = p256_key();
     let wrong_pop = sign_apple_leaf_pop(&wrong_key, &b);
     let other_binding = attestation_binding(b"other", TRUST_DOMAIN, "apple_mda", DEVICE_KEY);
     let wrong_binding_pop = sign_apple_leaf_pop(&leaf_key, &other_binding);
@@ -779,7 +775,7 @@ fn apple_rejects_bad_pop_missing_or_forged_props_non_p256_and_missing_ku() {
             APPLE_UDID_OID,
             der(0x13, UDID.as_bytes()),
         ));
-    let no_ku_key = KeyPair::generate().expect("no ku key");
+    let no_ku_key = p256_key();
     let no_ku_cert = no_ku.signed_by(&no_ku_key, &ca.issuer).expect("cert");
     assert!(
         check(
@@ -822,7 +818,7 @@ fn apple_rejects_bad_pop_missing_or_forged_props_non_p256_and_missing_ku() {
             APPLE_UDID_OID,
             der(0x13, UDID.as_bytes()),
         ));
-    let dup_key = KeyPair::generate().expect("dup key");
+    let dup_key = p256_key();
     let dup_cert = dup_params
         .signed_by(&dup_key, &ca.issuer)
         .expect("dup cert");
@@ -895,7 +891,7 @@ fn apple_rejects_bad_pop_missing_or_forged_props_non_p256_and_missing_ku() {
             APPLE_UDID_OID,
             der(0x13, UDID.as_bytes()),
         ));
-    let inter_key = KeyPair::generate().expect("inter key");
+    let inter_key = p256_key();
     let inter_cert = inter_params
         .signed_by(&inter_key, &ca.issuer)
         .expect("inter cert");
@@ -911,7 +907,7 @@ fn apple_rejects_bad_pop_missing_or_forged_props_non_p256_and_missing_ku() {
             APPLE_FRESHNESS_OID,
             octets,
         ));
-    let leaf_np_key = KeyPair::generate().expect("np key");
+    let leaf_np_key = p256_key();
     let leaf_np_cert = leaf_no_props
         .signed_by(&leaf_np_key, &inter_issuer)
         .expect("np cert");
@@ -940,7 +936,7 @@ fn leaf_ca_missing_ku_eku_decode_b64_and_grade_stays_file_until_p256_auth() {
     assert!(HardwareTrustRoot::from_pem("not a certificate", now()).is_err());
     assert!(HardwareTrustRoot::from_pem(&format!("{}trailing\n", ca.issuer.pem()), now()).is_err());
 
-    let key = KeyPair::generate().expect("k");
+    let key = p256_key();
     let mut no_eku = CertificateParams::default();
     no_eku.distinguished_name.push(DnType::CommonName, "no eku");
     no_eku.key_usages = vec![KeyUsagePurpose::DigitalSignature];
@@ -963,7 +959,7 @@ fn leaf_ca_missing_ku_eku_decode_b64_and_grade_stays_file_until_p256_auth() {
         .is_err()
     );
 
-    let key2 = KeyPair::generate().expect("k2");
+    let key2 = p256_key();
     let mut no_ku = CertificateParams::default();
     no_ku.distinguished_name.push(DnType::CommonName, "no ku");
     no_ku.extended_key_usages = vec![ExtendedKeyUsagePurpose::Other(vec![2, 23, 133, 8, 3])];
