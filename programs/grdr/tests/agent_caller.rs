@@ -197,7 +197,7 @@ fn an_exception_request_from_an_agent_is_a_proposal_too() {
 #[test]
 fn a_mutating_command_from_an_agent_is_refused_with_exit_4() {
     let dir = scratch_dir("refuse").unwrap();
-    let finished = run_cli_under_an_agent(&["uninstall-hook"], &dir).unwrap();
+    let finished = run_cli_under_an_agent(&["hook", "uninstall"], &dir).unwrap();
     assert_eq!(finished.code, EXIT_REFUSED, "{}", finished.output);
     assert!(
         finished.output.contains("changes state") || finished.output.contains("agent lineage"),

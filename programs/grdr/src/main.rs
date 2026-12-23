@@ -34,7 +34,13 @@ mod enrol_state;
 mod enrol_tls;
 mod fs_safe;
 mod hook;
+mod hook_binary;
+mod hook_diff;
+mod hook_plan;
 mod import;
+mod init;
+mod init_render;
+mod init_scan;
 mod intel;
 mod lineage;
 mod mcp_proxy;
@@ -83,29 +89,33 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum HookCommand {
-    /// Report hook installation status for an agent harness.
+    /// Report hook installation status for the agents found, or the agents named.
     Status {
-        #[arg(long, default_value = "claude-code")]
-        agent: String,
+        /// An agent to check; repeat it for several. Without it, every agent found.
+        #[arg(long)]
+        agent: Vec<String>,
 
         #[arg(long, default_value_t = false)]
         json: bool,
     },
-    /// Install or preview Guardrails ADR PreToolUse hooks for an agent harness.
+    /// Preview, or with --apply install, Guardrails hooks for the agents found, or the agents named.
     Install {
-        #[arg(long, default_value = "claude-code")]
-        agent: String,
+        /// An agent to set up; repeat it for several. Without it, every agent found.
+        #[arg(long)]
+        agent: Vec<String>,
 
-        #[arg(long, default_value = "grdr-hook")]
-        command: String,
+        /// Full path of the `grdr-hook` program, when it is not next to `grdr`.
+        #[arg(long)]
+        command: Option<String>,
 
         #[arg(long, default_value_t = false)]
         apply: bool,
     },
-    /// Restore original agent configuration from backup journal and remove Guardrails hooks.
+    /// Restore the original agent configuration from the backup journal and remove Guardrails hooks.
     Uninstall {
-        #[arg(long, default_value = "claude-code")]
-        agent: String,
+        /// An agent to restore; repeat it for several. Without it, every agent found.
+        #[arg(long)]
+        agent: Vec<String>,
     },
 }
 
@@ -213,22 +223,6 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: AuditCommand,
     },
-    /// Install or preview Guardrails ADR PreToolUse hooks for an agent harness.
-    InstallHook {
-        #[arg(long, default_value = "claude-code")]
-        agent: String,
-
-        #[arg(long, default_value = "grdr-hook")]
-        command: String,
-
-        #[arg(long, default_value_t = false)]
-        apply: bool,
-    },
-    /// Restore original agent configuration from backup journal and remove Guardrails hooks.
-    UninstallHook {
-        #[arg(long, default_value = "claude-code")]
-        agent: String,
-    },
     /// Wrap a stdio MCP server via the hardened `grdr-mcp` broker.
     McpProxy {
         #[arg(long, default_value = "default")]
@@ -335,8 +329,8 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: server_cmd::ServerCommand,
     },
-    /// Guided initial read-only discovery and setup guidance.
-    Init(cli_commands::InitArgs),
+    /// Scan this machine, show what will change, and turn protection on for every agent found.
+    Init(init::InitArgs),
     /// Explain why an action attempt was allowed, held, or blocked.
     Why(cli_inspect::WhyArgs),
     /// Inspect or narrow enforcement modes on rules.
@@ -436,6 +430,25 @@ mod tests {
                 "`{}` is missing from contracts/interface/cli.toml",
                 sub.get_name()
             );
+        }
+    }
+
+    #[test]
+    fn every_command_the_contract_declares_is_a_subcommand_of_the_cli() {
+        let contract = Contract::load().unwrap();
+        let command = Cli::command();
+        for name in contract.command_names() {
+            assert!(
+                command.find_subcommand(name).is_some(),
+                "`{name}` is declared in contracts/interface/cli.toml but `grdr` has no such subcommand"
+            );
+        }
+    }
+
+    #[test]
+    fn the_removed_duplicate_hook_commands_are_unknown() {
+        for name in ["install-hook", "uninstall-hook"] {
+            assert!(Cli::try_parse_from(["grdr", name]).is_err(), "{name}");
         }
     }
 
