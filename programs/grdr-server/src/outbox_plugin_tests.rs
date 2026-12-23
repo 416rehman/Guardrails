@@ -183,6 +183,7 @@ struct DuplexPluginPlatform {
     running: Mutex<Option<Arc<AtomicBool>>>,
     next_pid: AtomicU32,
     spawn_delay: Duration,
+    verify_delay: Duration,
 }
 
 impl DuplexPluginPlatform {
@@ -197,11 +198,17 @@ impl DuplexPluginPlatform {
             running: Mutex::new(None),
             next_pid: AtomicU32::new(4000),
             spawn_delay: Duration::ZERO,
+            verify_delay: Duration::ZERO,
         }
     }
 
     fn with_spawn_delay(mut self, delay: Duration) -> Self {
         self.spawn_delay = delay;
+        self
+    }
+
+    fn with_verify_delay(mut self, delay: Duration) -> Self {
+        self.verify_delay = delay;
         self
     }
 
@@ -228,6 +235,7 @@ impl PluginPlatform for DuplexPluginPlatform {
         expected_sha256: &str,
         expected_signing_identity: &str,
     ) -> Result<PinnedPluginBinary, IntegrationError> {
+        std::thread::sleep(self.verify_delay);
         Ok(PinnedPluginBinary {
             path: path.to_path_buf(),
             sha256_hex: expected_sha256.to_owned(),
@@ -1706,13 +1714,31 @@ fn an_unknown_capture_ceiling_is_rejected_when_the_spec_is_parsed() {
 #[tokio::test]
 async fn supervision_restarts_slow_plugins_concurrently() {
     let launch_delay = Duration::from_millis(500);
+    assert_supervision_restarts_concurrently(launch_delay, |plugin_id| {
+        DuplexPluginPlatform::new(plugin_id).with_spawn_delay(launch_delay)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn supervision_restarts_slow_verifications_concurrently() {
+    let launch_delay = Duration::from_millis(500);
+    assert_supervision_restarts_concurrently(launch_delay, |plugin_id| {
+        DuplexPluginPlatform::new(plugin_id).with_verify_delay(launch_delay)
+    })
+    .await;
+}
+
+async fn assert_supervision_restarts_concurrently(
+    launch_delay: Duration,
+    build_platform: impl Fn(&str) -> DuplexPluginPlatform,
+) {
     let manager = GrpcPluginManager::default();
     let mut platforms = Vec::new();
     for n in 0..2 {
         let org = OrgId::new(format!("org_slow{n}")).expect("org");
         let plugin_id = format!("slow-plug-{n}");
-        let platform =
-            Arc::new(DuplexPluginPlatform::new(&plugin_id).with_spawn_delay(launch_delay));
+        let platform = Arc::new(build_platform(&plugin_id));
         let host = Arc::new(
             GrpcPluginHost::new(
                 GrpcPluginConfig {

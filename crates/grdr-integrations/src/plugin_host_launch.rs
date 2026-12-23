@@ -18,11 +18,17 @@ use crate::plugin_host_state::{ActiveRuntime, ChildKillGuard};
 
 impl GrpcPluginHost {
     pub(crate) async fn launch_and_initialize(&self) -> Result<ActiveRuntime, IntegrationError> {
-        let pinned = self.platform.verify_binary(
-            &self.config.binary_path,
-            &self.config.registration.binary_sha256,
-            &self.config.registration.signing_identity,
-        )?;
+        let platform = Arc::clone(&self.platform);
+        let binary_path = self.config.binary_path.clone();
+        let binary_sha256 = self.config.registration.binary_sha256.clone();
+        let signing_identity = self.config.registration.signing_identity.clone();
+        let pinned = tokio::task::spawn_blocking(move || {
+            platform.verify_binary(&binary_path, &binary_sha256, &signing_identity)
+        })
+        .await
+        .map_err(|e| {
+            IntegrationError::PluginSupervisor(format!("binary verification task: {e}"))
+        })??;
         let startup_timeout = Duration::from_millis(self.limits.plugin_startup_timeout_ms.max(1));
         let rpc_timeout = Duration::from_millis(self.limits.plugin_rpc_timeout_ms.max(1));
         let spawned = self
