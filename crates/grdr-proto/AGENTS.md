@@ -16,6 +16,7 @@ Generated Rust types for every `grdr.*` protobuf package (design/03 section 2). 
 - No panic path in non-test code: the workspace clippy deny lints (`unwrap_used`, `expect_used`, `panic`, `indexing_slicing` and the rest of the root table).
 - No `unsafe`: the workspace lints forbid it.
 - Formats no text a person or an agent reads (`renders = "none"`).
+- `build.rs` compiles `contracts/proto` into the embedded descriptor set (ADR-0060): no copy is committed, and a `.proto` file that does not compile fails the build.
 - Its generated protobuf codec is the one decoder ARCH-004 admits in every privileged closure (`architecture.toml` `[[arch004.decoder]]`).
 
 ## Allowed dependencies

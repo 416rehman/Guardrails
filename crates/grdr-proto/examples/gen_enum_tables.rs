@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-//! Regenerates the Rust and TypeScript enum value tables from `descriptors/proto.binpb`.
+//! Regenerates the Rust and TypeScript enum value tables from the descriptor set built from `contracts/proto`.
 
 use std::fs;
 use std::path::Path;

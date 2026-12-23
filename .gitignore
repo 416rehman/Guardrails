@@ -25,3 +25,6 @@ resources/docs/.tanstack/
 resources/docs/test-results/
 resources/docs/playwright-report/
 resources/docs/blob-report/
+
+# Build output derived from committed sources; each is regenerated where it is used
+docs/product/reference/_generated/

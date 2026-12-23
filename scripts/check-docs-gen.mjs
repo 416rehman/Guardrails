@@ -322,9 +322,8 @@ export function buildGeneratedArtifacts(root = REPO_ROOT) {
   return outputs;
 }
 
-export function syncGeneratedDocs({ root = REPO_ROOT, write = false } = {}) {
+export function writeGeneratedDocs(root = REPO_ROOT) {
   const expected = buildGeneratedArtifacts(root);
-  const drifted = [];
   for (const [rel, content] of expected.entries()) {
     const full = path.join(root, rel);
     let current = null;
@@ -333,37 +332,49 @@ export function syncGeneratedDocs({ root = REPO_ROOT, write = false } = {}) {
     } catch (err) {
       if (err?.code !== 'ENOENT') throw err;
     }
-    if (current !== content) {
-      if (write) {
-        const dir = path.dirname(full);
-        fs.mkdirSync(dir, { recursive: true });
-        const tmp = path.join(dir, `.tmp-${path.basename(full)}-${process.pid}-${randomBytes(6).toString('hex')}`);
-        try {
-          fs.writeFileSync(tmp, content, { encoding: 'utf8', flag: 'wx' });
-          fs.renameSync(tmp, full);
-        } catch (err) {
-          try {
-            fs.rmSync(tmp, { force: true });
-          } catch {}
-          throw err;
-        }
-      } else {
-        drifted.push(rel);
-      }
+    if (current === content) continue;
+    const dir = path.dirname(full);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = path.join(dir, `.tmp-${path.basename(full)}-${process.pid}-${randomBytes(6).toString('hex')}`);
+    try {
+      fs.writeFileSync(tmp, content, { encoding: 'utf8', flag: 'wx' });
+      fs.renameSync(tmp, full);
+    } catch (err) {
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {}
+      throw err;
     }
   }
-  return { count: expected.size, drifted };
+  return { count: expected.size };
+}
+
+/** The pages are untracked build output, so the check is that their sources parse and the generator is deterministic. */
+export function checkGeneratedDocs(root = REPO_ROOT) {
+  const first = buildGeneratedArtifacts(root);
+  const second = buildGeneratedArtifacts(root);
+  const problems = [];
+  for (const [rel, content] of first.entries()) {
+    if (second.get(rel) !== content) problems.push(`${rel}: output differs between two runs`);
+    if (!content.startsWith('---\n') || !content.includes('\ngenerated: true\n')) {
+      problems.push(`${rel}: missing generated front matter`);
+    }
+  }
+  return { count: first.size, problems };
 }
 
 function main() {
-  const write = process.argv.includes('--write');
-  const check = process.argv.includes('--check') || !write;
-  const res = syncGeneratedDocs({ root: REPO_ROOT, write });
-  if (check && !write && res.drifted.length > 0) {
-    console.error(`check-docs-gen FAIL: drifted generated files: ${res.drifted.join(', ')}`);
+  if (process.argv.includes('--write')) {
+    const { count } = writeGeneratedDocs(REPO_ROOT);
+    console.log(`check-docs-gen PASS: ${count} artifacts written.`);
+    return;
+  }
+  const { count, problems } = checkGeneratedDocs(REPO_ROOT);
+  if (problems.length > 0) {
+    console.error(`check-docs-gen FAIL: ${problems.join('; ')}`);
     process.exit(1);
   }
-  console.log(`check-docs-gen PASS: ${res.count} artifacts ${write ? 'written' : 'verified'}.`);
+  console.log(`check-docs-gen PASS: ${count} artifacts build deterministically from their sources.`);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

@@ -138,13 +138,13 @@ test("checkGeneratedDrift fails with GRDR-GATE-0022 and names modified and untra
   const { err, io } = makeIo();
   const code = checkGeneratedDrift(
     "/repo",
-    ["contracts/proto/gen/openapi", "crates/grdr-proto/descriptors"],
+    ["contracts/proto/gen/openapi"],
     {
       run: (_cmd, args) => {
         if (args[0] === "diff") {
           return {
             status: 1,
-            stdout: "crates/grdr-proto/descriptors/proto.binpb\n",
+            stdout: "contracts/proto/gen/openapi/old.openapi.yaml\n",
             stderr: "",
           };
         }
@@ -160,7 +160,7 @@ test("checkGeneratedDrift fails with GRDR-GATE-0022 and names modified and untra
   assert.equal(code, 1);
   const text = err.join("\n");
   assert.match(text, /GRDR-GATE-0022/);
-  assert.match(text, /proto\.binpb/);
+  assert.match(text, /old\.openapi\.yaml/);
   assert.match(text, /new\.openapi\.yaml/);
 });
 
@@ -195,6 +195,26 @@ test("runProtoGate fails locally on breaking changes, warns in CI with contract:
       return { status: 0, stdout: "", stderr: "" };
     },
   });
+
+  // The descriptor set is built by cargo from the sources, so the gate never writes one
+  {
+    const { io } = makeIo();
+    const bufCalls = [];
+    const buildOutputs = [];
+    const deps = fakeDeps({ io, env: {} });
+    const run = deps.run;
+    const code = runProtoGate(root, {
+      ...deps,
+      run: (cmd, args, opts) => {
+        if (cmd !== "git") bufCalls.push(args[0]);
+        if (args[0] === "build") buildOutputs.push(args[args.indexOf("-o") + 1]);
+        return run(cmd, args, opts);
+      },
+    });
+    assert.equal(code, 0);
+    assert.ok(bufCalls.includes("generate"));
+    assert.ok(buildOutputs.every((out) => !out.endsWith("proto.binpb")), "the gate must not write a descriptor set");
+  }
 
   // Lint failure -> GRDR-GATE-0017
   {

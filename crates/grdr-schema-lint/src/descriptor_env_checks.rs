@@ -292,7 +292,7 @@ pub(crate) fn check_sl08_sl09_layout(
         findings.push(lint_err(
             "GRDR-LINT-0002",
             missing,
-            "SL09: proto file on disk is absent from committed `proto.binpb`",
+            "SL09: proto file on disk is absent from embedded `proto.binpb`",
         ));
     }
     for extra in set_ns_paths.difference(&disk_set) {

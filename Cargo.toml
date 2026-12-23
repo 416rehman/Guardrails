@@ -86,6 +86,7 @@ ipnet = "2.12"
 jiff = { version = "1.0", features = ["serde"] }
 parquet = { version = "60", default-features = false, features = ["arrow", "zstd", "encryption"] }
 prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
+protox = "0.10"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem", "zeroize"] }
 regex = "1.13"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "charset"] }

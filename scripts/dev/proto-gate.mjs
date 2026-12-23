@@ -19,15 +19,12 @@ const CODES = {
   lint: "GRDR-GATE-0017",
   breakingBase: "GRDR-GATE-0018",
   breaking: "GRDR-GATE-0019",
-  descriptorBuild: "GRDR-GATE-0020",
   generate: "GRDR-GATE-0021",
   drift: "GRDR-GATE-0022",
 };
 
 const PROTO_DIR_REL = "contracts/proto";
 const BUF_GEN_REL = "contracts/proto/buf.gen.yaml";
-const DESCRIPTOR_OUT_REL = "crates/grdr-proto/descriptors/proto.binpb";
-const DESCRIPTOR_DIR_REL = "crates/grdr-proto/descriptors";
 const KIT_SUBDIR = "grdr/kit";
 const KIT_FILE_CONFIG = JSON.stringify({
   version: "v2",
@@ -77,19 +74,6 @@ export function runProtoGate(root = process.cwd(), deps = {}) {
   const breakingCode = runBreakingStep(root, bufPath, baseTarget, deps, io);
   if (breakingCode !== 0) return breakingCode;
 
-  const descriptorOut = resolve(root, DESCRIPTOR_OUT_REL);
-  const buildCode = runBufCommand(
-    bufPath,
-    ["build", "--as-file-descriptor-set", "-o", descriptorOut],
-    { cwd: protoDir, env: toolsRes.toolEnv },
-    CODES.descriptorBuild,
-    `failed to rebuild ${DESCRIPTOR_OUT_REL}`,
-    `cd ${PROTO_DIR_REL} && ../../${TOOLS_BIN_REL}/buf build --as-file-descriptor-set -o ../../${DESCRIPTOR_OUT_REL}`,
-    run,
-    io,
-  );
-  if (buildCode !== 0) return buildCode;
-
   const genCode = runBufCommand(
     bufPath,
     ["generate"],
@@ -102,7 +86,7 @@ export function runProtoGate(root = process.cwd(), deps = {}) {
   );
   if (genCode !== 0) return genCode;
 
-  return checkGeneratedDrift(root, [...genCfg.outDirs, DESCRIPTOR_DIR_REL], deps, io);
+  return checkGeneratedDrift(root, genCfg.outDirs, deps, io);
 }
 
 export function parseBufGenConfig(text) {
@@ -274,7 +258,7 @@ export function checkGeneratedDrift(root, watchedPaths, deps = {}, io = { stdout
     io,
     CODES.drift,
     `generated protobuf artifacts drifted from sources (${summary})`,
-    "run `node scripts/dev/proto-gate.mjs` and commit the updated files under contracts/proto/gen/ and crates/grdr-proto/descriptors/",
+    "run `node scripts/dev/proto-gate.mjs` and commit the updated files under contracts/proto/gen/",
   );
 }
 
