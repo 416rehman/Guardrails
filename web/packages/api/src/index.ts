@@ -29,3 +29,4 @@ export * from "./lens/client";
 export * from "./lens/engine";
 export * from "./lens/navigation";
 export type * from "./lens/types";
+export * from "./trace-source";

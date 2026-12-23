@@ -81,6 +81,13 @@ permissions = [
 ]
 
 [[role]]
+id = "trace-reader"
+realm = "console"
+name = "Trace reader"
+summary = "Reads session metadata and traces for a host product. Changes nothing and reads no content."
+permissions = ["session.metadata.read"]
+
+[[role]]
 id = "auditor"
 realm = "console"
 name = "Auditor"

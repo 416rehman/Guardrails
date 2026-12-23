@@ -122,10 +122,10 @@ test.describe("AIP-158 Sealed Keyset Pagination & AIP-160 Search/Filters", () =>
       rpcSegment: "SessionService/ListSessions",
       contextLabel: "Sessions",
     });
-    const sessionSearch = page.getByLabel("Search recorded sessions");
+    const sessionSearch = page.getByLabel("Filter sessions");
     await sessionSearch.fill("sess-demo-triage");
     await expect(page).toHaveURL(/q=sess-demo-triage/);
-    await expect(page.locator(".ledger-list").getByText("sess-demo-triage").first()).toBeVisible();
+    await expect(page.getByRole("button", { name: "sess-demo-triage" }).first()).toBeVisible();
     await captureVerifiedScreenshot(page, testInfo.project.name, "05-sessions-graph");
     await waitRpcsSettled();
 

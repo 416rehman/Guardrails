@@ -414,3 +414,7 @@ mod tests;
 #[cfg(test)]
 #[path = "activity_access_tests.rs"]
 mod access_tests;
+
+#[cfg(test)]
+#[path = "host_trace_tests.rs"]
+mod host_trace_tests;
