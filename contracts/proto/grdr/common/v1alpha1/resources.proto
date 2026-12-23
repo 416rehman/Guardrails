@@ -131,6 +131,18 @@ message ArtifactEntry {
   repeated string source_agents = 18 [(data_class) = DATA_CLASS_STRUCTURAL];
   // Rules of the artifact-inspection pack that matched the artifact.
   repeated ArtifactRiskSignal risk_signals = 19 [(data_class) = DATA_CLASS_DERIVED, (filterable) = true];
+  // Parent plugin artifact identifier for items nested inside a plugin.
+  optional string parent_id = 20 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
+  // Version reported by the plugin manifest or install index.
+  optional string version = 21 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Source marketplace identifier for a plugin and its nested items.
+  optional string source_marketplace = 22 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
+  // Whether the plugin (or its nested item) is enabled in agent settings.
+  optional bool enabled = 23 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
+  // Canonical target path when the discovered artifact root is a symbolic link.
+  optional string link_target = 24 [(data_class) = DATA_CLASS_CONTENT, (content_kind) = CONTENT_KIND_ARGUMENT, (sealable) = true];
+  // True when discovery reached a scan bound or skipped an unreadable file.
+  bool scan_incomplete = 25 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
   reserved 900 to 999;
 }
 

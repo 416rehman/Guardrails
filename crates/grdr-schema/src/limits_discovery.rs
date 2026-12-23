@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! `[endpoint.discovery]`: how often the daemon scans, and how much it reads and remembers.
+//! `[endpoint.discovery]`: how often the daemon scans, how much it reads and remembers, and the
+//! per-artifact discovery, streaming hash, nested skill and workspace cache bounds
+//! (`docs/design/05` section 6, `DI-31`, `P15`).
 
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +31,14 @@ pub(crate) const DISCOVERY_KEYS: &[&str] = &[
     "behavior_window_s",
     "behavior_max_processes",
     "behavior_max_events_per_process",
+    "artifact_max_bytes",
+    "artifact_max_files",
+    "artifact_read_chunk_bytes",
+    "artifact_max_skill_depth",
+    "artifact_max_dir_entries",
+    "artifact_manifest_max_bytes",
+    "artifact_max_referenced_files",
+    "artifact_max_workspace_cache_entries",
 ];
 
 const MAX_INTERVAL_S: u64 = 86_400;
@@ -48,6 +58,15 @@ const MAX_HOST_LEN: usize = 253;
 const MAX_BEHAVIOR_WINDOW_S: u64 = 86_400;
 const MAX_BEHAVIOR_PROCESSES: usize = 16_384;
 const MAX_BEHAVIOR_EVENTS: usize = 65_536;
+const MAX_ARTIFACT_BYTES_CEILING: u64 = 268_435_456;
+const MAX_FILES_CEILING: usize = 100_000;
+const MIN_CHUNK_BYTES: usize = 1_024;
+const MAX_CHUNK_BYTES: usize = 1_048_576;
+const MAX_SKILL_DEPTH_CEILING: usize = 16;
+const MAX_DIR_ENTRIES_CEILING: usize = 100_000;
+const MAX_MANIFEST_BYTES_CEILING: u64 = 16_777_216;
+const MAX_REFERENCED_FILES_CEILING: usize = 4_096;
+const MAX_WORKSPACE_CACHE_CEILING: usize = 4_096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointDiscoveryLimits {
@@ -89,6 +108,22 @@ pub struct EndpointDiscoveryLimits {
     pub behavior_max_processes: usize,
     /// Events remembered per program, per kind.
     pub behavior_max_events_per_process: usize,
+    /// Largest artifact, in bytes, hashed in one pass.
+    pub artifact_max_bytes: u64,
+    /// Files hashed for one artifact.
+    pub artifact_max_files: usize,
+    /// Bytes read per chunk while streaming an artifact into its hash.
+    pub artifact_read_chunk_bytes: usize,
+    /// Directory levels descended below a skill route.
+    pub artifact_max_skill_depth: usize,
+    /// Directory entries inspected below one skill route.
+    pub artifact_max_dir_entries: usize,
+    /// Largest skill manifest read, in bytes.
+    pub artifact_manifest_max_bytes: u64,
+    /// Files a skill manifest may reference.
+    pub artifact_max_referenced_files: usize,
+    /// Workspace artifact sets the daemon remembers between scans.
+    pub artifact_max_workspace_cache_entries: usize,
 }
 
 pub(crate) fn parse_discovery(
@@ -115,6 +150,18 @@ pub(crate) fn parse_discovery(
         behavior_window_s: req_u64(sections, s, "behavior_window_s")?,
         behavior_max_processes: req_usize(sections, s, "behavior_max_processes")?,
         behavior_max_events_per_process: req_usize(sections, s, "behavior_max_events_per_process")?,
+        artifact_max_bytes: req_u64(sections, s, "artifact_max_bytes")?,
+        artifact_max_files: req_usize(sections, s, "artifact_max_files")?,
+        artifact_read_chunk_bytes: req_usize(sections, s, "artifact_read_chunk_bytes")?,
+        artifact_max_skill_depth: req_usize(sections, s, "artifact_max_skill_depth")?,
+        artifact_max_dir_entries: req_usize(sections, s, "artifact_max_dir_entries")?,
+        artifact_manifest_max_bytes: req_u64(sections, s, "artifact_manifest_max_bytes")?,
+        artifact_max_referenced_files: req_usize(sections, s, "artifact_max_referenced_files")?,
+        artifact_max_workspace_cache_entries: req_usize(
+            sections,
+            s,
+            "artifact_max_workspace_cache_entries",
+        )?,
     })
 }
 
@@ -212,6 +259,54 @@ pub(crate) fn validate_discovery(limits: &EndpointDiscoveryLimits) -> Result<(),
     if limits.behavior_window_s == 0 || limits.behavior_window_s > MAX_BEHAVIOR_WINDOW_S {
         return Err(bad("behavior_window_s", "must be in 1..=86400"));
     }
+    if limits.artifact_max_bytes == 0 || limits.artifact_max_bytes > MAX_ARTIFACT_BYTES_CEILING {
+        return Err(bad("artifact_max_bytes", "must be in 1..=268435456"));
+    }
+    if limits.artifact_max_files == 0 || limits.artifact_max_files > MAX_FILES_CEILING {
+        return Err(bad("artifact_max_files", "must be in 1..=100000"));
+    }
+    if limits.artifact_read_chunk_bytes < MIN_CHUNK_BYTES
+        || limits.artifact_read_chunk_bytes > MAX_CHUNK_BYTES
+    {
+        return Err(bad(
+            "artifact_read_chunk_bytes",
+            "must be in 1024..=1048576",
+        ));
+    }
+    if limits.artifact_max_skill_depth == 0
+        || limits.artifact_max_skill_depth > MAX_SKILL_DEPTH_CEILING
+    {
+        return Err(bad("artifact_max_skill_depth", "must be in 1..=16"));
+    }
+    if limits.artifact_max_dir_entries < limits.artifact_max_files
+        || limits.artifact_max_dir_entries > MAX_DIR_ENTRIES_CEILING
+    {
+        return Err(bad(
+            "artifact_max_dir_entries",
+            "must be at least artifact_max_files and at most 100000",
+        ));
+    }
+    if limits.artifact_manifest_max_bytes == 0
+        || limits.artifact_manifest_max_bytes > MAX_MANIFEST_BYTES_CEILING
+    {
+        return Err(bad(
+            "artifact_manifest_max_bytes",
+            "must be in 1..=16777216",
+        ));
+    }
+    if limits.artifact_max_referenced_files == 0
+        || limits.artifact_max_referenced_files > MAX_REFERENCED_FILES_CEILING
+    {
+        return Err(bad("artifact_max_referenced_files", "must be in 1..=4096"));
+    }
+    if limits.artifact_max_workspace_cache_entries == 0
+        || limits.artifact_max_workspace_cache_entries > MAX_WORKSPACE_CACHE_CEILING
+    {
+        return Err(bad(
+            "artifact_max_workspace_cache_entries",
+            "must be in 1..=4096",
+        ));
+    }
     Ok(())
 }
 
@@ -240,6 +335,14 @@ mod tests {
             behavior_window_s: 600,
             behavior_max_processes: 32,
             behavior_max_events_per_process: 24,
+            artifact_max_bytes: 10_485_760,
+            artifact_max_files: 2_000,
+            artifact_read_chunk_bytes: 65_536,
+            artifact_max_skill_depth: 4,
+            artifact_max_dir_entries: 4_096,
+            artifact_manifest_max_bytes: 1_048_576,
+            artifact_max_referenced_files: 256,
+            artifact_max_workspace_cache_entries: 128,
         }
     }
 
@@ -251,7 +354,7 @@ mod tests {
     #[test]
     fn every_bound_is_enforced() {
         type Mutate = fn(&mut EndpointDiscoveryLimits);
-        let cases: [(&str, Mutate); 15] = [
+        let cases: [(&str, Mutate); 18] = [
             ("scan_interval_min_s", |l| l.scan_interval_min_s = 0),
             ("scan_interval_max_s", |l| l.scan_interval_max_s = 14),
             ("scan_interval_max_s", |l| l.scan_interval_max_s = 86_401),
@@ -273,6 +376,15 @@ mod tests {
             ("max_declaration_bytes", |l| l.max_declaration_bytes = 0),
             ("behavior_window_s", |l| l.behavior_window_s = 0),
             ("behavior_max_processes", |l| l.behavior_max_processes = 0),
+            ("artifact_max_dir_entries", |l| {
+                l.artifact_max_dir_entries = l.artifact_max_files.saturating_sub(1)
+            }),
+            ("artifact_read_chunk_bytes", |l| {
+                l.artifact_read_chunk_bytes = 64
+            }),
+            ("artifact_max_skill_depth", |l| {
+                l.artifact_max_skill_depth = 0
+            }),
         ];
         for (key, mutate) in cases {
             let mut limits = sample();

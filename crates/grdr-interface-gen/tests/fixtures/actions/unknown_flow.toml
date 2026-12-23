@@ -1,0 +1,8 @@
+# expect: is not a [[flow]] row
+# target: actions
+[[action]]
+id = "x.nope"
+title = "actions.filter.focus.title"
+icon = "action.filter"
+area = "console"
+effect = { kind = "flow", flow = "teleport" }

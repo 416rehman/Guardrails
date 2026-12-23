@@ -44,6 +44,9 @@ routes:
     commands: [.windsurf/workflows]
     subagents: []
     transcripts: []
+    managed_artifacts:
+      skills: [skills]
+      rules: [rules]
   autonomy_flags: [--yolo]
 hook:
   supported: true

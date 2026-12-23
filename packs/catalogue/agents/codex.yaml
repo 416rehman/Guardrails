@@ -44,6 +44,9 @@ routes:
     commands: []
     subagents: []
     transcripts: [.codex/sessions]
+    managed_artifacts:
+      skills: [skills]
+      rules: [AGENTS.md, rules]
   autonomy_flags: [--dangerously-bypass-approvals-and-sandbox, --full-auto]
 hook:
   supported: true

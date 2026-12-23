@@ -42,6 +42,10 @@ routes:
     commands: [$WORKSPACE/.github/prompts]
     subagents: [$WORKSPACE/.github/agents]
     transcripts: []
+    managed_artifacts:
+      skills: [skills]
+      plugins: [plugins]
+      rules: [copilot-instructions.md, rules]
   autonomy_flags: [--allow-all-tools, --yolo]
 hook:
   supported: true

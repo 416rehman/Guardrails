@@ -1,0 +1,8 @@
+# expect: icon 'action.nope'
+# target: actions
+[[action]]
+id = "x.nope"
+title = "actions.filter.focus.title"
+icon = "action.nope"
+area = "console"
+effect = { kind = "client", verb = "toggle-theme" }
