@@ -23,7 +23,6 @@ use grdr_store_local::spool::{SegmentedSpool, SpoolPolicy};
 use jiff::Timestamp;
 
 use crate::brand::platform_hostname;
-use crate::catalogue_guard::discover_installed_agents;
 use crate::dir_guard::{
     DirTrust, derive_device_id, ensure_data_dir_for_state, ensure_dir_secure, key_scope_for_profile,
 };
@@ -57,6 +56,7 @@ pub struct DaemonState {
     /// The worker sending the engine a bundle it missed; supervision runs one at a time and
     /// shutdown waits for it.
     pub(crate) bundle_resend: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
+    pub(crate) provider_broker: Arc<Mutex<Option<Arc<grdr_broker::HookBrokerEngine>>>>,
     floor_meta: FastFloorMeta,
     interactive_decides_in_flight: Arc<AtomicUsize>,
 }
@@ -229,7 +229,7 @@ impl DaemonState {
             )?;
         }
         let hostname = platform_hostname();
-        let discovery = discover_installed_agents(&hostname, profile, now_ts);
+        let discovery = crate::inventory::initial_report(&hostname, profile, now_ts);
         let operator_pinned_keys = if recovery.is_some() {
             Vec::new()
         } else {
@@ -263,6 +263,10 @@ impl DaemonState {
         if let Some(ref reason) = update_env.missing_project_root_reason {
             tracing::warn!(%reason, "release TUF project-root.json absent");
         }
+        let reconciler = crate::reconcile::SessionReconciler::open(
+            &data_dir,
+            crate::session_lineage::current_boot_id(),
+        );
         let mut data = DaemonData {
             device_id,
             hostname,
@@ -282,6 +286,9 @@ impl DaemonState {
             org_intel_finding_keys: Default::default(),
             org_intel_active_on_engine: false,
             discovery,
+            inventory: crate::inventory::InventoryState::new(
+                update_env.settings.discovery_scan_interval_s,
+            ),
             packs,
             grants,
             approvers,
@@ -328,6 +335,7 @@ impl DaemonState {
             enrolment_auth_epoch: 0,
             peer_reader: Arc::new(grdr_peer_os::OsPeerReader),
             process_sessions: crate::session_lineage::ProcessSessionTracker::default(),
+            reconciler,
             update_authority: update_env.authority,
             update_status: None,
             update_missing_root_reason: update_env.missing_project_root_reason,
@@ -342,6 +350,7 @@ impl DaemonState {
             .filter(|grant| crate::grant_ops::valid_server_grant(&data, grant))
             .collect();
         let floor_meta = FastFloorMeta::new(data.floor.digest_hex.clone(), data.epoch);
+        let initial_broker = load_and_record_provider_broker(&data);
         Ok(Self {
             inner: Arc::new(Mutex::new(data)),
             engine: Arc::new(Mutex::new(ChildSlot::empty())),
@@ -356,6 +365,7 @@ impl DaemonState {
             mcp_obs_limiter: Arc::new(Mutex::new(SensorIngestLimiter::from_embedded_limits())),
             bundle_push: Arc::new(Mutex::new(())),
             bundle_resend: Arc::new(Mutex::new(None)),
+            provider_broker: Arc::new(Mutex::new(initial_broker)),
             floor_meta,
             interactive_decides_in_flight: Arc::new(AtomicUsize::new(0)),
         })
@@ -382,6 +392,46 @@ impl DaemonState {
     #[must_use]
     pub(crate) fn has_interactive_decide_in_flight(&self) -> bool {
         self.interactive_decides_in_flight.load(Ordering::Acquire) > 0
+    }
+
+    #[must_use]
+    pub(crate) fn snapshot_provider_broker(&self) -> Option<Arc<grdr_broker::HookBrokerEngine>> {
+        self.provider_broker
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+    }
+
+    pub(crate) fn reload_provider_broker(&self) {
+        let broker = {
+            let Ok(guard) = self.inner.lock() else {
+                tracing::error!("daemon state lock poisoned; provider broker not reloaded");
+                return;
+            };
+            load_and_record_provider_broker(&guard)
+        };
+        if let Ok(mut slot) = self.provider_broker.lock() {
+            *slot = broker;
+        }
+    }
+
+    pub(crate) fn run_session_reconciliation(&self) {
+        let now_mono_ms = SystemClock::new()
+            .boot_uptime()
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let now = now_wall();
+        let findings = {
+            let Ok(mut guard) = self.inner.lock() else {
+                tracing::error!("daemon state lock poisoned; session reconciliation skipped");
+                return;
+            };
+            let device_id = guard.device_id.clone();
+            let device_name = guard.hostname.clone();
+            guard
+                .reconciler
+                .reconcile(&device_id, &device_name, now_mono_ms, now)
+        };
+        self.record_sensor_findings(&findings);
     }
 
     #[must_use]
@@ -525,6 +575,29 @@ impl DaemonState {
         }
         self.push_bundle_in_order(&order)
     }
+}
+
+fn load_and_record_provider_broker(
+    data: &DaemonData,
+) -> Option<Arc<grdr_broker::HookBrokerEngine>> {
+    let keys = crate::provider_ipc::provider_trust_keys(data);
+    let product_name = grdr_broker::BrokerBrand::workspace_default().product_name;
+    let (broker, findings) = crate::provider_ipc::load_hook_broker_from_dir(
+        &data.data_dir,
+        &keys,
+        data.install_profile,
+        &product_name,
+        &data.device_id,
+        &data.hostname,
+    );
+    for finding in findings {
+        if let Err(err) =
+            crate::engine_findings::append_daemon_finding(&data.state_dir, data.dir_trust, &finding)
+        {
+            tracing::warn!(error = %err, "provider finding not recorded");
+        }
+    }
+    broker
 }
 
 #[must_use]

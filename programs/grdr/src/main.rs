@@ -52,6 +52,7 @@ mod server_lake;
 mod server_migrate;
 mod server_preflight;
 mod status;
+mod status_inventory;
 mod support_bundle;
 mod support_redact;
 mod tar_archive;

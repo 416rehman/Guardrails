@@ -15,7 +15,7 @@ use grdr_wire::frame::WirePayload;
 use grdr_wire::messages::UplinkCommandFrame;
 use serde::Serialize;
 
-use crate::catalogue_guard::discover_installed_agents;
+use crate::inventory_scan::{ScanOutcome, ScanSchedule};
 use crate::state::{DaemonState, UplinkState, now_wall};
 use crate::supervisor::child_link::ChildLink;
 use crate::uplink::{
@@ -33,7 +33,6 @@ pub(crate) use self::worker_discovery::{
     resolve_effective_update_authority, resolve_worker_bins,
 };
 
-const DISCOVERY_CADENCE_SECS: u64 = 15;
 const CHECKIN_BASE_CADENCE_SECS: u64 = 30;
 const FLUSH_BASE_CADENCE_SECS: u64 = 15;
 const UPDATER_CHECK_CADENCE_SECS: u64 = 60;
@@ -98,7 +97,7 @@ impl<T: Send + 'static> BackgroundSlot<T> {
 }
 pub(crate) struct SchedulerCadence {
     device_jitter_s: u64,
-    next_discovery_tick: u64,
+    scan_schedule: ScanSchedule,
     next_checkin_tick: u64,
     next_flush_tick: u64,
     next_updater_tick: u64,
@@ -106,7 +105,7 @@ pub(crate) struct SchedulerCadence {
     hook_spool_cursor: hook_spool_ingest::DropboxScanCursor,
     pub(crate) handover_requested: bool,
     handover_flag: Arc<AtomicBool>,
-    discovery_worker: BackgroundSlot,
+    discovery_worker: BackgroundSlot<ScanOutcome>,
     checkin_worker: BackgroundSlot,
     flush_worker: BackgroundSlot,
     hook_spool_worker: BackgroundSlot<hook_spool_ingest::DropboxScanCursor>,
@@ -143,7 +142,7 @@ impl SchedulerCadence {
         let jitter = first_byte % 7;
         Self {
             device_jitter_s: jitter,
-            next_discovery_tick: DISCOVERY_CADENCE_SECS,
+            scan_schedule: ScanSchedule::new(),
             next_checkin_tick: 2u64.saturating_add(jitter),
             next_flush_tick: 5u64.saturating_add(jitter),
             next_updater_tick: 10u64.saturating_add(jitter),
@@ -168,12 +167,23 @@ impl SchedulerCadence {
         if self.handover_flag.load(Ordering::Acquire) {
             self.handover_requested = true;
         }
-        let discovery_ran = seq >= self.next_discovery_tick;
-        if discovery_ran {
-            self.next_discovery_tick = seq.saturating_add(DISCOVERY_CADENCE_SECS);
-            let state = state.clone();
-            self.discovery_worker
-                .spawn_if_idle(move || refresh_state_discovery(&state));
+        let mut discovery_ran = false;
+        if !self.discovery_worker.is_running() {
+            if let Some(outcome) = self.discovery_worker.finish() {
+                discovery_ran = matches!(
+                    outcome,
+                    ScanOutcome::Changed | ScanOutcome::Unchanged | ScanOutcome::Failed
+                );
+                self.scan_schedule.record_outcome(seq, outcome, state);
+                if outcome == ScanOutcome::Changed {
+                    self.next_checkin_tick = seq;
+                }
+            }
+            if let Some(cycle) = self.scan_schedule.begin_cycle(seq, state) {
+                let state = state.clone();
+                self.discovery_worker
+                    .spawn_if_idle(move || cycle.run(&state));
+            }
         }
         if seq >= self.next_checkin_tick {
             self.next_checkin_tick = seq
@@ -277,19 +287,6 @@ pub(crate) fn ready_uplink_link(state: &DaemonState) -> Option<ChildLink> {
         .ok()
 }
 
-fn refresh_state_discovery(state: &DaemonState) {
-    let (hostname, profile) = {
-        let Ok(guard) = state.inner.lock() else {
-            return;
-        };
-        (guard.hostname.clone(), guard.install_profile)
-    };
-    let report = discover_installed_agents(&hostname, profile, now_wall());
-    if let Ok(mut guard) = state.inner.lock() {
-        guard.discovery = report;
-    }
-}
-
 fn run_uplink_checkin_tick(seq: u64, state: &DaemonState) {
     if state.inner.lock().is_ok_and(|guard| {
         guard.join.as_ref().is_some_and(|attempt| {
@@ -310,9 +307,30 @@ fn run_uplink_checkin_tick(seq: u64, state: &DaemonState) {
     }
 }
 
-/// Runs one check-in through the uplink and applies the verified reply. A failure carries the
-/// uplink's or the daemon's registered code and whether the server or the reply was refused.
+/// Runs one check-in through the uplink and applies the verified reply, and keeps what happened
+/// for `grdr status`. A failure carries the uplink's or the daemon's registered code and whether
+/// the server or the reply was refused.
 pub(crate) fn check_in_now(
+    command_id: String,
+    state: &DaemonState,
+    intent: CheckinIntent,
+) -> Result<(), CheckinFailure> {
+    let result = deliver_checkin(command_id, state, intent);
+    let at_unix_s = now_wall().as_second();
+    if let Ok(mut guard) = state.inner.lock() {
+        match &result {
+            Ok(()) => guard.inventory.record_checkin_delivered(at_unix_s),
+            Err(failure) => {
+                guard
+                    .inventory
+                    .record_checkin_failure(at_unix_s, &failure.code, &failure.reason)
+            }
+        }
+    }
+    result
+}
+
+fn deliver_checkin(
     command_id: String,
     state: &DaemonState,
     intent: CheckinIntent,

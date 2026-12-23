@@ -959,7 +959,9 @@ dependencies = [
 name = "grdr-broker"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "grdr-core",
+ "grdr-crypto",
  "grdr-discover",
  "grdr-llm-proto",
  "grdr-mcp-proto",
@@ -1323,6 +1325,7 @@ dependencies = [
  "prost",
  "serde",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]
@@ -1486,7 +1489,6 @@ dependencies = [
 name = "grdr-strings"
 version = "0.1.0"
 dependencies = [
- "grdr-model",
  "serde",
  "thiserror",
 ]
