@@ -2771,6 +2771,91 @@
         }
       }
     },
+    "/feed": {
+      "get": {
+        "summary": "Read the organisation event feed after a cursor",
+        "operationId": "read_event_feed",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Position to continue after, from a previous nextCursor; empty starts at the oldest record kept",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Most records to return",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "streams",
+            "in": "query",
+            "description": "Streams to return, separated by commas; empty returns all",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "occurred_from_ms",
+            "in": "query",
+            "description": "Only records that occurred at or after this Unix time in milliseconds",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "occurred_until_ms",
+            "in": "query",
+            "description": "Only records that occurred before this Unix time in milliseconds",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "description": "Wait up to this many milliseconds for a new record when there is none (long poll)",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "x-grdr-items-field": "records",
+        "x-grdr-permission": "audit.read",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/operations/{id}": {
       "get": {
         "summary": "Get async operation job status",
@@ -4190,9 +4275,25 @@
       "permission": "support.approve",
       "idempotency": "Unknown",
       "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.feed.v1alpha1.FeedService",
+      "method": "Read",
+      "connectPath": "/grdr.api.feed.v1alpha1.FeedService/Read",
+      "permission": "audit.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.feed.v1alpha1.FeedService",
+      "method": "Follow",
+      "connectPath": "/grdr.api.feed.v1alpha1.FeedService/Follow",
+      "permission": "audit.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
     }
   ],
-  "x-grdr-descriptor-files": 49,
+  "x-grdr-descriptor-files": 50,
   "components": {
     "securitySchemes": {
       "bearerAuth": {

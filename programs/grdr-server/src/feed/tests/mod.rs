@@ -3,6 +3,7 @@
 
 mod delivery;
 mod gaps;
+mod reader;
 mod render;
 mod storage;
 mod support;

@@ -123,6 +123,10 @@ The Operator app stages a revision, shows its diff and applies it. An apply take
 
 The `ha` and `distributed` profiles keep the applied revision in `runtime-settings.json` in the state directory, replaced atomically and wrapped with authenticated encryption through the configured Keys back end (`keys.config_file`, or the `local` root key in the state directory). It stores non-secret operator configuration fields only. If the relational store cannot be reached when the server starts, the server loads that revision, answers `/livez` and refuses `/readyz` on the management listener, retries the store every `server.relational.schema_health_interval_ms`, and starts normally in the same process once the store answers. While it waits it cannot change settings (`GRDR-OPERATOR-0005`). A server that never saved a revision does not start and exits with the store's error; a missing root key stops the start without creating a replacement key; a snapshot file that is edited, inconsistent, cross-purpose, or wrapped by another root key exits with `GRDR-STORE-0002`. Do not copy the file between servers.
 
+## Read the event feed from a partner system
+
+A host product or partner system pulls the organisation's findings, approvals, decisions and audit records in order with `GET /v1/feed` (or `FeedService/Read` and `FeedService/Follow` over Connect). Give the partner a service account whose role holds `audit.read`. Each response carries `next_cursor`; the reader stores it and sends it back, and resumes at the next record with no duplicates and no gaps. `Follow` (`wait_ms` on REST) waits for a new record instead of returning empty. Records are kept for `server.integrations.feed_retention_hours` (7 days by default). A cursor older than that returns a gap record and the earliest cursor to resume from, with the records that remain. The feed needs the embedded or ephemeral outbox and serves the default organisation. The contract is [`docs/spec/event-feed.md`](../../docs/spec/event-feed.md).
+
 ## Move an organisation's policy to another server
 
 An organisation's policy can cross a network gap as one signed folder, with no connection between the two servers.

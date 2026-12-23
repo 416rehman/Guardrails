@@ -830,7 +830,7 @@ components:
         destinationId:
           type: string
           title: destination_id
-          description: Configured export destination identifier.
+          description: Configured export destination identifier, or the organisation id for a feed reader's cursor.
         streamOffset:
           type: string
           title: stream_offset
@@ -842,7 +842,9 @@ components:
           description: Monotonic delivery revision sequence.
       title: ExportCursor
       additionalProperties: false
-      description: Monotonic per-destination delivery cursor supporting at-least-once replay.
+      description: |-
+        Monotonic position in an export sequence supporting at-least-once replay. A destination's delivery cursor
+         names the destination; the cursor the feed hands a reader names the organisation and is sent opaque.
     grdr.export.v1alpha1.ExportDialect:
       type: string
       title: ExportDialect

@@ -211,6 +211,13 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
         &[
             "feed_batch_max_events",
             "feed_backlog_max_events",
+            "feed_retention_hours",
+            "feed_retained_max_events",
+            "feed_read_page_default",
+            "feed_read_page_max",
+            "feed_follow_wait_max_ms",
+            "feed_follows_per_principal",
+            "feed_follows_per_organisation",
             "poller_tick_secs",
             "poller_max_pages",
             "poller_sources_file_max_bytes",

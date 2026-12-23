@@ -96,6 +96,7 @@ OPERATIONS: dict[str, Operation] = {
     "list_users": Operation("list_users", "GET", "/users", "List tenant users", False, True, "users"),
     "list_webhook_endpoints": Operation("list_webhook_endpoints", "GET", "/webhook-endpoints", "List webhook endpoints", False, False, "endpoints"),
     "put_kill_switch": Operation("put_kill_switch", "PUT", "/kill-switch", "Update kill switch state", True, False, None),
+    "read_event_feed": Operation("read_event_feed", "GET", "/feed", "Read the organisation event feed after a cursor", False, False, "records"),
     "reconcile_gitops_binding": Operation("reconcile_gitops_binding", "POST", "/gitops-binding:reconcile", "Reconcile GitOps bundle commit hash", True, False, None),
     "replay_rule": Operation("replay_rule", "POST", "/rules/{id}:replay", "Replay rule against historical telemetry", False, False, None),
     "request_binding_change": Operation("request_binding_change", "POST", "/gitops-binding:change", "Request replacing or removing the GitOps lock; two operators must prove it", True, False, None),
@@ -328,6 +329,10 @@ class GeneratedOperations:
     def put_kill_switch(self, body: JsonObject | None = None, *, idempotency_key: str | None = None) -> JsonObject:
         """Update kill switch state"""
         return self._invoke(OPERATIONS["put_kill_switch"], (), body=body, idempotency_key=idempotency_key)
+
+    def read_event_feed(self) -> JsonObject:
+        """Read the organisation event feed after a cursor"""
+        return self._invoke(OPERATIONS["read_event_feed"], ())
 
     def reconcile_gitops_binding(self, body: JsonObject | None = None, *, idempotency_key: str | None = None) -> JsonObject:
         """Reconcile GitOps bundle commit hash"""

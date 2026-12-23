@@ -23,6 +23,8 @@ use crate::routes;
 use crate::store::access_audit::{AccessChannel, AccessRecord};
 use crate::store::{AppState, StorageBackend};
 
+#[path = "rpc_feed_tests.rs"]
+mod event_feed;
 #[path = "rpc_contract_hardening_tests.rs"]
 mod hardening;
 #[path = "rpc_service_account_tests.rs"]

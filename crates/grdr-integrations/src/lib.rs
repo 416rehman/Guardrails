@@ -81,7 +81,7 @@ pub use notifications::{
     generate_soar_artifacts, verify_chat_callback_action, verify_chat_callback_signature,
 };
 pub use outbox::{
-    CircuitBreakerConfig, CircuitState, ExportCursor, ExportEnvelope, ExportStream, OutboxItem,
+    AckedPosition, CircuitBreakerConfig, CircuitState, ExportEnvelope, ExportStream, OutboxItem,
     OutboxItemState, OutboxLimits, OutboxQueue,
 };
 #[cfg(test)]

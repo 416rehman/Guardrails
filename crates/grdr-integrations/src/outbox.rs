@@ -114,8 +114,9 @@ pub struct OutboxItem {
     pub state: OutboxItemState,
 }
 
+/// How far one destination has been delivered on one stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExportCursor {
+pub struct AckedPosition {
     pub destination_id: String,
     pub stream: ExportStream,
     pub last_acked_revision: u64,
@@ -133,9 +134,9 @@ pub struct OutboxQueue {
     items: BTreeMap<String, OutboxItem>,
     receipts: BTreeMap<String, DedupReceipt>,
     stream_sequences: BTreeMap<ExportStream, u64>,
-    blocked_cursors: BTreeMap<(ExportStream, u64), ExportCursor>,
-    cursors: BTreeMap<ExportStream, ExportCursor>,
-    record_cursors: BTreeMap<(ExportStream, String), ExportCursor>,
+    blocked_cursors: BTreeMap<(ExportStream, u64), AckedPosition>,
+    cursors: BTreeMap<ExportStream, AckedPosition>,
+    record_cursors: BTreeMap<(ExportStream, String), AckedPosition>,
 }
 
 #[derive(Debug, Clone)]
@@ -173,12 +174,12 @@ impl OutboxQueue {
     }
 
     #[must_use]
-    pub fn cursor(&self, stream: ExportStream) -> Option<&ExportCursor> {
+    pub fn cursor(&self, stream: ExportStream) -> Option<&AckedPosition> {
         self.cursors.get(&stream)
     }
 
     #[must_use]
-    pub fn record_cursor(&self, stream: ExportStream, record_id: &str) -> Option<&ExportCursor> {
+    pub fn record_cursor(&self, stream: ExportStream, record_id: &str) -> Option<&AckedPosition> {
         self.record_cursors.get(&(stream, record_id.to_owned()))
     }
 
@@ -355,7 +356,7 @@ impl OutboxQueue {
 
     fn advance_cursor(&mut self, item: &OutboxItem, now: Timestamp) {
         let env = &item.envelope;
-        let cursor = ExportCursor {
+        let cursor = AckedPosition {
             destination_id: self.destination_id.clone(),
             stream: env.stream,
             last_acked_revision: env.revision,
@@ -376,7 +377,7 @@ impl OutboxQueue {
         self.advance_stream_cursor(item, Some(cursor));
     }
 
-    fn advance_stream_cursor(&mut self, item: &OutboxItem, delivered: Option<ExportCursor>) {
+    fn advance_stream_cursor(&mut self, item: &OutboxItem, delivered: Option<AckedPosition>) {
         let stream = item.envelope.stream;
         let highest = self
             .blocked_cursors

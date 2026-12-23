@@ -12,9 +12,10 @@ import "grdr/decision/v1alpha1/decision.proto";
 import "grdr/event/v1alpha1/action.proto";
 import "grdr/finding/v1alpha1/finding.proto";
 
-// Monotonic per-destination delivery cursor supporting at-least-once replay.
+// Monotonic position in an export sequence supporting at-least-once replay. A destination's delivery cursor
+// names the destination; the cursor the feed hands a reader names the organisation and is sent opaque.
 message ExportCursor {
-  // Configured export destination identifier.
+  // Configured export destination identifier, or the organisation id for a feed reader's cursor.
   string destination_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Opaque stream partition position token.
   string stream_offset = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];

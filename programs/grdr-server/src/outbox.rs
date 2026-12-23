@@ -23,6 +23,8 @@ mod enqueue;
 mod env_grants;
 #[path = "outbox_feed_log.rs"]
 pub mod feed_log;
+#[path = "outbox_feed_read.rs"]
+pub mod feed_read;
 #[cfg(test)]
 #[path = "outbox_ha_tests.rs"]
 mod ha_tests;

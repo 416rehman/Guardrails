@@ -63,6 +63,12 @@ CREATE TABLE IF NOT EXISTS feed_log (
     record_json TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS feed_floor (
+    organisation_id TEXT PRIMARY KEY,
+    removed_through_seq INTEGER NOT NULL,
+    removed_through_ms INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS feed_cursor (
     organisation_id TEXT NOT NULL,
     destination_id TEXT NOT NULL,

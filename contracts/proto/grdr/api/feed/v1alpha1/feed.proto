@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+// The organisation's event feed served to a partner's own system, resumable from a cursor (design 25).
+syntax = "proto3";
+
+package grdr.api.feed.v1alpha1;
+
+import "grdr/common/v1alpha1/options.proto";
+
+// Why a reader missed records.
+enum FeedGapReason {
+  // Unspecified gap reason.
+  FEED_GAP_REASON_UNSPECIFIED = 0;
+  // The records were removed when the retention window passed, before the reader took them.
+  FEED_GAP_REASON_RETENTION_EXPIRED = 1 [(grdr.common.v1alpha1.wire_name) = "retention_expired"];
+  // A record could not be read back from storage and was skipped.
+  FEED_GAP_REASON_UNREADABLE = 2 [(grdr.common.v1alpha1.wire_name) = "unreadable"];
+}
+
+// One record of the organisation's event feed, in the export envelope.
+message FeedEntry {
+  // Opaque position just after this record; send it as `cursor` to continue after it.
+  string cursor = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Stream the record belongs to: `finding`, `approval`, `decision` or `audit`.
+  string stream = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Identifier of the finding, approval, decision or audit entry the record describes.
+  string record_id = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // Revision of the record; a finding or approval that changes state appears again with a higher one.
+  uint64 revision = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // The export envelope as one JSON document, the same document a destination receives.
+  string envelope = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY, (grdr.common.v1alpha1.sealable) = true];
+  reserved 900 to 999;
+}
+
+// A range of records the reader can no longer get.
+message FeedGap {
+  // Why the records are missing.
+  FeedGapReason reason = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Unix milliseconds when the newest record in the range happened.
+  int64 through_ms = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Earliest position past the gap. Reading after it returns the first record the reader can still get.
+  string earliest_cursor = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for Read.
+message ReadRequest {
+  // Position to continue after, as returned in `next_cursor` or a `FeedEntry`. Empty starts at the oldest record kept.
+  string cursor = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Most records to return (default and maximum from limits).
+  uint32 limit = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Streams to return; empty returns all of them.
+  repeated string streams = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Unix milliseconds; only records that occurred at or after it are returned. 0 means no lower bound.
+  int64 occurred_from_ms = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Unix milliseconds; only records that occurred before it are returned. 0 means no upper bound.
+  int64 occurred_until_ms = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for Read.
+message ReadResponse {
+  // Records in feed order, oldest first.
+  repeated FeedEntry records = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Position to send as `cursor` next. It is the request's own position when nothing new was returned.
+  string next_cursor = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // True when more records are ready now.
+  bool has_more = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Ranges of records the reader missed, before the first record returned.
+  repeated FeedGap gaps = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for Follow.
+message FollowRequest {
+  // Position to continue after. Empty starts at the oldest record kept.
+  string cursor = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Most records to return (default and maximum from limits).
+  uint32 limit = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Streams to return; empty returns all of them.
+  repeated string streams = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Longest wait in milliseconds for a new record; 0 or more than the server maximum waits the server maximum.
+  uint32 timeout_ms = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for Follow.
+message FollowResponse {
+  // Records in feed order, oldest first; empty when the wait ended with nothing new.
+  repeated FeedEntry records = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Position to send as `cursor` next.
+  string next_cursor = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // True when more records are ready now.
+  bool has_more = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Ranges of records the reader missed, before the first record returned.
+  repeated FeedGap gaps = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Serves the organisation's event feed to a partner's own system: Findings, Ask escalations,
+// decisions and audit records in order, resumable from a cursor.
+service FeedService {
+  // Returns the records after a cursor, with any range the reader missed.
+  rpc Read(ReadRequest) returns (ReadResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.permission) = "audit.read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_BULK;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Returns the records after a cursor, waiting up to the timeout for a new one when there are none.
+  rpc Follow(FollowRequest) returns (FollowResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.permission) = "audit.read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_BULK;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+}

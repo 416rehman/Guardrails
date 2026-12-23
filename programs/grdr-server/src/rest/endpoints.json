@@ -600,6 +600,24 @@
       "traffic_class": "bulk"
     },
     {
+      "operation_id": "read_event_feed",
+      "method": "get",
+      "path": "/feed",
+      "summary": "Read the organisation event feed after a cursor",
+      "permission": "audit.read",
+      "items_field": "records",
+      "traffic_class": "bulk",
+      "rpc_method": "/grdr.api.feed.v1alpha1.FeedService/Read",
+      "query": [
+        { "name": "cursor", "type": "string", "summary": "Position to continue after, from a previous nextCursor; empty starts at the oldest record kept" },
+        { "name": "limit", "type": "integer", "summary": "Most records to return" },
+        { "name": "streams", "type": "string", "summary": "Streams to return, separated by commas; empty returns all" },
+        { "name": "occurred_from_ms", "type": "integer", "summary": "Only records that occurred at or after this Unix time in milliseconds" },
+        { "name": "occurred_until_ms", "type": "integer", "summary": "Only records that occurred before this Unix time in milliseconds" },
+        { "name": "wait_ms", "type": "integer", "summary": "Wait up to this many milliseconds for a new record when there is none (long poll)" }
+      ]
+    },
+    {
       "operation_id": "get_operation",
       "method": "get",
       "path": "/operations/{id}",

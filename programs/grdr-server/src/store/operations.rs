@@ -14,7 +14,7 @@ use grdr_ports::{
     CODE_JOBS_INVALID_STATE, CODE_JOBS_NOT_FOUND, JobRecord, JobState, OrgId, SingleCtx, TenantCtx,
 };
 use grdr_proto::common::ErrorClass;
-use grdr_schema::limits::{LimitsConfig, ServerRpcLimits};
+use grdr_schema::limits::{LimitsConfig, ServerIntegrationsLimits, ServerRpcLimits};
 use jiff::Timestamp;
 
 use crate::auth::{AuthContext, DEFAULT_TENANT};
@@ -25,7 +25,8 @@ use super::kv::DurableKv;
 
 const CANCEL_AUDIT_KIND: &str = "operation.cancelled";
 
-/// The `WaitOperation` calls open now, per organisation and per principal in it.
+/// The long waits of one kind (`WaitOperation`, `Follow`) open now, per organisation and per
+/// principal in it.
 #[derive(Default)]
 pub(crate) struct WaitSlots {
     open: Mutex<BTreeMap<String, OrganisationWaits>>,
@@ -35,6 +36,29 @@ pub(crate) struct WaitSlots {
 struct OrganisationWaits {
     total: u32,
     by_principal: BTreeMap<String, u32>,
+}
+
+/// How many waits one principal, and its organisation, may hold open at once.
+#[derive(Clone, Copy)]
+pub(crate) struct WaitAllowance {
+    per_principal: u32,
+    per_organisation: u32,
+}
+
+impl WaitAllowance {
+    pub(crate) fn for_operations(rpc: &ServerRpcLimits) -> Self {
+        Self {
+            per_principal: rpc.operation_waits_per_principal,
+            per_organisation: rpc.operation_waits_per_organisation,
+        }
+    }
+
+    pub(crate) fn for_feed(integrations: &ServerIntegrationsLimits) -> Self {
+        Self {
+            per_principal: integrations.feed_follows_per_principal,
+            per_organisation: integrations.feed_follows_per_organisation,
+        }
+    }
 }
 
 /// One open wait; dropping it frees the slot.
@@ -105,11 +129,11 @@ impl<'a> OperationJournal<'a> {
 
 impl WaitSlots {
     /// Opens one wait, or `None` when the principal or its organisation already holds as many
-    /// as `[server.rpc]` allows.
+    /// as `allowed` names.
     pub(crate) fn acquire(
         self: &Arc<Self>,
         auth: &AuthContext,
-        rpc: &ServerRpcLimits,
+        allowed: WaitAllowance,
     ) -> Option<WaitSlot> {
         let mut open = self.open.lock().ok()?;
         let org = open.entry(auth.tenant_id.clone()).or_default();
@@ -118,9 +142,7 @@ impl WaitSlots {
             .get(&auth.principal_id)
             .copied()
             .unwrap_or(0);
-        if org.total >= rpc.operation_waits_per_organisation
-            || mine >= rpc.operation_waits_per_principal
-        {
+        if org.total >= allowed.per_organisation || mine >= allowed.per_principal {
             return None;
         }
         org.total = org.total.saturating_add(1);

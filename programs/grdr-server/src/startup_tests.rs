@@ -961,7 +961,7 @@ async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or
         guard.findings.insert(0, finding("fnd_post_start"));
         state.persist_store(&guard).unwrap();
     }
-    assert_eq!(sqlite_counts(&ok_db), (1, 1, 0, 1));
+    assert_eq!(sqlite_counts(&ok_db), (1, 1, 1, 1));
     drop(browser);
     drop(state);
     let _ = std::fs::remove_dir_all(&base);

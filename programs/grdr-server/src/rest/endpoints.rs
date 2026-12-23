@@ -96,6 +96,24 @@ pub enum RestConfirmRule {
     Propose,
 }
 
+/// What a query parameter carries, for the OpenAPI document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QueryValueType {
+    String,
+    Integer,
+}
+
+/// A query parameter an operation reads beyond pagination.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryParameter {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub value_type: QueryValueType,
+    pub summary: String,
+}
+
 /// The catalogue permission an operation needs: one id, any of several ids (when object state or
 /// ownership picks which rule decides), or one per plane for an operation served on several planes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +159,8 @@ pub struct EndpointSpec {
     pub rpc_method: Option<String>,
     #[serde(default)]
     pub confirm: Option<RestConfirmRule>,
+    #[serde(default)]
+    pub query: Vec<QueryParameter>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -3,12 +3,15 @@
 
 use grdr_model::CodedError;
 use grdr_ports::OrgId;
+use jiff::{SignedDuration, Timestamp};
 
 use super::record::FeedEvent;
 use super::render::{Rendered, render_for_destination};
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::dispatch::OutboxDestinationSpec;
 use crate::store::outbox::feed_log::FeedLogRow;
+use crate::store::outbox::feed_read::FeedRetention;
+use crate::store::outbox::tuning::tuning;
 
 /// Why records will never reach a destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,12 +205,28 @@ impl Dispatcher<'_> {
         Ok(())
     }
 
+    /// Removes the records every destination has taken and retention no longer keeps for a
+    /// reader. A record waits for both.
     pub(crate) fn prune(&self, destinations: &[OutboxDestinationSpec]) -> Result<(), CodedError> {
+        let store = &self.worker.store;
         let ids: Vec<String> = destinations
             .iter()
             .map(|d| d.destination_id.clone())
             .collect();
-        let lowest = self.worker.store.lowest_feed_cursor(self.org, &ids)?;
-        self.worker.store.prune_feed_log(self.org, lowest)
+        let taken = store.lowest_feed_cursor(self.org, &ids)?;
+        let expired = store.feed_retention_cut(self.org, &retention()?)?;
+        store.prune_feed_log(self.org, taken.min(expired))
     }
+}
+
+/// How much of the log a reader may count on, from `[server.integrations]`.
+pub(crate) fn retention() -> Result<FeedRetention, CodedError> {
+    let limits = &tuning()?.integrations;
+    let window = SignedDuration::from_hours(i64::from(limits.feed_retention_hours));
+    Ok(FeedRetention {
+        oldest_kept_ms: Timestamp::now()
+            .as_millisecond()
+            .saturating_sub(window.as_millis().try_into().unwrap_or(i64::MAX)),
+        most_kept: usize::try_from(limits.feed_retained_max_events).unwrap_or(usize::MAX),
+    })
 }

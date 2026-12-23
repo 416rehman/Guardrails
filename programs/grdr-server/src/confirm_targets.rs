@@ -184,6 +184,9 @@ impl_non_typed_confirm_target!(
     ListOperationsRequest,
     CancelOperationRequest,
     WaitOperationRequest,
+    // Feed
+    grdr_proto::api::feed::ReadRequest,
+    grdr_proto::api::feed::FollowRequest,
     // Operator
     GetDeploymentHealthRequest,
     GetOperatorStateRequest,

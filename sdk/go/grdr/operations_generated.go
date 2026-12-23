@@ -73,6 +73,7 @@ var OpListSessions = Operation{ID: "list_sessions", Method: "GET", Path: "/sessi
 var OpListUsers = Operation{ID: "list_users", Method: "GET", Path: "/users", Summary: "List tenant users", Idempotent: false, Paginated: true, ItemsField: "users", Plane: "console"}
 var OpListWebhookEndpoints = Operation{ID: "list_webhook_endpoints", Method: "GET", Path: "/webhook-endpoints", Summary: "List webhook endpoints", Idempotent: false, Paginated: false, ItemsField: "endpoints", Plane: "console"}
 var OpPutKillSwitch = Operation{ID: "put_kill_switch", Method: "PUT", Path: "/kill-switch", Summary: "Update kill switch state", Idempotent: true, Paginated: false, ItemsField: "", Plane: "console"}
+var OpReadEventFeed = Operation{ID: "read_event_feed", Method: "GET", Path: "/feed", Summary: "Read the organisation event feed after a cursor", Idempotent: false, Paginated: false, ItemsField: "records", Plane: "console"}
 var OpReconcileGitopsBinding = Operation{ID: "reconcile_gitops_binding", Method: "POST", Path: "/gitops-binding:reconcile", Summary: "Reconcile GitOps bundle commit hash", Idempotent: true, Paginated: false, ItemsField: "", Plane: "operator"}
 var OpReplayRule = Operation{ID: "replay_rule", Method: "POST", Path: "/rules/{id}:replay", Summary: "Replay rule against historical telemetry", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpRequestBindingChange = Operation{ID: "request_binding_change", Method: "POST", Path: "/gitops-binding:change", Summary: "Request replacing or removing the GitOps lock; two operators must prove it", Idempotent: true, Paginated: false, ItemsField: "", Plane: "operator"}
@@ -141,6 +142,7 @@ var Operations = []Operation{
 	OpListUsers,
 	OpListWebhookEndpoints,
 	OpPutKillSwitch,
+	OpReadEventFeed,
 	OpReconcileGitopsBinding,
 	OpReplayRule,
 	OpRequestBindingChange,
@@ -410,6 +412,11 @@ func (c *Client) ListWebhookEndpoints(ctx context.Context, opts ...CallOption) (
 // PutKillSwitch: Update kill switch state.
 func (c *Client) PutKillSwitch(ctx context.Context, body map[string]any, opts ...CallOption) (map[string]any, error) {
 	return c.Invoke(ctx, OpPutKillSwitch, nil, body, opts...)
+}
+
+// ReadEventFeed: Read the organisation event feed after a cursor.
+func (c *Client) ReadEventFeed(ctx context.Context, opts ...CallOption) (map[string]any, error) {
+	return c.Invoke(ctx, OpReadEventFeed, nil, nil, opts...)
 }
 
 // ReconcileGitopsBinding: Reconcile GitOps bundle commit hash.
