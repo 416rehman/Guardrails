@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use grdr_model::ApprovalGrade;
 use grdr_wire::messages::{
-    DecideRequestFrame, DecideVerdictFrame, EngineForwardFrame, EngineResultFrame,
+    DecideRequestFrame, DecideVerdictFrame, EngineForwardFrame, EngineResultFrame, WireActionClass,
     WireProvenanceSource, WireVerdict,
 };
 
@@ -196,6 +196,12 @@ impl DaemonState {
             } else {
                 false
             };
+            if !dry_run && let Ok(class) = WireActionClass::try_from(req.action_class) {
+                let now_ms = guard.inventory.tracker.mono_now_ms();
+                guard
+                    .inventory
+                    .observe(&req.agent, class, &req.target, now_ms);
+            }
             let resolved = crate::session_lineage::resolve_caller_session(
                 &mut guard, req, &principal, origin, now,
             );
@@ -275,86 +281,182 @@ impl DaemonState {
             forward_to_engine_slot(&self.engine, fwd)
         };
 
+        let broker = (origin == DecisionOrigin::Interactive)
+            .then(|| self.snapshot_provider_broker())
+            .flatten();
         let (frame, spent_grants) = {
+            let (mut out, attempt_opt, fwd_opt) = {
+                let mut guard = self
+                    .inner
+                    .lock()
+                    .map_err(|_| "daemon state lock poisoned".to_string())?;
+                let now = now_wall_checked()?;
+                let ancestors = resolved.ancestor_lineage_ids();
+                let live_ks = crate::session_claims::kill_switch_block_reason(
+                    &guard.kill_switch,
+                    &resolved.session_id,
+                    &ancestors,
+                    &guard.device_id,
+                    now,
+                )
+                .or(pre_kill_reason);
+                let engine_epoch = engine_outcome
+                    .as_ref()
+                    .ok()
+                    .map(|result| result.epoch)
+                    .filter(|engine_epoch| *engine_epoch != epoch);
+                if let Some(engine_epoch) = engine_epoch {
+                    tracing::warn!(
+                        engine_epoch,
+                        decision_epoch = epoch,
+                        daemon_epoch = guard.epoch,
+                        "engine answered a decision at another policy epoch; refusing it"
+                    );
+                }
+                if guard.epoch != epoch
+                    || engine_epoch.is_some()
+                    || (approval_retry
+                        && matches!(engine_outcome, Err(EngineMiss::Unavailable(_)))
+                        && live_ks.is_none()
+                        && !pre_frozen)
+                {
+                    return Err("GRDR-DAEM-0004: current policy unavailable for the action".into());
+                }
+                if origin == DecisionOrigin::Interactive && !dry_run {
+                    crate::approval_streaks::refresh_expired(&mut guard, now)?;
+                }
+                let frozen = pre_frozen
+                    || (origin == DecisionOrigin::Interactive
+                        && crate::approval_streaks::any_frozen(
+                            &guard,
+                            &principal,
+                            &resolved.lineage_session_ids(),
+                            now,
+                        ));
+                let out = crate::decision_outcome::resolve_outcome_with_trust(
+                    &mut guard,
+                    &effective_req,
+                    Some(&resolved),
+                    live_ks
+                        .map(DecisionFreeze::KillSwitch)
+                        .or_else(|| frozen.then_some(DecisionFreeze::ApprovalStreak)),
+                    engine_outcome,
+                    now,
+                    origin,
+                    mcp_trust,
+                    caller,
+                );
+                if dry_run {
+                    return Ok(DecideVerdictFrame {
+                        request_id: effective_req.request_id,
+                        verdict: out.verdict as i32,
+                        receipt_id: String::new(),
+                        rule_id: out.rule_id,
+                        reason: crate::p8_scrub::scrub_p8_text(&out.reason),
+                        degraded_reason: out.degraded_reason,
+                        floor_fallback: out.floor_fallback,
+                        audit_fsynced: false,
+                        labels: out.labels,
+                        retry_token: None,
+                        approval_request_id: None,
+                        required_grade: None,
+                        binding_code: None,
+                        claimed_session_id: resolved.claimed_session_id,
+                        root_session_id: Some(resolved.root_session_id),
+                        approval_denied: out.approval_denied,
+                    });
+                }
+                if broker.is_none() || out.verdict == WireVerdict::Block {
+                    let committed = commit_outcome_and_queue_with_trust(
+                        &mut guard,
+                        &attempt_id,
+                        &effective_req,
+                        Some(&resolved),
+                        out,
+                        now,
+                        receipt_principal,
+                        origin,
+                        mcp_trust,
+                        workload,
+                    )?;
+                    drop(guard);
+                    if committed.1
+                        && let Err(err) = self.push_bundle_to_engine_slot()
+                    {
+                        tracing::warn!(error = %err, "grant spend saved; engine update pending");
+                    }
+                    return Ok(committed.0);
+                }
+                let action_class =
+                    crate::provider_ipc::action_class_from_wire(effective_req.action_class);
+                let attempt = crate::session_claims::build_grant_attempt(
+                    &guard,
+                    &effective_req,
+                    Some(&resolved),
+                    origin,
+                    action_class,
+                    now,
+                );
+                let fwd = build_engine_forward_frame_with_trust(
+                    format!("fwd-brk-{}", uuid::Uuid::now_v7().simple()),
+                    attempt_id.clone(),
+                    &effective_req,
+                    Some(&resolved),
+                    &principal,
+                    &receipt_principal,
+                    origin,
+                    mcp_trust,
+                    epoch,
+                    guard.device_id.clone(),
+                    Vec::new(),
+                    false,
+                    meta.attributes,
+                    meta.device_name,
+                );
+                (out, Some(attempt), Some(fwd))
+            };
+            if let (Some(broker), Some(attempt), Some(fwd)) =
+                (broker.as_deref(), attempt_opt, fwd_opt)
+            {
+                crate::provider_ipc::evaluate_with_broker(
+                    broker,
+                    &self.engine,
+                    &attempt,
+                    &fwd,
+                    &mut out,
+                    crate::reconcile::monotonic_ms_now(),
+                );
+            }
             let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
             let now = now_wall_checked()?;
+            if guard.epoch != epoch {
+                return Err("GRDR-DAEM-0004: current policy unavailable for the action".into());
+            }
             let ancestors = resolved.ancestor_lineage_ids();
-            let live_ks = crate::session_claims::kill_switch_block_reason(
+            if let Some(reason) = crate::session_claims::kill_switch_block_reason(
                 &guard.kill_switch,
                 &resolved.session_id,
                 &ancestors,
                 &guard.device_id,
                 now,
-            )
-            .or(pre_kill_reason);
-            let engine_epoch = engine_outcome
-                .as_ref()
-                .ok()
-                .map(|result| result.epoch)
-                .filter(|engine_epoch| *engine_epoch != epoch);
-            if let Some(engine_epoch) = engine_epoch {
-                tracing::warn!(
-                    engine_epoch,
-                    decision_epoch = epoch,
-                    daemon_epoch = guard.epoch,
-                    "engine answered a decision at another policy epoch; refusing it"
-                );
-            }
-            if guard.epoch != epoch
-                || engine_epoch.is_some()
-                || (approval_retry
-                    && matches!(engine_outcome, Err(EngineMiss::Unavailable(_)))
-                    && live_ks.is_none()
-                    && !pre_frozen)
-            {
-                return Err("GRDR-DAEM-0004: current policy unavailable for the action".into());
-            }
-            if origin == DecisionOrigin::Interactive && !dry_run {
-                crate::approval_streaks::refresh_expired(&mut guard, now)?;
-            }
-            let frozen = pre_frozen
-                || (origin == DecisionOrigin::Interactive
-                    && crate::approval_streaks::any_frozen(
-                        &guard,
-                        &principal,
-                        &resolved.lineage_session_ids(),
-                        now,
-                    ));
-            let out = crate::decision_outcome::resolve_outcome_with_trust(
-                &mut guard,
-                &effective_req,
-                Some(&resolved),
-                live_ks
-                    .map(DecisionFreeze::KillSwitch)
-                    .or_else(|| frozen.then_some(DecisionFreeze::ApprovalStreak)),
-                engine_outcome,
+            ) {
+                out.verdict = WireVerdict::Block;
+                out.rule_id = "system.kill-switch".to_owned();
+                out.reason = reason;
+                out.approval = None;
+            } else if crate::approval_streaks::any_frozen(
+                &guard,
+                &principal,
+                &resolved.lineage_session_ids(),
                 now,
-                origin,
-                mcp_trust,
-                caller,
-            );
-            if dry_run {
-                return Ok(DecideVerdictFrame {
-                    request_id: effective_req.request_id,
-                    verdict: out.verdict as i32,
-                    receipt_id: String::new(),
-                    rule_id: out.rule_id,
-                    reason: crate::p8_scrub::scrub_p8_text(&out.reason),
-                    degraded_reason: out.degraded_reason,
-                    floor_fallback: out.floor_fallback,
-                    audit_fsynced: false,
-                    labels: out.labels,
-                    retry_token: None,
-                    approval_request_id: None,
-                    required_grade: None,
-                    binding_code: None,
-                    claimed_session_id: resolved.claimed_session_id,
-                    root_session_id: Some(resolved.root_session_id),
-                    approval_denied: out.approval_denied,
-                });
+            ) {
+                out.verdict = WireVerdict::Block;
+                out.rule_id = "system.approval-streak".to_owned();
+                out.reason = "session frozen after repeated refusals".to_owned();
+                out.approval = None;
             }
             commit_outcome_and_queue_with_trust(
                 &mut guard,
@@ -445,15 +547,36 @@ pub(crate) fn commit_outcome_and_queue_with_trust(
         guard.approval_streaks.clone(),
         guard.approval_targets.clone(),
     );
-    let approval_requirement = out.approval.take();
+    let mut approval_requirement = out.approval.take();
     if origin == DecisionOrigin::Interactive
         && (out.verdict == WireVerdict::Ask || approval_requirement.is_some())
         && let Some(reason) = guard.lifecycle.recovery_reason_string()
     {
         return Err(reason);
     }
-    let spent_grants =
-        origin_may_spend_grants(origin, req) && stage_grant_spends(guard, &out.consumed_grant_ids);
+    let spent_grants = if origin_may_spend_grants(origin, req) && !out.consumed_grant_ids.is_empty()
+    {
+        let mut seen_ids = std::collections::BTreeSet::new();
+        let all_valid = out.consumed_grant_ids.iter().all(|id| {
+            seen_ids.insert(id.as_str())
+                && !guard.revoked_grant_ids.iter().any(|rev| rev == id)
+                && guard.grants.iter().any(|g| {
+                    g.grant_id == *id && g.is_active(now) && g.remaining_uses.is_none_or(|n| n > 0)
+                })
+        });
+        if all_valid {
+            stage_grant_spends(guard, &out.consumed_grant_ids)
+        } else {
+            out.verdict = WireVerdict::Block;
+            out.rule_id = "system.invalid-grant-claim".to_owned();
+            out.reason = "claimed grant revoked or unavailable before commit".to_owned();
+            out.consumed_grant_ids.clear();
+            approval_requirement = None;
+            false
+        }
+    } else {
+        false
+    };
     let receipt_id = format!("rcp-{}", uuid::Uuid::now_v7().simple());
     let mut queued_approval = None;
     if origin == DecisionOrigin::Interactive
@@ -539,7 +662,46 @@ pub(crate) fn commit_outcome_and_queue_with_trust(
         frame.retry_token = Some(approval.retry_token);
         frame.binding_code = Some(approval.binding_code);
     }
+    record_reconciliation_observation(guard, req, resolved, origin);
     Ok((frame, spent_grants))
+}
+
+fn record_reconciliation_observation(
+    guard: &mut DaemonData,
+    req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
+    origin: DecisionOrigin,
+) {
+    let mono_ms = crate::reconcile::monotonic_ms_now();
+    let cp = grdr_wire::messages::WireControlPoint::from_wire_i32(req.control_point);
+    if origin == DecisionOrigin::Interactive
+        && matches!(
+            cp,
+            Some(
+                grdr_wire::messages::WireControlPoint::Hook
+                    | grdr_wire::messages::WireControlPoint::PostHook
+            )
+        )
+    {
+        let sid = resolved.map_or(req.session_id.as_str(), |r| r.session_id.as_str());
+        guard.reconciler.record_hook_decision(
+            sid,
+            resolved.and_then(|r| r.claimed_session_id.as_deref()),
+            resolved.and_then(|r| r.parent_session_id.as_deref()),
+            &req.agent,
+            &req.target,
+            mono_ms,
+        );
+    } else if origin == DecisionOrigin::BuiltInSensor {
+        let attributed = (!req.session_id.trim().is_empty() && req.session_id != "sensor")
+            .then_some(req.session_id.trim());
+        let agent_lower = req.agent.trim().to_ascii_lowercase();
+        let looks_like_agent =
+            attributed.is_none() && !agent_lower.is_empty() && agent_lower != "os-sensor";
+        guard
+            .reconciler
+            .record_sensor_event(attributed, &req.target, looks_like_agent, mono_ms);
+    }
 }
 
 fn stage_grant_spends(data: &mut DaemonData, used_ids: &[String]) -> bool {
@@ -688,7 +850,7 @@ pub(crate) fn build_engine_forward_frame_with_trust(
     }
 }
 
-fn forward_to_engine_slot(
+pub(crate) fn forward_to_engine_slot(
     slot_mutex: &Mutex<ChildSlot>,
     fwd: EngineForwardFrame,
 ) -> Result<EngineResultFrame, EngineMiss> {
@@ -756,7 +918,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use grdr_model::{ControlPoint, InstallProfile, ProvenanceSource};
-    use grdr_wire::messages::{WireActionClass, WireControlPoint};
+    use grdr_wire::messages::WireControlPoint;
 
     use super::*;
     use crate::decision_outcome::{EngineOutcome, effective_model_control_point};
@@ -2386,6 +2548,142 @@ mod tests {
             verified_provenance_for_request(DecisionOrigin::Interactive, &claimed_mcp_req),
             ProvenanceSource::Claimed
         );
+    }
+
+    #[test]
+    fn revoked_grant_claimed_after_ipc_fails_closed_without_burning_other_grants() {
+        let base = crate::dir_guard::private_ephemeral_base_dir()
+            .join(format!("grdr-r2-grant-{}", uuid::Uuid::now_v7().simple()));
+        let state = DaemonState::initialize_unprivileged_for_test(
+            base.join("data"),
+            base.join("state"),
+            InstallProfile::User,
+        )
+        .expect("init state");
+        let now = now_wall_checked().expect("now");
+        let active_id = "grant-active-once".to_owned();
+        let revoked_id = "grant-revoked-once".to_owned();
+        let mut guard = state.inner.lock().expect("lock state");
+        let device_id = guard.device_id.clone();
+        guard.grants.push(grdr_model::Grant {
+            grant_id: active_id.clone(),
+            rule_id: "rule.ask".to_owned(),
+            session_id: "sess-r2".to_owned(),
+            device_id: device_id.clone(),
+            action_class: grdr_model::ActionClass::Exec,
+            target_pattern: "echo ok".to_owned(),
+            scope: grdr_model::GrantScope::Once,
+            grade: ApprovalGrade::G1,
+            granted_at: now,
+            expires_at: None,
+            remaining_uses: Some(1),
+            note: String::new(),
+            key_id: None,
+            signature: None,
+        });
+        guard.revoked_grant_ids.push_back(revoked_id.clone());
+
+        let req = DecideRequestFrame {
+            request_id: "req-r2".to_owned(),
+            session_id: "sess-r2".to_owned(),
+            agent: "claude-code".to_owned(),
+            control_point: WireControlPoint::Hook as i32,
+            action_class: WireActionClass::Exec as i32,
+            target: "echo ok".to_owned(),
+            ..Default::default()
+        };
+        let out = crate::decision_outcome::EngineOutcome {
+            verdict: WireVerdict::Allow,
+            rule_id: "rule.ask".to_owned(),
+            reason: "allowed by grant".to_owned(),
+            labels: Vec::new(),
+            floor_fallback: false,
+            degraded_reason: String::new(),
+            consumed_grant_ids: vec![active_id.clone(), revoked_id],
+            authored_records: Vec::new(),
+            approval: None,
+            approval_denied: false,
+        };
+        let (frame, spent) = commit_outcome_and_queue(
+            &mut guard,
+            "att-r2",
+            &req,
+            out,
+            now,
+            default_principal(),
+            DecisionOrigin::Interactive,
+            None,
+        )
+        .expect("commit fails closed cleanly");
+        assert_eq!(frame.verdict, WireVerdict::Block as i32);
+        assert_eq!(frame.rule_id, "system.invalid-grant-claim");
+        assert!(!spent);
+        assert!(
+            guard
+                .grants
+                .iter()
+                .any(|g| g.grant_id == active_id && g.remaining_uses == Some(1)),
+            "unrevoked sibling grant must not be burned"
+        );
+
+        // Duplicate IDs and expired grants must also fail closed without spending.
+        let expired_id = "grant-expired-once".to_owned();
+        let past = jiff::Timestamp::from_second(now.as_second().saturating_sub(120)).expect("past");
+        let expired_at =
+            jiff::Timestamp::from_second(now.as_second().saturating_sub(60)).expect("expired");
+        guard.grants.push(grdr_model::Grant {
+            grant_id: expired_id.clone(),
+            rule_id: "rule.ask".to_owned(),
+            session_id: "sess-r2".to_owned(),
+            device_id,
+            action_class: grdr_model::ActionClass::Exec,
+            target_pattern: "echo ok".to_owned(),
+            scope: grdr_model::GrantScope::Once,
+            grade: ApprovalGrade::G1,
+            granted_at: past,
+            expires_at: Some(expired_at),
+            remaining_uses: Some(1),
+            note: String::new(),
+            key_id: None,
+            signature: None,
+        });
+        for bad_ids in [vec![active_id.clone(), active_id.clone()], vec![expired_id]] {
+            let bad_out = crate::decision_outcome::EngineOutcome {
+                verdict: WireVerdict::Allow,
+                rule_id: "rule.ask".to_owned(),
+                reason: "allowed by grant".to_owned(),
+                labels: Vec::new(),
+                floor_fallback: false,
+                degraded_reason: String::new(),
+                consumed_grant_ids: bad_ids,
+                authored_records: Vec::new(),
+                approval: None,
+                approval_denied: false,
+            };
+            let (bad_frame, bad_spent) = commit_outcome_and_queue(
+                &mut guard,
+                "att-r3",
+                &req,
+                bad_out,
+                now,
+                default_principal(),
+                DecisionOrigin::Interactive,
+                None,
+            )
+            .expect("commit fails closed cleanly");
+            assert_eq!(bad_frame.verdict, WireVerdict::Block as i32);
+            assert_eq!(bad_frame.rule_id, "system.invalid-grant-claim");
+            assert!(!bad_spent);
+        }
+        assert!(
+            guard
+                .grants
+                .iter()
+                .any(|g| g.grant_id == active_id && g.remaining_uses == Some(1)),
+            "duplicate claim must not burn the active grant"
+        );
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
