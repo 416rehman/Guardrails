@@ -58,6 +58,7 @@ pub enum BaselineError {
     Record(String),
     NotRegular(String),
     SessionHasSnapshot(String),
+    UnsafePath(String),
 }
 
 impl BaselineError {
@@ -76,6 +77,7 @@ impl BaselineError {
             Self::Record(_) => "GRDR-LSTORE-0030",
             Self::NotRegular(_) => "GRDR-LSTORE-0031",
             Self::SessionHasSnapshot(_) => "GRDR-LSTORE-0032",
+            Self::UnsafePath(_) => "GRDR-LSTORE-0033",
         }
     }
 
@@ -120,13 +122,14 @@ impl BaselineError {
             Self::SessionHasSnapshot(id) => {
                 write!(f, "session already has snapshot {}", redact_id(id))
             }
+            Self::UnsafePath(detail) => write!(f, "unsafe path refused: {detail}"),
         }
     }
 
     fn next_step(&self) -> &'static str {
         match self {
-            Self::Root(_) | Self::BadPath(_) | Self::NotRegular(_) => {
-                "Check the path names a regular file or directory inside the workspace."
+            Self::Root(_) | Self::BadPath(_) | Self::NotRegular(_) | Self::UnsafePath(_) => {
+                "Check the path names a regular file or directory with no symlinks or reparse points."
             }
             Self::TooManyFiles { .. } | Self::FileTooLarge { .. } | Self::SnapshotFull { .. } => {
                 "Exclude the large or generated paths from the snapshot scope."
