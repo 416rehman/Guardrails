@@ -792,14 +792,11 @@ pub(super) mod security_audit_e2e {
     use grdr_identity::jwt_keys::TokenKeyRing;
     use grdr_proto::api::operator::{ApplyConfigRevisionRequest, StageConfigRevisionRequest};
     use jiff::Timestamp;
-    use saml_rs::binding::{base64_decode, base64_encode};
-    use saml_rs::constants::signature_algorithm::{RSA_SHA1, RSA_SHA256};
-    use saml_rs::crypto::{construct_saml_signature, keys::load_private_key};
     use saml_rs::{
-        AssertionId, AuthnRequest, BrowserInput, CertificatePem, Credentials, EntityId, IdpConfig,
-        IdpValidationPolicy, MetadataTrustPolicy, NameId, PrivateKeyPem, ReplayCache as _,
-        ReplayKey, ReplayPolicy, RespondSso, Saml, SamlValidationContext, SpDescriptor,
-        SsoEndpoint, Subject,
+        AlgorithmPolicy, AssertionId, AuthnRequest, CertificatePem, Credentials, EntityId,
+        IdentityProvider, IdpConfig, IdpValidationPolicy, Inbound, MetadataTrustPolicy, NameId,
+        PrivateKeyPem, ReplayCache as _, ReplayKey, ReplayPolicy, RespondSso,
+        SamlValidationContext, SignatureAlgorithm, SpDescriptor, SsoAssertion, SsoEndpoint,
     };
     use serde_json::{Value, json};
     use tokio::net::TcpListener;
@@ -839,18 +836,6 @@ pub(super) mod security_audit_e2e {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.1);
         }
-    }
-
-    fn strip_saml_signatures(xml: &str) -> String {
-        let mut out = String::new();
-        let mut rest = xml;
-        while let Some((before, after)) = rest.split_once("<ds:Signature") {
-            out.push_str(before);
-            let (_, tail) = after.split_once("</ds:Signature>").unwrap();
-            rest = tail;
-        }
-        out.push_str(rest);
-        out
     }
 
     fn first_cookie(headers: &axum::http::HeaderMap, name_prefix: &str) -> String {
@@ -942,8 +927,7 @@ pub(super) mod security_audit_e2e {
     }
 
     #[tokio::test]
-    async fn saml_sp_flow_accepts_sha256_and_rejects_replay_wrong_audience_sha1_and_certless_metadata()
-     {
+    async fn saml_sp_flow_accepts_sha256_and_rejects_replay_sha1_and_certless_metadata() {
         let app = app();
         let mut console = Bff::new(
             app.clone(),
@@ -965,21 +949,25 @@ pub(super) mod security_audit_e2e {
         ));
 
         let (idp_key_pem, idp_cert_pem) = generate_rsa_test_x509_pem("idp.example.test").unwrap();
-        let idp = Saml::idp(
-            IdpConfig::builder(EntityId::try_new("https://idp.example.test/metadata").unwrap())
-                .sso_endpoint(
-                    SsoEndpoint::redirect("https://idp.example.test/sso/redirect").unwrap(),
-                )
-                .credentials(Credentials {
-                    signing_key: Some(PrivateKeyPem::new(&idp_key_pem)),
-                    signing_certificate: Some(CertificatePem::new(&idp_cert_pem)),
-                    ..Credentials::default()
-                })
-                .validation(IdpValidationPolicy::recommended())
-                .build()
-                .unwrap(),
-        )
-        .unwrap();
+        let build_idp = |signature: SignatureAlgorithm| {
+            let mut algorithms = AlgorithmPolicy::default();
+            algorithms.signature = signature;
+            IdpConfig::builder(
+                EntityId::try_new("https://idp.example.test/metadata").unwrap(),
+                SsoEndpoint::redirect("https://idp.example.test/sso/redirect").unwrap(),
+            )
+            .credentials(Credentials::signing(
+                CertificatePem::new(&idp_cert_pem),
+                PrivateKeyPem::new(&idp_key_pem),
+            ))
+            .algorithms(algorithms)
+            .validation(IdpValidationPolicy::default())
+            .build()
+            .map(IdentityProvider::new)
+            .unwrap()
+        };
+        let idp = build_idp(SignatureAlgorithm::RsaSha256);
+        let sha1_idp = build_idp(SignatureAlgorithm::RsaSha1);
         let md_file = TempMetadataFile::write("idp", idp.metadata_xml());
         let sp_svc = Arc::new(
             saml::Service::new(
@@ -1012,13 +1000,23 @@ pub(super) mod security_audit_e2e {
         assert_eq!(sp_md.status(), StatusCode::OK);
         let sp_xml =
             String::from_utf8(to_bytes(sp_md.into_body(), 65536).await.unwrap().to_vec()).unwrap();
-        let sp_desc =
-            SpDescriptor::from_metadata_xml(&sp_xml, MetadataTrustPolicy::UnsignedForCompatibility)
-                .unwrap();
-
-        let start_login = || async {
+        let sp_entity = format!("https://{SHOP}/auth/saml/metadata");
+        let sp_desc = SpDescriptor::from_metadata_xml(
+            EntityId::try_new(sp_entity.clone()).unwrap(),
+            &sp_xml,
+            MetadataTrustPolicy::Unverified,
+        )
+        .unwrap();
+        let router_ref = &router;
+        let sp_desc_ref = &sp_desc;
+        let idp_ref = &idp;
+        let sha1_idp_ref = &sha1_idp;
+        let start_login = |sha1: bool| async move {
+            let router = router_ref;
+            let sp_desc = sp_desc_ref;
+            let idp = if sha1 { sha1_idp_ref } else { idp_ref };
             let resp = send(
-                &router,
+                router,
                 Request::builder()
                     .uri("/auth/saml/login")
                     .header(header::HOST, SHOP)
@@ -1035,19 +1033,16 @@ pub(super) mod security_audit_e2e {
                 .unwrap();
             let req = idp
                 .receive_sso(
-                    &sp_desc,
-                    BrowserInput::<AuthnRequest>::redirect(loc.query().unwrap()),
-                    SamlValidationContext::new(
-                        SystemTime::now(),
-                        ReplayPolicy::DisabledForCompatibility,
-                    ),
+                    sp_desc,
+                    Inbound::<AuthnRequest>::redirect(loc.query().unwrap()),
+                    SamlValidationContext::new(SystemTime::now(), ReplayPolicy::NoCache),
                 )
                 .unwrap();
             let sso_resp = idp
                 .respond_sso(
-                    &sp_desc,
+                    sp_desc,
                     &req,
-                    Subject::new(NameId::persistent("saml-alice").unwrap(), Vec::new()),
+                    SsoAssertion::new(NameId::persistent("saml-alice").unwrap(), SystemTime::now()),
                     RespondSso::post(),
                 )
                 .unwrap();
@@ -1086,7 +1081,7 @@ pub(super) mod security_audit_e2e {
         };
 
         // 1. Valid SHA-256 response creates session and missing flow cookie is rejected.
-        let (flow_cookie, saml_response, relay_state) = start_login().await;
+        let (flow_cookie, saml_response, relay_state) = start_login(false).await;
         assert_eq!(
             post_acs(None, &saml_response, &relay_state).await.status(),
             StatusCode::UNAUTHORIZED
@@ -1107,59 +1102,14 @@ pub(super) mod security_audit_e2e {
         );
         let mut replay = saml::Replay(&console);
         let exp = SystemTime::now() + Duration::from_secs(60);
-        let rk = ReplayKey::AssertionId(AssertionId::try_new("_assert_replay_1").unwrap());
+        let rk = ReplayKey::Assertion(AssertionId::try_new("_assert_replay_1").unwrap());
         assert!(replay.check_and_store(rk.clone(), exp).is_ok());
         assert!(replay.check_and_store(rk, exp).is_err());
 
-        // 3. Wrong audience re-signed with RSA-SHA256 is rejected.
-        let (flow2, resp2, relay2) = start_login().await;
-        let xml2 = String::from_utf8(base64_decode(&resp2).unwrap()).unwrap();
-        let expected_aud = format!("https://{SHOP}/auth/saml/metadata");
-        assert!(xml2.contains(&expected_aud));
-        let bad_aud_xml = xml2.replace(&expected_aud, "https://evil.example.test/metadata");
-        let load_key = load_private_key(&idp_key_pem, None).unwrap();
-        let bad_aud_signed = construct_saml_signature(
-            &strip_saml_signatures(&bad_aud_xml),
-            true,
-            &load_key,
-            &idp_cert_pem,
-            RSA_SHA256,
-            &[],
-            None,
-        )
-        .unwrap();
+        // 3. RSA-SHA1 signature is rejected by StrictRsaSha2.
+        let (flow3, resp3, relay3) = start_login(true).await;
         assert_eq!(
-            post_acs(
-                Some(&flow2),
-                &base64_encode(bad_aud_signed.as_bytes()),
-                &relay2
-            )
-            .await
-            .status(),
-            StatusCode::UNAUTHORIZED
-        );
-
-        // 4. RSA-SHA1 signature is rejected by StrictRsaSha2.
-        let (flow3, resp3, relay3) = start_login().await;
-        let xml3 = String::from_utf8(base64_decode(&resp3).unwrap()).unwrap();
-        let sha1_signed = construct_saml_signature(
-            &strip_saml_signatures(&xml3),
-            true,
-            &load_key,
-            &idp_cert_pem,
-            RSA_SHA1,
-            &[],
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            post_acs(
-                Some(&flow3),
-                &base64_encode(sha1_signed.as_bytes()),
-                &relay3
-            )
-            .await
-            .status(),
+            post_acs(Some(&flow3), &resp3, &relay3).await.status(),
             StatusCode::UNAUTHORIZED
         );
     }

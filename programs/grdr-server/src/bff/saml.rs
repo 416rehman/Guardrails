@@ -14,10 +14,10 @@ use grdr_crypto::sha256_hex;
 use jiff::Timestamp;
 use saml_rs::constants::CertUse;
 use saml_rs::{
-    AcsEndpoint, AssertionSignaturePolicy, AudienceValidationPolicy, AuthnRequest, BrowserInput,
-    EntityId, FormField, IdpDescriptor, MetadataTrustPolicy, NameIdFormat, PendingAuthnRequest,
-    PendingSnapshot, RelayStateParam, ReplayCache, ReplayKey, ReplayPolicy, Saml, SamlError,
-    SamlInstant, SamlValidationContext, Sp, SpConfig, SpValidationPolicy, SsoResponse, StartSso,
+    AcsEndpoint, AssertionSignaturePolicy, AudienceValidationPolicy, EntityId, FormField,
+    IdpDescriptor, Inbound, MetadataTrustPolicy, NameIdFormat, PendingAuthnRequest,
+    PendingAuthnRequestSnapshot, RelayState, ReplayCache, ReplayKey, ReplayPolicy, SamlError,
+    SamlValidationContext, ServiceProvider, SpConfig, SpValidationPolicy, StartSso,
     XmlSignatureProfile,
 };
 use serde::{Deserialize, Serialize};
@@ -54,7 +54,7 @@ pub(super) struct Config {
 }
 
 pub(crate) struct Service {
-    sp: Saml<Sp>,
+    sp: ServiceProvider,
     idp: IdpDescriptor,
     entity: EntityId,
     acs: String,
@@ -94,18 +94,15 @@ impl Service {
             .map_err(|_| Error::Invalid)?;
         let entity = EntityId::try_new(entity.to_string()).map_err(|_| Error::Invalid)?;
         let endpoint = AcsEndpoint::post(&acs).map_err(|_| Error::Invalid)?;
-        let policy = SpValidationPolicy {
-            assertions: AssertionSignaturePolicy::RequireSigned,
-            audience: AudienceValidationPolicy::Validate,
-            xml_signatures: XmlSignatureProfile::StrictRsaSha2,
-            ..SpValidationPolicy::recommended()
-        };
-        let sp = SpConfig::builder(entity.clone())
-            .acs_endpoint(endpoint)
+        let mut policy = SpValidationPolicy::default();
+        policy.assertion_signatures = AssertionSignaturePolicy::RequireSigned;
+        policy.audience = AudienceValidationPolicy::RequireRestriction;
+        policy.xml_signatures = XmlSignatureProfile::StrictRsaSha2;
+        let sp = SpConfig::builder(entity.clone(), endpoint)
             .name_id_format(NameIdFormat::Persistent)
             .validation(policy)
             .build()
-            .and_then(Saml::sp)
+            .map(ServiceProvider::new)
             .map_err(|_| Error::Invalid)?;
         let metadata = grdr_server_config::read_trusted_file(
             &config.idp_metadata_file,
@@ -115,17 +112,10 @@ impl Service {
         .map_err(|_| Error::Invalid)?;
         let issuer = EntityId::try_new(config.idp_entity_id).map_err(|_| Error::Invalid)?;
         // This file is administrator-installed, including the IdP signing certificate.
-        let idp = IdpDescriptor::from_metadata_xml_for(
-            issuer,
-            &metadata,
-            MetadataTrustPolicy::UnsignedForCompatibility,
-        )
-        .map_err(|_| Error::Invalid)?;
-        if idp
-            .metadata()
-            .x509_certificates(CertUse::Signing)
-            .is_empty()
-        {
+        let idp =
+            IdpDescriptor::from_metadata_xml(issuer, &metadata, MetadataTrustPolicy::Unverified)
+                .map_err(|_| Error::Invalid)?;
+        if idp.x509_certificates(CertUse::Signing).is_empty() {
             return Err(Error::Invalid);
         }
         Ok(Self {
@@ -148,13 +138,13 @@ impl Service {
 impl ReplayCache for Replay<'_> {
     fn check_and_store(&mut self, key: ReplayKey, expires_at: SystemTime) -> Result<(), SamlError> {
         let bff = self.0;
-        let key = format!("{REPLAY_PREFIX}{}", sha256_hex(key.cache_key().as_bytes()));
+        let stored = format!("{REPLAY_PREFIX}{}", sha256_hex(key.cache_key().as_bytes()));
         let expiry = expires_at
             .duration_since(UNIX_EPOCH)
             .ok()
             .and_then(|duration| i64::try_from(duration.as_secs()).ok())
             .ok_or_else(replay_store_error)?;
-        match bff.kv.put(bff.realm, &key, Expect::Absent, &expiry) {
+        match bff.kv.put(bff.realm, &stored, Expect::Absent, &expiry) {
             Ok(_) => Ok(()),
             Err(KvError::Mismatch { .. }) => Err(SamlError::ReplayDetected { key }),
             Err(KvError::Storage(_)) => Err(replay_store_error()),
@@ -198,8 +188,7 @@ async fn login(
 ) -> Result<Response, Error> {
     bff.begin_login(&request)?;
     let (state, browser) = begin_flow()?;
-    let relay =
-        RelayStateParam::try_from_option(Some(state.clone())).map_err(|_| Error::Invalid)?;
+    let relay = RelayState::try_new(state.clone()).map_err(|_| Error::Invalid)?;
     let started = sp
         .sp
         .start_sso(&sp.idp, StartSso::redirect().relay_state(relay))
@@ -239,24 +228,18 @@ async fn callback(
     }
     let key = flow_key(PROTOCOL, &form.relay_state, &browser);
     let login: Login = bff.take_pending(&key)?;
-    let relay = RelayStateParam::try_from_option(Some(form.relay_state.clone()))
-        .map_err(|_| Error::Invalid)?;
-    let issued = Timestamp::from_second(login.issued_at).map_err(|_| Error::Unavailable)?;
-    let expiry = Timestamp::from_second(login.expires_at).map_err(|_| Error::Unavailable)?;
-    let mut snapshot = PendingSnapshot::<AuthnRequest>::authn_request(
+    if Timestamp::now().as_second() >= login.expires_at {
+        return Err(Error::Invalid);
+    }
+    let mut snapshot = PendingAuthnRequestSnapshot::new(
         login.request_id,
-        relay,
         sp.idp.entity_id().as_str(),
         "post",
         &sp.acs,
-        "post",
     );
-    snapshot.issued_at =
-        Some(SamlInstant::try_new(issued.to_string()).map_err(|_| Error::Unavailable)?);
-    snapshot.expires_at =
-        Some(SamlInstant::try_new(expiry.to_string()).map_err(|_| Error::Unavailable)?);
+    snapshot.relay_state = Some(form.relay_state.clone());
     let pending = PendingAuthnRequest::from_snapshot(snapshot).map_err(|_| Error::Unavailable)?;
-    let input = BrowserInput::<SsoResponse>::post(vec![
+    let input = Inbound::post(vec![
         FormField::new("RelayState", form.relay_state),
         FormField::new("SAMLResponse", form.response),
     ]);
@@ -268,7 +251,7 @@ async fn callback(
         .sp
         .finish_sso(&sp.idp, &pending, input, validation)
         .map_err(|_| Error::Invalid)?;
-    let name = session.name_id();
+    let name = session.name_id().ok_or(Error::Forbidden)?;
     let issuer = sp.idp.entity_id().as_str();
     let entity = sp.entity.as_str();
     if name.format() != Some(&NameIdFormat::Persistent)
@@ -292,5 +275,7 @@ async fn callback(
 }
 
 fn replay_store_error() -> SamlError {
-    SamlError::Invalid("Guardrails SAML replay state unavailable".into())
+    SamlError::ReplayCacheUnavailable {
+        source: "Guardrails SAML replay state unavailable".into(),
+    }
 }
