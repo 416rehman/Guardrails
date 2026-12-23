@@ -1528,6 +1528,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "toml",
+ "unicode-normalization",
  "zeroize",
 ]
 

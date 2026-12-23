@@ -7,12 +7,13 @@ use std::path::Path;
 
 use grdr_model::TrustedKeyInfo;
 use grdr_update::{
-    AirgapBundlePayload, AirgapStateJournal, AirgapVerificationOutcome, BundleApprovalState,
-    RolloutHaltEntry, UpdateError, UpdateTrust, verify_airgap_bundle,
+    AirgapDigestPayload, AirgapStateJournal, AirgapVerificationOutcome, BundleApprovalState,
+    RolloutHaltEntry, UpdateError, UpdateTrust, verify_airgap_digests,
 };
 
 use crate::airgap::airgap_org_policy::{
-    EmbeddedOrgPolicy, build_embedded_org_policy, verify_embedded_org_policy,
+    EmbeddedOrgPolicy, build_embedded_org_policy, read_embedded_org_policy,
+    verify_embedded_org_policy,
 };
 use crate::airgap::airgap_state::{
     checked_now, commit_airgap_state, load_airgap_journal, read_installed_channel_manifest_sha,
@@ -21,7 +22,7 @@ use crate::airgap::airgap_state::{
 use crate::airgap::{AirgapCliError, AirgapRootReport};
 use crate::airgap_bundle::{PATH_MANIFEST_JSON, root_fingerprint};
 use crate::airgap_verify::{
-    embedded_tuf_chain, extract_verified_artifacts, load_parsed_tar_bundle, load_yanks_for_verify,
+    embedded_tuf_chain, extract_verified_members, load_parsed_tar_bundle, load_yanks_for_verify,
     read_root_metadata_file, verify_extended_bundle_rules, verify_required_bundle_envelope,
     yanks_to_halts,
 };
@@ -144,10 +145,10 @@ pub fn verify_airgap_tar_with_policy(
         None => AirgapStateJournal::default(),
     };
     let tuf_chain = embedded_tuf_chain(&parsed)?;
-    let outcome = verify_airgap_bundle(
+    let outcome = verify_airgap_digests(
         &mut trust,
         &tuf_chain,
-        &AirgapBundlePayload {
+        &AirgapDigestPayload {
             envelope: &parsed.envelope,
             artifacts: &parsed.artifacts,
         },
@@ -180,11 +181,12 @@ pub fn verify_airgap_tar_with_policy(
     )?;
     let security_floor = extended.as_ref().and_then(|e| e.security_floor.as_deref());
     validate_incoming_security_floor(&outcome.bundle_id, &outcome.bundle_version, security_floor)?;
-    let embedded_policy = verify_embedded_org_policy(&parsed.artifacts, req.org_trust_keys)?
-        .map(|verified| build_embedded_org_policy(&parsed.artifacts, verified))
+    let policy_tree = read_embedded_org_policy(&parsed)?;
+    let embedded_policy = verify_embedded_org_policy(&policy_tree, req.org_trust_keys)?
+        .map(|verified| build_embedded_org_policy(policy_tree, verified))
         .transpose()?;
     if let Some(dest) = req.extract_dir {
-        extract_verified_artifacts(dest, &parsed.artifacts)?;
+        extract_verified_members(dest, &parsed, |_| true)?;
     }
     if let Some(dir) = req.state_dir {
         commit_airgap_state(

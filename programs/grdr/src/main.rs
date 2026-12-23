@@ -4,7 +4,9 @@
 mod airgap;
 mod airgap_bundle;
 mod airgap_limits;
+mod airgap_oci;
 mod airgap_pack;
+mod airgap_stream;
 mod airgap_verify;
 mod audit;
 mod brand;

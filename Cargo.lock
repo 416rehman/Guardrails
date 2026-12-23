@@ -3421,6 +3421,7 @@ dependencies = [
  "grdr-llm-proto",
  "grdr-model",
  "grdr-os-clock",
+ "grdr-os-service",
  "grdr-peer-os",
  "grdr-ports",
  "grdr-ports-testkit",
@@ -3544,6 +3545,7 @@ dependencies = [
  "base64 0.23.1",
  "grdr-crypto",
  "grdr-model",
+ "grdr-peer-os",
  "grdr-ports",
  "grdr-ports-testkit",
  "jiff 1.1.0",
@@ -4842,6 +4844,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "toml",
+ "unicode-normalization",
  "zeroize",
 ]
 

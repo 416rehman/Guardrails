@@ -77,11 +77,11 @@ pub use rollout_sketch::{
     LatencyDdSketch, RollbackDirective, RollbackTargetKind, RolloutGatePolicy,
 };
 pub use slots::{
-    AIRGAP_STATE_JOURNAL_DOMAIN, AirgapArtifact, AirgapBundleEntry, AirgapBundleEpoch,
-    AirgapBundleManifest, AirgapBundlePayload, AirgapStateJournal, AirgapTufChain,
-    AirgapVerificationOutcome, BundleApprovalState, BundleSemVer, RolloutHaltEntry,
-    SignedAirgapStateJournal, SlotState, UpdateSlot, parse_bundle_semver, root_fingerprint,
-    verify_airgap_bundle,
+    AIRGAP_STATE_JOURNAL_DOMAIN, AirgapArtifact, AirgapArtifactDigest, AirgapBundleEntry,
+    AirgapBundleEpoch, AirgapBundleManifest, AirgapBundlePayload, AirgapDigestPayload,
+    AirgapStateJournal, AirgapTufChain, AirgapVerificationOutcome, BundleApprovalState,
+    BundleSemVer, RolloutHaltEntry, SignedAirgapStateJournal, SlotState, UpdateSlot,
+    parse_bundle_semver, root_fingerprint, verify_airgap_bundle, verify_airgap_digests,
 };
 pub use tuf::UpdateTrust;
 pub use tuf_artifact::{TargetArtifact, TargetSubject};

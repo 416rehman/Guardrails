@@ -32,6 +32,7 @@ pub mod install_settings;
 mod install_settings_toml;
 pub mod socket_units;
 pub mod tar_archive;
+pub mod tar_stream;
 #[cfg(feature = "json-envelope")]
 pub mod update_ipc;
 pub mod zstd_block;

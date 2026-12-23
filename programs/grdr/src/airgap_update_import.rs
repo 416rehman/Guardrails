@@ -23,7 +23,7 @@ use crate::airgap::{AirgapCliError, exit_code_of};
 use crate::airgap_limits::airgap_limits;
 use crate::egress::NetworkMode;
 use crate::fs_safe::{is_regular_file_nofollow, path_exists_nofollow, read_bounded_regular};
-use crate::tar_archive::read_tar_file;
+use crate::tar_archive::list_archive_members;
 
 #[derive(Debug, Clone, Args)]
 pub struct UpdateImportArgs {
@@ -47,11 +47,16 @@ pub fn classify_source(source: &Path) -> Result<ImportSource, AirgapCliError> {
     if meta.is_dir() {
         return classify_directory(source);
     }
-    if source.to_string_lossy().ends_with(".parts.json") {
+    let is_parts_manifest = source
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".parts.json"));
+    if is_parts_manifest {
         return Ok(ImportSource::Bundle(source.to_path_buf()));
     }
-    let entries = read_tar_file(source).map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
-    let has = |name: &str| entries.iter().any(|entry| entry.path == name);
+    let members =
+        list_archive_members(source).map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
+    let has = |name: &str| members.iter().any(|member| member.path == name);
     if has("meta/airgap-manifest.json") {
         Ok(ImportSource::Bundle(source.to_path_buf()))
     } else if has("tuf/timestamp.json") {

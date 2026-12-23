@@ -72,6 +72,17 @@ against the pinned project root, shows the combined terms, and loads nothing unt
 `--resume-session <id>`; `--pause-after-blobs <n>` stops after n blobs for a later run. Every import,
 accepted terms included, is appended to the audit log in the state directory.
 
+## Bundle size and memory
+
+A bundle can be many gigabytes. `grdr airgap verify`, `grdr server airgap import` and `grdr update import` (for bundles) read it as a stream, so the memory they use does not depend on its size. `grdr server mirror sync --from <export>` seeks to list the export archive and reads each member (up to `airgap.max_mirror_target_bytes`) into memory. Disk does: an import needs room for the bundle in the blob store, and staging uses that same room before it is promoted.
+
+- Split bundles for removable media into parts of at most 2 GiB (`--split-bytes`). Point the commands at the `.parts.json` file; the parts are read in order, each checked against its digest and the whole against `whole_sha256`.
+- The first read verifies everything: every member against the signed manifest, the signature, the TUF chain and the terms digest. Nothing is written until all of that passes, so a changed byte anywhere in the bundle refuses it and leaves the site as it was.
+- An import then reads the bundle a second time to stage it, re-checking each member as it is written; `--registry-out` reads it a third time. Keep the media attached until the command ends.
+- Limits come from `contracts/limits.toml` (`airgap.max_reassembled_archive_bytes`, `airgap.max_archive_entry_bytes`, `airgap.max_archive_entries`, `airgap.max_part_bytes`).
+- Archives written by standard tar tools import as they are, including directory entries. An archive whose padding is not zero (`GRDR-TAR-0004`) or whose paths differ only by case (`GRDR-TAR-0005`) is refused, because it would not extract the same on Windows and macOS.
+- `grdr airgap build --oci-layout-dir <dir>` carries an OCI Image Layout (`index.json` and `blobs/sha256/*`) in the bundle. Each blob must be named by its own SHA-256, and the build refuses a layout whose index points at a blob that is missing. Building still reads each file into memory, so a single blob is limited to `airgap.max_asset_file_bytes`.
+
 On a standalone machine, `grdr update import <source>` takes the same options. The source is a bundle (`.tar` or
 `.parts.json`), a mirror export archive, or a directory holding either one; a mirror export or a mirror
 tree needs `--mirror-dir`, and a first import needs `--root` with `--expected-fingerprint`. Pass the same

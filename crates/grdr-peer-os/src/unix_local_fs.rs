@@ -442,7 +442,7 @@ pub fn hand_back_to_owner(home: &Path, file: &Path) -> Result<(), String> {
     }
 }
 
-fn ensure_leaf_target_safe(
+pub(crate) fn ensure_leaf_target_safe(
     parent_fd: BorrowedFd<'_>,
     leaf_cstr: &CStr,
     path: &Path,
@@ -458,7 +458,7 @@ fn ensure_leaf_target_safe(
     }
 }
 
-fn map_walk_err(path: &Path, err: WalkFailure) -> UnixFsError {
+pub(crate) fn map_walk_err(path: &Path, err: WalkFailure) -> UnixFsError {
     match err {
         WalkFailure::Symlink(at) => {
             UnixFsError::SymlinkOrUnsafe(format!("refusing symlink ancestor at {}", at.display()))
@@ -476,7 +476,7 @@ fn map_walk_err(path: &Path, err: WalkFailure) -> UnixFsError {
     }
 }
 
-fn io_fs_err(path: &Path, err: io::Error) -> UnixFsError {
+pub(crate) fn io_fs_err(path: &Path, err: io::Error) -> UnixFsError {
     UnixFsError::Io {
         path: path.display().to_string(),
         kind: err.kind(),

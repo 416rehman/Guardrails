@@ -5,8 +5,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use grdr_crypto::Sha256Hasher;
 use grdr_update::{
     AirgapArtifact, UpdateError, YankRecord, canonical_sha256, target_matches_platforms,
 };
@@ -15,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::airgap::AirgapCliError;
 use crate::airgap_limits::{airgap_limits, product_name};
 use crate::fs_safe::{
-    atomic_write_bytes, read_bounded_regular, reject_symlinks_on_existing_prefixes,
+    atomic_write_bytes, open_regular_read, read_bounded_regular,
+    reject_symlinks_on_existing_prefixes,
 };
 use crate::tar_archive::validate_archive_rel_path;
 
@@ -331,4 +334,4 @@ fn policy_io_err(path: &Path, detail: &str) -> AirgapCliError {
 
 #[path = "airgap_policy_parts.rs"]
 mod parts;
-pub use parts::{reassemble_verified_parts, split_archive_to_parts};
+pub use parts::{PartsPlan, load_parts_plan, parts_integrity_error, split_archive_to_parts};

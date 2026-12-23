@@ -10,9 +10,11 @@ use std::collections::BTreeSet;
 use grdr_schema::limits::{AirgapLimits, load_embedded_limits};
 
 use crate::WireError;
+use crate::tar_stream::{TarEntryKind, TarStreamReader};
 
-const BLOCK_BYTES: usize = 512;
-const DEFAULT_FILE_MODE: u32 = 0o644;
+pub(crate) const BLOCK_BYTES: usize = 512;
+pub(crate) const BLOCK_BYTES_U64: u64 = 512;
+pub(crate) const DEFAULT_FILE_MODE: u32 = 0o644;
 const EXECUTABLE_FILE_MODE: u32 = 0o755;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,16 +57,48 @@ pub fn is_safe_archive_rel_path(path: &str) -> bool {
         || path.starts_with('/')
         || path.ends_with('/')
         || path.contains('\\')
-        || path.bytes().any(|b| b == 0 || b < 0x20 || b == 0x7f)
+        || path.contains(':')
+        || path.chars().any(is_forbidden_path_char)
     {
         return false;
     }
     for seg in path.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.ends_with('.')
+            || seg.ends_with(' ')
+            || is_windows_reserved_name(seg)
+        {
             return false;
         }
     }
     true
+}
+
+fn is_forbidden_path_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\0'..='\u{001f}'
+            | '\u{007f}'..='\u{009f}'
+            | '\u{061c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn is_windows_reserved_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end();
+    let upper = stem.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let bytes = upper.as_bytes();
+    bytes.len() == 4
+        && (bytes.starts_with(b"COM") || bytes.starts_with(b"LPT"))
+        && matches!(bytes.get(3), Some(b'1'..=b'9'))
 }
 
 pub fn encode_tar(entries: &[TarEntry]) -> Result<Vec<u8>, WireError> {
@@ -89,14 +123,18 @@ pub fn encode_tar(entries: &[TarEntry]) -> Result<Vec<u8>, WireError> {
                 entry.path
             )));
         }
-        if entry.bytes.len() > limits.max_archive_entry_bytes {
+        if u64::try_from(entry.bytes.len()).unwrap_or(u64::MAX) > limits.max_archive_entry_bytes {
             return Err(WireError::Codec(format!(
                 "entry `{}` exceeds maximum member size",
                 entry.path
             )));
         }
         let sanitized_mode = entry.mode & 0o777;
-        let header = build_ustar_header(&entry.path, sanitized_mode, entry.bytes.len())?;
+        let header = build_ustar_header(
+            &entry.path,
+            sanitized_mode,
+            u64::try_from(entry.bytes.len()).unwrap_or(u64::MAX),
+        )?;
         out.extend_from_slice(&header);
         out.extend_from_slice(&entry.bytes);
         let rem = entry.bytes.len() % BLOCK_BYTES;
@@ -104,9 +142,9 @@ pub fn encode_tar(entries: &[TarEntry]) -> Result<Vec<u8>, WireError> {
             let pad = BLOCK_BYTES.saturating_sub(rem);
             out.extend(std::iter::repeat_n(0_u8, pad));
         }
-        if u64::try_from(out.len()).unwrap_or(u64::MAX) > limits.max_reassembled_archive_bytes {
+        if u64::try_from(out.len()).unwrap_or(u64::MAX) > limits.max_buffered_archive_bytes {
             return Err(WireError::Codec(
-                "archive total size exceeds maximum bound".into(),
+                "archive total size exceeds maximum buffered bound".into(),
             ));
         }
     }
@@ -114,11 +152,13 @@ pub fn encode_tar(entries: &[TarEntry]) -> Result<Vec<u8>, WireError> {
     Ok(out)
 }
 
+/// Decodes an archive held in memory (packs and small exports). Archives larger than
+/// `airgap.max_buffered_archive_bytes` go through `TarStreamReader` instead.
 pub fn decode_tar(raw: &[u8]) -> Result<Vec<TarEntry>, WireError> {
     let limits = tar_limits()?;
-    if u64::try_from(raw.len()).unwrap_or(u64::MAX) > limits.max_reassembled_archive_bytes {
+    if u64::try_from(raw.len()).unwrap_or(u64::MAX) > limits.max_buffered_archive_bytes {
         return Err(WireError::Codec(
-            "archive byte size exceeds maximum reassembled bound".into(),
+            "archive byte size exceeds maximum buffered bound".into(),
         ));
     }
     if !raw.len().is_multiple_of(BLOCK_BYTES) || raw.len() < BLOCK_BYTES {
@@ -126,86 +166,31 @@ pub fn decode_tar(raw: &[u8]) -> Result<Vec<TarEntry>, WireError> {
             "tar stream length is not a non-empty 512-byte multiple".into(),
         ));
     }
-    let mut offset: usize = 0;
+    let codec = |e: crate::tar_stream::TarStreamError| WireError::Codec(e.to_string());
+    let mut reader = TarStreamReader::new(raw).map_err(codec)?;
     let mut entries = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut saw_eof_marker = false;
-
-    while offset < raw.len() {
-        let Some(hdr_slice) = raw.get(offset..offset.saturating_add(BLOCK_BYTES)) else {
-            return Err(WireError::Codec("truncated tar header".into()));
-        };
-        offset = offset.saturating_add(BLOCK_BYTES);
-
-        if hdr_slice.iter().all(|b| *b == 0) {
-            if raw
-                .get(offset..)
-                .is_some_and(|rest| rest.iter().any(|b| *b != 0))
-            {
-                return Err(WireError::Codec(
-                    "trailing non-zero payload after tar EOF marker".into(),
-                ));
-            }
-            saw_eof_marker = true;
-            break;
+    while let Some(header) = reader.next_entry().map_err(codec)? {
+        if header.kind != TarEntryKind::File {
+            continue;
         }
-        if entries.len() >= limits.max_archive_entries {
-            return Err(WireError::Codec("archive entry count exceeds limit".into()));
-        }
-
-        verify_header_checksum(hdr_slice)?;
-        let path = extract_header_path(hdr_slice)?;
-        if !is_safe_archive_rel_path(&path) {
-            return Err(WireError::Codec(format!(
-                "unsafe or invalid archive member path `{path}`"
-            )));
-        }
-        if !seen.insert(path.clone()) {
-            return Err(WireError::Codec(format!(
-                "duplicate member `{path}` in archive"
-            )));
-        }
-
-        let typeflag = hdr_slice.get(156).copied().unwrap_or(0);
-        if typeflag != b'0' && typeflag != 0 {
-            return Err(WireError::Codec(format!(
-                "unsupported non-regular member `{path}` (typeflag {typeflag})"
-            )));
-        }
-
-        let raw_mode = parse_octal_field(hdr_slice.get(100..108).unwrap_or(&[]))?;
-        let mode = u32::try_from(raw_mode & 0o777).unwrap_or(DEFAULT_FILE_MODE);
-        let size = parse_octal_field(hdr_slice.get(124..136).unwrap_or(&[]))?;
-        if size > limits.max_archive_entry_bytes {
-            return Err(WireError::Codec(format!(
-                "member `{path}` size {size} exceeds bound"
-            )));
-        }
-        let end = offset
-            .checked_add(size)
-            .ok_or_else(|| WireError::Codec("integer overflow in archive payload offset".into()))?;
-        let Some(payload) = raw.get(offset..end) else {
-            return Err(WireError::Codec(format!("truncated payload for `{path}`")));
-        };
+        let mut bytes =
+            Vec::with_capacity(usize::try_from(header.size).unwrap_or(0).min(raw.len()));
+        std::io::Read::read_to_end(&mut reader, &mut bytes)
+            .map_err(|e| WireError::Codec(format!("archive read failed: {e}")))?;
         entries.push(TarEntry {
-            path,
-            mode: if mode == 0 { DEFAULT_FILE_MODE } else { mode },
-            bytes: payload.to_vec(),
+            path: header.path,
+            mode: header.mode,
+            bytes,
         });
-
-        let padded = size.div_ceil(BLOCK_BYTES).saturating_mul(BLOCK_BYTES);
-        offset = offset.saturating_add(padded);
-    }
-
-    if !saw_eof_marker {
-        return Err(WireError::Codec(
-            "tar stream ended without EOF marker".into(),
-        ));
     }
     Ok(entries)
 }
 
-fn build_ustar_header(path: &str, mode: u32, size: usize) -> Result<[u8; BLOCK_BYTES], WireError> {
+pub(crate) fn build_ustar_header(
+    path: &str,
+    mode: u32,
+    size: u64,
+) -> Result<[u8; BLOCK_BYTES], WireError> {
     let mut hdr = [0_u8; BLOCK_BYTES];
     let (prefix, name) = split_ustar_path(path)?;
 
@@ -258,50 +243,6 @@ fn write_field(hdr: &mut [u8; BLOCK_BYTES], start: usize, bytes: &[u8]) -> Resul
     Ok(())
 }
 
-fn verify_header_checksum(hdr: &[u8]) -> Result<(), WireError> {
-    let expected = parse_octal_field(hdr.get(148..156).unwrap_or(&[]))?;
-    let mut sum: usize = 0;
-    for (idx, byte) in hdr.iter().enumerate() {
-        let val = if (148..156).contains(&idx) {
-            usize::from(b' ')
-        } else {
-            usize::from(*byte)
-        };
-        sum = sum.saturating_add(val);
-    }
-    if sum != expected {
-        return Err(WireError::Codec("tar header checksum mismatch".into()));
-    }
-    Ok(())
-}
-
-fn extract_header_path(hdr: &[u8]) -> Result<String, WireError> {
-    let name = cstr_utf8(hdr.get(0..100).unwrap_or(&[]))?;
-    let prefix = cstr_utf8(hdr.get(345..500).unwrap_or(&[]))?;
-    if prefix.is_empty() {
-        Ok(name)
-    } else {
-        Ok(format!("{prefix}/{name}"))
-    }
-}
-
-fn cstr_utf8(slice: &[u8]) -> Result<String, WireError> {
-    let end = slice.iter().position(|b| *b == 0).unwrap_or(slice.len());
-    let trimmed = slice.get(..end).unwrap_or(&[]);
-    String::from_utf8(trimmed.to_vec())
-        .map_err(|_| WireError::Codec("non-UTF-8 path in tar header".into()))
-}
-
-fn parse_octal_field(slice: &[u8]) -> Result<usize, WireError> {
-    let text = cstr_utf8(slice)?;
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Ok(0);
-    }
-    usize::from_str_radix(trimmed, 8)
-        .map_err(|e| WireError::Codec(format!("invalid octal field `{trimmed}`: {e}")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,8 +258,8 @@ mod tests {
         assert_eq!(decoded[0].mode, 0o644);
         assert_eq!(decoded[1].mode, 0o755);
 
-        // Inject setuid bit on second header (offset 512 + 100..108) and recompute header checksum.
-        let hdr_start = 512usize;
+        // Inject setuid bit on the second header (after one header block and one padded data block).
+        let hdr_start = 1024usize;
         encoded[hdr_start + 100..hdr_start + 108].copy_from_slice(b"0004755\0");
         encoded[hdr_start + 148..hdr_start + 156].copy_from_slice(b"        ");
         let sum: u32 = encoded[hdr_start..hdr_start + 512]

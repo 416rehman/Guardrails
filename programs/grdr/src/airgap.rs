@@ -33,6 +33,8 @@ pub mod airgap_mirror_sync;
 pub mod airgap_mirror_vouch;
 #[path = "airgap_org_policy.rs"]
 pub mod airgap_org_policy;
+#[path = "airgap_org_policy_stream.rs"]
+mod airgap_org_policy_stream;
 #[path = "airgap_policy.rs"]
 pub mod airgap_policy;
 #[path = "airgap_s31.rs"]

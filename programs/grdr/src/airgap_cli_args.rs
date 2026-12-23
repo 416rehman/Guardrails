@@ -81,6 +81,9 @@ pub struct AirgapBuildArgs {
     pub models_dir: Option<PathBuf>,
     #[arg(long)]
     pub csaf_dir: Option<PathBuf>,
+    /// An OCI Image Layout directory (`index.json` and `blobs/sha256`) to carry in the bundle.
+    #[arg(long)]
+    pub oci_layout_dir: Option<PathBuf>,
     #[arg(long)]
     pub sources_dir: Option<PathBuf>,
     /// A signed organisation policy repository, as a directory, to carry in the bundle.
@@ -204,6 +207,7 @@ pub fn handle_build_args(args: &AirgapBuildArgs) -> Result<ExitCode, AirgapCliEr
         terraform_dir: args.terraform_dir.as_deref(),
         models_dir: args.models_dir.as_deref(),
         csaf_dir: args.csaf_dir.as_deref(),
+        oci_layout_dir: args.oci_layout_dir.as_deref(),
         sources_dir: args.sources_dir.as_deref(),
         org_policy: policy_input(
             args.policy_dir.as_deref(),
@@ -513,6 +517,7 @@ mod tests {
             terraform_dir: None,
             models_dir: None,
             csaf_dir: None,
+            oci_layout_dir: None,
             sources_dir: None,
             policy_dir: None,
             policy_bundle: None,

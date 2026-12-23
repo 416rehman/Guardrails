@@ -2,10 +2,11 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Air-gap tar verification, OCI index validation, delta/split validation, and atomic extraction.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use grdr_update::{
-    AirgapArtifact, AirgapBundleEntry, AirgapBundleManifest, AirgapTufChain,
+    AirgapArtifact, AirgapArtifactDigest, AirgapBundleEntry, AirgapBundleManifest, AirgapTufChain,
     AirgapVerificationOutcome, DsseEnvelope, RolloutHaltEntry, RootMetadata, SignedMetadata,
     SnapshotMetadata, TargetsMetadata, TimestampMetadata, UpdateError, YankRecord,
     airgap_manifest_payload_type, canonical_sha256,
@@ -13,7 +14,7 @@ use grdr_update::{
 
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_policy::{
-    BundleTransferKind, ExtendedBundleDescriptor, PATH_BUNDLE_EXTENDED, reassemble_verified_parts,
+    BundleTransferKind, ExtendedBundleDescriptor, PATH_BUNDLE_EXTENDED,
 };
 use crate::airgap::airgap_state::parse_bundle_semver;
 use crate::airgap_bundle::{
@@ -22,15 +23,18 @@ use crate::airgap_bundle::{
     PATH_TUF_TIMESTAMP,
 };
 use crate::airgap_limits::airgap_limits;
-use crate::fs_safe::{
-    atomic_write_bytes, ensure_safe_dir_all, path_exists_nofollow, read_bounded_regular,
-    reject_symlinks_on_existing_prefixes,
+use crate::airgap_oci::{blob_path, verify_blob_content_addresses, verify_index_descriptors};
+use crate::airgap_stream::{
+    BundleSource, ExtractSink, digest_payload, for_each_member, read_small_member, replay_members,
 };
-use crate::tar_archive::{decode_tar, read_tar_file, validate_archive_rel_path};
+use crate::fs_safe::{path_exists_nofollow, read_bounded_regular};
 
 const STATE_YANKS_FILE: &str = "yanks.json";
+/// Members the verifier reads back as bytes; every other member is only hashed.
+const RETAINED_PATHS: [&str; 2] = [PATH_OCI_LAYOUT, PATH_BUNDLE_EXTENDED];
 
 pub struct ParsedTarBundle {
+    pub source: BundleSource,
     pub embedded_root: Option<SignedMetadata<RootMetadata>>,
     pub tuf_timestamp: Option<SignedMetadata<TimestampMetadata>>,
     pub tuf_snapshot: Option<SignedMetadata<SnapshotMetadata>>,
@@ -40,96 +44,122 @@ pub struct ParsedTarBundle {
     pub manifest_bytes: Vec<u8>,
     pub manifest_sha256: String,
     pub index_bytes: Vec<u8>,
-    pub artifacts: Vec<AirgapArtifact>,
+    /// Digest of every member the signed manifest must cover, OCI blobs included.
+    pub artifacts: Vec<AirgapArtifactDigest>,
+    /// Bytes of the members named in `RETAINED_PATHS`.
+    pub retained: BTreeMap<String, Vec<u8>>,
 }
 
-pub fn load_parsed_tar_bundle(bundle_path: &Path) -> Result<ParsedTarBundle, AirgapCliError> {
-    let is_parts_manifest = bundle_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.ends_with(".parts.json"));
-    let entries = if is_parts_manifest {
-        let reassembled = reassemble_verified_parts(bundle_path)?;
-        decode_tar(&reassembled).map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?
-    } else {
-        read_tar_file(bundle_path).map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?
-    };
+#[derive(Default)]
+struct MetaMembers {
+    root: Option<Vec<u8>>,
+    timestamp: Option<Vec<u8>>,
+    snapshot: Option<Vec<u8>>,
+    targets: Option<Vec<u8>>,
+    dsse: Option<Vec<u8>>,
+    manifest: Option<Vec<u8>>,
+    index: Option<Vec<u8>>,
+}
 
-    let mut root_bytes: Option<Vec<u8>> = None;
-    let mut ts_bytes: Option<Vec<u8>> = None;
-    let mut snap_bytes: Option<Vec<u8>> = None;
-    let mut targets_bytes: Option<Vec<u8>> = None;
-    let mut dsse_bytes: Option<Vec<u8>> = None;
-    let mut manifest_bytes: Option<Vec<u8>> = None;
-    let mut index_bytes: Option<Vec<u8>> = None;
-    let mut blobs: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut artifacts = Vec::new();
-
-    for entry in entries {
-        match entry.path.as_str() {
-            PATH_PROJECT_ROOT => root_bytes = Some(entry.bytes),
-            PATH_TUF_TIMESTAMP => ts_bytes = Some(entry.bytes),
-            PATH_TUF_SNAPSHOT => snap_bytes = Some(entry.bytes),
-            PATH_TUF_TARGETS => targets_bytes = Some(entry.bytes),
-            PATH_MANIFEST_DSSE => dsse_bytes = Some(entry.bytes),
-            PATH_MANIFEST_JSON => manifest_bytes = Some(entry.bytes),
-            PATH_INDEX_JSON => index_bytes = Some(entry.bytes),
-            p if p.starts_with("blobs/sha256/") => {
-                let hex_part = p.strip_prefix("blobs/sha256/").unwrap_or("").to_owned();
-                blobs.push((hex_part, entry.bytes));
-            }
-            _ => artifacts.push(AirgapArtifact {
-                path: entry.path,
-                bytes: entry.bytes,
-            }),
+impl MetaMembers {
+    fn slot(&mut self, path: &str) -> Option<&mut Option<Vec<u8>>> {
+        match path {
+            PATH_PROJECT_ROOT => Some(&mut self.root),
+            PATH_TUF_TIMESTAMP => Some(&mut self.timestamp),
+            PATH_TUF_SNAPSHOT => Some(&mut self.snapshot),
+            PATH_TUF_TARGETS => Some(&mut self.targets),
+            PATH_MANIFEST_DSSE => Some(&mut self.dsse),
+            PATH_MANIFEST_JSON => Some(&mut self.manifest),
+            PATH_INDEX_JSON => Some(&mut self.index),
+            _ => None,
         }
     }
+}
 
-    let raw_dsse = dsse_bytes.ok_or_else(|| {
+/// One streaming pass over the bundle: signed metadata is kept, every other member is hashed and
+/// forgotten, so memory does not grow with the bundle.
+pub fn load_parsed_tar_bundle(bundle_path: &Path) -> Result<ParsedTarBundle, AirgapCliError> {
+    let source = BundleSource::resolve(bundle_path)?;
+    let meta_cap = airgap_limits()?.max_meta_json_bytes;
+    let mut meta = MetaMembers::default();
+    let mut retained = BTreeMap::new();
+    let mut artifacts = Vec::new();
+    for_each_member(&source, |header, payload| {
+        if let Some(slot) = meta.slot(&header.path) {
+            *slot = Some(read_small_member(&source, &header.path, payload, meta_cap)?);
+        } else if RETAINED_PATHS.contains(&header.path.as_str()) {
+            let bytes = read_small_member(&source, &header.path, payload, meta_cap)?;
+            artifacts.push(AirgapArtifactDigest {
+                path: header.path.clone(),
+                sha256: canonical_sha256(&bytes),
+                length: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            });
+            retained.insert(header.path.clone(), bytes);
+        } else {
+            artifacts.push(digest_payload(&source, &header.path, payload)?);
+        }
+        Ok(())
+    })?;
+
+    let raw_dsse = meta.dsse.ok_or_else(|| {
         UpdateError::MalformedMetadata("missing meta/airgap-manifest.dsse.json".into())
     })?;
     let envelope: DsseEnvelope = serde_json::from_slice(&raw_dsse)
         .map_err(|e| UpdateError::MalformedMetadata(e.to_string()))?;
-    let raw_manifest = manifest_bytes.ok_or_else(|| {
+    let raw_manifest = meta.manifest.ok_or_else(|| {
         UpdateError::MalformedMetadata("missing meta/airgap-manifest.json".into())
     })?;
     let manifest: AirgapBundleManifest = serde_json::from_slice(&raw_manifest)
         .map_err(|e| UpdateError::MalformedMetadata(format!("invalid manifest JSON: {e}")))?;
     let manifest_sha256 = canonical_sha256(&raw_manifest);
-
-    if blobs.len() != 1 {
-        return Err(UpdateError::ArtifactIntegrity {
-            target: "blobs/sha256".into(),
-            detail: "expected exact single OCI manifest blob without unmanifested extras".into(),
-        }
-        .into());
-    }
-    if let Some((blob_hex, blob_bytes)) = blobs.first()
-        && (*blob_hex != manifest_sha256
-            || canonical_sha256(blob_bytes) != manifest_sha256
-            || *blob_bytes != raw_manifest)
-    {
-        return Err(UpdateError::ArtifactIntegrity {
-            target: format!("blobs/sha256/{blob_hex}"),
-            detail: "OCI blob digest or bytes diverge from manifest".into(),
-        }
-        .into());
-    }
-    let idx_raw =
-        index_bytes.ok_or_else(|| UpdateError::MalformedMetadata("missing index.json".into()))?;
+    take_manifest_blob(&mut artifacts, &manifest_sha256, &raw_manifest)?;
+    verify_blob_content_addresses(&artifacts)?;
+    let idx_raw = meta
+        .index
+        .ok_or_else(|| UpdateError::MalformedMetadata("missing index.json".into()))?;
 
     Ok(ParsedTarBundle {
-        embedded_root: parse_opt_json(root_bytes, "project-root.json")?,
-        tuf_timestamp: parse_opt_json(ts_bytes, "timestamp.json")?,
-        tuf_snapshot: parse_opt_json(snap_bytes, "snapshot.json")?,
-        tuf_targets: parse_opt_json(targets_bytes, "targets.json")?,
+        source,
+        embedded_root: parse_opt_json(meta.root, "project-root.json")?,
+        tuf_timestamp: parse_opt_json(meta.timestamp, "timestamp.json")?,
+        tuf_snapshot: parse_opt_json(meta.snapshot, "snapshot.json")?,
+        tuf_targets: parse_opt_json(meta.targets, "targets.json")?,
         envelope,
         manifest,
         manifest_bytes: raw_manifest,
         manifest_sha256,
         index_bytes: idx_raw,
         artifacts,
+        retained,
     })
+}
+
+/// The OCI blob holding the signed manifest itself cannot be one of the manifest's own entries,
+/// so it leaves the artifact list once its digest matches.
+fn take_manifest_blob(
+    artifacts: &mut Vec<AirgapArtifactDigest>,
+    manifest_sha256: &str,
+    manifest_bytes: &[u8],
+) -> Result<(), AirgapCliError> {
+    let path = blob_path(manifest_sha256);
+    let Some(pos) = artifacts.iter().position(|a| a.path == path) else {
+        return Err(UpdateError::ArtifactIntegrity {
+            target: path,
+            detail: "bundle has no OCI blob for the signed manifest".into(),
+        }
+        .into());
+    };
+    let blob = artifacts.remove(pos);
+    if blob.sha256 != manifest_sha256
+        || blob.length != u64::try_from(manifest_bytes.len()).unwrap_or(u64::MAX)
+    {
+        return Err(UpdateError::ArtifactIntegrity {
+            target: path,
+            detail: "OCI blob digest or bytes diverge from manifest".into(),
+        }
+        .into());
+    }
+    Ok(())
 }
 
 fn parse_opt_json<T: serde::de::DeserializeOwned>(
@@ -158,13 +188,20 @@ pub fn verify_required_bundle_envelope(
     outcome: &AirgapVerificationOutcome,
     actual_root_fp: &str,
 ) -> Result<(), AirgapCliError> {
+    let oci_layout_digest = AirgapArtifact {
+        path: PATH_OCI_LAYOUT.into(),
+        bytes: OCI_LAYOUT_BYTES.to_vec(),
+    }
+    .digest();
     let mut has_oci = false;
     let mut has_notices = false;
     let mut has_terms = false;
     for item in &parsed.artifacts {
         match item.path.as_str() {
             PATH_OCI_LAYOUT => {
-                if item.bytes != OCI_LAYOUT_BYTES {
+                if item.sha256 != oci_layout_digest.sha256
+                    || item.length != oci_layout_digest.length
+                {
                     return Err(UpdateError::ArtifactIntegrity {
                         target: PATH_OCI_LAYOUT.into(),
                         detail: "unexpected oci-layout descriptor".into(),
@@ -193,19 +230,24 @@ pub fn verify_required_bundle_envelope(
         .ok_or_else(|| {
             UpdateError::MalformedMetadata("index.json missing manifests array".into())
         })?;
-    if index.get("schemaVersion").and_then(|v| v.as_u64()) != Some(2) || manifests.len() != 1 {
+    if index.get("schemaVersion").and_then(|v| v.as_u64()) != Some(2) {
+        return Err(
+            UpdateError::MalformedMetadata("index.json must be schemaVersion 2".into()).into(),
+        );
+    }
+    let expected_media_type = airgap_manifest_payload_type()?;
+    let (signed, images): (Vec<_>, Vec<_>) = manifests.iter().partition(|d| {
+        d.get("mediaType").and_then(|v| v.as_str()) == Some(expected_media_type.as_str())
+    });
+    let [desc] = signed.as_slice() else {
         return Err(UpdateError::MalformedMetadata(
-            "index.json must be schemaVersion 2 with exactly 1 manifest".into(),
+            "index.json must carry exactly one signed airgap manifest descriptor".into(),
         )
         .into());
-    }
-    let desc = manifests.first().ok_or_else(|| {
-        UpdateError::MalformedMetadata("index.json manifest descriptor missing".into())
-    })?;
+    };
+    verify_index_descriptors(&images, &parsed.artifacts)?;
     let expected_digest = format!("sha256:{}", parsed.manifest_sha256);
-    let expected_media_type = airgap_manifest_payload_type()?;
-    if desc.get("mediaType").and_then(|v| v.as_str()) != Some(expected_media_type.as_str())
-        || desc.get("digest").and_then(|v| v.as_str()) != Some(expected_digest.as_str())
+    if desc.get("digest").and_then(|v| v.as_str()) != Some(expected_digest.as_str())
         || desc.get("size").and_then(|v| v.as_u64())
             != u64::try_from(parsed.manifest_bytes.len()).ok()
     {
@@ -276,15 +318,11 @@ pub fn verify_extended_bundle_rules(
         &parsed.manifest.entries,
     )?;
 
-    let Some(ext_item) = parsed
-        .artifacts
-        .iter()
-        .find(|a| a.path == PATH_BUNDLE_EXTENDED)
-    else {
+    let Some(ext_bytes) = parsed.retained.get(PATH_BUNDLE_EXTENDED) else {
         return Ok(None);
     };
 
-    let ext: ExtendedBundleDescriptor = serde_json::from_slice(&ext_item.bytes).map_err(|e| {
+    let ext: ExtendedBundleDescriptor = serde_json::from_slice(ext_bytes).map_err(|e| {
         UpdateError::MalformedMetadata(format!("invalid bundle-extended JSON: {e}"))
     })?;
 
@@ -333,27 +371,44 @@ pub fn verify_extended_bundle_rules(
     Ok(Some(ext))
 }
 
-pub fn extract_verified_artifacts(
+const META_PATHS: [&str; 7] = [
+    PATH_PROJECT_ROOT,
+    PATH_TUF_TIMESTAMP,
+    PATH_TUF_SNAPSHOT,
+    PATH_TUF_TARGETS,
+    PATH_MANIFEST_DSSE,
+    PATH_MANIFEST_JSON,
+    PATH_INDEX_JSON,
+];
+
+/// Non-artifact members expected in a verified archive during replay (meta files and the manifest
+/// blob removed from `artifacts` by `take_manifest_blob`).
+pub fn allowed_non_artifact_paths(manifest_sha256: &str) -> BTreeSet<String> {
+    let mut allowed: BTreeSet<String> = META_PATHS.iter().map(|path| (*path).to_owned()).collect();
+    allowed.insert(blob_path(manifest_sha256));
+    allowed
+}
+
+/// Streams the members `wants` selects under `dest`, committing them only after the whole replay
+/// passes verification.
+pub fn extract_verified_members(
     dest: &Path,
-    artifacts: &[AirgapArtifact],
+    parsed: &ParsedTarBundle,
+    wants: fn(&str) -> bool,
 ) -> Result<(), AirgapCliError> {
-    ensure_safe_dir_all(dest, false).map_err(|e| io_err(dest, &e.to_string()))?;
-    let mut staged_targets = Vec::with_capacity(artifacts.len());
-    for item in artifacts {
-        validate_archive_rel_path(&item.path)
-            .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
-        let target = item
-            .path
-            .split('/')
-            .fold(dest.to_path_buf(), |acc, s| acc.join(s));
-        reject_symlinks_on_existing_prefixes(&target)
-            .map_err(|e| io_err(&target, &e.to_string()))?;
-        staged_targets.push((target, &item.bytes));
-    }
-    for (target, bytes) in staged_targets {
-        atomic_write_bytes(&target, bytes, false).map_err(|e| io_err(&target, &e.to_string()))?;
-    }
-    Ok(())
+    let sink = stage_verified_members(dest, parsed, wants)?;
+    sink.commit_all()
+}
+
+pub fn stage_verified_members<'a>(
+    dest: &'a Path,
+    parsed: &ParsedTarBundle,
+    wants: fn(&str) -> bool,
+) -> Result<ExtractSink<'a>, AirgapCliError> {
+    let mut sink = ExtractSink::new(dest, wants)?;
+    let allowed_extra = allowed_non_artifact_paths(&parsed.manifest_sha256);
+    replay_members(&parsed.source, &parsed.artifacts, &allowed_extra, &mut sink)?;
+    Ok(sink)
 }
 
 pub fn load_yanks_for_verify(

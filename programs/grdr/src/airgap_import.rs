@@ -3,23 +3,24 @@
 //! Server air-gap bundle importer: two-half verification, resumable upload to
 //! `FilesystemBlobStore`, operator audit logging, and offline freshness vouching.
 
+#[path = "airgap_import_vouch.rs"]
+mod vouch;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
-use grdr_crypto::{SigningKeypair, constant_time_eq};
 use grdr_ports::{OrgId, SingleCtx};
 use grdr_update::{
-    AirgapBundlePayload, BundleApprovalState, FreshnessVouchRequest, RootMetadata, SignedMetadata,
-    SnapshotMetadata, UpdateError, UpdateTrust, canonical_sha256, issue_freshness_vouch,
-    verify_airgap_bundle, verify_root_self,
+    AirgapDigestPayload, BundleApprovalState, UpdateError, UpdateTrust, canonical_sha256,
+    verify_airgap_digests,
 };
-use jiff::Timestamp;
 
+use self::vouch::{issue_prepared_freshness_vouch, prepare_deployment_signer};
 use crate::airgap::airgap_cli_args::print_json_pretty;
 use crate::airgap::airgap_import_ops::{
-    BlobStagingPlan, ServerImportAuditEntry, append_audit_entry, promote_staged_bundle_blobs,
-    stage_bundle_blobs,
+    BlobStagingPlan, ServerImportAuditEntry, append_audit_entry,
+    promote_staged_bundle_blobs_pending_commit, stage_bundle_blobs,
 };
 use crate::airgap::airgap_state::{
     checked_now, commit_airgap_state, load_airgap_journal, read_installed_channel_manifest_sha,
@@ -29,19 +30,15 @@ use crate::airgap::airgap_state::{
 use crate::airgap::airgap_update_import::refuse_halted_release;
 use crate::airgap::airgap_verify_flow::inspect_bundle_root;
 use crate::airgap::server_keys::KeysBackendArgs;
-use crate::airgap::server_keys_cli::FleetSource;
 use crate::airgap::{AirgapCliError, exit_code_of};
 use crate::airgap_bundle::{PATH_MANIFEST_JSON, root_fingerprint};
-use crate::airgap_limits::resolve_vouch_hours;
 use crate::airgap_verify::{
-    embedded_tuf_chain, extract_verified_artifacts, load_parsed_tar_bundle, load_yanks_for_verify,
-    read_root_metadata_file, verify_extended_bundle_rules, verify_required_bundle_envelope,
-    yanks_to_halts,
+    embedded_tuf_chain, load_parsed_tar_bundle, load_yanks_for_verify, stage_verified_members,
+    verify_extended_bundle_rules, verify_required_bundle_envelope, yanks_to_halts,
 };
-use crate::enrol_state::load_enrolment_root_pins;
 use crate::fs_safe::{acquire_state_dir_lock, atomic_write_bytes, ensure_safe_dir_all};
 
-const SECONDS_PER_HOUR: i64 = 3_600;
+const REGISTRY_PREFIXES: [&str; 3] = ["images/", "charts/", "blobs/"];
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum ServerAirgapCommand {
@@ -113,12 +110,6 @@ pub struct ImportOptions {
     /// Freshness vouch validity in hours; defaults to and is capped by `airgap.*_freshness_vouch_hours`.
     #[arg(long)]
     pub valid_hours: Option<i64>,
-}
-
-struct PreparedDeploymentVouch {
-    dep_root: RootMetadata,
-    deployment_id: String,
-    fleet_keys: Vec<SigningKeypair>,
 }
 
 impl ImportOptions {
@@ -287,10 +278,10 @@ pub fn run_server_airgap_import(
     let halts = yanks_to_halts(&yanks);
     let mut journal = load_airgap_journal(&args.state_dir)?;
     let tuf_chain = embedded_tuf_chain(&parsed)?;
-    let outcome = verify_airgap_bundle(
+    let outcome = verify_airgap_digests(
         &mut trust,
         &tuf_chain,
-        &AirgapBundlePayload {
+        &AirgapDigestPayload {
             envelope: &parsed.envelope,
             artifacts: &parsed.artifacts,
         },
@@ -344,25 +335,27 @@ pub fn run_server_airgap_import(
         ctx: &ctx,
         session_id: &session_id,
         bundle_version: &outcome.bundle_version,
-        manifest_sha256: &parsed.manifest_sha256,
+        source: &parsed.source,
         artifacts: &parsed.artifacts,
+        manifest_sha256: &parsed.manifest_sha256,
         pause_after_blobs: args.pause_after_blobs,
     };
     let staged_session = stage_bundle_blobs(&staging_plan, now)?;
-    let (imported_blobs, resumed_skipped_blobs) =
-        promote_staged_bundle_blobs(&staging_plan, staged_session)?;
 
     let mut registry_images_staged = 0usize;
     if let Some(reg_dir) = &args.registry_out {
-        let image_items: Vec<_> = parsed
+        registry_images_staged = parsed
             .artifacts
             .iter()
-            .filter(|a| a.path.starts_with("images/") || a.path.starts_with("charts/"))
-            .cloned()
-            .collect();
-        registry_images_staged = image_items.len();
-        extract_verified_artifacts(reg_dir, &image_items)?;
+            .filter(|a| is_registry_member(&a.path))
+            .count();
+        let sink = stage_verified_members(reg_dir, &parsed, is_registry_member)?;
+        sink.commit_all()?;
     }
+
+    let promoted = promote_staged_bundle_blobs_pending_commit(&staging_plan, staged_session)?;
+    let (imported_blobs, resumed_skipped_blobs) =
+        (promoted.imported_blobs, promoted.resumed_skipped_blobs);
 
     let freshness_vouch_issued = if let Some(vouch_bytes) = prepared_vouch {
         atomic_write_bytes(
@@ -385,6 +378,8 @@ pub fn run_server_airgap_import(
         &parsed.manifest_sha256,
     )?;
 
+    promoted.mark_completed()?;
+
     let audit = ServerImportAuditEntry {
         operator_id: args.operator_id.clone(),
         org_id: args.org_id.clone(),
@@ -404,99 +399,10 @@ pub fn run_server_airgap_import(
     Ok(audit)
 }
 
-fn prepare_deployment_signer(
-    args: &ServerAirgapImportArgs,
-    now: Timestamp,
-) -> Result<Option<PreparedDeploymentVouch>, AirgapCliError> {
-    let has_files = args.deployment_key_dir.is_some() || !args.deployment_keys.is_empty();
-    let has_keys = args.keys.is_set();
-    if has_keys && has_files {
-        return Err(crate::airgap::server_keys::refused(
-            "sign with the server's fleet key or with key files, not both".into(),
-        ));
-    }
-    let dep_root_path = match (&args.deployment_root, has_keys || has_files) {
-        (None, false) => return Ok(None),
-        (Some(path), true) => path,
-        (Some(_), false) => {
-            return Err(AirgapCliError::InvalidInput(
-                "--deployment-root requires server storage flags (--data-dir, or --profile with --object-store-dir, and optional --keys-config) or --deployment-key for freshness vouching"
-                    .into(),
-            ));
-        }
-        (None, true) => {
-            return Err(AirgapCliError::InvalidInput(
-                "freshness vouching keys (--data-dir, --object-store-dir, --profile, --keys-config, or --deployment-key) require --deployment-root"
-                    .into(),
-            ));
-        }
-    };
-    let _ = resolve_vouch_hours(args.valid_hours)?;
-    let dep_root: SignedMetadata<RootMetadata> = read_root_metadata_file(dep_root_path)?;
-    verify_root_self(&dep_root, now)?;
-    let enrolled_pins = load_enrolment_root_pins(&args.state_dir)
-        .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
-    if let Some(enrolled_dep_fp) = enrolled_pins.deployment_root_fingerprint {
-        let actual_dep_fp = root_fingerprint(&dep_root.signed)?;
-        if !constant_time_eq(actual_dep_fp.as_bytes(), enrolled_dep_fp.as_bytes()) {
-            return Err(UpdateError::UnauthorizedRoot(format!(
-                "deployment root fingerprint `{actual_dep_fp}` does not match enrolment pin `{enrolled_dep_fp}`"
-            ))
-            .into());
-        }
-    }
-    let store = if has_keys {
-        Some(args.keys.open_for_signing()?)
-    } else {
-        None
-    };
-    // Key files sign for the site's org id; the server's keys for the deployment they hold.
-    let key_file_deployment = store.is_none().then_some(args.org_id.as_str());
-    let source = FleetSource::select(
-        store.as_ref(),
-        args.deployment_key_dir.as_deref(),
-        &args.deployment_keys,
-        key_file_deployment,
-    )?
-    .ok_or_else(|| AirgapCliError::InvalidInput("missing deployment vouching source".into()))?;
-    let (deployment_id, fleet_keys) = source.signers(&dep_root.signed)?;
-    Ok(Some(PreparedDeploymentVouch {
-        dep_root: dep_root.signed,
-        deployment_id,
-        fleet_keys,
-    }))
-}
-
-fn issue_prepared_freshness_vouch(
-    prepared: Option<&PreparedDeploymentVouch>,
-    args: &ServerAirgapImportArgs,
-    snap: &SignedMetadata<SnapshotMetadata>,
-    root_version: u64,
-    now: Timestamp,
-) -> Result<Option<Vec<u8>>, AirgapCliError> {
-    let Some(prepared) = prepared else {
-        return Ok(None);
-    };
-    let key_refs: Vec<&SigningKeypair> = prepared.fleet_keys.iter().collect();
-    let valid_hours = resolve_vouch_hours(args.valid_hours)?;
-    let vouch_exp = Timestamp::from_second(
-        now.as_second()
-            .saturating_add(valid_hours.saturating_mul(SECONDS_PER_HOUR)),
-    )
-    .map_err(|e| AirgapCliError::InvalidInput(format!("freshness vouch expiry: {e}")))?;
-    let vouch = issue_freshness_vouch(&FreshnessVouchRequest {
-        deployment_root: &prepared.dep_root,
-        fleet_signers: &key_refs,
-        deployment_id: &prepared.deployment_id,
-        project_root_version: root_version,
-        project_snapshot: &snap.signed,
-        imported_at: now,
-        issued_at: now,
-        expires: vouch_exp,
-    })?;
-    let vouch_bytes = serde_json::to_vec_pretty(&vouch)
-        .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
-    Ok(Some(vouch_bytes))
+fn is_registry_member(path: &str) -> bool {
+    REGISTRY_PREFIXES
+        .iter()
+        .any(|prefix| path.starts_with(prefix))
 }
 
 fn resolve_installed_base(

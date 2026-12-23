@@ -32,6 +32,7 @@ use crate::airgap::airgap_policy::{
     validate_real_dir,
 };
 use crate::airgap_limits::{airgap_limits, product_name};
+use crate::airgap_oci::read_oci_layout;
 use crate::airgap_pack::read_verified_pack_files;
 use crate::fs_safe::{atomic_write_bytes, read_bounded_regular};
 use crate::tar_archive::{TarEntry, encode_tar};
@@ -77,6 +78,8 @@ pub struct AirgapFullBuildRequest<'a> {
     pub models_dir: Option<&'a Path>,
     pub csaf_dir: Option<&'a Path>,
     pub sources_dir: Option<&'a Path>,
+    /// An OCI Image Layout directory: its blobs and image descriptors join the bundle's layout.
+    pub oci_layout_dir: Option<&'a Path>,
     pub org_policy: Option<OrgPolicyInput<'a>>,
     pub sbom_path: Option<&'a Path>,
     pub vex_path: Option<&'a Path>,
@@ -191,6 +194,17 @@ pub fn build_full_airgap_tar(
                 has_extended = true;
             }
         }
+    }
+
+    let mut image_descriptors = Vec::new();
+    if let Some(dir) = req.oci_layout_dir {
+        let layout = read_oci_layout(dir)?;
+        if !layout.blobs.is_empty() {
+            classes.insert(ArtefactClass::Images);
+            has_extended = true;
+        }
+        assets.extend(layout.blobs);
+        image_descriptors = layout.descriptors;
     }
 
     let mut org_policy = None;
@@ -326,19 +340,21 @@ pub fn build_full_airgap_tar(
     let root_fp = project.fingerprint;
     let root_json = project.root_json;
     let payload_type = grdr_update::airgap_manifest_payload_type()?;
+    let mut index_manifests = vec![serde_json::json!({
+        "mediaType": payload_type,
+        "digest": format!("sha256:{manifest_sha}"),
+        "size": manifest_bytes.len(),
+        "annotations": {
+            "org.guardrails.airgap.bundle_id": base.bundle_id,
+            "org.guardrails.airgap.bundle_version": base.version,
+            "org.guardrails.airgap.root_fingerprint": root_fp,
+        }
+    })];
+    index_manifests.extend(image_descriptors);
     let index_json = serde_json::to_vec_pretty(&serde_json::json!({
         "schemaVersion": 2,
         "mediaType": "application/vnd.oci.image.index.v1+json",
-        "manifests": [{
-            "mediaType": payload_type,
-            "digest": format!("sha256:{manifest_sha}"),
-            "size": manifest_bytes.len(),
-            "annotations": {
-                "org.guardrails.airgap.bundle_id": base.bundle_id,
-                "org.guardrails.airgap.bundle_version": base.version,
-                "org.guardrails.airgap.root_fingerprint": root_fp,
-            }
-        }]
+        "manifests": index_manifests,
     }))
     .map_err(bad_input)?;
 
@@ -348,7 +364,7 @@ pub fn build_full_airgap_tar(
             bytes: index_json,
         },
         TarEntry {
-            path: format!("blobs/sha256/{manifest_sha}"),
+            path: crate::airgap_oci::blob_path(&manifest_sha),
             bytes: manifest_bytes.clone(),
         },
         TarEntry {
