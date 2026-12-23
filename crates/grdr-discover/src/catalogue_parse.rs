@@ -12,6 +12,7 @@ use crate::catalogue::{
     AgentSupportTier, HookEntryStyle, HookSpec, MacosSandbox, MdmIds, NativeSandbox,
     SandboxDelegation, TimeoutUnit,
 };
+use crate::catalogue_artifacts::{parse_managed_artifacts, parse_plugin_layout};
 use crate::catalogue_attribution::parse_attribution_spec;
 use crate::catalogue_hook::{all_registered_events, parse_hook_script, parse_install_layout};
 use crate::catalogue_keys::check_entry_keys;
@@ -235,7 +236,7 @@ pub(crate) fn parse_agent_map(
         ),
     };
 
-    let routes = parse_routes_map(routes_map, admin_map, art_map)?;
+    let routes = parse_routes_map(&id, routes_map, admin_map, art_map)?;
     let plist_domain = mdm_map
         .map(|a| opt_clean_str(a, "plist_domain", "GRDR-AGENTS-0004"))
         .transpose()?
@@ -323,6 +324,7 @@ pub(crate) fn parse_agent_map(
 }
 
 fn parse_routes_map(
+    id: &str,
     routes_map: &BTreeMap<String, YamlValue>,
     admin_map: Option<&BTreeMap<String, YamlValue>>,
     art_map: Option<&BTreeMap<String, YamlValue>>,
@@ -343,6 +345,8 @@ fn parse_routes_map(
         transcripts: art_map
             .map(|a| str_list(a, "transcripts"))
             .unwrap_or_default(),
+        plugin_layout: parse_plugin_layout(art_map, id)?,
+        managed_artifacts: parse_managed_artifacts(art_map, id)?,
     };
     validate_rel_list(&artifacts.transcripts, true, false)?;
 

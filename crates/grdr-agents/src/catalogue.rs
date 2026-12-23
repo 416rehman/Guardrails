@@ -12,8 +12,8 @@ pub use grdr_discover::catalogue::{
     AGENT_ENTRY_EXT, AdminConfigPaths, AgentArtifactRoutes, AgentAttributionSpec, AgentCatalogue,
     AgentFlagMode, AgentIcon, AgentManifest, AgentRoutes, AgentSupportTier, ArtifactRoute,
     ArtifactRouteMode, HookEntryStyle, HookFormat, HookInstallLayout, HookSpec, HostPlatform,
-    MacosSandbox, MdmIds, NativeSandbox, ObserveResponse, SandboxDelegation, SharedHostSurfaceSpec,
-    TimeoutUnit, embedded_hook_script,
+    MacosSandbox, ManagedArtifactRoutes, MdmIds, NativeSandbox, ObserveResponse, PluginLayoutSpec,
+    SandboxDelegation, SharedHostSurfaceSpec, TimeoutUnit, embedded_hook_script,
 };
 
 pub use crate::blocks_catalogue::{

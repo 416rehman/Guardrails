@@ -1,0 +1,9 @@
+# expect: without keywords
+# target: actions
+[[action]]
+id = "x.nokeys"
+title = "actions.filter.focus.title"
+icon = "action.filter"
+area = "console"
+effect = { kind = "client", verb = "toggle-theme" }
+placements = ["palette"]

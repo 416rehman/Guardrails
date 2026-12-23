@@ -53,14 +53,31 @@ const ROUTES_KEYS: [&str; 16] = [
     "autonomy_flags",
 ];
 const ADMIN_KEYS: [&str; 3] = ["macos", "linux", "windows"];
-const ARTIFACT_KEYS: [&str; 6] = [
+const ARTIFACT_KEYS: [&str; 8] = [
     "skills",
     "plugins",
     "rules",
     "commands",
     "subagents",
     "transcripts",
+    "plugin_layout",
+    "managed_artifacts",
 ];
+const PLUGIN_LAYOUT_KEYS: [&str; 12] = [
+    "manifest_file",
+    "install_index",
+    "marketplace_dirs",
+    "marketplace_subdirs",
+    "container_dirs",
+    "enabled_settings_path",
+    "enabled_settings_key",
+    "skills_dir",
+    "commands_dir",
+    "agents_dir",
+    "hooks_file",
+    "mcp_config_file",
+];
+const MANAGED_ARTIFACT_KEYS: [&str; 5] = ["skills", "plugins", "rules", "commands", "subagents"];
 const HOOK_KEYS: [&str; 24] = [
     "supported",
     "config_rel",
@@ -164,6 +181,21 @@ pub fn check_entry_keys(entry: &BTreeMap<String, YamlValue>) -> Result<(), Coded
         for (child, child_keys) in children {
             if let Some(inner) = nested(map, child, id)? {
                 reject_unknown(inner, child_keys, id, &format!("{block}.{child}"))?;
+                if block == "routes" && *child == "artifacts" {
+                    for (sub, sub_keys) in [
+                        ("plugin_layout", &PLUGIN_LAYOUT_KEYS[..]),
+                        ("managed_artifacts", &MANAGED_ARTIFACT_KEYS[..]),
+                    ] {
+                        if let Some(nested_map) = nested(inner, sub, id)? {
+                            reject_unknown(
+                                nested_map,
+                                sub_keys,
+                                id,
+                                &format!("routes.artifacts.{sub}"),
+                            )?;
+                        }
+                    }
+                }
             }
         }
     }

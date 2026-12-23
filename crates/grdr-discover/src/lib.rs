@@ -9,6 +9,7 @@ pub mod abom;
 pub mod abom_decl;
 pub mod attribution;
 pub mod catalogue;
+mod catalogue_artifacts;
 mod catalogue_attribution;
 pub mod catalogue_hook;
 pub mod catalogue_keys;

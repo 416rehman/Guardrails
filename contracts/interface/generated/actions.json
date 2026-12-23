@@ -1,0 +1,4921 @@
+{
+  "actions": [
+    {
+      "id": "nav.home",
+      "title": "route.home",
+      "keywords": "route.home.purpose",
+      "icon": "nav.home",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "home",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "home",
+      "generated": true
+    },
+    {
+      "id": "nav.setup",
+      "title": "route.setup",
+      "keywords": "route.setup.purpose",
+      "icon": "nav.setup",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "setup",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "device.manage",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "setup",
+      "generated": true
+    },
+    {
+      "id": "nav.activity",
+      "title": "route.activity",
+      "keywords": "route.activity.purpose",
+      "icon": "nav.activity",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "activity",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "session.metadata.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "activity",
+      "generated": true
+    },
+    {
+      "id": "nav.activity.overview",
+      "title": "route.tab.overview",
+      "keywords": "route.activity.overview.purpose",
+      "icon": "nav.activity",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "activity.overview",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "session.metadata.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "activity.overview",
+      "generated": true
+    },
+    {
+      "id": "nav.activity.events",
+      "title": "route.activity.events",
+      "keywords": "route.activity.events.purpose",
+      "icon": "nav.events",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "activity.events",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "session.metadata.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "activity.events",
+      "generated": true
+    },
+    {
+      "id": "nav.activity.sessions",
+      "title": "route.tab.sessions",
+      "keywords": "route.activity.sessions.purpose",
+      "icon": "nav.sessions",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "activity.sessions",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "session.metadata.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "activity.sessions",
+      "generated": true
+    },
+    {
+      "id": "nav.activity.patterns",
+      "title": "route.activity.patterns",
+      "keywords": "route.activity.patterns.purpose",
+      "icon": "nav.patterns",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "activity.patterns",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "session.metadata.read",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "activity.patterns",
+      "generated": true
+    },
+    {
+      "id": "nav.activity.hunt",
+      "title": "route.activity.hunt",
+      "keywords": "route.activity.hunt.purpose",
+      "icon": "nav.hunt",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "activity.hunt",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "session.metadata.read",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "activity.hunt",
+      "generated": true
+    },
+    {
+      "id": "nav.respond",
+      "title": "route.respond",
+      "keywords": "route.respond.purpose",
+      "icon": "nav.respond",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "respond",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "finding.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "respond",
+      "generated": true
+    },
+    {
+      "id": "nav.respond.approvals",
+      "title": "route.respond.approvals",
+      "keywords": "route.respond.approvals.purpose",
+      "icon": "nav.approvals",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "respond.approvals",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "exception.approve",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "respond.approvals",
+      "generated": true
+    },
+    {
+      "id": "nav.respond.review_queue",
+      "title": "route.respond.review_queue",
+      "keywords": "route.respond.review_queue.purpose",
+      "icon": "nav.review",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "respond.review_queue",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "finding.update",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "respond.review_queue",
+      "generated": true
+    },
+    {
+      "id": "nav.respond.findings",
+      "title": "route.tab.findings",
+      "keywords": "route.respond.findings.purpose",
+      "icon": "nav.findings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "respond.findings",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "finding.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "respond.findings",
+      "generated": true
+    },
+    {
+      "id": "nav.respond.incidents",
+      "title": "route.respond.incidents",
+      "keywords": "route.respond.incidents.purpose",
+      "icon": "nav.incidents",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "respond.incidents",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "finding.read",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "respond.incidents",
+      "generated": true
+    },
+    {
+      "id": "nav.respond.kill_switch",
+      "title": "route.respond.kill_switch",
+      "keywords": "route.respond.kill_switch.purpose",
+      "icon": "nav.kill_switch",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "respond.kill_switch",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "response.execute",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "respond.kill_switch",
+      "generated": true
+    },
+    {
+      "id": "nav.respond.kill_switch.new",
+      "title": "route.respond.kill_switch.new",
+      "keywords": "route.respond.kill_switch.new.purpose",
+      "icon": "nav.kill_switch",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "respond.kill_switch.new",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "response.execute",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "respond.kill_switch.new",
+      "generated": true
+    },
+    {
+      "id": "nav.protect",
+      "title": "route.protect",
+      "keywords": "route.protect.purpose",
+      "icon": "nav.protect",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "protect",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "policy.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "protect",
+      "generated": true
+    },
+    {
+      "id": "nav.protect.rules",
+      "title": "route.tab.rules",
+      "keywords": "route.protect.rules.purpose",
+      "icon": "nav.rules",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "protect.rules",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "policy.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "protect.rules",
+      "generated": true
+    },
+    {
+      "id": "nav.protect.packs",
+      "title": "route.protect.packs",
+      "keywords": "route.protect.packs.purpose",
+      "icon": "nav.packs",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "protect.packs",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "policy.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "protect.packs",
+      "generated": true
+    },
+    {
+      "id": "nav.protect.grants",
+      "title": "route.protect.grants",
+      "keywords": "route.protect.grants.purpose",
+      "icon": "nav.grants",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "protect.grants",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "policy.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "protect.grants",
+      "generated": true
+    },
+    {
+      "id": "nav.protect.rollouts",
+      "title": "route.protect.rollouts",
+      "keywords": "route.protect.rollouts.purpose",
+      "icon": "nav.rollouts",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "protect.rollouts",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "policy.rollout.manage",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "protect.rollouts",
+      "generated": true
+    },
+    {
+      "id": "nav.protect.browser",
+      "title": "route.protect.browser",
+      "keywords": "route.protect.browser.purpose",
+      "icon": "nav.browser",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "protect.browser",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "policy.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "protect.browser",
+      "generated": true
+    },
+    {
+      "id": "nav.protect.test",
+      "title": "route.protect.test",
+      "keywords": "route.protect.test.purpose",
+      "icon": "nav.test",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "protect.test",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "policy.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "protect.test",
+      "generated": true
+    },
+    {
+      "id": "nav.protect.rules.new",
+      "title": "route.protect.rules.new",
+      "keywords": "route.protect.rules.new.purpose",
+      "icon": "nav.rules",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "protect.rules.new",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "policy.draft.write",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "protect.rules.new",
+      "generated": true
+    },
+    {
+      "id": "nav.inventory",
+      "title": "route.inventory",
+      "keywords": "route.inventory.purpose",
+      "icon": "nav.inventory",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "inventory",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "inventory",
+      "generated": true
+    },
+    {
+      "id": "nav.inventory.devices",
+      "title": "route.tab.devices",
+      "keywords": "route.inventory.devices.purpose",
+      "icon": "nav.devices",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "inventory.devices",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "inventory.devices",
+      "generated": true
+    },
+    {
+      "id": "nav.inventory.agents",
+      "title": "route.tab.agents",
+      "keywords": "route.inventory.agents.purpose",
+      "icon": "nav.agents",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "inventory.agents",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "inventory.agents",
+      "generated": true
+    },
+    {
+      "id": "nav.inventory.mcp_servers",
+      "title": "route.inventory.mcp_servers",
+      "keywords": "route.inventory.mcp_servers.purpose",
+      "icon": "nav.mcp_servers",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "inventory.mcp_servers",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "inventory.mcp_servers",
+      "generated": true
+    },
+    {
+      "id": "nav.inventory.skills",
+      "title": "route.inventory.skills",
+      "keywords": "route.inventory.skills.purpose",
+      "icon": "nav.skills",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "inventory.skills",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "inventory.skills",
+      "generated": true
+    },
+    {
+      "id": "nav.inventory.model_endpoints",
+      "title": "route.inventory.model_endpoints",
+      "keywords": "route.inventory.model_endpoints.purpose",
+      "icon": "nav.model_endpoints",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "inventory.model_endpoints",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "inventory.model_endpoints",
+      "generated": true
+    },
+    {
+      "id": "nav.inventory.users",
+      "title": "route.inventory.users",
+      "keywords": "route.inventory.users.purpose",
+      "icon": "nav.users",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "inventory.users",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "inventory.users",
+      "generated": true
+    },
+    {
+      "id": "nav.inventory.devices.add",
+      "title": "route.inventory.devices.add",
+      "keywords": "route.inventory.devices.add.purpose",
+      "icon": "nav.add_devices",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "inventory.devices.add",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "device.enrol",
+      "requires": "daemon",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "inventory.devices.add",
+      "generated": true
+    },
+    {
+      "id": "nav.coverage",
+      "title": "route.coverage",
+      "keywords": "route.coverage.purpose",
+      "icon": "nav.coverage",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "coverage",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "coverage",
+      "generated": true
+    },
+    {
+      "id": "nav.coverage.overview",
+      "title": "route.tab.overview",
+      "keywords": "route.coverage.overview.purpose",
+      "icon": "nav.coverage",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "coverage.overview",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "coverage.overview",
+      "generated": true
+    },
+    {
+      "id": "nav.coverage.matrix",
+      "title": "route.coverage.matrix",
+      "keywords": "route.coverage.matrix.purpose",
+      "icon": "nav.matrix",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "coverage.matrix",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "coverage.matrix",
+      "generated": true
+    },
+    {
+      "id": "nav.coverage.blind_spots",
+      "title": "route.coverage.blind_spots",
+      "keywords": "route.coverage.blind_spots.purpose",
+      "icon": "nav.blind_spots",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "coverage.blind_spots",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "coverage.blind_spots",
+      "generated": true
+    },
+    {
+      "id": "nav.coverage.deployment_health",
+      "title": "route.coverage.deployment_health",
+      "keywords": "route.coverage.deployment_health.purpose",
+      "icon": "nav.deployment_health",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "coverage.deployment_health",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "coverage.deployment_health",
+      "generated": true
+    },
+    {
+      "id": "nav.integrations",
+      "title": "route.integrations",
+      "keywords": "route.integrations.purpose",
+      "icon": "nav.integrations",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "integrations",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "integration.write",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "integrations",
+      "generated": true
+    },
+    {
+      "id": "nav.settings",
+      "title": "route.settings",
+      "keywords": "route.settings.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.general",
+      "title": "route.settings.general",
+      "keywords": "route.settings.general.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.general",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "role.assign",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.general",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.members",
+      "title": "route.settings.members",
+      "keywords": "route.settings.members.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.members",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "role.assign",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.members",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.enrolment",
+      "title": "route.settings.enrolment",
+      "keywords": "route.settings.enrolment.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.enrolment",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "device.enrol",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.enrolment",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.workload_identity",
+      "title": "route.settings.workload_identity",
+      "keywords": "route.settings.workload_identity.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.workload_identity",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "idp.manage",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.workload_identity",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.branding",
+      "title": "route.settings.branding",
+      "keywords": "route.settings.branding.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.branding",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "branding.write",
+      "requires": "provider",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.branding",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.privacy",
+      "title": "route.settings.privacy",
+      "keywords": "route.settings.privacy.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.privacy",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "privacy.settings.write",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.privacy",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.reidentification",
+      "title": "route.settings.reidentification",
+      "keywords": "route.settings.reidentification.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.reidentification",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "reidentify.approve",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.reidentification",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.disclosure",
+      "title": "route.settings.disclosure",
+      "keywords": "route.settings.disclosure.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.disclosure",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "audit.read",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.disclosure",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.keys",
+      "title": "route.settings.keys",
+      "keywords": "route.settings.keys.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.keys",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "keys.manage",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.keys",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.audit_log",
+      "title": "route.settings.audit_log",
+      "keywords": "route.settings.audit_log.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.audit_log",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "audit.read",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.audit_log",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.frameworks",
+      "title": "route.settings.frameworks",
+      "keywords": "route.settings.frameworks.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.frameworks",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "audit.read",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.frameworks",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.evidence",
+      "title": "route.settings.evidence",
+      "keywords": "route.settings.evidence.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.evidence",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "audit.read",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.evidence",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.legal_holds",
+      "title": "route.settings.legal_holds",
+      "keywords": "route.settings.legal_holds.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.legal_holds",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "export.manage",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.legal_holds",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.subject_requests",
+      "title": "route.settings.subject_requests",
+      "keywords": "route.settings.subject_requests.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.subject_requests",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "privacy.settings.write",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.subject_requests",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.usage",
+      "title": "route.settings.usage",
+      "keywords": "route.settings.usage.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.usage",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "usage.read",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.usage",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.retention",
+      "title": "route.settings.retention",
+      "keywords": "route.settings.retention.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.retention",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "export.manage",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.retention",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.export",
+      "title": "route.settings.export",
+      "keywords": "route.settings.export.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.export",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "organisation.export",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.export",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.plan",
+      "title": "route.settings.plan",
+      "keywords": "route.settings.plan.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.plan",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "usage.read",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.plan",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.preferences",
+      "title": "route.settings.preferences",
+      "keywords": "route.settings.preferences.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.preferences",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.preferences",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.shortcuts",
+      "title": "route.settings.shortcuts",
+      "keywords": "route.settings.shortcuts.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.shortcuts",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.shortcuts",
+      "generated": true
+    },
+    {
+      "id": "nav.settings.reidentification.new",
+      "title": "route.settings.reidentification.new",
+      "keywords": "route.settings.reidentification.new.purpose",
+      "icon": "nav.settings",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "settings.reidentification.new",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "reidentify.approve",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "settings.reidentification.new",
+      "generated": true
+    },
+    {
+      "id": "nav.workbench",
+      "title": "route.workbench",
+      "keywords": "route.workbench.purpose",
+      "icon": "nav.workbench",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "workbench",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "report.read",
+      "requires": "provider",
+      "scopes": [
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "workbench",
+      "generated": true
+    },
+    {
+      "id": "nav.organisations",
+      "title": "route.organisations",
+      "keywords": "route.organisations.purpose",
+      "icon": "nav.organisations",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "organisations",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "organisation.create",
+      "requires": "provider",
+      "scopes": [
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "organisations",
+      "generated": true
+    },
+    {
+      "id": "nav.rollout_rings",
+      "title": "route.rollout_rings",
+      "keywords": "route.rollout_rings.purpose",
+      "icon": "nav.rollouts",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "rollout_rings",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "baseline.assign",
+      "requires": "provider",
+      "scopes": [
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "rollout_rings",
+      "generated": true
+    },
+    {
+      "id": "nav.reports",
+      "title": "route.reports",
+      "keywords": "route.reports.purpose",
+      "icon": "nav.reports",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "reports",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "report.read",
+      "requires": "provider",
+      "scopes": [
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "reports",
+      "generated": true
+    },
+    {
+      "id": "nav.op.overview",
+      "title": "operator.route.overview",
+      "keywords": "operator.route.overview.purpose",
+      "icon": "nav.operator_overview",
+      "area": "operator",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "op.overview",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "operator.health.read",
+      "requires": "operator-api",
+      "scopes": [
+        "operator"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "op.overview",
+      "generated": true
+    },
+    {
+      "id": "nav.op.health",
+      "title": "operator.route.health",
+      "keywords": "operator.route.health.purpose",
+      "icon": "nav.operator_health",
+      "area": "operator",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "op.health",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "operator.health.read",
+      "requires": "operator-api",
+      "scopes": [
+        "operator"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "op.health",
+      "generated": true
+    },
+    {
+      "id": "nav.op.activity",
+      "title": "operator.route.activity",
+      "keywords": "operator.route.activity.purpose",
+      "icon": "nav.operator_audit",
+      "area": "operator",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "op.activity",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "operator.audit.read",
+      "requires": "operator-api",
+      "scopes": [
+        "operator"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "op.activity",
+      "generated": true
+    },
+    {
+      "id": "nav.op.organisations",
+      "title": "operator.route.organisations",
+      "keywords": "operator.route.organisations.purpose",
+      "icon": "nav.operator_orgs",
+      "area": "operator",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "op.organisations",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "operator.organisations.manage",
+      "requires": "operator-api",
+      "scopes": [
+        "operator"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "op.organisations",
+      "generated": true
+    },
+    {
+      "id": "nav.op.upgrades",
+      "title": "operator.route.upgrades",
+      "keywords": "operator.route.upgrades.purpose",
+      "icon": "nav.operator_upgrades",
+      "area": "operator",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "op.upgrades",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "operator.upgrades.manage",
+      "requires": "operator-api",
+      "scopes": [
+        "operator"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "op.upgrades",
+      "generated": true
+    },
+    {
+      "id": "nav.op.keys",
+      "title": "operator.route.keys",
+      "keywords": "operator.route.keys.purpose",
+      "icon": "nav.operator_keys",
+      "area": "operator",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "op.keys",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "operator.keys.manage",
+      "requires": "operator-api",
+      "scopes": [
+        "operator"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "op.keys",
+      "generated": true
+    },
+    {
+      "id": "nav.op.backups",
+      "title": "operator.route.backups",
+      "keywords": "operator.route.backups.purpose",
+      "icon": "nav.operator_backups",
+      "area": "operator",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "op.backups",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "operator.backups.manage",
+      "requires": "operator-api",
+      "scopes": [
+        "operator"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "op.backups",
+      "generated": true
+    },
+    {
+      "id": "nav.op.settings",
+      "title": "operator.route.settings",
+      "keywords": "operator.route.settings.purpose",
+      "icon": "nav.operator_settings",
+      "area": "operator",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "op.settings",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "operator.settings.read",
+      "requires": "operator-api",
+      "scopes": [
+        "operator"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "op.settings",
+      "generated": true
+    },
+    {
+      "id": "nav.op.support",
+      "title": "operator.route.support",
+      "keywords": "operator.route.support.purpose",
+      "icon": "nav.operator_support",
+      "area": "operator",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "op.support",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "operator.support.manage",
+      "requires": "operator-api",
+      "scopes": [
+        "operator"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "op.support",
+      "generated": true
+    },
+    {
+      "id": "nav.op.settings.runtime",
+      "title": "operator.route.settings.runtime",
+      "keywords": "operator.route.settings.runtime.purpose",
+      "icon": "nav.operator_settings",
+      "area": "operator",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "op.settings.runtime",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "operator.settings.write",
+      "requires": "operator-api",
+      "scopes": [
+        "operator"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "op.settings.runtime",
+      "generated": true
+    },
+    {
+      "id": "nav.op.settings.sign_on",
+      "title": "operator.route.settings.sign_on",
+      "keywords": "operator.route.settings.sign_on.purpose",
+      "icon": "nav.operator_settings",
+      "area": "operator",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "op.settings.sign_on",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "operator.settings.write",
+      "requires": "operator-api",
+      "scopes": [
+        "operator"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "op.settings.sign_on",
+      "generated": true
+    },
+    {
+      "id": "nav.op.settings.mail",
+      "title": "operator.route.settings.mail",
+      "keywords": "operator.route.settings.mail.purpose",
+      "icon": "nav.operator_settings",
+      "area": "operator",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "op.settings.mail",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "operator.settings.write",
+      "requires": "operator-api",
+      "scopes": [
+        "operator"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "op.settings.mail",
+      "generated": true
+    },
+    {
+      "id": "nav.op.settings.verification_keys",
+      "title": "operator.route.settings.verification_keys",
+      "keywords": "operator.route.settings.verification_keys.purpose",
+      "icon": "nav.operator_settings",
+      "area": "operator",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "op.settings.verification_keys",
+        "params": {},
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "operator.settings.read",
+      "requires": "operator-api",
+      "scopes": [
+        "operator"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "op.settings.verification_keys",
+      "generated": true
+    },
+    {
+      "id": "open.device",
+      "title": "actions.open.title",
+      "keywords": "actions.open.keywords",
+      "icon": "nav.devices",
+      "area": "console",
+      "subject": {
+        "kind": "device",
+        "cardinality": "one"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "inventory.devices.device",
+        "params": {
+          "deviceId": "{subject.id}"
+        },
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette",
+        "more",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "inventory.devices.device",
+      "generated": true
+    },
+    {
+      "id": "open.agent",
+      "title": "actions.open.title",
+      "keywords": "actions.open.keywords",
+      "icon": "nav.agents",
+      "area": "console",
+      "subject": {
+        "kind": "agent",
+        "cardinality": "one"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "inventory.agents.agent",
+        "params": {
+          "agentId": "{subject.id}"
+        },
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette",
+        "more",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "inventory.agents.agent",
+      "generated": true
+    },
+    {
+      "id": "open.session",
+      "title": "actions.open.title",
+      "keywords": "actions.open.keywords",
+      "icon": "nav.sessions",
+      "area": "console",
+      "subject": {
+        "kind": "session",
+        "cardinality": "one"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "activity.sessions.session",
+        "params": {
+          "sessionId": "{subject.id}"
+        },
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette",
+        "more",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "session.metadata.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "activity.sessions.session",
+      "generated": true
+    },
+    {
+      "id": "open.event",
+      "title": "actions.open.title",
+      "keywords": "actions.open.keywords",
+      "icon": "nav.events",
+      "area": "console",
+      "subject": {
+        "kind": "event",
+        "cardinality": "one"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "activity.events.event",
+        "params": {
+          "eventId": "{subject.id}"
+        },
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette",
+        "more",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "session.metadata.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "activity.events.event",
+      "generated": true
+    },
+    {
+      "id": "open.approval",
+      "title": "actions.open.title",
+      "keywords": "actions.open.keywords",
+      "icon": "nav.approvals",
+      "area": "console",
+      "subject": {
+        "kind": "approval",
+        "cardinality": "one"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "respond.approvals.approval",
+        "params": {
+          "requestId": "{subject.id}"
+        },
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette",
+        "more",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "exception.approve",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "respond.approvals.approval",
+      "generated": true
+    },
+    {
+      "id": "open.finding",
+      "title": "actions.open.title",
+      "keywords": "actions.open.keywords",
+      "icon": "nav.findings",
+      "area": "console",
+      "subject": {
+        "kind": "finding",
+        "cardinality": "one"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "respond.findings.finding",
+        "params": {
+          "findingId": "{subject.id}"
+        },
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette",
+        "more",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "finding.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "respond.findings.finding",
+      "generated": true
+    },
+    {
+      "id": "open.incident",
+      "title": "actions.open.title",
+      "keywords": "actions.open.keywords",
+      "icon": "nav.incidents",
+      "area": "console",
+      "subject": {
+        "kind": "incident",
+        "cardinality": "one"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "respond.incidents.incident",
+        "params": {
+          "incidentId": "{subject.id}"
+        },
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette",
+        "more",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "finding.read",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "respond.incidents.incident",
+      "generated": true
+    },
+    {
+      "id": "open.receipt",
+      "title": "actions.open.title",
+      "keywords": "actions.open.keywords",
+      "icon": "security.lock",
+      "area": "console",
+      "subject": {
+        "kind": "receipt",
+        "cardinality": "one"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "why",
+        "params": {
+          "reference": "{subject.id}"
+        },
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette",
+        "more",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "session.metadata.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "why",
+      "generated": true
+    },
+    {
+      "id": "open.rule",
+      "title": "actions.open.title",
+      "keywords": "actions.open.keywords",
+      "icon": "nav.rules",
+      "area": "console",
+      "subject": {
+        "kind": "rule",
+        "cardinality": "one"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "protect.rules.rule",
+        "params": {
+          "ruleId": "{subject.id}"
+        },
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette",
+        "more",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "policy.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "protect.rules.rule",
+      "generated": true
+    },
+    {
+      "id": "open.pack",
+      "title": "actions.open.title",
+      "keywords": "actions.open.keywords",
+      "icon": "nav.packs",
+      "area": "console",
+      "subject": {
+        "kind": "pack",
+        "cardinality": "one"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "protect.packs.pack",
+        "params": {
+          "packId": "{subject.id}"
+        },
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette",
+        "more",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "policy.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "protect.packs.pack",
+      "generated": true
+    },
+    {
+      "id": "open.mcp_server",
+      "title": "actions.open.title",
+      "keywords": "actions.open.keywords",
+      "icon": "nav.mcp_servers",
+      "area": "console",
+      "subject": {
+        "kind": "mcp_server",
+        "cardinality": "one"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "inventory.mcp_servers.mcp_server",
+        "params": {
+          "mcpServerId": "{subject.id}"
+        },
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette",
+        "more",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "inventory.mcp_servers.mcp_server",
+      "generated": true
+    },
+    {
+      "id": "open.skill",
+      "title": "actions.open.title",
+      "keywords": "actions.open.keywords",
+      "icon": "nav.skills",
+      "area": "console",
+      "subject": {
+        "kind": "skill",
+        "cardinality": "one"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "inventory.skills.skill",
+        "params": {
+          "skillId": "{subject.id}"
+        },
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette",
+        "more",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "inventory.skills.skill",
+      "generated": true
+    },
+    {
+      "id": "open.user",
+      "title": "actions.open.title",
+      "keywords": "actions.open.keywords",
+      "icon": "status.user",
+      "area": "console",
+      "subject": {
+        "kind": "user",
+        "cardinality": "one"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "inventory.users.user",
+        "params": {
+          "userId": "{subject.id}"
+        },
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette",
+        "more",
+        "row"
+      ],
+      "disclosure": "identifier",
+      "permission": "inventory.read",
+      "requires": "daemon",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "inventory.users.user",
+      "generated": true
+    },
+    {
+      "id": "open.integration",
+      "title": "actions.open.title",
+      "keywords": "actions.open.keywords",
+      "icon": "nav.integrations",
+      "area": "console",
+      "subject": {
+        "kind": "integration",
+        "cardinality": "one"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "integrations.integration",
+        "params": {
+          "integrationId": "{subject.id}"
+        },
+        "query": null,
+        "keep": []
+      },
+      "inverse": null,
+      "placements": [
+        "palette",
+        "more",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "integration.write",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "integrations.integration",
+      "generated": true
+    },
+    {
+      "id": "command-palette.open",
+      "title": "actions.palette.open.title",
+      "keywords": "actions.palette.open.keywords",
+      "icon": "action.search",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "open-palette"
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "sidebar.toggle",
+      "title": "actions.sidebar.toggle.title",
+      "keywords": "actions.sidebar.toggle.keywords",
+      "icon": "action.sidebar",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "toggle-sidebar"
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "theme.toggle",
+      "title": "actions.theme.toggle.title",
+      "keywords": "actions.theme.toggle.keywords",
+      "icon": "action.theme",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "toggle-theme"
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "shortcuts.show",
+      "title": "actions.shortcuts.show.title",
+      "keywords": "actions.shortcuts.show.keywords",
+      "icon": "action.help",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "show-shortcuts"
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "filter.focus",
+      "title": "actions.filter.focus.title",
+      "keywords": null,
+      "icon": "action.filter",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "focus-filter"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "events.search",
+      "title": "actions.events.search.title",
+      "keywords": "actions.events.search.keywords",
+      "icon": "nav.events",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [
+        {
+          "name": "q",
+          "type": "text:actions.events.search.prompt"
+        }
+      ],
+      "effect": {
+        "kind": "navigate",
+        "route": "activity.events",
+        "params": {},
+        "query": "{param.q}",
+        "keep": [
+          "range"
+        ]
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "session.metadata.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "activity.events",
+      "generated": false
+    },
+    {
+      "id": "sessions.show_for_device",
+      "title": "actions.sessions.show_for_device.title",
+      "keywords": "actions.sessions.show_for_device.keywords",
+      "icon": "nav.sessions",
+      "area": "console",
+      "subject": {
+        "kind": "device",
+        "cardinality": "one"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "activity.sessions",
+        "params": {},
+        "query": "device = \"{subject.id}\"",
+        "keep": [
+          "range"
+        ]
+      },
+      "inverse": null,
+      "placements": [
+        "palette",
+        "more",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "session.metadata.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "activity.sessions",
+      "generated": false
+    },
+    {
+      "id": "events.show_for_rule",
+      "title": "actions.events.show_for_rule.title",
+      "keywords": "actions.events.show_for_rule.keywords",
+      "icon": "nav.events",
+      "area": "console",
+      "subject": {
+        "kind": "rule",
+        "cardinality": "one"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "navigate",
+        "route": "activity.events",
+        "params": {},
+        "query": "rule = \"{subject.id}\"",
+        "keep": [
+          "range"
+        ]
+      },
+      "inverse": null,
+      "placements": [
+        "palette",
+        "more",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "session.metadata.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "activity.events",
+      "generated": false
+    },
+    {
+      "id": "filter.verdict_block",
+      "title": "actions.filter.verdict_block.title",
+      "keywords": "actions.filter.verdict_block.keywords",
+      "icon": "action.filter",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [
+          "activity.events",
+          "activity.sessions"
+        ],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "filter",
+        "op": "add",
+        "field": "verdict",
+        "value": "block"
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "session.metadata.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "activity.events",
+      "generated": false
+    },
+    {
+      "id": "filter.exclude_agent",
+      "title": "actions.filter.exclude_agent.title",
+      "keywords": "actions.filter.exclude_agent.keywords",
+      "icon": "action.filter",
+      "area": "console",
+      "subject": {
+        "kind": "agent",
+        "cardinality": "one"
+      },
+      "when": {
+        "routes": [
+          "activity.events",
+          "activity.sessions"
+        ],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "filter",
+        "op": "exclude",
+        "field": "agent",
+        "value": "{subject.id}"
+      },
+      "inverse": null,
+      "placements": [
+        "context-menu",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "session.metadata.read",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": "activity.events",
+      "generated": false
+    },
+    {
+      "id": "findings.acknowledge",
+      "title": "actions.findings.acknowledge.title",
+      "keywords": "actions.findings.acknowledge.keywords",
+      "icon": "action.review",
+      "area": "console",
+      "subject": {
+        "kind": "finding",
+        "cardinality": "many"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "rpc",
+        "method": "grdr.api.response.v1alpha1.ResponseService/UpdateFinding",
+        "values": {
+          "id": "{subject.id}",
+          "lifecycle": "acknowledged"
+        }
+      },
+      "inverse": "findings.reopen",
+      "placements": [
+        "palette",
+        "more",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "finding.update",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "mutation",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "findings.reopen",
+      "title": "actions.findings.reopen.title",
+      "keywords": "actions.findings.reopen.keywords",
+      "icon": "action.undo",
+      "area": "console",
+      "subject": {
+        "kind": "finding",
+        "cardinality": "many"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "rpc",
+        "method": "grdr.api.response.v1alpha1.ResponseService/UpdateFinding",
+        "values": {
+          "id": "{subject.id}",
+          "lifecycle": "open"
+        }
+      },
+      "inverse": "findings.acknowledge",
+      "placements": [
+        "more",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "finding.update",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "none",
+      "audit": "mutation",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "system.kill-switch",
+      "title": "actions.kill_switch.title",
+      "keywords": "actions.kill_switch.keywords",
+      "icon": "nav.kill_switch",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "flow",
+        "flow": "kill-switch"
+      },
+      "inverse": null,
+      "placements": [
+        "palette"
+      ],
+      "disclosure": "structural",
+      "permission": "response.execute",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "typed",
+      "audit": "critical_mutation",
+      "route": "respond.kill_switch.new",
+      "generated": false
+    },
+    {
+      "id": "rule.raise_mode",
+      "title": "actions.rule.raise_mode.title",
+      "keywords": "actions.rule.raise_mode.keywords",
+      "icon": "mode.ask",
+      "area": "console",
+      "subject": {
+        "kind": "rule",
+        "cardinality": "one"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": {
+          "field": "mode",
+          "enum": "Mode",
+          "values": [
+            "watch"
+          ]
+        }
+      },
+      "params": [
+        {
+          "name": "mode",
+          "type": "enum:Mode"
+        }
+      ],
+      "effect": {
+        "kind": "flow",
+        "flow": "mode-change"
+      },
+      "inverse": null,
+      "placements": [
+        "palette",
+        "more",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "policy.draft.write",
+      "requires": "daemon",
+      "scopes": [
+        "device",
+        "organisation"
+      ],
+      "confirm": "consequence",
+      "audit": "critical_mutation",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "approval.review",
+      "title": "actions.approval.review.title",
+      "keywords": "actions.approval.review.keywords",
+      "icon": "nav.approvals",
+      "area": "console",
+      "subject": {
+        "kind": "approval",
+        "cardinality": "one"
+      },
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "flow",
+        "flow": "approval-card"
+      },
+      "inverse": null,
+      "placements": [
+        "palette",
+        "more",
+        "row"
+      ],
+      "disclosure": "structural",
+      "permission": "exception.approve",
+      "requires": "server",
+      "scopes": [
+        "organisation"
+      ],
+      "confirm": "consequence",
+      "audit": "critical_mutation",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "drawer.close",
+      "title": "actions.drawer.close.title",
+      "keywords": null,
+      "icon": "action.close",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "close-drawer"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "approval.deny",
+      "title": "actions.approval.deny.title",
+      "keywords": null,
+      "icon": "verdict.deny",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "deny-approval"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "approval.activate",
+      "title": "actions.approval.activate.title",
+      "keywords": null,
+      "icon": "action.generic",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "activate-approval"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "list.next",
+      "title": "actions.list.next.title",
+      "keywords": null,
+      "icon": "action.generic",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "list-next"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "list.previous",
+      "title": "actions.list.previous.title",
+      "keywords": null,
+      "icon": "action.generic",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "list-previous"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "list.preview",
+      "title": "actions.list.preview.title",
+      "keywords": null,
+      "icon": "action.generic",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "list-preview"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "list.open",
+      "title": "actions.list.open.title",
+      "keywords": null,
+      "icon": "action.generic",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "list-open"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "selection.actions",
+      "title": "actions.selection.actions.title",
+      "keywords": null,
+      "icon": "action.generic",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "open-selection-actions"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "activity.picker.toggle",
+      "title": "actions.activity.picker.toggle.title",
+      "keywords": null,
+      "icon": "action.generic",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [
+          "activity.events",
+          "activity.sessions"
+        ],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "toggle-picker"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "activity.live.toggle",
+      "title": "actions.activity.live.toggle.title",
+      "keywords": null,
+      "icon": "action.generic",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [
+          "activity.events",
+          "activity.sessions"
+        ],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "toggle-live"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "activity.flagged.next",
+      "title": "actions.activity.flagged.next.title",
+      "keywords": null,
+      "icon": "action.generic",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [
+          "activity.events",
+          "activity.sessions"
+        ],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "next-flagged"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "activity.flagged.previous",
+      "title": "actions.activity.flagged.previous.title",
+      "keywords": null,
+      "icon": "action.generic",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [
+          "activity.events",
+          "activity.sessions"
+        ],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "previous-flagged"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "activity.turn.next",
+      "title": "actions.activity.turn.next.title",
+      "keywords": null,
+      "icon": "action.generic",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [
+          "activity.sessions"
+        ],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "next-turn"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "activity.turn.previous",
+      "title": "actions.activity.turn.previous.title",
+      "keywords": null,
+      "icon": "action.generic",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [
+          "activity.sessions"
+        ],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "previous-turn"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "activity.match.next",
+      "title": "actions.activity.match.next.title",
+      "keywords": null,
+      "icon": "action.generic",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [
+          "activity.sessions"
+        ],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "next-match"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "activity.match.previous",
+      "title": "actions.activity.match.previous.title",
+      "keywords": null,
+      "icon": "action.generic",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [
+          "activity.sessions"
+        ],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "previous-match"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "activity.value.filter",
+      "title": "actions.activity.value.filter.title",
+      "keywords": null,
+      "icon": "action.filter",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [
+          "activity.events",
+          "activity.sessions"
+        ],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "filter-to-value"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "activity.value.exclude",
+      "title": "actions.activity.value.exclude.title",
+      "keywords": null,
+      "icon": "action.filter",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [
+          "activity.events",
+          "activity.sessions"
+        ],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "exclude-value"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "activity.row.select",
+      "title": "actions.activity.row.select.title",
+      "keywords": null,
+      "icon": "action.generic",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [
+          "activity.events",
+          "activity.sessions"
+        ],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "toggle-selection"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "activity.session.open",
+      "title": "actions.activity.session.open.title",
+      "keywords": null,
+      "icon": "nav.sessions",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [
+          "activity.events",
+          "activity.sessions"
+        ],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "open-session"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "activity.inspector.toggle",
+      "title": "actions.activity.inspector.toggle.title",
+      "keywords": null,
+      "icon": "action.generic",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [
+          "activity.events",
+          "activity.sessions"
+        ],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "toggle-inspector"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    },
+    {
+      "id": "activity.zoom.out",
+      "title": "actions.activity.zoom.out.title",
+      "keywords": null,
+      "icon": "action.generic",
+      "area": "console",
+      "subject": null,
+      "when": {
+        "routes": [
+          "activity.events",
+          "activity.sessions"
+        ],
+        "scopes": [],
+        "state": null
+      },
+      "params": [],
+      "effect": {
+        "kind": "client",
+        "verb": "zoom-out"
+      },
+      "inverse": null,
+      "placements": [],
+      "disclosure": "structural",
+      "permission": "",
+      "requires": "",
+      "scopes": [
+        "device",
+        "organisation",
+        "provider"
+      ],
+      "confirm": "none",
+      "audit": "none",
+      "route": null,
+      "generated": false
+    }
+  ],
+  "flows": [
+    {
+      "id": "kill-switch",
+      "route": "respond.kill_switch.new",
+      "pattern": null,
+      "method": "grdr.api.response.v1alpha1.ResponseService/SetKillSwitch"
+    },
+    {
+      "id": "mode-change",
+      "route": null,
+      "pattern": "mode-control",
+      "method": "grdr.api.policy.v1alpha1.PolicyService/UpdateRuleMode"
+    },
+    {
+      "id": "approval-card",
+      "route": null,
+      "pattern": "approval-card",
+      "method": "grdr.api.response.v1alpha1.ResponseService/DecideApproval"
+    }
+  ],
+  "entities": [
+    {
+      "kind": "device",
+      "idPrefix": "dev_",
+      "resourcePattern": "devices/{device}",
+      "icon": "nav.devices",
+      "noun": "entities.device.noun",
+      "titleField": "display_name",
+      "titleClass": "structural",
+      "subtitle": "entities.device.subtitle",
+      "detailRoute": "inventory.devices.device",
+      "open": {
+        "route": "inventory.devices",
+        "param": "device",
+        "value": "id"
+      },
+      "search": true,
+      "requires": "daemon",
+      "identitySensitive": false,
+      "defaultActions": [
+        "open.device",
+        "sessions.show_for_device"
+      ]
+    },
+    {
+      "kind": "agent",
+      "idPrefix": "agt_",
+      "resourcePattern": "agents/{agent}",
+      "icon": "nav.agents",
+      "noun": "entities.agent.noun",
+      "titleField": "name",
+      "titleClass": "structural",
+      "subtitle": "entities.agent.subtitle",
+      "detailRoute": "inventory.agents.agent",
+      "open": {
+        "route": "inventory.agents",
+        "param": "agent",
+        "value": "label-lower"
+      },
+      "search": true,
+      "requires": "daemon",
+      "identitySensitive": false,
+      "defaultActions": [
+        "open.agent",
+        "filter.exclude_agent"
+      ]
+    },
+    {
+      "kind": "session",
+      "idPrefix": "ses_",
+      "resourcePattern": "sessions/{session}",
+      "icon": "nav.sessions",
+      "noun": "entities.session.noun",
+      "titleField": "id",
+      "titleClass": "structural",
+      "subtitle": "entities.session.subtitle",
+      "detailRoute": "activity.sessions.session",
+      "open": {
+        "route": "activity.sessions",
+        "param": "sessionId",
+        "value": "id"
+      },
+      "search": true,
+      "requires": "daemon",
+      "identitySensitive": false,
+      "defaultActions": [
+        "open.session"
+      ]
+    },
+    {
+      "kind": "event",
+      "idPrefix": "evt_",
+      "resourcePattern": "events/{event}",
+      "icon": "nav.events",
+      "noun": "entities.event.noun",
+      "titleField": "action",
+      "titleClass": "structural",
+      "subtitle": "entities.event.subtitle",
+      "detailRoute": "activity.events.event",
+      "open": null,
+      "search": true,
+      "requires": "daemon",
+      "identitySensitive": false,
+      "defaultActions": [
+        "open.event"
+      ]
+    },
+    {
+      "kind": "approval",
+      "idPrefix": null,
+      "resourcePattern": "approvals/{approval}",
+      "icon": "nav.approvals",
+      "noun": "entities.approval.noun",
+      "titleField": "id",
+      "titleClass": "structural",
+      "subtitle": "entities.approval.subtitle",
+      "detailRoute": "respond.approvals.approval",
+      "open": null,
+      "search": true,
+      "requires": "server",
+      "identitySensitive": false,
+      "defaultActions": [
+        "open.approval",
+        "approval.review"
+      ]
+    },
+    {
+      "kind": "finding",
+      "idPrefix": "fnd_",
+      "resourcePattern": "findings/{finding}",
+      "icon": "nav.findings",
+      "noun": "entities.finding.noun",
+      "titleField": "title",
+      "titleClass": "structural",
+      "subtitle": "entities.finding.subtitle",
+      "detailRoute": "respond.findings.finding",
+      "open": null,
+      "search": true,
+      "requires": "daemon",
+      "identitySensitive": false,
+      "defaultActions": [
+        "open.finding",
+        "findings.acknowledge"
+      ]
+    },
+    {
+      "kind": "incident",
+      "idPrefix": "inc_",
+      "resourcePattern": "incidents/{incident}",
+      "icon": "nav.incidents",
+      "noun": "entities.incident.noun",
+      "titleField": "title",
+      "titleClass": "structural",
+      "subtitle": "entities.incident.subtitle",
+      "detailRoute": "respond.incidents.incident",
+      "open": null,
+      "search": true,
+      "requires": "server",
+      "identitySensitive": false,
+      "defaultActions": [
+        "open.incident"
+      ]
+    },
+    {
+      "kind": "receipt",
+      "idPrefix": "rcp_",
+      "resourcePattern": "receipts/{receipt}",
+      "icon": "security.lock",
+      "noun": "entities.receipt.noun",
+      "titleField": "id",
+      "titleClass": "structural",
+      "subtitle": "entities.receipt.subtitle",
+      "detailRoute": "why",
+      "open": null,
+      "search": false,
+      "requires": "daemon",
+      "identitySensitive": false,
+      "defaultActions": [
+        "open.receipt"
+      ]
+    },
+    {
+      "kind": "rule",
+      "idPrefix": null,
+      "resourcePattern": "rules/{rule}",
+      "icon": "nav.rules",
+      "noun": "entities.rule.noun",
+      "titleField": "name",
+      "titleClass": "structural",
+      "subtitle": "entities.rule.subtitle",
+      "detailRoute": "protect.rules.rule",
+      "open": {
+        "route": "protect.rules",
+        "param": "ruleId",
+        "value": "id"
+      },
+      "search": true,
+      "requires": "daemon",
+      "identitySensitive": false,
+      "defaultActions": [
+        "open.rule",
+        "events.show_for_rule",
+        "rule.raise_mode"
+      ]
+    },
+    {
+      "kind": "pack",
+      "idPrefix": null,
+      "resourcePattern": "packs/{pack}",
+      "icon": "nav.packs",
+      "noun": "entities.pack.noun",
+      "titleField": "name",
+      "titleClass": "structural",
+      "subtitle": "entities.pack.subtitle",
+      "detailRoute": "protect.packs.pack",
+      "open": null,
+      "search": true,
+      "requires": "daemon",
+      "identitySensitive": false,
+      "defaultActions": [
+        "open.pack"
+      ]
+    },
+    {
+      "kind": "mcp_server",
+      "idPrefix": "mcp_",
+      "resourcePattern": "mcp-servers/{mcp_server}",
+      "icon": "nav.mcp_servers",
+      "noun": "entities.mcp_server.noun",
+      "titleField": "name",
+      "titleClass": "structural",
+      "subtitle": "entities.mcp_server.subtitle",
+      "detailRoute": "inventory.mcp_servers.mcp_server",
+      "open": {
+        "route": "inventory.mcp_servers",
+        "param": "q",
+        "value": "label"
+      },
+      "search": true,
+      "requires": "daemon",
+      "identitySensitive": false,
+      "defaultActions": [
+        "open.mcp_server"
+      ]
+    },
+    {
+      "kind": "skill",
+      "idPrefix": "skl_",
+      "resourcePattern": "skills/{skill}",
+      "icon": "nav.skills",
+      "noun": "entities.skill.noun",
+      "titleField": "name",
+      "titleClass": "structural",
+      "subtitle": "entities.skill.subtitle",
+      "detailRoute": "inventory.skills.skill",
+      "open": {
+        "route": "inventory.skills",
+        "param": "q",
+        "value": "label"
+      },
+      "search": true,
+      "requires": "daemon",
+      "identitySensitive": false,
+      "defaultActions": [
+        "open.skill"
+      ]
+    },
+    {
+      "kind": "user",
+      "idPrefix": "usr_",
+      "resourcePattern": "users/{user}",
+      "icon": "status.user",
+      "noun": "entities.user.noun",
+      "titleField": "display_name",
+      "titleClass": "identifier",
+      "subtitle": "entities.user.subtitle",
+      "detailRoute": "inventory.users.user",
+      "open": {
+        "route": "inventory.users",
+        "param": "userId",
+        "value": "id"
+      },
+      "search": true,
+      "requires": "daemon",
+      "identitySensitive": true,
+      "defaultActions": [
+        "open.user"
+      ]
+    },
+    {
+      "kind": "integration",
+      "idPrefix": null,
+      "resourcePattern": "integrations/{integration}",
+      "icon": "nav.integrations",
+      "noun": "entities.integration.noun",
+      "titleField": "name",
+      "titleClass": "structural",
+      "subtitle": "entities.integration.subtitle",
+      "detailRoute": "integrations.integration",
+      "open": null,
+      "search": false,
+      "requires": "server",
+      "identitySensitive": false,
+      "defaultActions": [
+        "open.integration"
+      ]
+    }
+  ]
+}

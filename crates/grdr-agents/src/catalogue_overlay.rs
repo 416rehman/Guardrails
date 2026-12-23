@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use grdr_model::discovery_probe::{CatalogueRoutePlan, ProbeKind, ProbeRoot, RouteProbe};
 
-use crate::artifacts::build_routes_from_catalogue;
+use crate::artifacts::{ArtifactScanRoots, build_routes_from_catalogue};
 use crate::catalogue::{AgentCatalogue, ArtifactRouteMode};
 
 const WORKSPACE_PREFIX: &str = "$WORKSPACE/";
@@ -56,8 +56,8 @@ impl CatalogueRoutePlanning for AgentCatalogue {
                     .filter(|marker| !marker.is_empty()),
             );
         }
-        let (home_routes, _) = build_routes_from_catalogue(self);
-        for spec in home_routes {
+        let compiled = build_routes_from_catalogue(self, &ArtifactScanRoots::default());
+        for spec in compiled.home {
             let kind = match spec.mode {
                 ArtifactRouteMode::File => ProbeKind::File,
                 _ => ProbeKind::Tree,

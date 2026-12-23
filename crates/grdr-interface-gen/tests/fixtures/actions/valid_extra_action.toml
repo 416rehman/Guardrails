@@ -1,0 +1,10 @@
+# expect: ok
+# target: actions
+[[action]]
+id = "x.theme"
+title = "actions.theme.toggle.title"
+keywords = "actions.theme.toggle.keywords"
+icon = "action.theme"
+area = "console"
+effect = { kind = "client", verb = "toggle-theme" }
+placements = ["palette"]
