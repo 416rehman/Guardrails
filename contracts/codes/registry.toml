@@ -157,6 +157,9 @@ GRDR-CLI-0003 = { owner = "grdr", file = "programs/grdr/src/runner.rs" }
 GRDR-CLI-0004 = { owner = "grdr", file = "programs/grdr/src/hook.rs" }
 GRDR-CLI-0005 = { owner = "grdr", file = "programs/grdr/src/server_preflight.rs" }
 GRDR-CLI-0006 = { owner = "grdr", file = "programs/grdr/src/check.rs" }
+GRDR-CLI-0007 = { owner = "grdr", file = "programs/grdr/src/hook_binary.rs" }
+GRDR-CLI-0008 = { owner = "grdr", file = "programs/grdr/src/hook.rs" }
+GRDR-CLI-0009 = { owner = "grdr", file = "programs/grdr/src/init_render.rs" }
 GRDR-CLOCK-0001 = { owner = "grdr-os-clock", file = "crates/grdr-os-clock/src/lib.rs" }
 GRDR-CLOCK-0002 = { owner = "grdr-os-clock", file = "crates/grdr-os-clock/src/lib.rs" }
 GRDR-CLOCK-0003 = { owner = "grdr-os-clock", file = "crates/grdr-os-clock/src/lib.rs" }
@@ -349,6 +352,7 @@ GRDR-ENROL-0010 = { owner = "grdr-server", file = "programs/grdr-server/src/stor
 GRDR-ENROL-0011 = { owner = "grdr-server", file = "programs/grdr-server/src/federation/enrol_gate.rs" }
 GRDR-ENROL-0012 = { owner = "grdr-server", file = "programs/grdr-server/src/federation/enrol_gate.rs" }
 GRDR-ENROL-0013 = { owner = "grdr-server", file = "programs/grdr-server/src/federation/enrol_gate.rs" }
+GRDR-ENROL-0014 = { owner = "grdr-server", file = "programs/grdr-server/src/store/device_credentials.rs" }
 GRDR-EXP-0001 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }
 GRDR-EXP-0002 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }
 GRDR-EXP-0003 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }

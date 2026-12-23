@@ -67,6 +67,31 @@ pub struct ArtifactRoute {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginLayoutSpec {
+    pub manifest_file: String,
+    pub install_index: Option<String>,
+    pub marketplace_dirs: Vec<String>,
+    pub marketplace_subdirs: Vec<String>,
+    pub container_dirs: Vec<String>,
+    pub enabled_settings_path: Option<String>,
+    pub enabled_settings_key: Option<String>,
+    pub skills_dir: Option<String>,
+    pub commands_dir: Option<String>,
+    pub agents_dir: Option<String>,
+    pub hooks_file: Option<String>,
+    pub mcp_config_file: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManagedArtifactRoutes {
+    pub skills: Vec<String>,
+    pub plugins: Vec<String>,
+    pub rules: Vec<String>,
+    pub commands: Vec<String>,
+    pub subagents: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentArtifactRoutes {
     pub skills: Vec<ArtifactRoute>,
     pub plugins: Vec<ArtifactRoute>,
@@ -74,6 +99,10 @@ pub struct AgentArtifactRoutes {
     pub commands: Vec<ArtifactRoute>,
     pub subagents: Vec<ArtifactRoute>,
     pub transcripts: Vec<String>,
+    #[serde(default)]
+    pub plugin_layout: Option<PluginLayoutSpec>,
+    #[serde(default)]
+    pub managed_artifacts: ManagedArtifactRoutes,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

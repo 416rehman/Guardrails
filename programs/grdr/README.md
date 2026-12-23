@@ -9,18 +9,22 @@ Developers and IT staff, on each machine where agents run, and server operators 
 ## Use it
 
 ```sh
+cargo run -p grdr -- init                  # set up protection: scan, show every file it will change with its diff, then ask once
+cargo run -p grdr -- init --yes            # the same without the question; add --json for the plan and the result
 cargo run -p grdr -- scan                  # find agents and Model Context Protocol (MCP) servers (read-only); add --json
 cargo run -p grdr -- doctor                # check readiness of this machine; add --strict or --json
 cargo run -p grdr -- doctor net            # one section; fails when the machine is not protected
 cargo run -p grdr -- doctor install        # how the programs were installed (msix, msi, archive, source), who updates them, and whether they keep slots
 cargo run -p grdr -- --version             # installed version; `version --json` lists every component
 cargo run -p grdr -- check --action file.write --target .claude/settings.json
-cargo run -p grdr -- hook status --agent claude-code
-cargo run -p grdr -- hook install --agent claude-code           # preview only
-cargo run -p grdr -- hook install --agent claude-code --apply   # write the hook
-cargo run -p grdr -- hook uninstall --agent claude-code         # restore the original file
+cargo run -p grdr -- hook status                                # every agent found; add --agent <id> to pick one
+cargo run -p grdr -- hook install                               # preview a diff for every agent found
+cargo run -p grdr -- hook install --apply                       # write the hooks
+cargo run -p grdr -- hook uninstall                             # restore the original files
 cargo run -p grdr -- audit verify          # check the local hash-chained audit log
 ```
+
+`grdr init` is the one command to start with. It scans this machine without changing anything, then shows the agents and MCP servers it found, the sessions already recorded, what Guardrails watches and what leaves the machine. It lists each file it will change with the exact lines it adds, and asks once. On `y` (or with `--yes`) it installs the hook for every agent it found, and if one agent fails it puts the others it set up back as they were. Nothing outside Guardrails' own state folder changes before you answer. `--profile user` chooses the User level instead of the pre-selected Protected level, and `--command <path>` names the `grdr-hook` program when it is not next to `grdr`. Without `--agent`, `hook install`, `hook status` and `hook uninstall` act on every agent found. The hook command written into an agent's settings is the full path of the installed `grdr-hook`; if it cannot be found, the command stops with `GRDR-CLI-0007` and writes nothing.
 
 `grdr check` prints the Verdict, the rule, where the answer came from, the reason and the Receipt digest. It exits 0 for `Allow` and `Modify` and 2 for anything else.
 
@@ -46,7 +50,7 @@ More commands (run each with `--help`):
 
 `grdr install apply` is the step a silent install runs. It reads the install settings file named by `--install-file`, then `GRDR_INSTALL_FILE`, then `install.toml` in the machine's protected configuration folder, and does nothing when there is none. The file (schema `grdr.install.v1alpha1`, see [`contracts/install.schema.json`](../../contracts/install.schema.json)) carries the settings the endpoint programs read (profile, first-run choice, update authority, update policy, network policy) and, optionally, an `[enrolment]` section: `server_origin` plus an `enrol_file` (the signed `enrol.toml`) or a `key_file` with a `server_fingerprint`. The key is never in the file. The command keeps the settings (without the enrolment section) in the protected configuration folder, enrols through the same code path as `grdr join`, and deletes the enrolment file and key file once the join is accepted. Applying again for a server the machine already joined changes nothing. A file it cannot apply (an unknown key, another schema version, no way to pin the server) leaves the machine standalone with `GRDR-INST-0001` or `GRDR-INST-0002`, which `grdr doctor` shows in its enrolment section; `--state-dir` keeps the machine's state and the kept settings in another folder.
 
-`grdr leave` asks the server to release this machine and returns it to standalone (pass `--force` to return to standalone locally when the server cannot be reached or the local record cannot be verified). `grdr protect` verifies an upgrade bundle and previews status without writing the service's enrolment record.
+`grdr leave` asks the server to retire this machine (its credentials stop working until it joins again) and returns it to standalone (pass `--force` to return to standalone locally when the server cannot be reached or the local record cannot be verified). `grdr protect` verifies an upgrade bundle and previews status without writing the service's enrolment record.
 
 `grdr server lake rebuild --org <id>` repairs the lake of an embedded server. It reads the data directory from `--data-dir`, or from the boot configuration (`--config`), and refuses a directory that holds no lake. It takes the directory lock and the event-store writer lease the server holds, so it refuses with `GRDR-STORE-0006` while a server runs and with `GRDR-LAKE-0007` while another process holds the lease; stop the server first, and after a crash wait for the lease to lapse. The cluster profiles are not covered yet and are refused with `GRDR-LAKE-0008`.
 
@@ -68,7 +72,7 @@ The commands above exist and have tests. `scan`, `doctor`, `check`, `hook` and `
 - `check`, `status`, `run` and `mcp-proxy` talk to the local service over its peer-verified local socket or named pipe, never HTTP. `--endpoint` (or `GRDR_LOCAL_ENDPOINT` for `status`, `GRDR_DECIDE_ENDPOINT` for the rest) names another local socket or pipe; an `http://` or `https://` address is refused with exit code 2, and the Protected profile refuses any override. When nothing answers, `check` uses the built-in Essentials rules and prints `offline-essentials` as the source; `status` exits 5.
 - `status` lists each sensor below full coverage with what is wrong, why and what to check, in your language (`GRDR_LOCALE`, then the usual `LC_*` and `LANG` variables, then the system language). `doctor` names the same sensors in its daemon section. `status --json` and `doctor --json` carry the stable condition and reason codes (`sensor-reduced` or `sensor-unavailable`, and a reason such as `ring_buffer_not_attached`), never translated text. See [Restore sensor coverage](../../docs/runbooks/sensor-coverage.md).
 - Exit codes follow `contracts/interface/cli.toml`: `check` exits 0 for Allow, 1 for any other verdict, 2 for invalid usage, 4 when refused, and 5 when the Protected service is unreachable.
-- `hook install` previews by default and only changes files with `--apply`.
+- `hook install` previews a diff by default and only changes files with `--apply`.
 
 ## Removing Guardrails
 

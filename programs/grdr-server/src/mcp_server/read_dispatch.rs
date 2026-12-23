@@ -99,7 +99,7 @@ async fn read_method(
             let devices = state.devices_in(&auth.tenant_id).await?;
             let total_devices = devices.len();
             let online_devices = devices.iter().filter(|d| d.online).count();
-            let ov = state.overview(&auth.tenant_id).await;
+            let ov = state.overview(&auth.tenant_id).await?;
             let local = state.outbox_mode() != OutboxMode::Shared;
             let guard = state.inner.read().await;
             let hidden_findings = guard

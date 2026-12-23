@@ -4,6 +4,7 @@
 export type Mode = "off" | "watch" | "ask" | "block";
 export type Verdict = "allow" | "modify" | "step_up" | "defer" | "deny";
 export type InstallProfile = "user" | "protected";
+export type DeviceLifecycle = "pending" | "active" | "stale" | "retired";
 export type AssuranceLevel = "AL0" | "AL1" | "AL2" | "AL3" | "AL4";
 export type GrantScope = "once" | "session" | "one_hour";
 export type FindingLifecycle = "open" | "acknowledged" | "contained" | "resolved";
@@ -120,6 +121,7 @@ export interface Device {
   user_id?: string | null;
   user_display?: string | null;
   last_seen: string;
+  lifecycle: DeviceLifecycle;
 }
 
 export interface TurnSummary {

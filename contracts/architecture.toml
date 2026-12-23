@@ -180,7 +180,7 @@ paths = [
   "/grdr.api.response.v1alpha1.",
   "/v1/enrolment/verify",
 ]
-tasks = ["gitops_sweep"]
+tasks = ["gitops_sweep", "silent_device_sweep"]
 
 [[server_target]]
 name = "store"

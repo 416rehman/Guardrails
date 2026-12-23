@@ -3369,6 +3369,14 @@
     },
     {
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "RetireDevice",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/RetireDevice",
+      "permission": "device.manage",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "AllowDeviceReenrolment",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/AllowDeviceReenrolment",
       "permission": "device.manage",

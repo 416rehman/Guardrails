@@ -138,11 +138,28 @@ function isNewerCheck(candidate, prev) {
   return candidate.ts >= prev.ts;
 }
 
+// A run cancelled before its matrix expanded leaves jobs such as `tools (${{ matrix.os }})`, whose names
+// no later run reuses; once a newer run of the same workflow exists on the head, they are noise.
+function isSupersededCancel(candidate, newestRunByWorkflow) {
+  if (!candidate.run || checkOutcome(candidate.check) !== "cancelled") return false;
+  const newest = newestRunByWorkflow.get(candidate.check.workflowName || "");
+  return newest !== undefined && candidate.run.runId < newest;
+}
+
 export function latestChecksByKey(checks) {
+  const candidates = checks.map((check) => ({ check, run: parseActionsRunUrl(check?.detailsUrl), ts: checkTimestampMs(check) }));
+  const newestRunByWorkflow = new Map();
+  for (const { check, run } of candidates) {
+    if (!run) continue;
+    const workflow = check.workflowName || "";
+    const newest = newestRunByWorkflow.get(workflow);
+    if (newest === undefined || run.runId > newest) newestRunByWorkflow.set(workflow, run.runId);
+  }
   const byKey = new Map();
-  for (const check of checks) {
+  for (const candidate of candidates) {
+    if (isSupersededCancel(candidate, newestRunByWorkflow)) continue;
+    const { check } = candidate;
     const key = JSON.stringify([check.workflowName || "", check.name || check.context || ""]);
-    const candidate = { check, run: parseActionsRunUrl(check?.detailsUrl), ts: checkTimestampMs(check) };
     const prev = byKey.get(key);
     if (!prev || isNewerCheck(candidate, prev)) {
       byKey.set(key, candidate);

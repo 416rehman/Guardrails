@@ -34,6 +34,7 @@ mod replay;
 mod request;
 mod request_ctx;
 mod request_effects;
+mod request_grants;
 mod request_mcp;
 mod schedule;
 mod schedule_yaml;

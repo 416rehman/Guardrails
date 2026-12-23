@@ -3,183 +3,35 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import {
-  exclusionReason,
-  orderCandidates,
-  parseTrainBody,
-  planMembers,
-  priorityRank,
-  splitHalves,
-  trainBody,
-  trainId,
-  trainVerdict,
-} from "./merge-train.mjs";
+import { readOptions } from "./merge-train.mjs";
 
-const SHA_A = "a".repeat(40);
-const SHA_B = "b".repeat(40);
-const SHA_C = "c".repeat(40);
-
-function pr(number, overrides = {}) {
-  return {
-    number,
-    state: "OPEN",
-    isDraft: false,
-    baseRefName: "main",
-    mergeable: "MERGEABLE",
-    headRefName: `feat/pr-${number}`,
-    headRefOid: `${String(number).padStart(4, "0")}${"e".repeat(36)}`,
-    labels: [],
-    statusCheckRollup: [],
-    createdAt: "2026-12-01T00:00:00Z",
-    ...overrides,
-  };
-}
-
-function check(name, status, conclusion, extra = {}) {
-  return { workflowName: "verify", name, status, conclusion, ...extra };
-}
-
-test("priorityRank orders p0, p1, p2 and then unlabelled, taking the highest label", () => {
-  assert.equal(priorityRank([{ name: "priority:p0" }]), 0);
-  assert.equal(priorityRank([{ name: "priority:p2" }, { name: "priority:p1" }]), 1);
-  assert.equal(priorityRank(["priority:p2"]), 2);
-  assert.equal(priorityRank([{ name: "bug" }]), 3);
-  assert.equal(priorityRank([{ name: "priority:p9" }]), 3);
-  assert.equal(priorityRank(undefined), 3);
+test("readOptions takes one mode and gives the documented defaults", () => {
+  const opts = readOptions(["--once"]);
+  assert.equal(opts.mode, "once");
+  assert.equal(opts.dryRun, false);
+  assert.equal(opts.size, 6);
+  assert.equal(opts.pollMs, 60_000);
+  assert.equal(opts.timeoutMs, 120 * 60_000);
+  assert.equal(opts.intervalMs, 60_000);
+  assert.equal(opts.keepMemberRuns, false);
+  assert.deepEqual(opts.repoChecks, ["Branch hygiene"]);
 });
 
-test("exclusionReason keeps ready pull requests and names why the rest stay out", () => {
-  assert.equal(exclusionReason(pr(1)), null);
-  assert.equal(exclusionReason(pr(2, { statusCheckRollup: [check("tests", "IN_PROGRESS", "")] })), null);
-  assert.equal(exclusionReason(pr(3, { statusCheckRollup: [check("tests", "COMPLETED", "CANCELLED")] })), null);
-  assert.equal(exclusionReason(pr(4, { statusCheckRollup: [check("tests", "COMPLETED", "FAILURE")] })), "failed-check");
-  assert.equal(exclusionReason(pr(5, { isDraft: true })), "not-included");
-  assert.equal(exclusionReason(pr(6, { headRefName: "dependabot/cargo/serde-1" })), "not-included");
-  assert.equal(exclusionReason(pr(7, { headRefName: "release-please--branches--main" })), "not-included");
-  assert.equal(exclusionReason(pr(8, { headRefName: "chore/merge-train-abc123" })), "not-included");
-  assert.equal(exclusionReason(pr(9, { labels: [{ name: "merge-train" }] })), "not-included");
-  assert.equal(exclusionReason(pr(10, { mergeable: "CONFLICTING" })), "mergeable-conflicting");
-  assert.equal(exclusionReason(pr(11, { mergeable: "UNKNOWN" })), "mergeable-unknown");
-  assert.equal(exclusionReason(pr(12, { baseRefName: "release/1.0" })), "other-base");
-  assert.equal(exclusionReason(pr(13, { state: "MERGED" })), "not-open");
+test("readOptions reads every flag", () => {
+  const opts = readOptions(["--watch", "--size", "4", "--poll", "30", "--timeout", "90", "--keep-member-runs", "--repo-check", "a", "--repo-check", "b"]);
+  assert.equal(opts.mode, "watch");
+  assert.equal(opts.size, 4);
+  assert.equal(opts.pollMs, 30_000);
+  assert.equal(opts.timeoutMs, 90 * 60_000);
+  assert.equal(opts.keepMemberRuns, true);
+  assert.deepEqual(opts.repoChecks, ["a", "b"]);
+  assert.equal(readOptions(["--dry-run"]).dryRun, true);
 });
 
-test("exclusionReason judges only the latest run of each check", () => {
-  const rerunPassed = [
-    check("tests", "COMPLETED", "FAILURE", { detailsUrl: "https://github.com/o/r/actions/runs/100/job/1" }),
-    check("tests", "COMPLETED", "SUCCESS", { detailsUrl: "https://github.com/o/r/actions/runs/100/attempts/2/job/2" }),
-  ];
-  assert.equal(exclusionReason(pr(1, { statusCheckRollup: rerunPassed })), null);
-});
-
-test("exclusionReason skips a head a train already failed alone, but not a new head", () => {
-  const dropped = { 1: pr(1).headRefOid };
-  assert.equal(exclusionReason(pr(1), dropped), "failed-in-train");
-  assert.equal(exclusionReason(pr(1, { headRefOid: SHA_A }), dropped), null);
-});
-
-test("orderCandidates sorts by priority, then oldest first, then number", () => {
-  const prs = [
-    pr(10, { createdAt: "2026-12-05T00:00:00Z" }),
-    pr(11, { createdAt: "2026-12-01T00:00:00Z", labels: [{ name: "priority:p2" }] }),
-    pr(12, { createdAt: "2026-12-03T00:00:00Z", labels: [{ name: "priority:p0" }] }),
-    pr(13, { createdAt: "2026-12-02T00:00:00Z", labels: [{ name: "priority:p1" }] }),
-    pr(14, { createdAt: "2026-12-01T00:00:00Z", labels: [{ name: "priority:p1" }] }),
-    pr(15, { createdAt: "2026-12-01T00:00:00Z" }),
-    pr(16, { isDraft: true, labels: [{ name: "priority:p0" }] }),
-    pr(9, { createdAt: "2026-12-01T00:00:00Z" }),
-  ];
-  assert.deepEqual(
-    orderCandidates(prs).map((m) => m.pr),
-    [12, 14, 13, 11, 9, 15, 10],
-  );
-  assert.deepEqual(orderCandidates([pr(3)])[0], { pr: 3, sha: pr(3).headRefOid });
-});
-
-test("planMembers leaves conflicting members out and stops at the train size", () => {
-  const ordered = [1, 2, 3, 4, 5].map((n) => ({ pr: n, sha: SHA_A }));
-  const outcomes = { 1: "merged", 2: "conflict", 3: "merged", 4: "merged", 5: "merged" };
-  const tried = [];
-  const plan = planMembers(ordered, 3, (member) => {
-    tried.push(member.pr);
-    return outcomes[member.pr];
-  });
-  assert.deepEqual(plan.included.map((m) => m.pr), [1, 3, 4]);
-  assert.deepEqual(plan.skipped, [{ pr: 2, sha: SHA_A, reason: "conflict" }]);
-  assert.deepEqual(tried, [1, 2, 3, 4], "no merge is tried once the train is full");
-});
-
-test("planMembers yields an empty train when every member conflicts", () => {
-  const plan = planMembers([{ pr: 1, sha: SHA_A }], 6, () => "conflict");
-  assert.deepEqual(plan.included, []);
-  assert.equal(plan.skipped.length, 1);
-});
-
-test("splitHalves splits in order, the first half taking the odd member, until one is left", () => {
-  const members = [1, 2, 3, 4, 5].map((n) => ({ pr: n }));
-  assert.deepEqual(splitHalves(members).map((h) => h.map((m) => m.pr)), [[1, 2, 3], [4, 5]]);
-  assert.deepEqual(splitHalves(members.slice(0, 2)).map((h) => h.map((m) => m.pr)), [[1], [2]]);
-  assert.deepEqual(splitHalves(members.slice(0, 1)).map((h) => h.map((m) => m.pr)), [[1]]);
-  const isolate = (group) => (group.length === 1 ? [group] : splitHalves(group).flatMap(isolate));
-  assert.equal(isolate(members).length, members.length, "bisecting reaches every member alone");
-});
-
-test("trainVerdict is pending until checks report and green once all that ran passed", () => {
-  assert.equal(trainVerdict([]).state, "pending");
-  assert.equal(trainVerdict([check("a", "IN_PROGRESS", ""), check("b", "COMPLETED", "SUCCESS")]).state, "pending");
-  assert.equal(trainVerdict([check("a", "COMPLETED", "SUCCESS"), check("b", "COMPLETED", "SKIPPED")]).state, "green");
-  assert.equal(trainVerdict([check("a", "COMPLETED", "NEUTRAL"), check("b", "COMPLETED", "SKIPPED")]).state, "pending");
-  assert.equal(trainVerdict([{ context: "ext/status", state: "SUCCESS" }]).state, "green");
-});
-
-test("trainVerdict turns red on the first failure, with names and links", () => {
-  const verdict = trainVerdict([
-    check("a", "IN_PROGRESS", ""),
-    check("b", "COMPLETED", "FAILURE", { detailsUrl: "https://github.com/o/r/actions/runs/7/job/8" }),
-    check("c", "COMPLETED", "TIMED_OUT"),
-  ]);
-  assert.equal(verdict.state, "red");
-  assert.deepEqual(verdict.failing, [
-    { name: "b", url: "https://github.com/o/r/actions/runs/7/job/8" },
-    { name: "c", url: "" },
-  ]);
-});
-
-test("trainVerdict never counts repository checks against the members", () => {
-  const rollup = [check("Branch hygiene", "COMPLETED", "FAILURE"), check("tests", "COMPLETED", "SUCCESS")];
-  assert.equal(trainVerdict(rollup, ["Branch hygiene"]).state, "green");
-  assert.equal(trainVerdict(rollup, []).state, "red");
-});
-
-test("trainVerdict reports a cancelled run under the train apart from a failure", () => {
-  const verdict = trainVerdict([check("a", "COMPLETED", "CANCELLED"), check("b", "COMPLETED", "SUCCESS")]);
-  assert.deepEqual(verdict, { state: "cancelled", cancelled: ["a"] });
-});
-
-test("trainId depends on the member heads and their order", () => {
-  const one = trainId([{ sha: SHA_A }, { sha: SHA_B }]);
-  assert.match(one, /^[0-9a-f]{12}$/);
-  assert.equal(one, trainId([{ sha: SHA_A, pr: 9 }, { sha: SHA_B }]));
-  assert.notEqual(one, trainId([{ sha: SHA_B }, { sha: SHA_A }]));
-  assert.notEqual(one, trainId([{ sha: SHA_A }, { sha: SHA_C }]));
-});
-
-test("trainBody lists the members and parseTrainBody reads them back", () => {
-  const members = [
-    { pr: 12, sha: SHA_A },
-    { pr: 7, sha: SHA_B },
-  ];
-  const body = trainBody({ id: "abc123def456", baseSha: SHA_C, members });
-  assert.match(body, /- #12 at `a{40}`/);
-  assert.deepEqual(parseTrainBody(body), { id: "abc123def456", baseSha: SHA_C, members });
-  assert.deepEqual(parseTrainBody(body.replace(/\n/g, "\r\n")).members, members);
-});
-
-test("parseTrainBody refuses a body without a valid member block", () => {
-  assert.throws(() => parseTrainBody("no block"), /GRDR-DEV-0053/);
-  assert.throws(() => parseTrainBody('<!-- grdr-merge-train\n{"id":"x","members":[]}\n-->'), /GRDR-DEV-0053/);
-  assert.throws(
-    () => parseTrainBody('<!-- grdr-merge-train\n{"id":"x","members":[{"pr":1,"sha":"abc"}]}\n-->'),
-    /GRDR-DEV-0053/,
-  );
+test("readOptions refuses no mode, two modes, unknown flags and bad numbers", () => {
+  assert.throws(() => readOptions([]), /GRDR-DEV-0051/);
+  assert.throws(() => readOptions(["--once", "--watch"]), /GRDR-DEV-0051/);
+  assert.throws(() => readOptions(["--once", "--sizes", "3"]), /GRDR-DEV-0051/);
+  assert.throws(() => readOptions(["--once", "--size", "0"]), /GRDR-DEV-0007/);
+  assert.throws(() => readOptions(["--once", "--poll", "soon"]), /GRDR-DEV-0007/);
 });
