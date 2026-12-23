@@ -1161,7 +1161,6 @@ name = "grdr-identity"
 version = "0.1.0"
 dependencies = [
  "base64",
- "core-foundation",
  "grdr-crypto",
  "grdr-model",
  "grdr-schema",
@@ -1169,8 +1168,6 @@ dependencies = [
  "libc",
  "regex",
  "reqwest",
- "security-framework",
- "security-framework-sys",
  "serde",
  "serde_json",
  "thiserror",

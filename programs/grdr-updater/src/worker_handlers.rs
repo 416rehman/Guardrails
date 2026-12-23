@@ -82,6 +82,7 @@ impl UpdaterWorkerState {
         };
         let detail = serde_json::to_string(&snap).unwrap_or_else(|_| "slots".into());
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: command_id.to_owned(),
             active_slot: slot_label(active.slot).to_owned(),
             active_version: active.version.clone(),
@@ -102,6 +103,7 @@ impl UpdaterWorkerState {
             detail: format!("serialize update report: {e}"),
         })?;
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: cmd.command_id.clone(),
             active_slot: slot_label(active.slot).to_owned(),
             active_version: active.version.clone(),
@@ -132,6 +134,7 @@ impl UpdaterWorkerState {
             directive.prepare(&self.state_root, &self.slots, &self.handover, clock)?;
         let active = self.slots.active_slot();
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: cmd.command_id.clone(),
             active_slot: slot_label(active.slot).to_owned(),
             active_version: active.version.clone(),
@@ -151,6 +154,7 @@ impl UpdaterWorkerState {
         let marker = self.handover.validate_and_consume(clock)?;
         let active = self.slots.active_slot();
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: cmd.command_id.clone(),
             active_slot: slot_label(active.slot).to_owned(),
             active_version: active.version.clone(),
@@ -181,6 +185,7 @@ impl UpdaterWorkerState {
             .confirm_stable_commit(now_s, &boot_id, now_mono_ms)?;
         let active = self.slots.active_slot();
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: cmd.command_id.clone(),
             active_slot: slot_label(active.slot).to_owned(),
             active_version: active.version.clone(),
@@ -222,6 +227,7 @@ impl UpdaterWorkerState {
         }
         let active = self.slots.active_slot();
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: cmd.command_id.clone(),
             active_slot: slot_label(active.slot).to_owned(),
             active_version: active.version.clone(),
@@ -263,6 +269,7 @@ impl UpdaterWorkerState {
             clock,
         );
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: cmd.command_id.clone(),
             active_slot: slot_label(rolled.slot).to_owned(),
             active_version: rolled.version,
@@ -286,6 +293,7 @@ impl UpdaterWorkerState {
         self.slots.set_pin(dir.version)?;
         let active = self.slots.active_slot();
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: cmd.command_id.clone(),
             active_slot: slot_label(active.slot).to_owned(),
             active_version: active.version.clone(),
@@ -316,6 +324,7 @@ impl UpdaterWorkerState {
         self.slots.set_pause(dir.reason)?;
         let active = self.slots.active_slot();
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: cmd.command_id.clone(),
             active_slot: slot_label(active.slot).to_owned(),
             active_version: active.version.clone(),
@@ -383,6 +392,7 @@ impl UpdaterWorkerState {
         }
         let active = self.slots.active_slot();
         Ok(UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: cmd.command_id.clone(),
             active_slot: slot_label(active.slot).to_owned(),
             active_version: active.version.clone(),

@@ -518,6 +518,81 @@ mod tests {
             health.enforcement_mode,
             WireEnforcementMode::Unspecified as i32
         );
+        assert!(doc.get("updater_journal_key").is_some_and(|v| v.is_null()));
+        assert!(
+            doc.get("updater_journal_key_error")
+                .is_some_and(|v| v.is_null())
+        );
+
+        crate::runtime_loops::record_updater_start_error(
+            &state,
+            "handshake with grdr-updater failed: GRDR-WIRE-0010: GRDR-UPDATER-0021: TPM busy",
+        );
+        let status_err_resp = dispatch_local_command(
+            &LocalRequestFrame {
+                request_id: "status-err-1".into(),
+                kind: LocalCommandKind::Status as i32,
+                argument: String::new(),
+                payload: Vec::new(),
+                limit: 0,
+            },
+            &state,
+            false,
+            &principal,
+        );
+        let err_doc: serde_json::Value =
+            serde_json::from_slice(&status_err_resp.payload).expect("status err JSON");
+        assert!(
+            err_doc
+                .get("updater_journal_key")
+                .is_some_and(|v| v.is_null())
+        );
+        assert_eq!(
+            err_doc
+                .get("updater_journal_key_error")
+                .and_then(|v| v.as_str()),
+            Some("GRDR-UPDATER-0021")
+        );
+
+        crate::runtime_loops::record_journal_key_custody(&state, "hardware-tpm");
+        let status_resp = dispatch_local_command(
+            &LocalRequestFrame {
+                request_id: "status-2".into(),
+                kind: LocalCommandKind::Status as i32,
+                argument: String::new(),
+                payload: Vec::new(),
+                limit: 0,
+            },
+            &state,
+            false,
+            &principal,
+        );
+        let doc: serde_json::Value =
+            serde_json::from_slice(&status_resp.payload).expect("status JSON");
+        assert_eq!(
+            doc.pointer("/updater_journal_key/key_protection")
+                .and_then(|v| v.as_str()),
+            Some("hardware")
+        );
+        assert_eq!(
+            doc.pointer("/updater_journal_key/custody_tier")
+                .and_then(|v| v.as_str()),
+            Some("hardware-tpm")
+        );
+        assert!(
+            doc.get("updater_journal_key_error")
+                .is_some_and(|v| v.is_null())
+        );
+        crate::runtime_loops::record_journal_key_custody(&state, "<script>");
+        assert_eq!(
+            state
+                .inner
+                .lock()
+                .map(|g| g.updater_journal_key_custody)
+                .ok(),
+            Some(None),
+            "an unknown label from the updater is dropped"
+        );
 
         // Privileged DecideRequest evaluation, grant issue/revoke, kill-switch, and history query.
         let dreq = DecideRequestFrame {
@@ -1307,29 +1382,31 @@ mod tests {
     }
 
     struct StubDeviceKeyStore {
-        fail_with: Option<grdr_identity::device_keystore::DeviceKeyError>,
-        tier: grdr_identity::device_keystore::KeyCustodyTier,
+        fail_with: Option<grdr_os_keystore::device_keystore::DeviceKeyError>,
+        tier: grdr_os_keystore::device_keystore::KeyCustodyTier,
     }
 
-    impl grdr_identity::device_keystore::DeviceKeyStore for StubDeviceKeyStore {
-        fn backend_kind(&self) -> grdr_identity::device_keystore::DeviceKeyBackendKind {
+    impl grdr_os_keystore::device_keystore::DeviceKeyStore for StubDeviceKeyStore {
+        fn backend_kind(&self) -> grdr_os_keystore::device_keystore::DeviceKeyBackendKind {
             match self.tier {
-                grdr_identity::device_keystore::KeyCustodyTier::SecureEnclave => {
-                    grdr_identity::device_keystore::DeviceKeyBackendKind::MacOsSecureEnclave
+                grdr_os_keystore::device_keystore::KeyCustodyTier::SecureEnclave => {
+                    grdr_os_keystore::device_keystore::DeviceKeyBackendKind::MacOsSecureEnclave
                 }
-                _ => grdr_identity::device_keystore::DeviceKeyBackendKind::WindowsCngTpm,
+                _ => grdr_os_keystore::device_keystore::DeviceKeyBackendKind::WindowsCngTpm,
             }
         }
 
-        fn custody_tier(&self) -> grdr_identity::device_keystore::KeyCustodyTier {
+        fn custody_tier(&self) -> grdr_os_keystore::device_keystore::KeyCustodyTier {
             self.tier
         }
 
-        fn export_policy(&self) -> grdr_identity::device_keystore::KeyExportPolicy {
-            grdr_identity::device_keystore::KeyExportPolicy::NonExportableHardware
+        fn export_policy(&self) -> grdr_os_keystore::device_keystore::KeyExportPolicy {
+            grdr_os_keystore::device_keystore::KeyExportPolicy::NonExportableHardware
         }
 
-        fn probe_availability(&self) -> Result<(), grdr_identity::device_keystore::DeviceKeyError> {
+        fn probe_availability(
+            &self,
+        ) -> Result<(), grdr_os_keystore::device_keystore::DeviceKeyError> {
             match &self.fail_with {
                 Some(err) => Err(err.clone()),
                 None => Ok(()),
@@ -1341,22 +1418,33 @@ mod tests {
             _label: &str,
             _scope: grdr_crypto::KeyFileScope,
         ) -> Result<
-            grdr_identity::device_keystore::DeviceKeyDescriptor,
-            grdr_identity::device_keystore::DeviceKeyError,
+            grdr_os_keystore::device_keystore::DeviceKeyDescriptor,
+            grdr_os_keystore::device_keystore::DeviceKeyError,
         > {
             if let Some(err) = &self.fail_with {
                 return Err(err.clone());
             }
             let kp = grdr_crypto::SigningKeypair::from_seed([7u8; 32]);
             let pk = kp.public_key_bytes();
-            Ok(grdr_identity::device_keystore::DeviceKeyDescriptor {
-                key_id: grdr_identity::device_keystore::compute_device_key_id(&pk),
+            Ok(grdr_os_keystore::device_keystore::DeviceKeyDescriptor {
+                key_id: grdr_os_keystore::device_keystore::compute_device_key_id(&pk),
                 custody_tier: self.tier,
                 backend: self.backend_kind(),
-                algorithm: grdr_identity::device_keystore::DeviceKeyAlgorithm::Ed25519,
+                algorithm: grdr_os_keystore::device_keystore::DeviceKeyAlgorithm::Ed25519,
                 key_protection: self.tier.status_protection_label().to_string(),
                 public_key_b64: kp.public_key_b64(),
             })
+        }
+
+        fn load_existing_key(
+            &self,
+            label: &str,
+            scope: grdr_crypto::KeyFileScope,
+        ) -> Result<
+            Option<grdr_os_keystore::device_keystore::DeviceKeyDescriptor>,
+            grdr_os_keystore::device_keystore::DeviceKeyError,
+        > {
+            self.load_or_create_key(label, scope).map(Some)
         }
 
         fn sign(
@@ -1365,22 +1453,22 @@ mod tests {
             _scope: grdr_crypto::KeyFileScope,
             domain: &str,
             message: &[u8],
-        ) -> Result<Vec<u8>, grdr_identity::device_keystore::DeviceKeyError> {
+        ) -> Result<Vec<u8>, grdr_os_keystore::device_keystore::DeviceKeyError> {
             let kp = grdr_crypto::SigningKeypair::from_seed([7u8; 32]);
             let payload =
-                grdr_identity::device_keystore::domain_separated_device_message(domain, message);
+                grdr_os_keystore::device_keystore::domain_separated_device_message(domain, message);
             Ok(kp.sign_ed25519_raw(&payload).to_vec())
         }
 
         fn verify(
             &self,
             public_key: &[u8],
-            algorithm: grdr_identity::device_keystore::DeviceKeyAlgorithm,
+            algorithm: grdr_os_keystore::device_keystore::DeviceKeyAlgorithm,
             domain: &str,
             message: &[u8],
             signature: &[u8],
-        ) -> Result<bool, grdr_identity::device_keystore::DeviceKeyError> {
-            grdr_identity::device_keystore::verify_device_signature(
+        ) -> Result<bool, grdr_os_keystore::device_keystore::DeviceKeyError> {
+            grdr_os_keystore::device_keystore::verify_device_signature(
                 public_key, algorithm, domain, message, signature,
             )
         }
@@ -1402,13 +1490,13 @@ mod tests {
             crate::dir_guard::DirTrust::UserOwned,
             Some(Box::new(StubDeviceKeyStore {
                 fail_with: None,
-                tier: grdr_identity::device_keystore::KeyCustodyTier::HardwareTpm,
+                tier: grdr_os_keystore::device_keystore::KeyCustodyTier::HardwareTpm,
             })),
         )
         .expect("init hw state");
         assert_eq!(
             hw_state.device_key_report().map(|r| r.custody_tier),
-            Some(grdr_identity::device_keystore::KeyCustodyTier::HardwareTpm)
+            Some(grdr_os_keystore::device_keystore::KeyCustodyTier::HardwareTpm)
         );
         #[cfg(windows)]
         {
@@ -1470,14 +1558,14 @@ mod tests {
             crate::dir_guard::DirTrust::UserOwned,
             Some(Box::new(StubDeviceKeyStore {
                 fail_with: Some(
-                    grdr_identity::device_keystore::DeviceKeyError::Unavailable {
+                    grdr_os_keystore::device_keystore::DeviceKeyError::Unavailable {
                         backend:
-                            grdr_identity::device_keystore::DeviceKeyBackendKind::WindowsCngTpm,
+                            grdr_os_keystore::device_keystore::DeviceKeyBackendKind::WindowsCngTpm,
                         detail: "failed at C:\\Users\\alice\\secret token=ghp_SecretToken999"
                             .into(),
                     },
                 ),
-                tier: grdr_identity::device_keystore::KeyCustodyTier::HardwareTpm,
+                tier: grdr_os_keystore::device_keystore::KeyCustodyTier::HardwareTpm,
             })),
         )
         .expect("init sw fallback state");

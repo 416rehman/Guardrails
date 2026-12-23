@@ -625,6 +625,37 @@ class DeployManifestTests(unittest.TestCase):
         macos_ep_post = (ROOT / "deploy/packaging/macos-pkg/scripts/postinstall").read_text("utf-8")
         self.assertIn("/Library/Application Support/grdr/project-root.json", macos_ep_post)
 
+    def test_uninstall_removes_the_updater_journal_key(self) -> None:
+        remove = "grdr-updater remove-journal-key --install-profile protected || true"
+        deb_pre = (ROOT / "deploy/packaging/deb/scripts/preremove.sh").read_text("utf-8")
+        self.assertNotIn("remove-journal-key", deb_pre)
+        self.assertIn("--keep-data", deb_pre)
+        deb_post = (ROOT / "deploy/packaging/deb/scripts/postrm.sh").read_text("utf-8")
+        self.assertIn("purge)", deb_post)
+        self.assertGreater(deb_post.find("/var/lib/grdr"), deb_post.index("purge)"))
+
+        rpm_pre = (ROOT / "deploy/packaging/rpm/scripts/preremove.sh").read_text("utf-8")
+        stop = rpm_pre.index("systemctl disable --now grdr-daemon.service")
+        self.assertGreater(rpm_pre.find(remove), stop, "rpm removes the key after the stop")
+
+        # Windows runs it from `grdr uninstall`'s plan, while the state is still on disk to lock and
+        # clear; an MSI action after GrdrUninstall would find it already deleted.
+        wxs = (ROOT / "deploy/packaging/wix/Package.wxs").read_text("utf-8")
+        self.assertNotIn("remove-journal-key", wxs)
+        manifest = tomllib.loads((ROOT / "deploy/packaging/uninstall.toml").read_text("utf-8"))
+        self.assertEqual(
+            manifest["windows"]["journal_key_command"],
+            ["grdr-updater.exe", "remove-journal-key", "--install-profile", "protected"],
+        )
+
+    def test_macos_programs_claim_no_restricted_keychain_entitlement(self) -> None:
+        # A bare command-line binary cannot embed the provisioning profile this entitlement
+        # needs, and macOS kills it at launch.
+        entitlements = ROOT / "deploy/packaging/macos-pkg/entitlements"
+        for name in ("grdr.entitlements.plist", "grdr-updater.entitlements.plist"):
+            plist = plistlib.loads((entitlements / name).read_bytes())
+            self.assertNotIn("keychain-access-groups", plist, name)
+
     def test_wix_generator_handles_dollar_sid_types_order_and_service_dacls(self) -> None:
         import subprocess
         import tempfile

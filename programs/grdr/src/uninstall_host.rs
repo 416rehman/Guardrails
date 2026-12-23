@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use grdr_crypto::KeyFileScope;
-use grdr_identity::device_keystore::{
+use grdr_os_keystore::device_keystore::{
     DeviceKeyBackendKind, HardwareProbeResult, KeyCustodyTier, open_platform_device_key_store,
     probe_host_hardware_backend,
 };
