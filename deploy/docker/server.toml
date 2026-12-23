@@ -8,3 +8,6 @@ web_dir = "/usr/share/grdr/web"
 [server.operator]
 listen = "0.0.0.0:44444"
 web_dir = "/usr/share/grdr/operator-web"
+
+[server.metrics]
+listen = "0.0.0.0:9090"

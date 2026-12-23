@@ -228,4 +228,12 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
         crate::limits_judge::JUDGE_SECTION,
         crate::limits_judge::JUDGE_KEYS,
     ),
+    (
+        crate::limits_observability::METRICS_SECTION,
+        crate::limits_observability::METRICS_KEYS,
+    ),
+    (
+        crate::limits_observability::WATCHDOG_SECTION,
+        crate::limits_observability::WATCHDOG_KEYS,
+    ),
 ];

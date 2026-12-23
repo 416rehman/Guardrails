@@ -1,0 +1,52 @@
+# Which kind of work a request is, by the route that served it. The server labels its request
+# series with these class names and nothing taken from the request, so a label never holds
+# tenant content. An exact path wins over a prefix, and a longer prefix over a shorter one.
+schema = "grdr.metrics.request-classes.v1"
+fallback = "other"
+
+[[class]]
+name = "ingest"
+paths = ["/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch"]
+
+[[class]]
+name = "decide"
+prefixes = ["/grdr.api.verdict.v1alpha1.VerdictService/"]
+
+[[class]]
+name = "approval"
+prefixes = ["/grdr.api.response.v1alpha1.ResponseService/"]
+
+[[class]]
+name = "query"
+prefixes = [
+  "/grdr.api.activity.v1alpha1.SessionService/",
+  "/grdr.api.overview.v1alpha1.OverviewService/",
+]
+
+[[class]]
+name = "device"
+paths = [
+  "/grdr.api.inventory.v1alpha1.InventoryService/EnrolDevice",
+  "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
+]
+prefixes = ["/grdr.fleet."]
+
+[[class]]
+name = "inventory"
+prefixes = ["/grdr.api.inventory."]
+
+[[class]]
+name = "policy"
+prefixes = ["/grdr.api.policy.", "/grdr.api.surfaces."]
+
+[[class]]
+name = "auth"
+prefixes = ["/auth/", "/bff/", "/oauth2/"]
+
+[[class]]
+name = "operator"
+prefixes = ["/grdr.operator."]
+
+[[class]]
+name = "integration"
+prefixes = ["/mcp", "/scim/", "/ssf/", "/access/", "/v1/"]

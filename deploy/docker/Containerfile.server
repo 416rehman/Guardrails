@@ -77,7 +77,7 @@ COPY --from=rust-builder /rootfs /
 COPY --chmod=0444 deploy/docker/server.toml /etc/grdr/server.toml
 
 USER 65532:65532
-EXPOSE 8443 44444
+EXPOSE 8443 44444 9090
 VOLUME ["/var/lib/grdr"]
 
 ENV GRDR_CONFIG=/etc/grdr/server.toml

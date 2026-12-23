@@ -52,6 +52,7 @@ mod http_routes;
 #[cfg(test)]
 mod inventory_totals_tests;
 mod listeners;
+mod metrics;
 #[cfg(test)]
 mod operator_ha_pg_tests;
 #[cfg(test)]
@@ -64,6 +65,7 @@ mod routes;
 mod rpc;
 #[cfg(test)]
 mod rpc_contract_tests;
+mod serve;
 mod shutdown;
 mod startup;
 mod startup_degraded;
@@ -82,6 +84,7 @@ mod tls_rotation_tests;
 mod tls_tests;
 mod tls_verify;
 mod vpa;
+mod watchdog;
 mod wire_headers;
 
 use std::process::ExitCode;
@@ -513,6 +516,7 @@ async fn main() -> ExitCode {
         bind = %console_address,
         operator_bind = %operator_address,
         management_bind = ?boot.management_listen,
+        metrics_bind = ?boot.metrics.listen,
         profile = %profile.as_str(),
         storage = %storage_mode.label(),
         outbox = state.outbox_mode().status(),
@@ -532,32 +536,20 @@ async fn main() -> ExitCode {
         );
     }
 
-    let shutdown = shutdown::Shutdown::new();
-    let servers = async {
-        tokio::try_join!(
-            console_transport.serve(
-                bound.console,
-                console_router,
-                "console",
-                shutdown.requested()
-            ),
-            operator_transport.serve(
-                bound.operator,
-                operator_router,
-                "operator",
-                shutdown.requested()
-            ),
-            listeners::serve_management(bound.management, state.clone(), shutdown.requested()),
-        )
-    };
-    let drain = std::time::Duration::from_millis(state.limits.server.rest.shutdown_drain_ms);
-    let served = shutdown.serve(servers, drain).await;
-    if let Err(err) = served {
-        error!(error = %err, "Server terminated unexpectedly");
-        return ExitCode::FAILURE;
-    }
-    info!("Server stopped");
-    ExitCode::SUCCESS
+    Box::pin(serve::run(
+        state,
+        &boot,
+        bound,
+        serve::ServedPlane {
+            transport: console_transport,
+            router: console_router,
+        },
+        serve::ServedPlane {
+            transport: operator_transport,
+            router: operator_router,
+        },
+    ))
+    .await
 }
 
 #[cfg(test)]

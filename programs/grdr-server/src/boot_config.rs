@@ -44,6 +44,10 @@ pub struct BootFlags {
     #[arg(long)]
     management_bind: Option<String>,
 
+    /// Listener for the Prometheus /metrics scrape, in host:port form.
+    #[arg(long)]
+    metrics_bind: Option<String>,
+
     /// `server.data_dir`.
     #[arg(long)]
     data_dir: Option<String>,
@@ -113,6 +117,7 @@ impl BootFlags {
             ("server.operator.host", self.operator_host),
             ("server.operator.listen", self.operator_bind),
             ("server.management.listen", self.management_bind),
+            ("server.metrics.listen", self.metrics_bind),
             ("server.data_dir", self.data_dir),
             ("server.principals_file", self.principals_file),
             ("server.api.web_dir", self.web_dir),

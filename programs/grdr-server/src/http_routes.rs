@@ -7,12 +7,13 @@
 mod validate;
 
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, Request};
 use axum::handler::Handler;
 use axum::http::StatusCode;
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, post};
 use serde::Deserialize;
@@ -46,6 +47,7 @@ pub(crate) enum ListenerKind {
     Api,
     Operator,
     Management,
+    Metrics,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
@@ -101,6 +103,7 @@ pub(crate) enum OwnerModule {
     Chat,
     ConsoleLaunch,
     Listeners,
+    Metrics,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
@@ -172,7 +175,7 @@ impl HttpMethod {
 }
 
 impl OwnerModule {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Federation,
         Self::Bff,
         Self::Oidc,
@@ -184,6 +187,7 @@ impl OwnerModule {
         Self::Chat,
         Self::ConsoleLaunch,
         Self::Listeners,
+        Self::Metrics,
     ];
 
     pub(crate) fn as_str(self) -> &'static str {
@@ -199,6 +203,7 @@ impl OwnerModule {
             Self::Chat => "chat",
             Self::ConsoleLaunch => "console_launch",
             Self::Listeners => "listeners",
+            Self::Metrics => "metrics",
         }
     }
 }
@@ -404,6 +409,34 @@ where
         router = router.route(&entry.path, binding.router);
     }
     Ok(router)
+}
+
+/// Answers 404 on the paths of the operational listeners, so a page served for unmatched
+/// paths (the web Console) never stands in for `/livez`, `/readyz` or `/metrics`.
+pub(crate) fn refuse_operational_paths(router: Router) -> Router {
+    let paths: Arc<[String]> = validate_boot_routes()
+        .map(|manifest| {
+            manifest
+                .routes()
+                .iter()
+                .filter(|entry| entry.reason == RouteReason::Probe)
+                .map(|entry| entry.path.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    router.layer(middleware::from_fn(move |request: Request, next: Next| {
+        let paths = Arc::clone(&paths);
+        async move {
+            let requested = request.uri().path();
+            let operational = paths.iter().any(|path| {
+                requested == path || requested.strip_suffix('/') == Some(path.as_str())
+            });
+            if operational {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            next.run(request).await
+        }
+    }))
 }
 
 pub(crate) fn route_table_error_response(err: &RouteTableError) -> Response {

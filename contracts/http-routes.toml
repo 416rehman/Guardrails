@@ -14,14 +14,15 @@
 #     vendors (Anthropic, Microsoft Copilot Studio, chat platforms). Note: `/v1/adapters/*` paths
 #     remain declared here at their currently mounted paths until the `/adapters/*` migration
 #     completes (#946/#954).
-#   - probe: Unauthenticated health probes (`/livez`, `/readyz`) isolated to the `management`
-#     listener. Management listeners MUST NOT mount anything except `reason = "probe"` routes.
+#   - probe: Unauthenticated operational routes (`/livez`, `/readyz` on the `management` listener,
+#     `/metrics` on the `metrics` listener). These listeners MUST NOT mount anything except
+#     `reason = "probe"` routes.
 #
 # How to add an entry:
 #   1. Confirm the route satisfies one of the four `reason` values above (otherwise add a Connect
 #      RPC in `contracts/proto/` instead; see docs/design/23 section 1 and ADR-0058 section 6).
 #   2. Add a `[[route]]` block with unique `id`, `path`, uppercase `methods`, `listener`
-#      (`api` | `operator` | `management`), `plane` (`console` | `operator` | `both`),
+#      (`api` | `operator` | `management` | `metrics`), `plane` (`console` | `operator` | `both`),
 #      `auth` (`public` | `console_session` | `bearer` | `client_auth` | `vendor_signature` |
 #      `device_proof`), optional `condition`, `reason`, `standard` (required for `standard`),
 #      `owner` (module name), optional `openapi` (`scim` | `oauth-oidc`), and `handler`.
@@ -721,3 +722,17 @@ reason = "probe"
 standard = "Kubernetes readiness probe convention"
 owner = "listeners"
 handler = "readyz"
+
+# --- Metrics listener scrape ---
+
+[[route]]
+id = "metrics.scrape"
+path = "/metrics"
+methods = ["GET"]
+listener = "metrics"
+plane = "both"
+auth = "public"
+reason = "probe"
+standard = "Prometheus text exposition format 0.0.4"
+owner = "metrics"
+handler = "scrape"

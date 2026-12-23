@@ -175,6 +175,16 @@ pub fn is_unconfigured_defaults(path: &Path, trust: BootFileTrust<'_>) -> Result
         && parsed.server.operator.host.is_none()
         && parsed.server.operator.token_file.is_none()
         && parsed.server.management.listen.is_none()
+        && parsed.server.metrics.otlp_endpoint.is_none()
+        && parsed
+            .server
+            .metrics
+            .otlp_allowed_internal_ranges
+            .is_empty()
+        && matches!(
+            parsed.server.metrics.listen.as_deref().map(str::trim),
+            None | Some("0.0.0.0:9090")
+        )
         && storage_empty
         && parsed.keys.config_file.is_none()
         && tls_empty)

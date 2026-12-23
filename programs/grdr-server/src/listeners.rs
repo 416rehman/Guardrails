@@ -31,6 +31,7 @@ pub struct PlannedListeners {
     pub console: ListenAddress,
     pub operator: ListenAddress,
     pub management: Option<ListenAddress>,
+    pub metrics: Option<ListenAddress>,
 }
 
 /// Every address a listen value resolves to, all loopback or all network, so the checks
@@ -46,6 +47,7 @@ pub struct BoundListeners {
     pub console: TcpListener,
     pub operator: TcpListener,
     pub management: Option<TcpListener>,
+    pub metrics: Option<TcpListener>,
 }
 
 #[derive(Debug)]
@@ -119,6 +121,10 @@ where
             Some(addr) => Some(resolve_one("server.management.listen", addr, &lookup).await?),
             None => None,
         },
+        metrics: match boot.metrics.listen.as_deref() {
+            Some(addr) => Some(resolve_one("server.metrics.listen", addr, &lookup).await?),
+            None => None,
+        },
     })
 }
 
@@ -130,11 +136,16 @@ pub async fn bind(planned: &PlannedListeners) -> Result<BoundListeners, BindFail
         Some(addr) => Some(bind_one("server.management.listen", addr).await?),
         None => None,
     };
+    let metrics = match &planned.metrics {
+        Some(addr) => Some(bind_one("server.metrics.listen", addr).await?),
+        None => None,
+    };
     let console = bind_one("server.api.listen", &planned.console).await?;
     Ok(BoundListeners {
         console,
         operator,
         management,
+        metrics,
     })
 }
 
@@ -143,9 +154,19 @@ pub async fn serve_management(
     state: AppState,
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
+    serve_optional(listener, || try_management_router(state), stop).await
+}
+
+/// Serves the router `build` makes on `listener` until `stop`; with no listener it only waits
+/// for `stop`, so a listener that is not configured never ends the server's run.
+pub(crate) async fn serve_optional(
+    listener: Option<TcpListener>,
+    build: impl FnOnce() -> Result<Router, RouteTableError>,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
     match listener {
         Some(listener) => {
-            let router = try_management_router(state).map_err(io::Error::other)?;
+            let router = build().map_err(io::Error::other)?;
             axum::serve(listener, router)
                 .with_graceful_shutdown(stop)
                 .await
@@ -307,6 +328,7 @@ mod tests {
         assert_eq!(bound.console.local_addr().unwrap().port(), api_port);
         assert_eq!(bound.operator.local_addr().unwrap().port(), operator_port);
         assert!(bound.management.is_none());
+        assert!(bound.metrics.is_none());
     }
 
     #[tokio::test]
@@ -324,6 +346,34 @@ mod tests {
             bound.management.unwrap().local_addr().unwrap().port(),
             mgmt_port
         );
+    }
+
+    async fn bound_metrics_port(boot: &BootConfig) -> u16 {
+        let bound = bind(&resolve(boot).await.unwrap()).await.unwrap();
+        bound.metrics.unwrap().local_addr().unwrap().port()
+    }
+
+    #[tokio::test]
+    async fn metrics_listen_binds_its_own_port_and_the_flag_overrides_the_file() {
+        let (api_port, operator_port) = (free_loopback_port(), free_loopback_port());
+        let (file_port, flag_port) = (free_loopback_port(), free_loopback_port());
+        let path = write_boot_file(&format!(
+            "[server.api]\nlisten = \"127.0.0.1:{api_port}\"\n[server.operator]\nlisten = \"127.0.0.1:{operator_port}\"\n[server.metrics]\nlisten = \"127.0.0.1:{file_port}\"\n"
+        ));
+        let from_file = TestArgs::parse_from(["grdr-server", "--config", path.to_str().unwrap()]);
+        let boot = from_file.boot.resolve(&no_env).unwrap();
+        assert_eq!(bound_metrics_port(&boot).await, file_port);
+
+        let flag = format!("127.0.0.1:{flag_port}");
+        let from_flag = TestArgs::parse_from([
+            "grdr-server",
+            "--config",
+            path.to_str().unwrap(),
+            "--metrics-bind",
+            flag.as_str(),
+        ]);
+        let boot = from_flag.boot.resolve(&no_env).unwrap();
+        assert_eq!(bound_metrics_port(&boot).await, flag_port);
     }
 
     #[tokio::test]
@@ -437,6 +487,7 @@ listen = \"probes.test:9000\"
             console: ListenAddress::new("console.test", vec![console_addr]).unwrap(),
             operator: ListenAddress::new("operator.test", vec![operator_addr]).unwrap(),
             management: None,
+            metrics: None,
         };
         let Err(failure) = bind(&planned).await else {
             panic!("operator bind should fail before console");
@@ -451,11 +502,27 @@ listen = \"probes.test:9000\"
             operator: ListenAddress::new("operator.test", vec!["127.0.0.1:0".parse().unwrap()])
                 .unwrap(),
             management: Some(ListenAddress::new("probes.test", vec![management_addr]).unwrap()),
+            metrics: None,
         };
         let Err(failure) = bind(&planned).await else {
             panic!("management bind should fail before console");
         };
         assert_eq!(failure.key, "server.management.listen");
+
+        drop(held_management);
+        let held_metrics = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let metrics_addr = held_metrics.local_addr().unwrap();
+        let planned = PlannedListeners {
+            console: ListenAddress::new("console.test", vec![console_addr]).unwrap(),
+            operator: ListenAddress::new("operator.test", vec!["127.0.0.1:0".parse().unwrap()])
+                .unwrap(),
+            management: None,
+            metrics: Some(ListenAddress::new("scrape.test", vec![metrics_addr]).unwrap()),
+        };
+        let Err(failure) = bind(&planned).await else {
+            panic!("metrics bind should fail before console");
+        };
+        assert_eq!(failure.key, "server.metrics.listen");
     }
 
     #[test]

@@ -16,6 +16,9 @@
 # server.operator.web_dir             GRDR_OPERATOR_WEB_DIR
 # server.operator.token_file          GRDR_OPERATOR_TOKEN_FILE    GRDR_OPERATOR_TOKEN carries the value
 # server.management.listen            GRDR_MANAGEMENT_BIND        unset: no /livez and /readyz listener
+# server.metrics.listen               GRDR_METRICS_BIND           unset: no /metrics listener; the container image and Helm chart set 0.0.0.0:9090
+# server.metrics.otlp_endpoint        GRDR_METRICS_OTLP_ENDPOINT  unset: metrics are pulled only; an http(s) OTLP/HTTP endpoint also receives them
+# server.metrics.otlp_allowed_internal_ranges  GRDR_METRICS_OTLP_ALLOWED_RANGES  CIDR ranges the OTLP endpoint may sit in when it is not public; comma-separated in the environment
 # storage.database.dsn_file           GRDR_POSTGRES_DSN_FILE      GRDR_POSTGRES_DSN carries the value
 # storage.database.operator_dsn_file  GRDR_OPERATOR_POSTGRES_DSN_FILE   GRDR_OPERATOR_POSTGRES_DSN carries the value; the operator realm's own database role
 # storage.bus.url                     GRDR_NATS_URL

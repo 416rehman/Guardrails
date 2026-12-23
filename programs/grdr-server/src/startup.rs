@@ -57,7 +57,7 @@ impl SignIn {
 pub(crate) fn attach_static_dir(router: Router, web_dir: Option<PathBuf>) -> Router {
     if let Some(dir) = web_dir.filter(|dir| has_web_index(dir)) {
         let serve = ServeDir::new(&dir).fallback(ServeFile::new(dir.join("index.html")));
-        return router.fallback_service(serve);
+        return crate::http_routes::refuse_operational_paths(router.fallback_service(serve));
     }
     router
 }
