@@ -45,6 +45,25 @@ routes:
     commands: [.claude/commands, $WORKSPACE/.claude/commands]
     subagents: [.claude/agents, $WORKSPACE/.claude/agents]
     transcripts: [.claude/projects]
+    plugin_layout:
+      manifest_file: .claude-plugin/plugin.json
+      install_index: installed_plugins.json
+      marketplace_dirs: [marketplaces]
+      marketplace_subdirs: [plugins, external_plugins]
+      container_dirs: [cache, data, marketplaces, store, synced, .install-manifests]
+      enabled_settings_path: .claude/settings.json
+      enabled_settings_key: enabledPlugins
+      skills_dir: skills
+      commands_dir: commands
+      agents_dir: agents
+      hooks_file: hooks/hooks.json
+      mcp_config_file: .mcp.json
+    managed_artifacts:
+      skills: [skills, .claude/skills]
+      plugins: [plugins, .claude/plugins]
+      rules: [CLAUDE.md, rules, .claude/CLAUDE.md]
+      commands: [commands, .claude/commands]
+      subagents: [agents, .claude/agents]
   autonomy_flags: [--dangerously-skip-permissions, --permission-mode bypassPermissions]
 hook:
   supported: true
