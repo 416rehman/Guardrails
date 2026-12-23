@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-// Zero-LLM parallel pull request updater, squash-merger, and wave-audit notifier. It holds merges
-// while a main gate workflow is red or has no finished run (main-health.mjs), and holds a pull
-// request whose labels ask for the full lane until a run on that lane passed (ADR-0060).
+// Zero-LLM parallel pull request updater, squash-merger, and wave-audit notifier. It is the only
+// process that merges a pull request and the only writer of main-health state; every merge goes
+// through mergeGate (ADR-0060).
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { checkBatchAuditDue, resolveAuditStateDir } from "./batch-audit.mjs";
+import { checkBatchAuditDue } from "./audit-due.mjs";
 import { loadCiJobs } from "./ci-plan.mjs";
+import { resolveAuditStateDir } from "./dev-roots.mjs";
+import { fetchLatestMain, pruneWorktree } from "./git-ops.mjs";
 import { closingIssueNumbers, holdReason, mayMerge, resolveMainHealth } from "./main-health.mjs";
-import { fetchLatestMain, pruneWorktree } from "./worktree.mjs";
+import { checkName, checkOutcome, latestChecksByKey, parseActionsRunUrl } from "./pr-checks.mjs";
 
 export const DEFAULT_GH_TIMEOUT_MS = 120_000;
 const DEFAULT_GH_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
@@ -23,14 +25,13 @@ const GH_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const HEX_SHA_RE = /^[0-9a-f]{7,64}$/i;
 const GIT_FORBIDDEN_REF_CHARS_RE = /[\x00-\x20\x7f~^:?*\[\\]|@\{/;
 const PROTECTED_BRANCHES = new Set(["main", "master"]);
-const ACTIONS_RUN_PATH_RE = /\/actions\/runs\/([1-9]\d*)(?:\/attempts\/([1-9]\d*))?(?:\/|$)/;
 const RELEASE_PLEASE_BRANCH_PREFIX = "release-please--branches--";
 const AUTORELEASE_LABEL_PREFIX = "autorelease:";
 const DEPENDABOT_BRANCH_PREFIX = "dependabot/";
 export const TRAIN_BRANCH_PREFIX = "chore/merge-train-";
 export const TRAIN_LABEL = "merge-train";
-const PENDING_CHECK_STATES = new Set(["QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "EXPECTED", "REQUESTED"]);
-const SKIPPED_CHECK_STATES = new Set(["SKIPPED", "NEUTRAL"]);
+export const TRAIN_STATUS_CONTEXT = "merge-train";
+const STATUS_PAGE_SIZE = 100;
 
 function parsePositiveIntOrNull(value) {
   const num =
@@ -101,77 +102,6 @@ export function buildDeleteBranchArgs(ghRepo, snap) {
   return ["api", "-X", "DELETE", `repos/${ghRepo}/git/refs/heads/${encodedBranch}`];
 }
 
-function checkTimestampMs(check) {
-  const completedAt = typeof check?.completedAt === "string" ? check.completedAt.trim() : "";
-  const raw = completedAt && !completedAt.startsWith("0001-01-01")
-    ? completedAt
-    : (typeof check?.startedAt === "string" ? check.startedAt.trim() : "");
-  const ms = raw ? Date.parse(raw) : 0;
-  return Number.isFinite(ms) ? ms : 0;
-}
-
-function parseActionsRunUrl(detailsUrl) {
-  const rawUrl = typeof detailsUrl === "string" ? detailsUrl.trim() : "";
-  if (!rawUrl) return null;
-  let pathname = "";
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    pathname = parsed.pathname;
-  } catch {
-    return null;
-  }
-  const match = ACTIONS_RUN_PATH_RE.exec(pathname);
-  if (!match) return null;
-  return {
-    runId: BigInt(match[1]),
-    // Actions omits /attempts/<n> on the initial attempt URL.
-    attempt: match[2] ? BigInt(match[2]) : 1n,
-  };
-}
-
-function isNewerCheck(candidate, prev) {
-  if (candidate.run && prev.run) {
-    if (candidate.run.runId !== prev.run.runId) {
-      return candidate.run.runId > prev.run.runId;
-    }
-    if (candidate.run.attempt !== prev.run.attempt) {
-      return candidate.run.attempt > prev.run.attempt;
-    }
-  }
-  return candidate.ts >= prev.ts;
-}
-
-export function latestChecksByKey(checks) {
-  const byKey = new Map();
-  for (const check of checks) {
-    const key = JSON.stringify([check.workflowName || "", check.name || check.context || ""]);
-    const candidate = { check, run: parseActionsRunUrl(check?.detailsUrl), ts: checkTimestampMs(check) };
-    const prev = byKey.get(key);
-    if (!prev || isNewerCheck(candidate, prev)) {
-      byKey.set(key, candidate);
-    }
-  }
-  return Array.from(byKey.values(), (entry) => entry.check);
-}
-
-export function checkName(check) {
-  return check?.name || check?.context || "unknown";
-}
-
-// One of "pending", "passed", "skipped", "cancelled" or "failed"; status contexts report `state`.
-export function checkOutcome(check) {
-  const status = String(check?.status || "").toUpperCase();
-  const conclusion = String(check?.conclusion || check?.state || "").toUpperCase();
-  if (PENDING_CHECK_STATES.has(status) || PENDING_CHECK_STATES.has(conclusion) || (!conclusion && status !== "COMPLETED")) {
-    return "pending";
-  }
-  if (conclusion === "SUCCESS") return "passed";
-  if (SKIPPED_CHECK_STATES.has(conclusion)) return "skipped";
-  if (conclusion === "CANCELLED") return "cancelled";
-  return "failed";
-}
-
 export function isTrainPr(prSnapshot) {
   const headRef = typeof prSnapshot?.headRefName === "string" ? prSnapshot.headRefName.trim() : "";
   const labels = Array.isArray(prSnapshot?.labels) ? prSnapshot.labels : [];
@@ -194,40 +124,50 @@ export function shouldIncludeOpenPr(prSnapshot) {
   return !headRef.startsWith(DEPENDABOT_BRANCH_PREFIX);
 }
 
-export function classifyPrAction(prSnapshot, mainHealth = { state: "green" }) {
-  if (!prSnapshot || prSnapshot.state !== "OPEN" || prSnapshot.isDraft) {
-    return { action: "skip", reason: prSnapshot?.isDraft ? "draft" : "not-open" };
-  }
-  if (isReleasePr(prSnapshot)) {
-    return { action: "skip", reason: "release-pr" };
-  }
-  if (isTrainPr(prSnapshot)) {
-    return { action: "skip", reason: "merge-train" };
-  }
-  if (prSnapshot.mergeable === "CONFLICTING" || prSnapshot.mergeStateStatus === "DIRTY") {
-    return { action: "queue-fix", reason: "conflicting", failing: [] };
-  }
-  const checks = latestChecksByKey(Array.isArray(prSnapshot.statusCheckRollup) ? prSnapshot.statusCheckRollup : []);
-  const pending = [];
-  const failing = [];
-  let passing = 0;
-  for (const check of checks) {
+function isBotAccount(account) {
+  return account?.type === "Bot" || String(account?.login ?? "").endsWith("[bot]");
+}
+
+// Anyone with write access can post a commit status, and a workflow token posts as
+// github-actions[bot], so only a merge-train status from the account the merge queue runs as
+// vouches for a head. `trainStatus` is { sha, statuses }: the statuses of `sha`, newest first.
+export function trainVerified(snap, trainStatus, merger) {
+  if (!merger?.login || isBotAccount(merger) || !trainStatus || trainStatus.sha !== snap.headRefOid) return false;
+  const statuses = Array.isArray(trainStatus.statuses) ? trainStatus.statuses : [];
+  const latest = statuses.find((status) => status?.context === TRAIN_STATUS_CONTEXT && status.creator?.login === merger.login && !isBotAccount(status.creator));
+  return latest?.state === "success";
+}
+
+function ownChecks(snap) {
+  const rollup = Array.isArray(snap.statusCheckRollup) ? snap.statusCheckRollup : [];
+  const checks = { pending: [], failing: [], passing: 0 };
+  for (const check of latestChecksByKey(rollup)) {
+    if (check.context === TRAIN_STATUS_CONTEXT) continue;
     const outcome = checkOutcome(check);
     // A cancelled run is no code failure: merge-train cancels member runs while it tests them.
-    if (outcome === "pending" || outcome === "cancelled") pending.push(checkName(check));
-    else if (outcome === "failed") failing.push(checkName(check));
-    else passing += 1;
+    if (outcome === "pending" || outcome === "cancelled") checks.pending.push(checkName(check));
+    else if (outcome === "failed") checks.failing.push(checkName(check));
+    else checks.passing += 1;
   }
-  if (failing.length > 0) {
-    return { action: "queue-fix", reason: "checks-failed", failing };
-  }
-  if (prSnapshot.mergeStateStatus === "BEHIND") {
-    return { action: "update-branch", reason: "behind" };
-  }
-  if (pending.length === 0 && passing > 0 && prSnapshot.mergeable === "MERGEABLE") {
-    return mayMerge(mainHealth, prSnapshot.closingIssuesReferences) ? { action: "merge", reason: "green" } : holdReason(mainHealth);
-  }
-  return { action: "wait", pending };
+  return checks;
+}
+
+// The one merge decision. A pull request merges when it is open, ready and mergeable, none of its
+// own checks failed, and either all of them passed or a merge train verified its current head;
+// then only while main is healthy (or it closes the fix issue) and its full-lane labels are met.
+export function mergeGate(snap, { issueLabels = [], mainHealth, jobs, trainStatus = null, merger = null }) {
+  if (!snap || snap.state !== "OPEN" || snap.isDraft) return { action: "skip", reason: snap?.isDraft ? "draft" : "not-open" };
+  if (isReleasePr(snap)) return { action: "skip", reason: "release-pr" };
+  if (isTrainPr(snap)) return { action: "skip", reason: "merge-train" };
+  if (snap.mergeable === "CONFLICTING" || snap.mergeStateStatus === "DIRTY") return { action: "queue-fix", reason: "conflicting", failing: [] };
+  const { pending, failing, passing } = ownChecks(snap);
+  if (failing.length > 0) return { action: "queue-fix", reason: "checks-failed", failing };
+  if (snap.mergeStateStatus === "BEHIND") return { action: "update-branch", reason: "behind" };
+  const ownGreen = pending.length === 0 && passing > 0;
+  const inTrain = !ownGreen && trainVerified(snap, trainStatus, merger);
+  if (!(ownGreen || inTrain) || snap.mergeable !== "MERGEABLE") return { action: "wait", pending };
+  if (!mayMerge(mainHealth, snap.closingIssuesReferences)) return holdReason(mainHealth);
+  return fullLaneHold(snap, issueLabels, jobs) ?? { action: "merge", reason: inTrain ? "merge-train" : "green" };
 }
 
 // Labelling an issue does not re-plan the pull requests that close it, so the labels of the pull
@@ -326,12 +266,36 @@ export async function closingIssueLabels(snap, ghRepo, env) {
   return labels;
 }
 
-async function processPrEntry(entry, { stateDir, repoRoot, ghRepo, env, mainHealth }) {
+// The account the merge queue runs as, or null when gh cannot say; read once per pass.
+async function readMergerAccount(ghRepo, env) {
+  try {
+    const account = JSON.parse(await runGh(["api", "user", "--jq", "{login: .login, type: .type}"], ghRepo, { env }));
+    return typeof account?.login === "string" && account.login ? account : null;
+  } catch {
+    return null;
+  }
+}
+
+// The rollup shows only the newest status per context and not who posted it, so the statuses are
+// read, for their creators, only when it shows a passing merge-train status.
+async function readTrainInputs(snap, ghRepo, env, readMerger) {
+  const rollup = Array.isArray(snap.statusCheckRollup) ? snap.statusCheckRollup : [];
+  const claimed = rollup.some((check) => check?.context === TRAIN_STATUS_CONTEXT && String(check.state).toUpperCase() === "SUCCESS");
+  if (!claimed || !HEX_SHA_RE.test(String(snap.headRefOid))) return { trainStatus: null, merger: null };
+  const path = `repos/${ghRepo}/commits/${snap.headRefOid}/statuses?per_page=${STATUS_PAGE_SIZE}`;
+  const statuses = JSON.parse(await runGh(["api", path], ghRepo, { env }));
+  return { trainStatus: { sha: snap.headRefOid, statuses }, merger: await readMerger() };
+}
+
+async function processPrEntry(entry, { stateDir, repoRoot, ghRepo, env, mainHealth, readMerger }) {
   const prNum = validatePositiveInt(entry?.pr, "entry.pr");
   const snap = entry.snapshot
     ? entry.snapshot
     : JSON.parse(await runGh(["pr", "view", String(prNum), "--json", PR_SNAPSHOT_FIELDS], ghRepo, { env }));
-  const decision = classifyPrAction(snap, mainHealth);
+  const inputs = { mainHealth, jobs: loadCiJobs(), ...(await readTrainInputs(snap, ghRepo, env, readMerger)) };
+  let decision = mergeGate(snap, inputs);
+  // Labels only add holds, so closing issues are read only for a pull request that would merge without them.
+  if (decision.action === "merge") decision = mergeGate(snap, { ...inputs, issueLabels: await closingIssueLabels(snap, ghRepo, env) });
   if (decision.action === "skip") {
     if (snap.state !== "OPEN" || decision.reason === "release-pr") {
       removeFixQueueEntry(stateDir, prNum);
@@ -353,20 +317,16 @@ async function processPrEntry(entry, { stateDir, repoRoot, ghRepo, env, mainHeal
     writeFixQueueEntry(stateDir, { pr: prNum, issue: entry.issue, branch: snap.headRefName, decision, worktree: entry.worktree });
     return { pr: prNum, ...decision };
   }
+  if (decision.action === "hold" && decision.rerun) {
+    try {
+      await runGh(["run", "rerun", decision.rerun], ghRepo, { env });
+    } catch {}
+  }
   if (decision.action === "merge") {
-    const hold = fullLaneHold(snap, await closingIssueLabels(snap, ghRepo, env), loadCiJobs());
-    if (hold) {
-      if (hold.rerun) {
-        try {
-          await runGh(["run", "rerun", hold.rerun], ghRepo, { env });
-        } catch {}
-      }
-      return { pr: prNum, ...hold };
-    }
     const sha = snap.headRefOid;
     await runGh(buildMergePrArgs(prNum, sha), ghRepo, { env });
     await finishMergedPr(entry, snap, sha, { stateDir, repoRoot, ghRepo, env });
-    return { pr: prNum, action: "merged", sha };
+    return { pr: prNum, action: "merged", sha, via: decision.reason };
   }
   return { pr: prNum, ...decision };
 }
@@ -382,7 +342,7 @@ export function writeFixQueueEntry(stateDir, { pr, issue, branch, decision, work
 }
 
 // After a squash merge: delete the branch, close linked issues, prune the worktree and log it.
-export async function finishMergedPr(entry, snap, sha, { stateDir, repoRoot, ghRepo, env }) {
+async function finishMergedPr(entry, snap, sha, { stateDir, repoRoot, ghRepo, env }) {
   const prNum = validatePositiveInt(entry?.pr, "entry.pr");
   const deleteArgs = buildDeleteBranchArgs(ghRepo, snap);
   if (deleteArgs) {
@@ -467,6 +427,8 @@ export async function runMergeQueueOnce({
   }
 
   const mainHealth = await resolveMainHealth({ ghRepo, stateDir, runGh, env });
+  let merger;
+  const readMerger = () => (merger ??= readMergerAccount(ghRepo, env));
   const queue = [...tasksByPr.values()];
   const results = [];
   let cursor = 0;
@@ -475,7 +437,7 @@ export async function runMergeQueueOnce({
       const item = queue[cursor];
       cursor += 1;
       try {
-        results.push(await processPrEntry(item, { stateDir, repoRoot, ghRepo, env, mainHealth }));
+        results.push(await processPrEntry(item, { stateDir, repoRoot, ghRepo, env, mainHealth, readMerger }));
       } catch (err) {
         results.push({ pr: item.pr, action: "error", error: err?.message || String(err) });
       }

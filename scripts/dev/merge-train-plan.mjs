@@ -4,7 +4,8 @@
 // takes and in what order, which members it keeps, how it bisects and how it reads its checks.
 import { createHash } from "node:crypto";
 
-import { checkName, checkOutcome, latestChecksByKey, shouldIncludeOpenPr } from "./merge-queue.mjs";
+import { shouldIncludeOpenPr } from "./merge-queue.mjs";
+import { checkName, checkOutcome, latestChecksByKey } from "./pr-checks.mjs";
 import { classifyConflicts } from "./resolve-generated.mjs";
 
 // fetchLatestMain tracks main, so trains build on main and only take pull requests into it.
@@ -110,7 +111,7 @@ function memberRecord({ pr, sha, rebuilt, tree }) {
 export function trainBody({ id, baseSha, members }) {
   const block = JSON.stringify({ id, base: baseSha, members: members.map(memberRecord) });
   return [
-    `Merge train ${id} tests these pull requests together on \`${baseSha}\`. When its checks pass, each one is squash-merged at the commit listed; this pull request itself is never merged.`,
+    `Merge train ${id} tests these pull requests together on \`${baseSha}\`. When its checks pass, each one still at the commit listed gets a \`merge-train\` status and the merge queue merges it; this pull request itself is never merged.`,
     "",
     ...members.map((m) => `- #${m.pr} at \`${m.sha}\`${m.rebuilt ? " (generated files rebuilt in the train)" : ""}`),
     "",

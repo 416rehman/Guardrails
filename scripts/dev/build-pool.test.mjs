@@ -18,7 +18,6 @@ import {
   pathPackageNames,
   recordSlotWorktree,
   releaseSlot,
-  resolveBuildRoot,
   resolveKachePath,
   resolveRustSlotCount,
   resolveSlotOrder,
@@ -26,6 +25,7 @@ import {
   slotSwitchesWorktree,
   withNoKacheCargoArgs,
 } from "./build-pool.mjs";
+import { resolveBuildRoot } from "./dev-roots.mjs";
 import { buildRustVerifyBatches } from "./verify-plan.mjs";
 
 test("resolveBuildRoot prefers GRDR_BUILD_ROOT and never points at D:", () => {

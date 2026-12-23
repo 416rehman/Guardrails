@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-// Tests up to K ready pull requests together in one CI run on a train branch, then squash-merges
-// each one at the commit the train tested; a red train is bisected until each failing member is
-// isolated (the bors and GitHub merge queue batching pattern for a repository without the queue).
+// Tests up to K ready pull requests together in one CI run on a train branch, then marks the head
+// of each member it verified with a merge-train commit status, which merge-queue.mjs, the only
+// merger, accepts in place of the member's own cancelled runs; a red train is bisected until each
+// failing member is isolated (the bors and GitHub merge queue batching pattern).
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -11,22 +12,21 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import { checkBatchAuditDue, resolveAuditStateDir } from "./batch-audit.mjs";
-import { resolveBuildRoot } from "./build-pool.mjs";
-import { TRAIN_BRANCH_PREFIX, TRAIN_LABEL, buildDeleteBranchArgs, buildMergePrArgs } from "./merge-queue.mjs";
-import { closingIssueLabels, finishMergedPr, runGh, validatePositiveInt, writeFixQueueEntry } from "./merge-queue.mjs";
 import { loadCiJobs } from "./ci-plan.mjs";
-import { mayMerge, resolveMainHealth } from "./main-health.mjs";
+import { resolveAuditStateDir, resolveBuildRoot } from "./dev-roots.mjs";
+import { fetchLatestMain } from "./git-ops.mjs";
+import { TRAIN_BRANCH_PREFIX, TRAIN_LABEL, TRAIN_STATUS_CONTEXT, buildDeleteBranchArgs } from "./merge-queue.mjs";
+import { closingIssueLabels, runGh, validatePositiveInt, writeFixQueueEntry } from "./merge-queue.mjs";
 import { BASE_BRANCH, exclusionReason, orderCandidates, parseTrainBody, planMembers, splitHalves } from "./merge-train-plan.mjs";
 import { trainBody, trainId, trainVerdict, treeMatch } from "./merge-train-plan.mjs";
 import { classifyConflicts, loadGeneratorTools, resolveGeneratedConflicts, resolvePr } from "./resolve-generated.mjs";
-import { fetchLatestMain } from "./worktree.mjs";
 
 const PR_FIELDS =
   "number,state,title,body,isDraft,isCrossRepository,baseRefName,mergeable,headRefName,headRefOid,labels,statusCheckRollup,createdAt,closingIssuesReferences";
 const OPEN_PR_LIST_LIMIT = "200";
 const RUN_LIST_LIMIT = "50";
 const PR_URL_RE = /\/pull\/([1-9]\d*)\b/;
+const OBJECT_ID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const ACTIVE_RUN_STATES = new Set(["queued", "in_progress", "waiting", "requested", "pending"]);
 const DETAIL_CHARS = 300;
 const HEAD_SYNC_ATTEMPTS = 10;
@@ -278,9 +278,21 @@ async function waitForHead(ctx, pr, sha) {
   return false;
 }
 
-// Squash-merges one member at the head the train vouches for. `rerun` says whether the runs the
-// train cancelled still belong to the member's head, so they run again when it does not merge.
-async function landMember(ctx, member, snap) {
+export function trainStatusArgs(ghRepo, sha, train) {
+  if (!OBJECT_ID_RE.test(String(sha))) throw new Error(`GRDR-DEV-0007 invalid commit sha: ${String(sha)}`);
+  return [
+    "api", "-X", "POST", `repos/${ghRepo}/statuses/${sha}`,
+    "-f", "state=success",
+    "-f", `context=${TRAIN_STATUS_CONTEXT}`,
+    "-f", `target_url=${train.url}`,
+    "-f", `description=Verified in merge train #${train.number}`,
+  ];
+}
+
+// Posts the merge-train status on the head merge-queue will merge: for a member whose generated
+// files the train rebuilt, the head the rebuild on main pushed. `rerun` says whether the runs the
+// train cancelled still belong to the member's head, so they run again when it is not verified.
+async function verifyMember(ctx, train, member, snap) {
   let sha = member.sha;
   if (member.rebuilt) {
     const outcome = rebuildOnMain(ctx, member, snap);
@@ -289,19 +301,16 @@ async function landMember(ctx, member, snap) {
     if (!(await waitForHead(ctx, member.pr, sha))) return { result: "rebuilt-head-not-seen", rerun: false, sha };
   }
   try {
-    await ctx.gh(buildMergePrArgs(member.pr, sha));
+    await ctx.gh(trainStatusArgs(ctx.ghRepo, sha, train));
   } catch (err) {
-    return { result: "merge-failed", rerun: !member.rebuilt, sha, detail: errorDetail(err) };
+    return { result: "status-failed", rerun: !member.rebuilt, sha, detail: errorDetail(err) };
   }
-  if (member.rebuilt) await cancelActiveRuns(ctx, sha);
-  return { result: "merged", rerun: false, sha };
+  if (member.rebuilt && !ctx.opts.keepMemberRuns) await cancelActiveRuns(ctx, sha);
+  return { result: "verified", rerun: false, sha };
 }
 
-async function mergeMembers(ctx, train) {
+async function verifyMembers(ctx, train) {
   const results = [];
-  // The same hold as the merge queue: while a main gate is red only the pull request that closes
-  // its fix issue merges.
-  const mainHealth = await resolveMainHealth({ ghRepo: ctx.ghRepo, stateDir: ctx.queueStateDir, runGh, env: ctx.env });
   for (const member of train.members) {
     const snap = await viewPr(ctx, member.pr);
     if (!memberStillEligible(snap, member)) {
@@ -309,24 +318,7 @@ async function mergeMembers(ctx, train) {
       results.push({ pr: member.pr, result });
       continue;
     }
-    if (!mayMerge(mainHealth, snap.closingIssuesReferences)) {
-      results.push({ pr: member.pr, result: `held-main-${mainHealth.state}`, rerun: true });
-      continue;
-    }
-    const landed = await landMember(ctx, member, snap);
-    results.push({ pr: member.pr, ...landed });
-    if (landed.result !== "merged") continue;
-    const how = member.rebuilt ? `; generated files rebuilt on main as ${landed.sha}, then merged.` : "; merged.";
-    try {
-      await ctx.gh(["pr", "comment", String(member.pr), "--body", `Verified in merge train [#${train.number}](${train.url}) at ${member.sha}${how}`]);
-    } catch (err) {
-      ctx.log("comment-failed", { pr: member.pr, detail: errorDetail(err) });
-    }
-    await finishMergedPr({ pr: member.pr }, snap, landed.sha, { stateDir: ctx.queueStateDir, repoRoot: ctx.repoRoot, ghRepo: ctx.ghRepo, env: ctx.env });
-  }
-  if (results.some((r) => r.result === "merged")) {
-    fetchLatestMain(ctx.repoRoot, { force: true, syncMain: true, env: ctx.env });
-    checkBatchAuditDue({ repoRoot: ctx.repoRoot, stateDir: ctx.queueStateDir, toRef: "origin/latest-main", env: ctx.env });
+    results.push({ pr: member.pr, ...(await verifyMember(ctx, train, member, snap)) });
   }
   return results;
 }
@@ -350,9 +342,9 @@ async function driveTrain(ctx, train) {
   const verdict = await waitForTrain(ctx, train);
   ctx.log("train-verdict", { train: train.number, id: train.id, ...verdict });
   if (verdict.state === "green") {
-    const results = await mergeMembers(ctx, train);
+    const results = await verifyMembers(ctx, train);
     const lines = results.map((r) => `- #${r.pr}: ${r.result}`).join("\n");
-    await closeTrain(ctx, train, `Merge train passed. Members:\n\n${lines}`);
+    await closeTrain(ctx, train, `Merge train passed; the merge queue merges each verified member. Members:\n\n${lines}`);
     await releaseMembers(ctx, train.members.filter((m) => results.some((r) => r.pr === m.pr && r.rerun)), train.cancelledRuns);
     ctx.log("train-done", { train: train.number, results });
     return;
@@ -413,7 +405,7 @@ async function runCycle(ctx) {
   const dropped = readJson(ctx.droppedFile, {});
   const excluded = prs.map((pr) => ({ pr: pr.number, reason: exclusionReason(pr, dropped) })).filter((e) => e.reason);
   // A pull request whose labels, or whose closing issues' labels, ask for the full lane merges only
-  // after its own full-lane run (merge-queue fullLaneHold), which a train PR's lane cannot stand in for.
+  // after its own full-lane run (merge-queue mergeGate), which a train PR's lane cannot stand in for.
   const { fullLabels } = loadCiJobs();
   const ordered = [];
   for (const member of orderCandidates(prs, dropped)) {

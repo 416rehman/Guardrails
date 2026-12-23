@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -19,9 +19,12 @@ import {
   planRust,
   pullRequestLabels,
 } from "./ci-plan.mjs";
+import { globSpecToMatcher } from "../../.claude/hooks/security-audit-glob.mjs";
 import { parseSimpleToml } from "../toml-parse.mjs";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
+// A static relative import: `import ... from "./x.mjs"`, `export ... from "./x.mjs"` or `import "./x.mjs"`.
+const RELATIVE_IMPORT_RE = /^(?:import|export)\s+(?:[\w$*{},\s]+?\s+from\s+)?["'](\.\.?\/[^"']+)["']/gm;
 
 const JOBS = loadCiJobs(
   JSON.stringify({
@@ -453,4 +456,40 @@ test("every workflow job that plans the lane runs only trust-core code before it
   const planned = files.filter((name) => LANE_STEP_RE.test(readFileSync(join(WORKFLOWS_DIR, name), "utf8")));
   assert.deepEqual(planned.sort(), ["codeql.yml", "helm-install.yml", "images.yml", "verify.yml"]);
   for (const name of planned) assert.deepEqual(lanePlanningProblems(readFileSync(join(WORKFLOWS_DIR, name), "utf8")), [], name);
+});
+
+// Each import, followed recursively from `roots`, of a file that is not trust core.
+function importsOutsideTrustCore(roots, isTrustCore) {
+  const seen = new Set();
+  const outside = [];
+  const walk = (rel) => {
+    if (seen.has(rel)) return;
+    seen.add(rel);
+    for (const [, spec] of readFileSync(join(REPO_ROOT, rel), "utf8").matchAll(RELATIVE_IMPORT_RE)) {
+      const target = posix.normalize(posix.join(posix.dirname(rel), spec));
+      if (!isTrustCore(target)) outside.push(`${rel} imports ${target}`);
+      walk(target);
+    }
+  };
+  roots.forEach(walk);
+  return { outside, seen };
+}
+
+test("every file a trust-core dev script imports, directly or not, is trust core too", () => {
+  const matchers = readFileSync(join(REPO_ROOT, "security/trust-core.paths"), "utf8")
+    .split(/\r?\n/)
+    .filter((line) => line.trim() && !line.trim().startsWith("#"))
+    .map(globSpecToMatcher)
+    .filter(Boolean);
+  const isTrustCore = (rel) => matchers.some((matcher) => matcher.test(rel));
+  const roots = readdirSync(join(REPO_ROOT, "scripts/dev"))
+    .map((name) => `scripts/dev/${name}`)
+    .filter((rel) => rel.endsWith(".mjs") && isTrustCore(rel));
+  const { outside, seen } = importsOutsideTrustCore(roots, isTrustCore);
+  assert.deepEqual(outside, []);
+  for (const rel of ["scripts/dev/merge-train.mjs", "scripts/dev/git-ops.mjs", "scripts/toml-parse.mjs", ".claude/hooks/security-audit-glob.mjs"]) {
+    assert.ok(seen.has(rel), rel);
+  }
+  const dev = importsOutsideTrustCore(["scripts/dev/worktree.mjs"], isTrustCore).outside;
+  assert.ok(dev.includes("scripts/dev/worktree.mjs imports scripts/dev/agent-context.mjs"), dev.join("\n"));
 });

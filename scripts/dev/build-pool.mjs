@@ -9,6 +9,7 @@ import { availableParallelism, homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { resolveBuildRoot } from "./dev-roots.mjs";
 import { classifyLane, discoverRepoChanges } from "./risk-lane.mjs";
 import { formatPlan, planVerify } from "./verify-plan.mjs";
 
@@ -35,11 +36,6 @@ export function resolveRustSlotCount(env = process.env, threads = availableParal
     }
   }
   return threads >= 16 ? 5 : 3;
-}
-
-export function resolveBuildRoot(env = process.env) {
-  if (env.GRDR_BUILD_ROOT && env.GRDR_BUILD_ROOT.trim()) return resolve(env.GRDR_BUILD_ROOT.trim());
-  return resolve(homedir(), ".cache", "guardrails-build");
 }
 
 export function resolveKachePath(env = process.env) {

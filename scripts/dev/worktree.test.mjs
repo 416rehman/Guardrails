@@ -19,17 +19,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
-import {
-  createWorktree,
-  fetchLatestMain,
-  hasIndexLock,
-  pruneWorktree,
-  reclaimStaleBuildLocks,
-  reclaimStaleFetchLocks,
-  rescueWorktree,
-  resolveGitDir,
-  syncCleanMainCheckout,
-} from "./worktree.mjs";
+import { fetchLatestMain, pruneWorktree, reclaimStaleFetchLocks, syncCleanMainCheckout } from "./git-ops.mjs";
+import { createWorktree, hasIndexLock, reclaimStaleBuildLocks, rescueWorktree, resolveGitDir } from "./worktree.mjs";
 
 function makeRepo(t) {
   const dir = mkdtempSync(join(tmpdir(), "grdr-wt-repo-"));

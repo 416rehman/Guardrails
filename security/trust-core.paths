@@ -131,7 +131,8 @@ security/**
 .agents/hooks.json
 
 # The CI lane planner and the merge hold (ADR-0060): they decide which checks a pull request runs
-# and when the merge queue merges, so they land through a reviewed pull request
+# and when the merge queue merges, so they land through a reviewed pull request, and so does every
+# file they import (scripts/dev/ci-plan.test.mjs walks the imports)
 scripts/dev/ci-plan.mjs
 scripts/dev/risk-lane.mjs
 scripts/dev/verify-plan.mjs
@@ -141,6 +142,11 @@ scripts/dev/merge-queue.mjs
 scripts/dev/merge-train.mjs
 scripts/dev/merge-train-plan.mjs
 scripts/dev/resolve-generated.mjs
+scripts/dev/pr-checks.mjs
+scripts/dev/audit-due.mjs
+scripts/dev/dev-roots.mjs
+scripts/dev/git-ops.mjs
+scripts/dev/proto-gate.mjs
 scripts/toml-parse.mjs
 .claude/risk-tiers.toml
 
