@@ -12,7 +12,6 @@ use grdr_store_local::workspace_baseline::BaselineError;
 use grdr_strings::{is_hidden_or_control, sanitize_untrusted_text};
 use serde::Deserialize;
 
-use crate::check::active_default_profile;
 use crate::cli_term::ExitStatusCode;
 use crate::fs_safe::{
     FsSafeError, is_symlink_or_reparse, read_bounded_utf8, reject_symlinks_on_existing_prefixes,
@@ -128,7 +127,7 @@ pub(super) fn resolve_store_dir(
     let state_dir =
         match state_dir_override {
             Some(dir) => dir.to_path_buf(),
-            None => grdr_wire::data_dirs::data_dirs(active_default_profile())
+            None => grdr_wire::data_dirs::data_dirs(crate::cli_term::detect_wire_profile())
                 .ok_or_else(|| {
                     cli_err(
                         "GRDR-CLI-0001",
