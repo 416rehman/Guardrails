@@ -7,6 +7,7 @@ import type { PagedResult, PageQuery, SessionDetailResponse, SessionSummary } fr
 
 const DEFAULT_PAGE_SIZE = 25;
 const CONNECT_PROTOCOL_VERSION = "1";
+const SLASH = 0x2f;
 
 export interface TraceSourceOptions {
   /** Origin and path prefix of the Guardrails server, such as `https://grdr.partner.example`. */
@@ -16,12 +17,19 @@ export interface TraceSourceOptions {
   fetchImpl?: typeof fetch;
 }
 
+// A scan rather than /\/+$/, which backtracks quadratically on a long run of slashes.
+function withoutTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url.charCodeAt(end - 1) === SLASH) end -= 1;
+  return url.slice(0, end);
+}
+
 /**
  * Reads traces from a Guardrails server with a host credential (a `trace-reader` service account).
  * The result is what `TraceViewer` in `@grdr/kit` takes as its `source`.
  */
 export function createTraceSource(options: TraceSourceOptions) {
-  const base = options.baseUrl.replace(/\/+$/, "");
+  const base = withoutTrailingSlashes(options.baseUrl);
   const doFetch = options.fetchImpl ?? ((input, init) => fetch(input, init));
 
   async function post(path: string, body: unknown): Promise<Record<string, unknown>> {
