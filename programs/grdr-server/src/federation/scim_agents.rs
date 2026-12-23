@@ -11,11 +11,12 @@ use grdr_identity::standards_adapters::{ScimAgentExtension, ScimAgentResource, S
 use grdr_model::{IdentityMode, InstallProfile};
 
 use crate::auth::AuthContext;
+use crate::store::MeasuredDeviceAssurance;
 
 use super::scim_filter::{matches_scim_filter, parse_scim_filter};
 use super::scim_protocol::{ScimError, ScimJson, ScimListResponse, scim_caller, scim_contract};
 use super::scim_wire::{ScimListQuery, WireView, identity_mode, paginate_cursor};
-use super::types::{FederationState, ServerEnrolmentState, TenantFederationState};
+use super::types::FederationState;
 
 pub async fn list_scim_agents(
     State(st): State<FederationState>,
@@ -30,10 +31,10 @@ pub async fn list_scim_agents(
         .as_deref()
         .map(|raw| parse_scim_filter("Agent", raw))
         .transpose()?;
-    let hook_states = {
+    let assurance = {
         let store = st.app.inner.read().await;
         st.app
-            .measured_hook_states(&store, &ctx.tenant_id)
+            .measured_device_assurance(&store, &ctx.tenant_id)
             .map_err(|err| ScimError::internal(err.message))?
     };
     let mode = identity_mode(&st, &ctx.tenant_id).await;
@@ -74,8 +75,7 @@ pub async fn list_scim_agents(
                                 .is_some_and(|s| s.state == SponsorState::Active),
                             device_id: inst.device_id.clone(),
                             lifecycle: inst.lifecycle,
-                            assurance_level: compute_assurance_level(inst, tenant, &hook_states)
-                                .to_string(),
+                            assurance_level: compute_assurance_level(inst, &assurance).to_string(),
                             trust_domain: inst.spiffe_id.trust_domain().to_owned(),
                         },
                         meta: Some(ScimResourceMeta {
@@ -96,12 +96,11 @@ pub async fn list_scim_agents(
 }
 
 /// An agent instance is only as assured as the device it is bound to: the device must be
-/// enrolled in this tenant and not rejected, with its hook measured effective. Only a protected
-/// install admitted with its boot key reaches AL3.
+/// enrolled in this tenant with an active credential and its hook measured effective. Only a
+/// protected install admitted with its issuing key reaches AL3.
 pub(crate) fn compute_assurance_level(
     inst: &AgentInstanceRecord,
-    tenant: &TenantFederationState,
-    hook_states: &BTreeMap<String, bool>,
+    assurance: &BTreeMap<String, MeasuredDeviceAssurance>,
 ) -> &'static str {
     let sponsor_active = inst
         .sponsor
@@ -112,16 +111,12 @@ pub(crate) fn compute_assurance_level(
         AgentLifecycle::Discovered | AgentLifecycle::Suspended => "AL1",
         AgentLifecycle::Active if !sponsor_active => "AL1",
         AgentLifecycle::Active => {
-            let Some(device_id) = inst.device_id.as_deref() else {
+            let Some(device) = inst.device_id.as_deref().and_then(|id| assurance.get(id)) else {
                 return "AL1";
             };
-            let hook_effective = hook_states.get(device_id).copied().unwrap_or(false);
-            let Some(device) = tenant.enrolled_devices.get(device_id) else {
-                return "AL1";
-            };
-            match (device.state, device.profile, hook_effective) {
-                (ServerEnrolmentState::Rejected, _, _) | (_, _, false) => "AL1",
-                (ServerEnrolmentState::Admitted, InstallProfile::Protected, true) => "AL3",
+            match (device.admitted, device.profile, device.hook_effective) {
+                (_, _, false) => "AL1",
+                (true, InstallProfile::Protected, true) => "AL3",
                 _ => "AL2",
             }
         }

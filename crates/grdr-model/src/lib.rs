@@ -35,6 +35,8 @@ pub mod decode_limits;
 #[cfg(feature = "runtime")]
 pub mod deflate;
 #[cfg(feature = "runtime")]
+pub mod device_lifecycle;
+#[cfg(feature = "runtime")]
 pub mod discovery_probe;
 #[cfg(feature = "runtime")]
 pub mod domain;
@@ -125,6 +127,8 @@ pub use capture_filter::{
 };
 #[cfg(feature = "runtime")]
 pub use connect::*;
+#[cfg(feature = "runtime")]
+pub use device_lifecycle::{DeviceLifecycle, DeviceStanding};
 #[cfg(feature = "runtime")]
 pub use domain::*;
 pub use error::*;

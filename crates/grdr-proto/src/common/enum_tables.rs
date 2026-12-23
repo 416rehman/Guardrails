@@ -879,6 +879,33 @@ pub static DEPLOYMENT_KEY_STATUS_VALUES: EnumValueTable = EnumValueTable {
     ],
 };
 
+pub static DEVICE_LIFECYCLE_VALUES: EnumValueTable = EnumValueTable {
+    enum_name: "DeviceLifecycle",
+    unspecified_name: "DEVICE_LIFECYCLE_UNSPECIFIED",
+    entries: &[
+        EnumValueEntry {
+            number: 1,
+            proto_name: "DEVICE_LIFECYCLE_PENDING",
+            wire_name: "pending",
+        },
+        EnumValueEntry {
+            number: 2,
+            proto_name: "DEVICE_LIFECYCLE_ACTIVE",
+            wire_name: "active",
+        },
+        EnumValueEntry {
+            number: 3,
+            proto_name: "DEVICE_LIFECYCLE_STALE",
+            wire_name: "stale",
+        },
+        EnumValueEntry {
+            number: 4,
+            proto_name: "DEVICE_LIFECYCLE_RETIRED",
+            wire_name: "retired",
+        },
+    ],
+};
+
 pub static DISPOSITION_VALUES: EnumValueTable = EnumValueTable {
     enum_name: "Disposition",
     unspecified_name: "DISPOSITION_UNSPECIFIED",
@@ -2083,6 +2110,7 @@ pub static COMMON_ENUM_TABLES: &[&EnumValueTable] = &[
     &CREDENTIAL_MODE_VALUES,
     &DATA_CLASS_VALUES,
     &DEPLOYMENT_KEY_STATUS_VALUES,
+    &DEVICE_LIFECYCLE_VALUES,
     &DISPOSITION_VALUES,
     &ERROR_CLASS_VALUES,
     &EVIDENCE_KIND_VALUES,
@@ -2170,6 +2198,11 @@ pub static FILTERABLE_ENUM_FIELDS: &[FilterableEnumField] = &[
         message: "Device",
         field: "install_profile",
         table: &INSTALL_PROFILE_VALUES,
+    },
+    FilterableEnumField {
+        message: "Device",
+        field: "lifecycle",
+        table: &DEVICE_LIFECYCLE_VALUES,
     },
     FilterableEnumField {
         message: "DiscoveredAgent",
