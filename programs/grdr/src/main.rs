@@ -40,6 +40,7 @@ mod lineage;
 mod mcp_proxy;
 mod policy_cmd;
 mod release_tuf;
+mod restore;
 mod runner;
 mod sensor_coverage;
 mod server_cmd;
@@ -354,6 +355,8 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: intel::IntelCommand,
     },
+    /// Restore workspace files from a session snapshot.
+    Restore(restore::RestoreArgs),
 }
 
 fn effective_effect(command: &Command, contract: &Contract) -> Effect {
