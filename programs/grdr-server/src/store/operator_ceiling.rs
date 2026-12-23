@@ -114,7 +114,7 @@ impl HeldCeiling {
                 } else if version < held || ceiling != held_ceiling || digest != held_digest {
                     CeilingTransition::Diverged {
                         held_version: held,
-                        next: Self::Stale { version },
+                        next: Self::Stale { version: held },
                     }
                 } else {
                     CeilingTransition::NoChange
@@ -130,7 +130,7 @@ impl HeldCeiling {
                 } else {
                     CeilingTransition::Diverged {
                         held_version: held,
-                        next: Self::Stale { version },
+                        next: Self::Stale { version: held },
                     }
                 }
             }
@@ -357,6 +357,7 @@ impl AppState {
         if cancelled.load(Ordering::Acquire) {
             return Ok(());
         }
+        self.runtime_snapshots.record_async(&governance).await;
         let ceiling = OperatorCeiling::from_snapshot(&governance.current);
         let digest = snapshot_digest(&governance.current);
         if matches!(
@@ -636,7 +637,7 @@ mod tests {
         let guard = a.inner.read().await;
         assert!(matches!(
             guard.held_ceiling,
-            HeldCeiling::Current { version: 3, .. }
+            HeldCeiling::Current { version: 4, .. }
         ));
         assert_eq!(
             guard
@@ -1064,7 +1065,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_store_restored_to_an_older_version_is_enforced_after_a_most_private_read() {
+    async fn a_store_restored_to_an_older_version_keeps_the_held_version_and_most_private_ceiling()
+    {
         use crate::store::kv::Expect;
         use grdr_ports::operator_namespaces::OPERATOR_GOVERNANCE;
 
@@ -1104,9 +1106,9 @@ mod tests {
         assert!(
             matches!(
                 b.inner.read().await.held_ceiling,
-                HeldCeiling::Stale { version: 1 }
+                HeldCeiling::Stale { version: 4 }
             ),
-            "a read below the held version is divergence, not a late read to ignore"
+            "a read below the held version retains held_version in Stale"
         );
         assert_eq!(
             b.inner
@@ -1117,14 +1119,20 @@ mod tests {
             IdentityMode::Pseudonymous
         );
         b.sync_operator_ceiling().await.unwrap();
+        assert!(
+            matches!(
+                b.inner.read().await.held_ceiling,
+                HeldCeiling::Stale { version: 4 }
+            ),
+            "repeated reads below held_version must remain Stale"
+        );
         assert_eq!(
             b.inner
                 .read()
                 .await
                 .effective_privacy_for(crate::auth::DEFAULT_TENANT)
                 .identity_mode,
-            IdentityMode::Named,
-            "the next read enforces what the restored store holds"
+            IdentityMode::Pseudonymous
         );
     }
 
@@ -1297,9 +1305,9 @@ mod tests {
             "Higher version wide ceiling",
         )
         .await;
-        assert_eq!(high.high_water_mark, 5);
+        assert_eq!(high.high_water_mark, 7);
 
-        // Restore to initial backup (`v = 1` after re-put) and locally stage + apply `v = 3 < 5`,
+        // Restore to initial backup (`v = 1` after re-put) and locally stage + apply `v = 4 < 7`,
         // even with a wide ceiling: local refresh must detect `version < held`, log, and drop to Stale.
         a.operator_kv
             .delete(
@@ -1330,13 +1338,13 @@ mod tests {
         )
         .with_subscriber(subscriber)
         .await;
-        assert_eq!(applied_after_restore.high_water_mark, 3);
+        assert_eq!(applied_after_restore.high_water_mark, 4);
         assert!(
             matches!(
                 a.inner.read().await.held_ceiling,
-                HeldCeiling::Stale { version: 3 }
+                HeldCeiling::Stale { version: 7 }
             ),
-            "version < held local apply must drop to Stale"
+            "regressed store version must keep held_version 7 in Stale across both apply commits"
         );
         assert_eq!(
             a.inner
@@ -1344,7 +1352,8 @@ mod tests {
                 .await
                 .effective_privacy_for(crate::auth::DEFAULT_TENANT)
                 .identity_mode,
-            IdentityMode::Pseudonymous
+            IdentityMode::Pseudonymous,
+            "the most private ceiling stays enforced until the store reaches held_version"
         );
         assert!(
             !a.inner
@@ -1368,7 +1377,7 @@ mod tests {
             "Advance above rollback backup",
         )
         .await;
-        assert_eq!(higher.high_water_mark, 5);
+        assert_eq!(higher.high_water_mark, 7);
         a.operator_kv
             .delete(
                 OPERATOR_GOVERNANCE,
@@ -1398,9 +1407,9 @@ mod tests {
         assert!(
             matches!(
                 a.inner.read().await.held_ceiling,
-                HeldCeiling::Stale { version: 2 }
+                HeldCeiling::Stale { version: 7 }
             ),
-            "version < held local rollback must drop to Stale"
+            "version < held local rollback must retain held_version 7 in Stale"
         );
         assert_eq!(
             a.inner
@@ -1419,7 +1428,7 @@ mod tests {
         a.sync_operator_ceiling().await.unwrap();
         assert!(matches!(
             a.inner.read().await.held_ceiling,
-            HeldCeiling::Current { version: 2, .. }
+            HeldCeiling::Stale { version: 7 }
         ));
     }
 
