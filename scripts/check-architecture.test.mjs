@@ -9,6 +9,7 @@ import test from "node:test";
 
 import { BRAND_ALLOW_SCHEMA, loadBrandScan, validateBrandLiterals } from "./brand-literals.mjs";
 import { validateErrorCodes, validateNativeSources, validateSurfacesAndUnsafe } from "./check-architecture.mjs";
+import { validateTier0NoPort } from "./arch-tier0.mjs";
 import { findUnsafeOccurrences, maskRust } from "./rust-scan.mjs";
 import { planUnsafeRegister, rewriteUnsafeRanges } from "./unsafe-register.mjs";
 
@@ -429,4 +430,84 @@ test("retired engine embedding crates and fastpath host module are absent", () =
 
   const brandLiterals = readFileSync(resolve(root, "contracts/interface/generated/brand-literals.json"), "utf8");
   assert.equal(brandLiterals.includes("essentials-pack.json"), false, "brand-literals.json must not list retired wasm essentials pack");
+});
+
+const TIER0_FILE = "programs/grdr-server/src/rpc/decide.rs";
+const TIER0_FORBIDDEN = ["AppState", "grdr_lake", "crate::store"];
+
+function tier0Errors(content, handler, extra = {}) {
+  return validateTier0NoPort({ forbidden: TIER0_FORBIDDEN, handler: [{ file: TIER0_FILE, name: "decide", ...handler }], ...extra }, [
+    { file: TIER0_FILE, content },
+  ]);
+}
+
+test("ARCH-014 fails a tier 0 handler that names a storage port", () => {
+  const errors = tier0Errors(src(["fn decide() {", "    let lake = grdr_lake::open();", "}"]), {});
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /ARCH-014 tier0-no-port: tier 0 handler .*::decide names grdr_lake/);
+});
+
+test("ARCH-014 fails a tier 0 handler that takes the whole server state", () => {
+  const errors = tier0Errors(src(["async fn decide(state: AppState) -> u8 {", "    0", "}"]), {});
+  assert.match(errors.join("\n"), /names AppState/);
+});
+
+test("ARCH-014 passes a handler that serves from memory", () => {
+  assert.deepEqual(tier0Errors(src(["fn decide(view: &DecisionView) -> u8 {", "    view.verdict()", "}"]), {}), []);
+});
+
+test("ARCH-014 ignores ports named in comments, strings and test code", () => {
+  const content = src([
+    "fn decide() -> &'static str {",
+    "    // reads grdr_lake in the drain, never here",
+    '    "crate::store"',
+    "}",
+    "#[cfg(test)]",
+    "mod tests {",
+    "    fn helper(state: AppState) {}",
+    "}",
+  ]);
+  assert.deepEqual(tier0Errors(content, {}), []);
+});
+
+test("ARCH-014 lets a tracked handler stay coupled and fails it once it is clean", () => {
+  const coupled = src(["fn decide(state: AppState) {}"]);
+  assert.deepEqual(tier0Errors(coupled, { tracked: "#1" }), []);
+  const clean = src(["fn decide() {}"]);
+  assert.match(tier0Errors(clean, { tracked: "#1" }).join("\n"), /remove its tracked #1 entry/);
+});
+
+test("ARCH-014 fails a declared handler that does not exist", () => {
+  assert.match(tier0Errors(src(["fn other() {}"]), {}).join("\n"), /no such function exists/);
+});
+
+test("ARCH-014 scans every non-test line of a tier 0 module", () => {
+  const errors = validateTier0NoPort({ forbidden: TIER0_FORBIDDEN, modules: ["programs/grdr-server/src/rpc/"] }, [
+    { file: TIER0_FILE, content: "use crate::store::Thing;\n" },
+    { file: "programs/grdr-server/src/other.rs", content: "use crate::store::Thing;\n" },
+  ]);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /decide\.rs is a tier 0 module and names crate::store/);
+});
+
+test("ARCH-014 checks every matching fn declaration and requires tier 0 path coverage", () => {
+  const duplicate = src([
+    "#[cfg(unix)]",
+    "fn decide() {}",
+    "#[cfg(windows)]",
+    "fn decide() {",
+    "    let _ = grdr_lake::open();",
+    "}",
+  ]);
+  const errors = tier0Errors(duplicate, {});
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /names grdr_lake/);
+
+  const uncovered = validateTier0NoPort(
+    { forbidden: TIER0_FORBIDDEN, handler: [{ file: TIER0_FILE, name: "decide", path: "/a" }] },
+    [{ file: TIER0_FILE, content: "fn decide() {}\n" }],
+    [{ name: "decide", tier: 0, paths: ["/a", "/b"] }],
+  );
+  assert.equal(uncovered.length, 1);
+  assert.match(uncovered[0], /path \/b has no handler entry/);
 });

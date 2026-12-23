@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+// Multi-cell organisation routing: a lookup service that never proxies traffic (design/21 section 3).
+syntax = "proto3";
+
+package grdr.fleet.v1alpha1;
+
+import "grdr/common/v1alpha1/options.proto";
+
+// A signed answer to which cell hosts an organisation. Any cache may hold it for ttl_s seconds.
+message Route {
+  reserved 900 to 999;
+  // Organisation the route answers for; part of the signed bytes so a route cannot be replayed for another.
+  string organisation_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // Cell that hosts the organisation's home shard.
+  string cell_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Origin clients call for that cell.
+  string cell_origin = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Region of the cell, fixed when the organisation was created.
+  string region = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Revision of the directory the route was read from.
+  uint64 directory_rev = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Seconds a client may cache the route.
+  uint32 ttl_s = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Unix time in seconds at which the route was signed.
+  int64 issued_at_s = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Identifier of the router key that signed the route.
+  string key_id = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Base64 Ed25519 signature over the other fields.
+  string signature = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+}
+
+// Request for LookupOrganisationRoute.
+message LookupOrganisationRouteRequest {
+  reserved 900 to 999;
+  // Organisation to route.
+  string organisation_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+}
+
+// Response for LookupOrganisationRoute.
+message LookupOrganisationRouteResponse {
+  reserved 900 to 999;
+  // Signed route of the organisation. An unknown organisation is answered with not_found.
+  Route route = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+}
+
+// Request for LookupProviderRoutes.
+message LookupProviderRoutesRequest {
+  reserved 900 to 999;
+  // Provider whose member organisations to route.
+  string provider_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+}
+
+// Response for LookupProviderRoutes.
+message LookupProviderRoutesResponse {
+  reserved 900 to 999;
+  // One signed route per member organisation, merged on organisation_id across every directory shard.
+  repeated Route routes = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Directory shards that did not answer in time; their members are missing from routes.
+  repeated string unavailable_shards = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+}
+
+// Organisation and provider routing. Served only by the router target.
+service RouterService {
+  // Returns the signed route of one organisation.
+  rpc LookupOrganisationRoute(LookupOrganisationRouteRequest) returns (LookupOrganisationRouteResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  // Returns the signed routes of a provider's organisations, one per member.
+  rpc LookupProviderRoutes(LookupProviderRoutesRequest) returns (LookupProviderRoutesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}

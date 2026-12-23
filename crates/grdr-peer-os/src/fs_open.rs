@@ -365,18 +365,18 @@ pub fn sync_parent_dir(_dir: &Path) -> Result<(), PeerError> {
 }
 
 #[cfg(unix)]
-pub(crate) fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+pub fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
 #[cfg(windows)]
-pub(crate) fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+pub fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt as _;
     meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(crate) fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+pub fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
