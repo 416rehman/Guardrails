@@ -204,7 +204,7 @@ async fn etag(app: &Router) -> String {
 
 fn stage(summary: &str) -> Value {
     serde_json::to_value(StageConfigRevisionRequest {
-        capture_level: "metadata-only".into(),
+        capture_level: "metadata".into(),
         privacy_profile: "standard".into(),
         retention_preset: "default".into(),
         otlp_enabled: false,

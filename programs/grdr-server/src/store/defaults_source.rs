@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use grdr_comply::{
-    PrivacyCeilingProfile, RetentionPreset, parse_privacy_profile, parse_retention_preset,
-    retention_preset_str,
+    CaptureLevel, PrivacyCeilingProfile, RetentionPreset, parse_privacy_profile,
+    parse_retention_preset, retention_preset_str,
 };
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
 use grdr_model::{CodedError, IdentityMode};
@@ -134,7 +134,7 @@ pub(crate) fn record_compliance_policy_sources(
     comp: &mut ComplianceGovernanceState,
     prev_profile: PrivacyCeilingProfile,
     prev_presets: &[RetentionPreset],
-    prev_capture: &str,
+    prev_capture: CaptureLevel,
 ) {
     if comp.privacy_profile != prev_profile {
         comp.field_sources
@@ -260,7 +260,7 @@ pub(crate) fn operator_setting_sources_proto(
     vec![
         pick(
             "capture.operator_ceiling",
-            revised && op.capture_level != defaults.config.capture.operator_ceiling,
+            revised && op.capture_level != defaults.config.capture.operator_ceiling.as_str(),
             op.capture_level.clone(),
         ),
         pick(
@@ -420,7 +420,7 @@ mod tests {
             &org_override,
             concat!(
                 "[install]\ndefault_residency_zone = \"uk-london\"\n",
-                "[capture]\nlevel = \"metadata-only\"\noperator_ceiling = \"metadata-and-signals\"\n",
+                "[capture]\nlevel = \"metadata\"\noperator_ceiling = \"redacted_arguments\"\n",
                 "[baseline]\nrelease_channel = \"canary\"\n",
                 "[deployment_key]\ndefault_profile = \"user\"\ndefault_wave = \"wave-canary\"\ndefault_max_uses = 25\ndefault_ttl_days = 14\n",
             ),
@@ -453,7 +453,7 @@ mod tests {
             .await
             .expect("operator state");
         let rt = op_state.runtime_config.expect("runtime config");
-        assert_eq!(rt.capture_level, "metadata-and-signals");
+        assert_eq!(rt.capture_level, "redacted_arguments");
         assert_eq!(rt.privacy_profile, "standard");
         assert_eq!(rt.retention_preset, "eu-ai-act-deployer");
         assert!(!rt.otlp_enabled);
@@ -465,7 +465,7 @@ mod tests {
         let ret = ws.retention.expect("retention");
         assert_eq!(ret.privacy_profile, "standard");
         assert_eq!(ret.presets, vec!["eu-ai-act-deployer"]);
-        assert_eq!(ret.capture_level, "metadata-only");
+        assert_eq!(ret.capture_level, "metadata");
         let preset_src = ws
             .setting_sources
             .iter()

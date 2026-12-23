@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use grdr_export::redaction::RedactionPolicy;
+use grdr_model::enrolment::CaptureLevel;
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, AuditEntry,
     ControlPoint, DecisionReceipt, Finding, FindingClass, FindingLifecycle, FindingSeverity,
@@ -24,10 +25,10 @@ const ORG_B: &str = "org-b";
 const SECRET_TOKEN: &str = "Bearer sk-live-secret-token-value";
 const SECRET_NOTE: &str = "used Bearer sk-live-secret-token-value from /home/ada/.ssh/id_rsa";
 
-fn set_capture(data: &mut StoreData, org: &str, level: &str) {
+fn set_capture(data: &mut StoreData, org: &str, level: CaptureLevel) {
     ensure_compliance_seeded_for(data, org, Timestamp::UNIX_EPOCH);
     if let Some(c) = data.surfaces.compliance_by_org.get_mut(org) {
-        c.capture_level = level.to_owned();
+        c.capture_level = level;
     }
 }
 
@@ -261,8 +262,8 @@ async fn each_organisation_downloads_and_streams_only_its_own_records() {
             .entry(ORG_A.into())
             .or_default()
             .identity_mode = IdentityMode::Pseudonymous;
-        set_capture(data, ORG_A, "metadata-only");
-        set_capture(data, ORG_B, "metadata-and-signals");
+        set_capture(data, ORG_A, CaptureLevel::Metadata);
+        set_capture(data, ORG_B, CaptureLevel::RedactedArguments);
     })
     .await;
 
@@ -312,7 +313,7 @@ async fn each_organisation_downloads_and_streams_only_its_own_records() {
 #[tokio::test]
 async fn a_download_and_a_stream_write_the_same_bytes_across_action_classes() {
     let state = state_with(|data| {
-        set_capture(data, ORG_A, "metadata-and-signals");
+        set_capture(data, ORG_A, CaptureLevel::RedactedArguments);
         seed_with_class(data, "exec", ORG_A, ActionClass::Exec, None);
         seed_with_class(data, "file", ORG_A, ActionClass::FileWrite, None);
         seed_with_class(data, "conn", ORG_A, ActionClass::NetConnect, None);
@@ -340,7 +341,7 @@ async fn a_download_and_a_stream_write_the_same_bytes_across_action_classes() {
 #[tokio::test]
 async fn a_download_and_a_stream_redact_secrets_paths_approvals_and_policy_changes() {
     let state = state_with(|data| {
-        set_capture(data, ORG_A, "metadata-and-signals");
+        set_capture(data, ORG_A, CaptureLevel::RedactedArguments);
         let chg = policy_change(
             "a",
             "admin-a@example.test",

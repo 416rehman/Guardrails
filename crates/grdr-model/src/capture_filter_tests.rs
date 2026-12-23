@@ -6,8 +6,7 @@ use std::collections::BTreeSet;
 use grdr_crypto::{encode_lower_hex, hmac_sha256};
 use grdr_proto::api::activity::{QueryCellKind, QueryCellValue, QueryRow, StringList};
 use grdr_proto::canonical::common_types::{
-    ActionOutcome, ActionPhase, ActorKind, CaptureLevel as ProtoCaptureLevel, Lane, ProtoTimestamp,
-    Redaction, ResolutionKind,
+    ActionOutcome, ActionPhase, ActorKind, Lane, ProtoTimestamp, Redaction, ResolutionKind,
 };
 use grdr_proto::canonical::entity::Principal;
 use grdr_proto::canonical::event::{
@@ -16,8 +15,8 @@ use grdr_proto::canonical::event::{
 };
 use grdr_proto::canonical::telemetry_action::action;
 use grdr_schema::capture::{
-    CaptureDisposition, CaptureLevelSpec, PendingReclassificationHold, ReclassHoldKind,
-    find_capture_level,
+    CaptureDisposition, CaptureLevel, CaptureLevelSpec, PendingReclassificationHold,
+    ReclassHoldKind, find_capture_level,
 };
 use grdr_schema::registry::{
     REGISTERED_EMPTY_MESSAGES, REGISTERED_FIELDS, RegistryFieldSpec, RegistryMapSpec,
@@ -84,7 +83,7 @@ fn sample_event(detail: action::Detail) -> Event {
             attribution: None,
             source: None,
             integrity: None,
-            capture_level: ProtoCaptureLevel::Metadata as i32,
+            capture_level: i32::from(CaptureLevel::Metadata.rank()),
             redaction: None,
         }),
         payload: Some(event_payload::Payload::Action(Action {

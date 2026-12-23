@@ -103,7 +103,7 @@ pub(crate) fn build_server_ropa_doc(
             dpo_contact: dpo.to_owned(),
             org_region: "local-deployment".to_owned(),
             judge_region: "local-only".to_owned(),
-            capture_level: comp.capture_level.clone(),
+            capture_level: comp.capture_level.as_str().to_owned(),
             data_categories: vec![
                 "pseudonymous-action-metadata".to_owned(),
                 "signed-decision-receipts".to_owned(),
@@ -179,8 +179,8 @@ pub(crate) fn build_server_privacy_docs(
     let policy = resolve_policy_for_comp(comp, tenant_id)?;
     let sched = schedule_capture_change(
         comp.privacy_profile,
-        CaptureLevel::MetadataOnly,
-        CaptureLevel::MetadataAndSignals,
+        CaptureLevel::Metadata,
+        CaptureLevel::RedactedArguments,
         now,
     )
     .map_err(comply_to_coded)?;
@@ -208,10 +208,10 @@ pub(crate) fn build_server_privacy_docs(
     let cfg = PrivacyDocConfig {
         organisation: tenant_id.to_owned(),
         profile: comp.privacy_profile,
-        capture_level: comp.capture_level.clone(),
+        capture_level: comp.capture_level.as_str().to_owned(),
         retention_summary: format!(
             "capture={} | profile={:?} | {}d activity / {}d audit / {}d max backup age-out",
-            comp.capture_level,
+            comp.capture_level.as_str(),
             comp.privacy_profile,
             policy.activity_days,
             policy.audit_days,
@@ -352,14 +352,6 @@ fn count_oversight_reviewers(data: &StoreData, audit: &[AuditEntry], tenant_id: 
     reviewers.len()
 }
 
-pub(crate) fn capture_level_str(level: CaptureLevel) -> &'static str {
-    match level {
-        CaptureLevel::MetadataOnly => "metadata-only",
-        CaptureLevel::MetadataAndSignals => "metadata-and-signals",
-        CaptureLevel::ContentGrantOnly => "content-grant-only",
-    }
-}
-
 pub(crate) fn activate_due_capture_change(
     comp: &mut ComplianceGovernanceState,
     now: Timestamp,
@@ -370,7 +362,7 @@ pub(crate) fn activate_due_capture_change(
         return None;
     }
     let activated = comp.pending_capture_change.take()?;
-    comp.capture_level = activated.target_capture_level.clone();
+    comp.capture_level = activated.target_capture_level;
     Some(activated)
 }
 
@@ -395,7 +387,7 @@ pub(crate) fn activate_due_capture_and_audit(
             actor: pending.actor,
             summary: format!(
                 "Activated scheduled capture increase to `{}` after advance notice",
-                pending.target_capture_level
+                pending.target_capture_level.as_str()
             ),
             target: "compliance-capture".to_owned(),
             org_id: pending.organisation.or_else(|| Some(tenant_id.to_owned())),
@@ -408,11 +400,11 @@ pub(crate) fn extend_pending_capture_for_works_council(
     comp: &mut ComplianceGovernanceState,
     now: Timestamp,
 ) -> Result<Option<String>, CodedError> {
-    let prev_cap = parse_capture_level(&comp.capture_level).unwrap_or(CaptureLevel::MetadataOnly);
+    let prev_cap = comp.capture_level;
     let Some(ref mut pending) = comp.pending_capture_change else {
         return Ok(None);
     };
-    let target_cap = parse_capture_level(&pending.target_capture_level)?;
+    let target_cap = pending.target_capture_level;
     let orig_req = pending.requested_at.parse::<Timestamp>().unwrap_or(now);
     let sched = schedule_capture_change(
         grdr_comply::PrivacyCeilingProfile::WorksCouncil,
@@ -474,14 +466,12 @@ pub(crate) fn validate_live_incident_and_finding_refs(
 }
 
 pub(crate) fn parse_capture_level(raw: &str) -> Result<CaptureLevel, CodedError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "metadata-only" | "metadata_only" => Ok(CaptureLevel::MetadataOnly),
-        "metadata-and-signals" | "metadata_and_signals" => Ok(CaptureLevel::MetadataAndSignals),
-        "content-grant-only" | "content_grant_only" => Ok(CaptureLevel::ContentGrantOnly),
-        _ => Err(CodedError::new(
+    CaptureLevel::from_name(raw.trim()).ok_or_else(|| {
+        let accepted: Vec<&str> = CaptureLevel::ALL.iter().map(|l| l.as_str()).collect();
+        CodedError::new(
             CODE_INVALID_INPUT,
             format!("Unsupported capture level `{raw}`."),
-            "Use `metadata-only`, `metadata-and-signals`, or `content-grant-only`.",
-        )),
-    }
+            format!("Use one of: {}.", accepted.join(", ")),
+        )
+    })
 }

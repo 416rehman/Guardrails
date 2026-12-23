@@ -7,6 +7,7 @@
 use std::collections::VecDeque;
 use std::net::IpAddr;
 
+use grdr_model::enrolment::CaptureLevel;
 use grdr_wire::WireError;
 use grdr_wire::checkin_reply::verify_checkin_reply;
 use grdr_wire::device_request::{INGEST_PATH, PENDING_COMMANDS_PATH, REPORT_UPDATE_PATH};
@@ -48,6 +49,7 @@ pub(crate) struct LiveEnv<'a> {
 /// The lane, destination and records of one spool flush.
 pub(crate) struct FlushRequest<'a> {
     pub(crate) lane: Lane,
+    pub(crate) capture_level: CaptureLevel,
     pub(crate) server_url: &'a str,
     pub(crate) resolved_ips: &'a [IpAddr],
     pub(crate) batch: &'a PackedPushBatch,
@@ -281,6 +283,7 @@ pub(crate) fn execute_live_flush_batch(
     } = env;
     let FlushRequest {
         lane,
+        capture_level,
         server_url,
         resolved_ips,
         batch,
@@ -288,7 +291,7 @@ pub(crate) fn execute_live_flush_batch(
     let verifier = verifier.ok_or_else(|| UplinkError::AckUnverified {
         reason: "offline-queued: awaiting pinned fleet trust anchor".to_owned(),
     })?;
-    let payload = build_ingest_batch_request(device_id, &batch.records)?;
+    let payload = build_ingest_batch_request(device_id, &batch.records, capture_level)?;
     let expected_count = payload
         .receipts
         .len()
@@ -544,7 +547,7 @@ mod tests {
             agent_name: "claude".to_string(),
             action_class: ActionClass::Exec,
             control_point: ControlPoint::Hook,
-            target: "echo ok".to_string(),
+            target: grdr_model::receipt_target_fingerprint("echo ok"),
             verdict: Verdict::Allow,
             would_be: None,
             rule_id: None,
@@ -568,7 +571,8 @@ mod tests {
             enqueued_mono_ms: 100,
             payload,
         };
-        let batch = build_ingest_batch_request("dev-1", &[rec]).expect("build IngestBatchRequest");
+        let batch = build_ingest_batch_request("dev-1", &[rec], CaptureLevel::default())
+            .expect("build IngestBatchRequest");
         assert_eq!(batch.device_id, "dev-1");
         assert_eq!(batch.receipts.len(), 1);
         assert!(batch.attempts.is_empty());

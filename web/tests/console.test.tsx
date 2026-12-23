@@ -625,7 +625,7 @@ function installFetchMock(opts?: {
         runtime_config: {
           revision_id: "rev-0001",
           version: 1,
-          capture_level: "metadata-only",
+          capture_level: "metadata",
           privacy_profile: "standard",
           retention_preset: "default",
           hot_days: 30,

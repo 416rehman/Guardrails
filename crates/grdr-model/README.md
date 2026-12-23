@@ -19,6 +19,7 @@ Everyone who writes Rust in this repository, and anyone embedding the decision e
 - Signing helpers for Receipts and a coded error type (`CodedError`).
 - Bounded multi-layer payload decoding (`decode`, `decode_layers`, `deflate`), deterministic secret detection (`secret_markers`), and untrusted-text redaction (`redaction`, `log_safe`).
 - Schema-driven two-stage capture filtering (`capture_filter`) enforcing field dispositions (`withheld`, `redacted`, `digest_only`, `pseudonymous`, `full`) and emitting `Redaction` metadata.
+- Content capture for uploaded attempts and receipts (`content_capture`): the one filter the device runs before upload and the server runs on receipt. The field registry says which fields are content and the capture level says what happens to them. A secret is never stored, even at `full_content`. A value that already is a fingerprint passes at every level, so a signed receipt is checked and never rewritten.
 
 ## Use it
 

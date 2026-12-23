@@ -7,9 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use grdr_kit_schema::serde_kit::WireEnumCodec;
 use grdr_kit_schema::{
     ActionOutcome, ActionPhase, AgentDetected, AgentDiscoveryKind, AgentRemovalReason,
-    AgentRemoved, CaptureLevel, ChannelKind, ControlPoint, CredAction, CredentialClass, ExecAction,
-    ExecutableRef, FileAccess, FileAccessOperation, FileAction, GapReason, KitEnvelope, KitEvent,
-    KitHealth, KitHealthKind, KitIdentity, KitSourceDegradationReason, KitSourceGap,
+    AgentRemoved, CaptureLevelWire, ChannelKind, ControlPoint, CredAction, CredentialClass,
+    ExecAction, ExecutableRef, FileAccess, FileAccessOperation, FileAction, GapReason, KitEnvelope,
+    KitEvent, KitHealth, KitHealthKind, KitIdentity, KitSourceDegradationReason, KitSourceGap,
     KitSourceStatus, McpAction, McpCall, McpMethod, NetAction, NetworkEgress, NetworkEgressKind,
     PathClass, PathRef, PromptSubmitted, ProtoTimestamp, ProvenanceKind, Redaction, SecretAccess,
     SecretStoreKind, SessionEndReason, SessionEnded, SessionStartReason, SessionStarted, Source,
@@ -19,6 +19,8 @@ use prost::Message as _;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
+
+const CAPTURE_METADATA: i32 = 1;
 
 const PROTO_BINPB: &[u8] = include_bytes!("../../grdr-proto/descriptors/proto.binpb");
 
@@ -725,7 +727,7 @@ where
     Ok(())
 }
 
-fn check_enum_parity<E: WireEnumCodec + TryFrom<i32>>(
+fn check_enum_parity<E: WireEnumCodec>(
     full_name: &str,
     enums: &BTreeMap<String, &RawEnumDescriptor>,
     opts: &OptionTags,
@@ -746,7 +748,7 @@ fn check_enum_parity<E: WireEnumCodec + TryFrom<i32>>(
     for val in &desc.value {
         let vname = val.name.as_deref().ok_or("missing enum value name")?;
         let num = val.number.ok_or("missing enum value number")?;
-        if E::try_from(num).is_err() {
+        if E::to_wire_str(num).is_none() {
             return Err(format!(
                 "{full_name}.{vname} ({num}) missing from Rust enum"
             ));
@@ -972,7 +974,7 @@ fn kit_schema_messages_match_proto_binpb_tags_types_and_options() -> Result<(), 
         monotonic_ns: 42_000,
         seq: 7,
         source: Some(source.clone()),
-        capture_level: CaptureLevel::Metadata as i32,
+        capture_level: CAPTURE_METADATA,
         redaction: Some(redaction.clone()),
     };
     let identity = KitIdentity {
@@ -1452,7 +1454,12 @@ fn kit_enums_match_proto_binpb_wire_names() -> Result<(), String> {
         &opts,
         true,
     )?;
-    check_enum_parity::<CaptureLevel>("grdr.common.v1alpha1.CaptureLevel", &enums, &opts, true)?;
+    check_enum_parity::<CaptureLevelWire>(
+        "grdr.common.v1alpha1.CaptureLevel",
+        &enums,
+        &opts,
+        true,
+    )?;
     check_enum_parity::<ActionPhase>("grdr.common.v1alpha1.ActionPhase", &enums, &opts, true)?;
     check_enum_parity::<ActionOutcome>("grdr.common.v1alpha1.ActionOutcome", &enums, &opts, true)?;
     check_enum_parity::<PathClass>("grdr.common.v1alpha1.PathClass", &enums, &opts, true)?;

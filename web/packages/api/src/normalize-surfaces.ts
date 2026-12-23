@@ -380,7 +380,7 @@ export function normOperatorConfig(raw: RawRecord): OperatorRuntimeConfig {
   return {
     revision_id: str(raw.revisionId ?? raw.revision_id),
     version: num(raw.version, 1),
-    capture_level: str(raw.captureLevel ?? raw.capture_level, "metadata-only"),
+    capture_level: str(raw.captureLevel ?? raw.capture_level),
     privacy_profile: str(raw.privacyProfile ?? raw.privacy_profile, "standard"),
     retention_preset: str(raw.retentionPreset ?? raw.retention_preset, "default"),
     hot_days: num(raw.hotDays ?? raw.hot_days, 30),

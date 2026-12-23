@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 
 use grdr_crypto::{SigningKeypair, verify_bytes};
-use grdr_model::enrolment::{DeviceAdmission, validate_server_fields};
+use grdr_model::enrolment::{CaptureLevel, DeviceAdmission, validate_server_fields};
 use grdr_model::proto_conv::{
     device_to_proto, grant_to_proto, key_to_proto, kill_switch_to_proto, pack_to_proto,
     proto_to_device, proto_to_grant, proto_to_key, proto_to_kill_switch, proto_to_pack,
@@ -134,6 +134,7 @@ pub fn checkin_reply_to_proto(reply: &DeviceCheckinResponse) -> pb::DeviceChecki
             admission: admission_name(e.admission).to_owned(),
             readers: e.readers.clone(),
             locked_rules: e.locked_rules.clone(),
+            capture_level: e.capture_level.as_str().to_owned(),
         }),
         org_intel_packs: reply
             .org_intel_packs
@@ -165,11 +166,18 @@ fn admission_from_name(name: &str) -> Result<DeviceAdmission, WireError> {
 fn decode_enrolment(raw: pb::DeviceEnrolment) -> Result<DeviceEnrolment, WireError> {
     validate_server_fields(&raw.org_id, &raw.readers, &raw.locked_rules)
         .map_err(|e| WireError::Codec(format!("check-in reply enrolment invalid: {e}")))?;
+    let capture_level = if raw.capture_level.is_empty() {
+        CaptureLevel::default()
+    } else {
+        CaptureLevel::from_name(&raw.capture_level)
+            .ok_or_else(|| WireError::Codec("check-in reply capture level is not known".into()))?
+    };
     Ok(DeviceEnrolment {
         admission: admission_from_name(&raw.admission)?,
         org_id: raw.org_id,
         readers: raw.readers,
         locked_rules: raw.locked_rules,
+        capture_level,
     })
 }
 
@@ -284,6 +292,7 @@ mod tests {
                 admission: DeviceAdmission::Pending,
                 readers: vec!["Security team".into()],
                 locked_rules: vec!["essentials.no-secret-exfil".into()],
+                capture_level: CaptureLevel::RedactedArguments,
             }),
             org_intel_packs: vec![org_intel],
         }

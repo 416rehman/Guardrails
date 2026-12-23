@@ -5,8 +5,8 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_comply::{
-    DrillDownAuditRecord, NoticeLocale, OversightQualityReport, PrivacyCeilingProfile,
-    RecordOfProcessing, format_utc_quarter, parse_privacy_profile,
+    CaptureLevel, DrillDownAuditRecord, NoticeLocale, OversightQualityReport,
+    PrivacyCeilingProfile, RecordOfProcessing, format_utc_quarter, parse_privacy_profile,
     validate_purpose_bound_drill_down,
 };
 use grdr_export::redaction::{RedactionPolicy, redact_untrusted_text};
@@ -64,7 +64,7 @@ impl AppState {
             ensure_compliance_seeded_for(&mut guard, tenant_id, now);
             let prev_snapshot = guard
                 .compliance_for(tenant_id)
-                .map(|c| (c.capture_level.clone(), c.pending_capture_change.clone()));
+                .map(|c| (c.capture_level, c.pending_capture_change.clone()));
             let audit_len_before = guard.audit.len();
             if ops::activate_due_capture_and_audit(&mut guard, tenant_id, now)
                 && let Err(err) = self.persist_store(&guard)
@@ -182,7 +182,7 @@ impl AppState {
                     actor: pending.actor,
                     summary: format!(
                         "Activated scheduled capture increase to `{}` after advance notice",
-                        pending.target_capture_level
+                        pending.target_capture_level.as_str()
                     ),
                     target: "compliance-capture".to_owned(),
                     org_id: pending
@@ -212,7 +212,6 @@ impl AppState {
             ));
         }
 
-        let requested_capture_str = requested_capture.map(|c| ops::capture_level_str(c).to_owned());
         let actor = auth.principal_id.clone();
         if is_downgrade {
             let staged_summary = policy::stage_or_complete_downgrade(
@@ -223,7 +222,7 @@ impl AppState {
                     auth,
                     presets: &presets,
                     caller_basis: &caller_basis,
-                    requested_capture_str: &requested_capture_str,
+                    requested_capture,
                     now,
                 },
             )?;
@@ -253,11 +252,11 @@ impl AppState {
         }
 
         let mut notice_note = String::new();
-        let mut effective_capture = self.defaults.config.capture.level.clone();
+        let mut effective_capture = CaptureLevel::default();
         if let Some(comp) = guard.compliance_mut(&auth.tenant_id) {
             let prev_profile = comp.privacy_profile;
             let prev_presets = comp.presets.clone();
-            let prev_capture = comp.capture_level.clone();
+            let prev_capture = comp.capture_level;
             notice_note = policy::apply_capture_schedule_update(
                 comp,
                 &auth.tenant_id,
@@ -270,8 +269,8 @@ impl AppState {
             comp.presets = presets;
             comp.override_legal_basis = caller_basis;
             comp.recorded_legal_bases.extend(recorded_updates);
-            record_compliance_policy_sources(comp, prev_profile, &prev_presets, &prev_capture);
-            effective_capture = comp.capture_level.clone();
+            record_compliance_policy_sources(comp, prev_profile, &prev_presets, prev_capture);
+            effective_capture = comp.capture_level;
             comp.disclosures.insert(
                 0,
                 DisclosureRecord {
@@ -291,7 +290,7 @@ impl AppState {
             );
         }
 
-        let summary = retention_summary_from_policy(&resolved, &effective_capture);
+        let summary = retention_summary_from_policy(&resolved, effective_capture);
         guard.audit.insert(
             0,
             AuditEntry {

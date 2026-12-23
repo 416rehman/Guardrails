@@ -35,7 +35,7 @@ async fn stage(state: &AppState, privacy_profile: &str) -> String {
     let (staged, _) = state
         .stage_config_revision(
             StageConfigRevisionRequest {
-                capture_level: "metadata-only".into(),
+                capture_level: "metadata".into(),
                 privacy_profile: privacy_profile.into(),
                 retention_preset: "default".into(),
                 otlp_enabled: false,

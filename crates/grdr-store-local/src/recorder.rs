@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use grdr_schema::capture::{CaptureDisposition, CaptureLevel};
 use rusqlite::{Connection, params};
 use thiserror::Error;
 
@@ -34,13 +35,6 @@ pub enum RecorderError {
     Compression(#[from] ZstdFrameError),
     #[error("GRDR-LSTORE-0016: invalid recorder query or TTL argument: {detail}")]
     InvalidArgument { detail: String },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RecorderCaptureLevel {
-    MetadataOnly,
-    Redacted,
-    Full,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -243,7 +237,7 @@ impl FlightRecorderDb {
             until_unix_s,
             session_id,
             limit,
-            RecorderCaptureLevel::Full,
+            CaptureLevel::FullContent,
         )
     }
 
@@ -253,7 +247,7 @@ impl FlightRecorderDb {
         until_unix_s: i64,
         session_id: Option<&str>,
         limit: usize,
-        capture_level: RecorderCaptureLevel,
+        capture_level: CaptureLevel,
     ) -> Result<Vec<RecordedEntry>, RecorderError> {
         if until_unix_s < since_unix_s {
             return Err(RecorderError::InvalidArgument {
@@ -421,22 +415,30 @@ impl FlightRecorderDb {
     }
 }
 
+/// A recorded payload holds arguments and bodies together, so the stricter class rules it.
+fn recorded_payload_disposition(level: CaptureLevel) -> CaptureDisposition {
+    let spec = level.spec();
+    spec.content_argument.meet_strictest(spec.content_body)
+}
+
 fn push_filtered_row(
     results: &mut Vec<RecordedEntry>,
     cumulative_bytes: &mut usize,
-    capture_level: RecorderCaptureLevel,
+    capture_level: CaptureLevel,
     row: (i64, i64, String, String, String, Vec<u8>),
 ) -> Result<bool, RecorderError> {
     let (id, ts, lane, kind, session_id, zstd_blob) = row;
-    let payload = match capture_level {
-        RecorderCaptureLevel::MetadataOnly => Vec::new(),
-        RecorderCaptureLevel::Redacted => {
+    let payload = match recorded_payload_disposition(capture_level) {
+        CaptureDisposition::Redacted => {
             let decoded = decompress_zstd_frame(&zstd_blob, MAX_DECOMPRESSED_RECORD_BYTES)?;
             format!("[REDACTED:{}B]", decoded.len()).into_bytes()
         }
-        RecorderCaptureLevel::Full => {
+        CaptureDisposition::Full => {
             decompress_zstd_frame(&zstd_blob, MAX_DECOMPRESSED_RECORD_BYTES)?
         }
+        CaptureDisposition::Withheld
+        | CaptureDisposition::DigestOnly
+        | CaptureDisposition::Pseudonymous => Vec::new(),
     };
     let next_total = cumulative_bytes.saturating_add(payload.len());
     if !results.is_empty() && next_total > MAX_QUERY_TOTAL_BYTES {

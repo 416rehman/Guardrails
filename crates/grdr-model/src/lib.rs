@@ -23,6 +23,8 @@ mod catalogue_generated;
 #[cfg(feature = "runtime")]
 pub mod connect;
 #[cfg(feature = "runtime")]
+pub mod content_capture;
+#[cfg(feature = "runtime")]
 pub mod content_recognisers;
 #[cfg(feature = "runtime")]
 pub mod decode;

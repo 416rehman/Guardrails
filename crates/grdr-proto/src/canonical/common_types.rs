@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::proto_enum_codec;
+use crate::{proto_enum_codec, proto_enum_codec_from_table};
 
 #[derive(Clone, Copy, PartialEq, Eq, prost::Message)]
 pub struct ProtoTimestamp {
@@ -41,22 +41,15 @@ proto_enum_codec!(Lane, lane_serde, [
     Lane::Local => "LANE_LOCAL" | "local",
 ]);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
-#[repr(i32)]
-pub enum CaptureLevel {
-    Unspecified = 0,
-    Metadata = 1,
-    RedactedArguments = 2,
-    RedactedContent = 3,
-    FullContent = 4,
-}
-proto_enum_codec!(CaptureLevel, capture_level_serde, [
-    CaptureLevel::Unspecified => "CAPTURE_LEVEL_UNSPECIFIED",
-    CaptureLevel::Metadata => "CAPTURE_LEVEL_METADATA" | "metadata",
-    CaptureLevel::RedactedArguments => "CAPTURE_LEVEL_REDACTED_ARGUMENTS" | "redacted_arguments",
-    CaptureLevel::RedactedContent => "CAPTURE_LEVEL_REDACTED_CONTENT" | "redacted_content",
-    CaptureLevel::FullContent => "CAPTURE_LEVEL_FULL_CONTENT" | "full_content",
-]);
+/// Wire codec of the `capture_level` fields. The level itself is
+/// `grdr_schema::capture::CaptureLevel`, whose rank is the wire number; this crate only maps
+/// between the numbers and the names the generated enum table holds.
+pub struct CaptureLevelWire;
+proto_enum_codec_from_table!(
+    CaptureLevelWire,
+    capture_level_serde,
+    crate::common::enum_tables::CAPTURE_LEVEL_VALUES
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]

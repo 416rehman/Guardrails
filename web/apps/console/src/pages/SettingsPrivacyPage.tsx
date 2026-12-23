@@ -6,6 +6,7 @@ import {
   api,
   canUseBrowserPasskey,
   CONNECT_PATHS,
+  isCaptureLevelWidening,
   previewAction,
   type ComplianceWorkspaceResponse,
   type ConfigOption,
@@ -65,9 +66,7 @@ function readServerCaptureLevel(retention: RetentionStateSummary | undefined): s
   if ("capture_level" in retention && typeof retention.capture_level === "string") {
     return retention.capture_level;
   }
-  return retention.privacy_profile === "works-council" || retention.content_days === 0
-    ? "metadata-only"
-    : "metadata-and-signals";
+  return null;
 }
 
 function optionListWithCurrent(
@@ -121,9 +120,10 @@ export function SettingsPrivacyPage({
   const [policyDialog, setPolicyDialog] = useState<PolicyDialogState>({ kind: "closed" });
   const [phase, setPhase] = useState<PrivacyFeedbackPhase>({ kind: "idle" });
 
-  const serverCaptureLevel = readServerCaptureLevel(retention) ?? "metadata-only";
   const privacyProfile = policyDraft.privacyProfile ?? retention?.privacy_profile ?? "standard";
   const preset = policyDraft.preset ?? retention?.presets[0] ?? "default";
+  const serverCaptureLevel =
+    readServerCaptureLevel(retention) ?? ws?.config_options?.capture_levels[0]?.value ?? "";
   const captureLevel = policyDraft.captureLevel ?? serverCaptureLevel;
   const settingSources = policyDraft.latestSources ?? ws?.setting_sources ?? [];
   const privacySource = settingSourceMeta(settingSources, "privacy.profile");
@@ -136,7 +136,12 @@ export function SettingsPrivacyPage({
   const isDowngradingWorksCouncil =
     retention?.privacy_profile === "works-council" && privacyProfile === "standard";
   const isWideningCapture =
-    Boolean(retention) && serverCaptureLevel === "metadata-only" && captureLevel !== "metadata-only";
+    Boolean(retention) &&
+    isCaptureLevelWidening(
+      ws?.config_options?.capture_levels ?? [],
+      serverCaptureLevel,
+      captureLevel,
+    );
   const requiresEthicalStepUp = isDowngradingWorksCouncil || isWideningCapture;
   const passkeys = useConsolePasskeys();
   const noPasskeyRegistered = passkeys.kind === "ready" && passkeys.passkeys.length === 0;

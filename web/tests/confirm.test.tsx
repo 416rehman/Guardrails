@@ -345,7 +345,7 @@ describe("Server-checked confirmations web client and UI", () => {
     const baselineCfg = {
       revision_id: "cfg-rev-1",
       version: 1,
-      capture_level: "metadata-only",
+      capture_level: "metadata",
       privacy_profile: "standard",
       retention_preset: "default",
       hot_days: 30,
@@ -449,6 +449,19 @@ describe("Server-checked confirmations web client and UI", () => {
         overall_compatible: true,
         targets: [],
         drills: [],
+        config_options: {
+          install_profiles: [],
+          capture_levels: [],
+          operator_capture_levels: [
+            { value: "metadata", label: "Metadata only" },
+            { value: "redacted_arguments", label: "Metadata and signals" },
+            { value: "full_content", label: "Content grant only" },
+          ],
+          privacy_profiles: [],
+          retention_presets: [],
+          release_channels: [],
+          residency_zones: [],
+        },
       },
     };
 
@@ -550,7 +563,7 @@ describe("Server-checked confirmations web client and UI", () => {
         backup_days_max: 90,
         legal_basis: ["GDPR Art. 6(1)(c)"],
         conflict_note: "",
-        capture_level: "metadata-only",
+        capture_level: "metadata",
       },
       legal_holds: [],
       subject_requests: [],
@@ -586,7 +599,7 @@ describe("Server-checked confirmations web client and UI", () => {
       },
       config_options: {
         install_profiles: [],
-        capture_levels: [{ value: "metadata-only", label: "Metadata only" }],
+        capture_levels: [{ value: "metadata", label: "Metadata only" }],
         operator_capture_levels: [],
         privacy_profiles: [
           { value: "works-council", label: "Works council" },

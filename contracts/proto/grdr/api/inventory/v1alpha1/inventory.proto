@@ -267,6 +267,8 @@ message DeviceEnrolment {
   repeated string readers = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Rule ids the organisation locks on this machine.
   repeated string locked_rules = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Capture level the organisation has in force: the most this machine may upload.
+  string capture_level = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

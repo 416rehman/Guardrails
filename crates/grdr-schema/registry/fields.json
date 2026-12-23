@@ -4408,6 +4408,21 @@
       "repeated": false
     },
     {
+      "path": "grdr.api.inventory.v1alpha1.DeviceEnrolment.capture_level",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "DeviceEnrolment",
+      "field": "capture_level",
+      "number": 5,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false,
+      "type_name": null,
+      "scalar_type": "string",
+      "repeated": false
+    },
+    {
       "path": "grdr.api.inventory.v1alpha1.DeviceEnrolment.locked_rules",
       "package": "grdr.api.inventory.v1alpha1",
       "message": "DeviceEnrolment",

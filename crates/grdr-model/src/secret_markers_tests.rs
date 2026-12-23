@@ -127,6 +127,15 @@ fn auth_schemes_include_the_token_scheme() {
         pack.scrub("Authorization: token opaque-credential-1"),
         format!("Authorization: {}", pack.replacement)
     );
+    assert_eq!(
+        pack.scrub("deploy --token opaque-credential-1"),
+        format!("deploy --token {}", pack.replacement)
+    );
+    let ghp = format!("ghp_{}", "A1b2C3d4".repeat(5));
+    assert_eq!(
+        pack.scrub(&format!("deploy --token {ghp}")),
+        format!("deploy --token {}", pack.replacement)
+    );
 }
 
 #[test]

@@ -315,7 +315,7 @@ mod tests {
         OperatorConfigSnapshot {
             revision_id: format!("cfg-rev-{version}"),
             version,
-            capture_level: "metadata-only".to_owned(),
+            capture_level: "redacted_arguments".to_owned(),
             privacy_profile: "standard".to_owned(),
             retention_preset: "default".to_owned(),
             hot_days: 30,
@@ -406,7 +406,7 @@ mod tests {
         assert_eq!(applied.revision_id, "cfg-rev-2");
         snapshot.record(&applied).unwrap();
         let raw = std::fs::read_to_string(dir.join(RUNTIME_SETTINGS_FILE)).unwrap();
-        assert!(!raw.contains("metadata-only"));
+        assert!(!raw.contains("redacted_arguments"));
         assert_eq!(snapshot.load().unwrap(), Some(applied));
         let mut no_applied = governance(2);
         no_applied

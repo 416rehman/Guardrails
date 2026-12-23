@@ -1463,7 +1463,7 @@ pub(super) mod security_audit_e2e {
         let active = &state_json["runtime_config"];
 
         let stage_req = StageConfigRevisionRequest {
-            capture_level: "metadata-and-signals".into(),
+            capture_level: "redacted_arguments".into(),
             privacy_profile: active["privacy_profile"]
                 .as_str()
                 .unwrap_or("standard")

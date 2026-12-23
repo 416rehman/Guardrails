@@ -8,14 +8,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use grdr_schema::capture::CaptureLevel;
 use grdr_store_local::checkpoint::{
     AuditCheckpointPayload, CheckpointError, LaneCheckpointHead, load_and_verify_checkpoint,
     load_and_verify_checkpoint_checked, save_audit_checkpoint,
 };
 use grdr_store_local::crc32c::crc32c;
 use grdr_store_local::recorder::{
-    DEFAULT_RECORDER_TTL_SECS, FlightRecorderDb, MAX_DECOMPRESSED_RECORD_BYTES,
-    RecorderCaptureLevel, RecorderError,
+    DEFAULT_RECORDER_TTL_SECS, FlightRecorderDb, MAX_DECOMPRESSED_RECORD_BYTES, RecorderError,
 };
 use grdr_store_local::spool::{SegmentedSpool, SpoolPolicy};
 use grdr_store_local::spool_io::{
@@ -377,15 +377,10 @@ fn run_recorder_ttl_gaps() -> Result<(), Box<dyn Error>> {
     if fresh.len() != 1 || first_fresh.payload != b"fresh-payload" {
         return Err("unexpected fresh query results".into());
     }
-    let meta_only = db.query_events_at_level(
-        0,
-        now + 100,
-        Some("sess-new"),
-        10,
-        RecorderCaptureLevel::MetadataOnly,
-    )?;
+    let meta_only =
+        db.query_events_at_level(0, now + 100, Some("sess-new"), 10, CaptureLevel::Metadata)?;
     if meta_only.first().is_none_or(|r| !r.payload.is_empty()) {
-        return Err("MetadataOnly capture must withhold payload".into());
+        return Err("Metadata capture must withhold payload".into());
     }
     if db.list_gaps()?.len() != 1 {
         return Err("expected 1 gap row".into());

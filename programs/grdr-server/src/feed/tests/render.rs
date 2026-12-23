@@ -28,7 +28,7 @@ fn an_exported_record_keeps_its_ids_and_title_but_not_the_raw_target() {
         &crate::store::OperatorConfigSnapshot {
             revision_id: "rev-1".to_owned(),
             version: 1,
-            capture_level: "metadata-and-signals".to_owned(),
+            capture_level: "redacted_arguments".to_owned(),
             privacy_profile: "standard".to_owned(),
             retention_preset: "default".to_owned(),
             hot_days: 30,
@@ -51,7 +51,7 @@ fn an_exported_record_keeps_its_ids_and_title_but_not_the_raw_target() {
         jiff::Timestamp::UNIX_EPOCH,
     );
     if let Some(c) = data.surfaces.compliance_by_org.get_mut(DEFAULT_TENANT) {
-        c.capture_level = "metadata-and-signals".to_owned();
+        c.capture_level = grdr_model::enrolment::CaptureLevel::RedactedArguments;
     }
     data.findings.push(finding("fnd_1", FindingSeverity::High));
     let events = events_of(&data);

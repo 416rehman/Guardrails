@@ -506,6 +506,40 @@ mod tests {
     }
 
     #[test]
+    fn capture_level_is_the_one_ranked_type_of_the_capture_file() {
+        let names: Vec<&str> = capture::CAPTURE_LEVELS.iter().map(|l| l.name).collect();
+        let levels: Vec<&str> = capture::CaptureLevel::ALL
+            .iter()
+            .map(|l| l.as_str())
+            .collect();
+        assert_eq!(levels, names);
+        for pair in capture::CaptureLevel::ALL.windows(2) {
+            assert!(pair[0] < pair[1]);
+        }
+        for level in capture::CaptureLevel::ALL {
+            assert_eq!(
+                capture::CaptureLevel::from_name(level.as_str()),
+                Some(level)
+            );
+            assert_eq!(capture::CaptureLevel::from_rank(level.rank()), Some(level));
+            assert_eq!(level.spec().rank, level.rank());
+            let json = serde_json::to_string(&level).expect("encode");
+            assert_eq!(json, format!("\"{}\"", level.as_str()));
+            assert_eq!(
+                serde_json::from_str::<capture::CaptureLevel>(&json).ok(),
+                Some(level)
+            );
+        }
+        assert_eq!(
+            capture::CaptureLevel::default().as_str(),
+            capture::DEFAULT_CAPTURE_LEVEL
+        );
+        assert_eq!(capture::CaptureLevel::from_name("structural"), None);
+        assert_eq!(capture::CaptureLevel::from_rank(0), None);
+        assert!(serde_json::from_str::<capture::CaptureLevel>("\"metadata-only\"").is_err());
+    }
+
+    #[test]
     fn capture_disposition_meet_strictest_enforces_privacy_lattice() {
         use capture::CaptureDisposition::{DigestOnly, Full, Pseudonymous, Redacted, Withheld};
 

@@ -13,7 +13,6 @@ use grdr_comply::{CaptureLevel, PrivacyCeilingProfile, RetentionPreset, parse_re
 use grdr_model::{CodedError, IdentityMode, OrgPrivacyConfig};
 use grdr_proto::common::CollectionKind;
 
-use super::surfaces_comply::ops::{capture_level_str, parse_capture_level};
 use super::surfaces_types::{
     ComplianceGovernanceState, OperatorConfigSnapshot, OperatorGovernanceState,
 };
@@ -155,7 +154,7 @@ impl OperatorCeiling {
     /// What a replica enforces when it cannot confirm the applied configuration.
     pub(crate) const MOST_PRIVATE: Self = Self {
         works_council: true,
-        max_capture: CaptureLevel::MetadataOnly,
+        max_capture: CaptureLevel::Metadata,
         telemetry_export: false,
         default_preset: RetentionPreset::Default,
     };
@@ -165,8 +164,8 @@ impl OperatorCeiling {
     pub(crate) fn from_snapshot(cfg: &OperatorConfigSnapshot) -> Self {
         Self {
             works_council: cfg.privacy_profile != "standard",
-            max_capture: parse_capture_level(&cfg.capture_level)
-                .unwrap_or(CaptureLevel::MetadataOnly),
+            max_capture: CaptureLevel::from_name(&cfg.capture_level)
+                .unwrap_or(CaptureLevel::Metadata),
             telemetry_export: cfg.otlp_enabled,
             default_preset: parse_retention_preset(&cfg.retention_preset)
                 .unwrap_or(RetentionPreset::Default),
@@ -192,11 +191,8 @@ impl OperatorCeiling {
         }
     }
 
-    pub(crate) fn capture_level(self, tenant: &str) -> String {
-        match parse_capture_level(tenant) {
-            Ok(level) => capture_level_str(level.min(self.max_capture)).to_owned(),
-            Err(_) => capture_level_str(CaptureLevel::MetadataOnly).to_owned(),
-        }
+    pub(crate) fn capture_level(self, tenant: CaptureLevel) -> CaptureLevel {
+        tenant.min(self.max_capture)
     }
 
     pub(crate) fn telemetry_export(self, tenant_enabled: bool) -> bool {
@@ -212,7 +208,7 @@ impl OperatorCeiling {
     ) -> ComplianceGovernanceState {
         let mut effective = tenant.clone();
         effective.privacy_profile = self.privacy_profile(tenant.privacy_profile);
-        effective.capture_level = self.capture_level(&tenant.capture_level);
+        effective.capture_level = self.capture_level(tenant.capture_level);
         if tenant.presets.is_empty() {
             effective.presets = vec![self.default_preset];
             if let Ok(spec) = grdr_comply::preset_spec(self.default_preset) {
@@ -471,8 +467,7 @@ mod tests {
 
     #[test]
     fn operator_narrowing_wins_and_never_widens_a_tenant() {
-        let ceiling =
-            OperatorCeiling::from_snapshot(&snapshot("works-council", "metadata-only", false));
+        let ceiling = OperatorCeiling::from_snapshot(&snapshot("works-council", "metadata", false));
         let named = OrgPrivacyConfig {
             identity_mode: IdentityMode::Named,
             user_risk_scoring: true,
@@ -486,15 +481,17 @@ mod tests {
             ceiling.privacy_profile(PrivacyCeilingProfile::Standard),
             PrivacyCeilingProfile::WorksCouncil
         );
-        assert_eq!(ceiling.capture_level("content-grant-only"), "metadata-only");
+        assert_eq!(
+            ceiling.capture_level(CaptureLevel::FullContent),
+            CaptureLevel::Metadata
+        );
         assert!(!ceiling.telemetry_export(true));
 
-        let open =
-            OperatorCeiling::from_snapshot(&snapshot("standard", "content-grant-only", true));
+        let open = OperatorCeiling::from_snapshot(&snapshot("standard", "full_content", true));
         assert_eq!(open.privacy(&named), named);
         assert_eq!(
-            open.capture_level("metadata-and-signals"),
-            "metadata-and-signals"
+            open.capture_level(CaptureLevel::RedactedArguments),
+            CaptureLevel::RedactedArguments
         );
         assert!(!open.telemetry_export(false));
     }
@@ -531,7 +528,7 @@ mod tests {
         let (staged, _) = state
             .stage_config_revision(
                 StageConfigRevisionRequest {
-                    capture_level: "metadata-only".into(),
+                    capture_level: "metadata".into(),
                     privacy_profile: "works-council".into(),
                     retention_preset: "default".into(),
                     otlp_enabled: false,
@@ -671,7 +668,7 @@ mod tests {
         let first_applied = stage_and_apply(
             &a,
             "standard",
-            "content-grant-only",
+            "full_content",
             true,
             "Initial wide baseline",
         )
@@ -710,14 +707,14 @@ mod tests {
         );
 
         read_started.notified().await;
-        // Apply `metadata-and-signals` (distinct from `MOST_PRIVATE`'s `metadata-only`) while
+        // Apply `redacted_arguments` (distinct from `MOST_PRIVATE`'s `metadata`) while
         // the background sync read is paused mid-flight.
         let second_applied = stage_and_apply(
             &a,
             "standard",
-            "metadata-and-signals",
+            "redacted_arguments",
             true,
-            "Narrow to metadata-and-signals",
+            "Narrow to redacted_arguments",
         )
         .await;
         allow_finish.notify_one();
@@ -732,8 +729,10 @@ mod tests {
             "concurrent apply must not be overwritten with Stale"
         );
         assert_eq!(
-            guard.operator_ceiling().capture_level("content-grant-only"),
-            "metadata-and-signals"
+            guard
+                .operator_ceiling()
+                .capture_level(CaptureLevel::FullContent),
+            CaptureLevel::RedactedArguments
         );
         drop(guard);
 
@@ -780,8 +779,10 @@ mod tests {
             HeldCeiling::Current { version, .. } if version == rolled_back.high_water_mark
         ));
         assert_eq!(
-            guard.operator_ceiling().capture_level("content-grant-only"),
-            "content-grant-only"
+            guard
+                .operator_ceiling()
+                .capture_level(CaptureLevel::FullContent),
+            CaptureLevel::FullContent
         );
         drop(guard);
         let logged = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
@@ -815,8 +816,10 @@ mod tests {
         );
         assert!(!guard.operator_ceiling().telemetry_export(true));
         assert_eq!(
-            guard.operator_ceiling().capture_level("content-grant-only"),
-            "metadata-only"
+            guard
+                .operator_ceiling()
+                .capture_level(CaptureLevel::FullContent),
+            CaptureLevel::Metadata
         );
         drop(guard);
 
@@ -1147,7 +1150,7 @@ mod tests {
         let (staged_wide, _) = a
             .stage_config_revision(
                 StageConfigRevisionRequest {
-                    capture_level: "content-grant-only".into(),
+                    capture_level: "full_content".into(),
                     privacy_profile: "standard".into(),
                     retention_preset: "default".into(),
                     otlp_enabled: true,
@@ -1233,7 +1236,7 @@ mod tests {
             let (staged, _) = a
                 .stage_config_revision(
                     StageConfigRevisionRequest {
-                        capture_level: "metadata-only".into(),
+                        capture_level: "metadata".into(),
                         privacy_profile: "works-council".into(),
                         retention_preset: "default".into(),
                         otlp_enabled: false,
@@ -1285,7 +1288,7 @@ mod tests {
         stage_and_apply(
             &a,
             "standard",
-            "metadata-and-signals",
+            "redacted_arguments",
             false,
             "First applied revision",
         )
@@ -1297,7 +1300,7 @@ mod tests {
         let high = stage_and_apply(
             &a,
             "standard",
-            "content-grant-only",
+            "full_content",
             true,
             "Higher version wide ceiling",
         )
@@ -1329,7 +1332,7 @@ mod tests {
         let applied_after_restore = stage_and_apply(
             &a,
             "standard",
-            "content-grant-only",
+            "full_content",
             true,
             "Wide apply after restore",
         )
@@ -1369,7 +1372,7 @@ mod tests {
         let higher = stage_and_apply(
             &a,
             "standard",
-            "content-grant-only",
+            "full_content",
             true,
             "Advance above rollback backup",
         )
@@ -1496,8 +1499,10 @@ mod tests {
             "telemetry export is off on the other replica too"
         );
         assert_eq!(
-            guard.operator_ceiling().capture_level("content-grant-only"),
-            "metadata-only"
+            guard
+                .operator_ceiling()
+                .capture_level(CaptureLevel::FullContent),
+            CaptureLevel::Metadata
         );
         drop(guard);
         assert_ne!(
@@ -1529,6 +1534,9 @@ mod tests {
             ceiling.privacy_profile(PrivacyCeilingProfile::Standard),
             PrivacyCeilingProfile::WorksCouncil
         );
-        assert_eq!(ceiling.capture_level("content-grant-only"), "metadata-only");
+        assert_eq!(
+            ceiling.capture_level(CaptureLevel::FullContent),
+            CaptureLevel::Metadata
+        );
     }
 }

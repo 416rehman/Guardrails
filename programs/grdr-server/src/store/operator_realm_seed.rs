@@ -132,7 +132,7 @@ pub(crate) fn seeded_operator_governance(
     let baseline = OperatorConfigSnapshot {
         revision_id: "cfg-rev-1".to_owned(),
         version: 1,
-        capture_level: defaults.capture.operator_ceiling.clone(),
+        capture_level: defaults.capture.operator_ceiling.as_str().to_owned(),
         privacy_profile: profile_str(profile).to_owned(),
         retention_preset: preset_str(preset).to_owned(),
         hot_days: retention.hot_days,

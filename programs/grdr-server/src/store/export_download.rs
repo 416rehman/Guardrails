@@ -49,7 +49,9 @@ enum AuditJsonlRecord<'a> {
 pub(crate) fn export_redaction(data: &StoreData, org_id: &str) -> RedactionPolicy {
     match capture_level(data, org_id) {
         CaptureLevel::Metadata => RedactionPolicy::MetadataOnly,
-        CaptureLevel::Structural => RedactionPolicy::StrictP8,
+        CaptureLevel::RedactedArguments
+        | CaptureLevel::RedactedContent
+        | CaptureLevel::FullContent => RedactionPolicy::StrictP8,
     }
 }
 

@@ -16,7 +16,7 @@ Contributors and anyone embedding the decision engine. Operators change values b
 - The setup checklist of each persona from [`contracts/interface/setup.toml`](../../contracts/interface/setup.toml) (`setup::SetupLists`): step ids, language tokens and the stored fact that completes each step. A step resolves to done only when its fact reads `Met`, so a surface that cannot read a fact never shows it as done.
 - The cold tier port (`cold_store::ColdStore`) that the session hot caches in `grdr-session-join` spill to and `grdr-store-local` implements, so neither crate links the other.
 - The SCIM 2.0 contract from [`contracts/scim/`](../../contracts/scim/) (`scim::scim_contract`): protocol bounds, `ServiceProviderConfig`, resource types, schemas, filterable attributes and endpoints, which the server serves as discovery documents and uses to parse filters.
-- Data classes and capture levels that decide what a record may contain.
+- Data classes and capture levels that decide what a record may contain. `capture::CaptureLevel` is the one capture-level type of the product, generated from [`capture.toml`](capture.toml); every crate and program reads it from here, and its rank is the number the wire enum carries.
 - A registry of every field a rule can read.
 - `GRDR-SCHEMA-NNNN` error codes.
 

@@ -68,8 +68,10 @@ pub(crate) mod rule_tunables;
 mod runtime_snapshot;
 #[cfg(test)]
 mod runtime_snapshot_tests;
+mod session_capture;
 mod session_evidence;
 pub(crate) use session_evidence::receipt_matches_attempt;
+mod session_ingest;
 mod session_ops;
 pub(crate) mod setup_progress;
 mod state_types;

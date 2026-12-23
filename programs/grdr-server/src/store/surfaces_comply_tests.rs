@@ -7,9 +7,9 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_comply::{
-    HoldNotice, HoldScope, HoldsLedger, NoticeLocale, PlaceHoldInput, PrivacyCeilingProfile,
-    SubjectRequestKind, SubjectRequestLifecycle as ComplySubjectLifecycle, format_utc_quarter,
-    validate_oscal_assessment_json, validate_oscal_component_json,
+    CaptureLevel, HoldNotice, HoldScope, HoldsLedger, NoticeLocale, PlaceHoldInput,
+    PrivacyCeilingProfile, SubjectRequestKind, SubjectRequestLifecycle as ComplySubjectLifecycle,
+    format_utc_quarter, validate_oscal_assessment_json, validate_oscal_component_json,
 };
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, ControlPoint,
@@ -113,7 +113,7 @@ async fn compliance_honesty_lag_not_evaluable_and_works_council_drill_down() {
                 privacy_profile: "works-council".into(),
                 presets: vec!["default".into()],
                 override_legal_basis: None,
-                capture_level: Some("metadata-and-signals".into()),
+                capture_level: Some("redacted_arguments".into()),
             },
             &auth,
         )
@@ -632,7 +632,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
                 privacy_profile: "standard".into(),
                 presets: vec!["default".into()],
                 override_legal_basis: None,
-                capture_level: Some("metadata-and-signals".into()),
+                capture_level: Some("redacted_arguments".into()),
             },
             &dpo_a,
         )
@@ -641,7 +641,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
     {
         let mut g = state.inner.write().await;
         let comp = g.compliance_mut("org-default").unwrap();
-        assert_eq!(comp.capture_level, "metadata-only");
+        assert_eq!(comp.capture_level, CaptureLevel::Metadata);
         let pending = comp.pending_capture_change.as_mut().unwrap();
         pending.effective_at =
             Timestamp::from_second(Timestamp::now().as_second().saturating_sub(60))
@@ -652,7 +652,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
     {
         let g = state.inner.read().await;
         let comp = g.compliance_for("org-default").unwrap();
-        assert_eq!(comp.capture_level, "metadata-and-signals");
+        assert_eq!(comp.capture_level, CaptureLevel::RedactedArguments);
         assert!(comp.pending_capture_change.is_none());
     }
 
@@ -694,7 +694,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
                 privacy_profile: "works-council".into(),
                 presets: vec!["default".into()],
                 override_legal_basis: None,
-                capture_level: Some("metadata-only".into()),
+                capture_level: Some("metadata".into()),
             },
             &dpo_a,
         )
@@ -1058,7 +1058,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
                 privacy_profile: "standard".into(),
                 presets: vec!["default".into()],
                 override_legal_basis: None,
-                capture_level: Some("metadata-and-signals".into()),
+                capture_level: Some("redacted_arguments".into()),
             },
             &dpo_a,
         )
@@ -1115,7 +1115,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
     let op_rev_eu = state
         .stage_config_revision(
             StageConfigRevisionRequest {
-                capture_level: "metadata-only".into(),
+                capture_level: "metadata".into(),
                 privacy_profile: "standard".into(),
                 retention_preset: "eu-ai-act-deployer".into(),
                 otlp_enabled: false,
@@ -1133,7 +1133,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
     let wc_rev = state
         .stage_config_revision(
             StageConfigRevisionRequest {
-                capture_level: "metadata-only".into(),
+                capture_level: "metadata".into(),
                 privacy_profile: "works-council".into(),
                 retention_preset: "default".into(),
                 otlp_enabled: false,
@@ -1283,7 +1283,7 @@ async fn drill_down_enforces_active_operator_works_council_ceiling() {
     let auth = test_auth("org-default", "responder@acme.example");
     let _ = state.get_compliance_workspace("org-default").await;
 
-    apply_operator_profile(&state, &auth, "metadata-and-signals", "standard").await;
+    apply_operator_profile(&state, &auth, "redacted_arguments", "standard").await;
 
     let baseline = state
         .validate_and_log_drill_down("prn_alice", None, None, "Baseline review", &auth)
@@ -1292,7 +1292,7 @@ async fn drill_down_enforces_active_operator_works_council_ceiling() {
     assert_eq!(baseline.audit_kind, "audit.access");
 
     // Raw tenant profile remains Standard while operator applies WorksCouncil.
-    apply_operator_profile(&state, &auth, "metadata-only", "works-council").await;
+    apply_operator_profile(&state, &auth, "metadata", "works-council").await;
     assert_eq!(
         state
             .inner
@@ -1344,7 +1344,7 @@ async fn drill_down_enforces_active_operator_works_council_ceiling() {
         .unwrap();
     assert_eq!(scoped.audit_kind, "audit.access");
 
-    apply_operator_profile(&state, &auth, "metadata-and-signals", "standard").await;
+    apply_operator_profile(&state, &auth, "redacted_arguments", "standard").await;
     assert!(
         state
             .validate_and_log_drill_down("prn_alice", None, None, "Standard restored", &auth)
@@ -1553,7 +1553,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
                 privacy_profile: "works-council".into(),
                 presets: vec!["default".into()],
                 override_legal_basis: None,
-                capture_level: Some("metadata-and-signals".into()),
+                capture_level: Some("redacted_arguments".into()),
             },
             &auth_1,
         )

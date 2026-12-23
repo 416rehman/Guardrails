@@ -428,7 +428,7 @@ mod tests {
             (
                 valid.replace(
                     "\"capture_level\": \"metadata\"",
-                    "\"capture_level\": \"structural\"",
+                    "\"capture_level\": \"redacted_arguments\"",
                 ),
                 "changed outside the service",
             ),

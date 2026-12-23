@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_comply::CaptureLevel;
 use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_proto::api::operator::{ConfigDiffEntry, ConfigRevisionEntry, OperatorRuntimeConfig};
@@ -133,11 +134,7 @@ pub(crate) fn revision_to_proto(r: &OperatorRevisionRecord) -> ConfigRevisionEnt
 }
 
 fn capture_rank(level: &str) -> u8 {
-    match level.trim() {
-        "metadata-only" => 0,
-        "metadata-and-signals" => 1,
-        _ => 2,
-    }
+    CaptureLevel::from_name(level.trim()).map_or(u8::MAX, CaptureLevel::rank)
 }
 
 pub(crate) fn is_revision_widening(

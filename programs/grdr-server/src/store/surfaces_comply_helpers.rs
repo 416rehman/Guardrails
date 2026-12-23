@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::Timestamp;
 
 use grdr_comply::{
-    ComplyError, EvidenceItem, EvidencePipelineInput, EvidenceResult, HoldLifecycle, HoldNotice,
-    MIN_GROUP_SIZE_FOR_DISCLOSURE, PrivacyCeilingProfile, Responsibility, RetentionPolicy,
-    RetentionProposal, default_compliance_pack_digest, default_evidence_queries,
+    CaptureLevel, ComplyError, EvidenceItem, EvidencePipelineInput, EvidenceResult, HoldLifecycle,
+    HoldNotice, MIN_GROUP_SIZE_FOR_DISCLOSURE, PrivacyCeilingProfile, Responsibility,
+    RetentionPolicy, RetentionProposal, default_compliance_pack_digest, default_evidence_queries,
     evaluate_evidence_item, format_utc_quarter, required_quorum_count,
     resolve_retention_policy_with_defaults, try_default_registry,
 };
@@ -208,7 +208,7 @@ pub(crate) fn build_retention_summary(
                     backup_days_max: 0,
                     legal_basis: Vec::new(),
                     conflict_note: err.to_string(),
-                    capture_level: comp.capture_level.clone(),
+                    capture_level: comp.capture_level.as_str().to_owned(),
                 };
             }
         };
@@ -245,7 +245,7 @@ pub(crate) fn build_retention_summary(
         },
         defaults,
     ) {
-        Ok(policy) => retention_summary_from_policy(&policy, &comp.capture_level),
+        Ok(policy) => retention_summary_from_policy(&policy, comp.capture_level),
         Err(err) => RetentionStateSummary {
             organisation: organisation.to_owned(),
             privacy_profile: profile_str(comp.privacy_profile).to_owned(),
@@ -262,14 +262,14 @@ pub(crate) fn build_retention_summary(
             backup_days_max: defaults.backup_days_max,
             legal_basis: Vec::new(),
             conflict_note: err.to_string(),
-            capture_level: comp.capture_level.clone(),
+            capture_level: comp.capture_level.as_str().to_owned(),
         },
     }
 }
 
 pub(crate) fn retention_summary_from_policy(
     policy: &RetentionPolicy,
-    capture_level: &str,
+    capture_level: CaptureLevel,
 ) -> RetentionStateSummary {
     RetentionStateSummary {
         organisation: policy.organisation.clone(),
@@ -291,7 +291,7 @@ pub(crate) fn retention_summary_from_policy(
             .map(|b| clean_customer_basis(b))
             .collect(),
         conflict_note: String::new(),
-        capture_level: capture_level.to_owned(),
+        capture_level: capture_level.as_str().to_owned(),
     }
 }
 

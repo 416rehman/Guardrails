@@ -246,7 +246,7 @@ function installSurfacesMock(opts?: {
           backup_days_max: 35,
           legal_basis: ["legitimate-interest"],
           conflict_note: "",
-          capture_level: "metadata-only",
+          capture_level: "metadata",
         },
         config_options: {
           install_profiles: [
@@ -254,13 +254,13 @@ function installSurfacesMock(opts?: {
             { value: "user", label: "User" },
           ],
           capture_levels: [
-            { value: "metadata-only", label: "Metadata only (strict)" },
-            { value: "metadata-and-signals", label: "Metadata + anomaly signals" },
+            { value: "metadata", label: "Metadata only (strict)" },
+            { value: "redacted_arguments", label: "Metadata + anomaly signals" },
           ],
           operator_capture_levels: [
-            { value: "metadata-only", label: "Metadata only" },
-            { value: "metadata-and-signals", label: "Metadata and signals" },
-            { value: "content-grant-only", label: "Content grant only" },
+            { value: "metadata", label: "Metadata only" },
+            { value: "redacted_arguments", label: "Metadata and signals" },
+            { value: "full_content", label: "Content grant only" },
           ],
           privacy_profiles: [
             { value: "standard", label: "Standard" },
@@ -290,11 +290,11 @@ function installSurfacesMock(opts?: {
         setting_sources: [
           { key: "privacy.profile", value: "standard", source: "distribution" },
           { key: "retention.preset", value: "default", source: "shipped" },
-          { key: "capture.level", value: "metadata-only", source: "install" },
+          { key: "capture.level", value: "metadata", source: "install" },
         ],
         legal_holds: [],
         subject_requests: [],
-        connectors: [{ id: "ciso-assistant", name: "CISO Assistant", kind: "grc", stability: "beta", circuit_state: "closed", queued_items: 0, delivered_items: 1, capture_ceiling: "metadata-only", assurance_label: "Signed", last_delivery_at: null, summary: "Connected" }],
+        connectors: [{ id: "ciso-assistant", name: "CISO Assistant", kind: "grc", stability: "beta", circuit_state: "closed", queued_items: 0, delivered_items: 1, capture_ceiling: "metadata", assurance_label: "Signed", last_delivery_at: null, summary: "Connected" }],
         reid_requests: [],
         disclosures: [],
         disclosure_metrics: { quarter: "2026-Q4", total_reidentifications: 0, total_holds: 0, total_erasures: 0, total_exports: 1 },
@@ -317,10 +317,10 @@ function installSurfacesMock(opts?: {
     }
     if (path === CONNECT_PATHS.getOperatorState) {
       return jsonResp({
-        runtime_config: { revision_id: "rev-0001", version: 1, capture_level: "metadata-only", privacy_profile: "standard", retention_preset: "default", hot_days: 30, activity_days: 184, decision_days: 396, audit_days: 396, otlp_enabled: false, release_channel: "stable", summary: "Baseline config" },
+        runtime_config: { revision_id: "rev-0001", version: 1, capture_level: "metadata", privacy_profile: "standard", retention_preset: "default", hot_days: 30, activity_days: 184, decision_days: 396, audit_days: 396, otlp_enabled: false, release_channel: "stable", summary: "Baseline config" },
         revisions: [
-          { revision_id: "rev-0001", version: 1, state: "applied", author: "system", summary: "Baseline config", created_at: "2026-11-24T00:00:00Z", applied_at: "2026-11-24T00:00:00Z", diff_lines: [], config: { revision_id: "rev-0001", version: 1, capture_level: "metadata-only", privacy_profile: "standard", retention_preset: "default", hot_days: 30, activity_days: 184, decision_days: 396, audit_days: 396, otlp_enabled: false, release_channel: "stable", summary: "Baseline config" } },
-          { revision_id: "rev-0002", version: 2, state: "draft", author: "operator", summary: "Widen telemetry", created_at: "2026-11-24T01:00:00Z", applied_at: null, diff_lines: [{ field: "capture_level", previous: "metadata-only", next: "metadata-and-signals" }], config: { revision_id: "rev-0002", version: 2, capture_level: "metadata-and-signals", privacy_profile: "standard", retention_preset: "default", hot_days: 30, activity_days: 184, decision_days: 396, audit_days: 396, otlp_enabled: false, release_channel: "stable", summary: "Widen telemetry" } },
+          { revision_id: "rev-0001", version: 1, state: "applied", author: "system", summary: "Baseline config", created_at: "2026-11-24T00:00:00Z", applied_at: "2026-11-24T00:00:00Z", diff_lines: [], config: { revision_id: "rev-0001", version: 1, capture_level: "metadata", privacy_profile: "standard", retention_preset: "default", hot_days: 30, activity_days: 184, decision_days: 396, audit_days: 396, otlp_enabled: false, release_channel: "stable", summary: "Baseline config" } },
+          { revision_id: "rev-0002", version: 2, state: "draft", author: "operator", summary: "Widen telemetry", created_at: "2026-11-24T01:00:00Z", applied_at: null, diff_lines: [{ field: "capture_level", previous: "metadata", next: "redacted_arguments" }], config: { revision_id: "rev-0002", version: 2, capture_level: "redacted_arguments", privacy_profile: "standard", retention_preset: "default", hot_days: 30, activity_days: 184, decision_days: 396, audit_days: 396, otlp_enabled: false, release_channel: "stable", summary: "Widen telemetry" } },
         ],
         preflight_matrix: [{ component: "grdr-server", current_version: "1.2.0", target_version: "1.3.0", supported_range: "^1.2", status: "compatible", agreed_capabilities: ["oscal-1.2.3"], warnings: [], remediation: "" }],
         target_version: "1.3.0",
@@ -330,10 +330,10 @@ function installSurfacesMock(opts?: {
         default_residency_zone: "uk-london",
         config_options: {
           install_profiles: [{ value: "protected", label: "Protected" }],
-          capture_levels: [{ value: "metadata-only", label: "Metadata only (strict)" }],
+          capture_levels: [{ value: "metadata", label: "Metadata only (strict)" }],
           operator_capture_levels: [
-            { value: "metadata-only", label: "Metadata only" },
-            { value: "metadata-and-signals", label: "Metadata and signals" },
+            { value: "metadata", label: "Metadata only" },
+            { value: "redacted_arguments", label: "Metadata and signals" },
           ],
           privacy_profiles: [
             { value: "standard", label: "Standard" },

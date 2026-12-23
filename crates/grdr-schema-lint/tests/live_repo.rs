@@ -37,6 +37,65 @@ fn live_repository_proto_cedar_and_vocabulary_pass_all_lints() {
     }
 }
 
+fn rust_files_under(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|name| name != "target") {
+                rust_files_under(&path, out);
+            }
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn declares_capture_level_enum(line: &str) -> bool {
+    let rest = line.trim_start();
+    let rest = rest.strip_prefix("pub").map_or(rest, |after| {
+        let after = after.trim_start();
+        after
+            .strip_prefix('(')
+            .and_then(|scoped| scoped.split_once(')'))
+            .map_or(after, |(_, tail)| tail.trim_start())
+    });
+    rest.strip_prefix("enum ").is_some_and(|declared| {
+        declared
+            .split(['{', ' '])
+            .next()
+            .is_some_and(|name| name.contains("CaptureLevel"))
+    })
+}
+
+#[test]
+fn the_capture_level_enum_is_declared_once_in_the_generated_schema_file() {
+    let root = repo_root();
+    let mut files = Vec::new();
+    rust_files_under(&root.join("crates"), &mut files);
+    rust_files_under(&root.join("programs"), &mut files);
+    let mut declared = Vec::new();
+    for file in files {
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        if text.lines().any(declares_capture_level_enum) {
+            declared.push(
+                file.strip_prefix(&root)
+                    .unwrap_or(&file)
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    }
+    assert_eq!(
+        declared,
+        vec!["crates/grdr-schema/src/capture.rs".to_owned()]
+    );
+}
+
 #[test]
 fn proto_lint_handles_comments_single_line_messages_oneof_and_optional_floats() {
     let bad_proto = r#"

@@ -451,7 +451,7 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
         agent_name: "agent".to_owned(),
         action_class: ActionClass::Exec,
         control_point: grdr_model::ControlPoint::Hook,
-        target: "cat ~/.aws/credentials".to_owned(),
+        target: grdr_model::receipt_target_fingerprint("cat ~/.aws/credentials"),
         verdict: Verdict::StepUp,
         would_be: None,
         rule_id: Some(RULE_ID.to_owned()),

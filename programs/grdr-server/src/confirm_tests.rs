@@ -462,7 +462,7 @@ async fn bare_confirm_header_is_refused_for_every_non_none_class_with_specific_g
             &operator,
             OP_TOK,
             STAGE_REV,
-            json!({ "captureLevel": "metadata-only" }),
+            json!({ "captureLevel": "metadata" }),
             CODE_CONFIRM_PROPOSE_REQUIRED,
             "confirmed",
         ),
@@ -956,7 +956,7 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
         privacy_profile: "works-council".into(),
         presets: vec!["default".into()],
         override_legal_basis: None,
-        capture_level: Some("metadata-only".into()),
+        capture_level: Some("metadata".into()),
     })
     .unwrap();
     let policy_pre = rpc_preview(&app, STEPUP_B_TOK, UPDATE_COMPLY, &update_bytes).await;
@@ -2301,7 +2301,7 @@ async fn push_grc_evidence_and_staged_downgrade_tag_primary_audit_without_fallba
     let wc_body = serde_json::to_vec(&json!({
         "privacyProfile": "works-council",
         "presets": ["default"],
-        "captureLevel": "metadata-only"
+        "captureLevel": "metadata"
     }))
     .unwrap();
     let wc_prev = rpc_preview(&console, ADMIN_TOK, comply_path, &wc_body).await;

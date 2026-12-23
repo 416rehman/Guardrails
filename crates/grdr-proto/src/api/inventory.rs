@@ -321,6 +321,9 @@ pub struct DeviceEnrolment {
     #[prost(string, repeated, tag = "4")]
     #[serde(alias = "locked_rules")]
     pub locked_rules: Vec<String>,
+    #[prost(string, tag = "5")]
+    #[serde(alias = "capture_level")]
+    pub capture_level: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

@@ -90,6 +90,9 @@ pub struct DeviceEnrolment {
     pub admission: crate::enrolment::DeviceAdmission,
     pub readers: Vec<String>,
     pub locked_rules: Vec<String>,
+    /// The most the organisation lets this machine upload; the strictest level when absent.
+    #[serde(default)]
+    pub capture_level: crate::enrolment::CaptureLevel,
 }
 
 /// The last check-in reply a device refused, with the code that says why.

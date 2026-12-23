@@ -104,6 +104,11 @@ pub enum UplinkError {
     /// The pinned fleet key could not be verified against the pinned deployment root.
     #[error("[GRDR-UPLINK-0018] pinned fleet key failed deployment root verification: {reason}")]
     DeploymentRootUnverified { reason: String },
+
+    /// A spooled record could not be filtered to the organisation's capture level, so nothing
+    /// from its batch leaves the machine.
+    #[error("[GRDR-UPLINK-0019] spooled record refused by the capture filter: {detail}")]
+    CaptureRefused { detail: String },
 }
 
 impl UplinkError {
@@ -160,6 +165,7 @@ impl UplinkError {
             Self::Refused { .. } => "GRDR-UPLINK-0016",
             Self::Unauthenticated => "GRDR-UPLINK-0017",
             Self::DeploymentRootUnverified { .. } => "GRDR-UPLINK-0018",
+            Self::CaptureRefused { .. } => "GRDR-UPLINK-0019",
         }
     }
 
@@ -191,6 +197,7 @@ impl UplinkError {
             | Self::HerdSimAssertion { .. }
             | Self::PinnedKeyRefused { .. }
             | Self::Refused { .. }
+            | Self::CaptureRefused { .. }
             | Self::Unauthenticated => None,
         }
     }

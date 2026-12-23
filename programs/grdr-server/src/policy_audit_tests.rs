@@ -376,7 +376,7 @@ async fn console_writes_record_principals_content_and_signed_revisions() {
             .compliance_by_org
             .get_mut(crate::auth::DEFAULT_TENANT)
         {
-            c.capture_level = "metadata-and-signals".to_owned();
+            c.capture_level = grdr_model::enrolment::CaptureLevel::RedactedArguments;
         }
     }
 
