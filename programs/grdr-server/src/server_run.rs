@@ -16,6 +16,7 @@ use crate::store::{BackendTrust, SeedMode, StorageBackend};
 use crate::tls_listener::Transport;
 use crate::{
     CODE_STARTUP_AUTH, access, bff, console_launch, federation, listeners, shutdown, startup,
+    startup_degraded,
 };
 
 // grdr:allow-s4 maps clap CLI flags from main entrypoint
