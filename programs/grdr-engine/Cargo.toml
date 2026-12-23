@@ -15,6 +15,7 @@ clap = { workspace = true }
 grdr-agents = { workspace = true }
 grdr-core = { workspace = true }
 grdr-crypto = { workspace = true }
+grdr-hook-capture = { workspace = true }
 grdr-intel = { workspace = true }
 grdr-ipc-os = { workspace = true }
 grdr-model = { workspace = true }

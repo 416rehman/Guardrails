@@ -41,7 +41,7 @@ impl StatelessEngine {
 
         let mut attempt = build_attempt(fwd, &self.default_device_id, &self.hostname, now_wall)?;
         if attempt.action_class == grdr_model::ActionClass::FileRead
-            && (grdr_agents::hook_codec::is_search_tool(&fwd.tool_name)
+            && (grdr_hook_capture::is_search_tool(&fwd.tool_name)
                 || !fwd.search_rules.is_empty()
                 || fwd.search_hidden)
         {

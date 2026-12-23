@@ -30,10 +30,7 @@ pub mod discover_routes;
 pub mod endpoints_creds;
 mod endpoints_pack;
 mod fs_safe;
-pub mod hook_codec;
-mod hook_codec_fields;
 pub mod hook_dialects;
-mod hook_search;
 pub mod importers;
 mod inspection_engine;
 #[cfg(feature = "content-scan")]
@@ -80,8 +77,8 @@ pub use blocks_scan::{
 pub use canary::{
     CanaryStatus, ConfigLayerScope, HookCanaryReport, HookHealthState, HookLayerDisposition,
     HookLayerObservation, PassiveCanaryEvent, PassiveCanaryPhase, PassiveCanaryState,
-    check_adapter_version_support, probe_hook_layer_precedence, verify_hook_canary,
-    verify_hook_canary_exec, verify_hook_canary_with_passive,
+    check_adapter_version_support, probe_action_class, probe_hook_layer_precedence,
+    verify_hook_canary, verify_hook_canary_exec, verify_hook_canary_with_passive,
 };
 pub use catalogue::{
     AdminConfigPaths, AgentArtifactRoutes, AgentAttributionSpec, AgentCatalogue, AgentIcon,
@@ -105,7 +102,6 @@ pub use endpoints_creds::{
     load_embedded_credential_locators,
 };
 pub use grdr_discover::discover::BehavioralObservation;
-pub use hook_codec::{parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect};
 pub use hook_dialects::{
     AUTO_DETECT_NAME, BlockSignal, CLASSIFICATION_KEYS, FIELD_SLOTS, HOOK_CLASSIFICATION_SCHEMA,
     HookDialectSpec, HookDialectTable, HookFieldKeys, HookFormatState, HookResponseFormat,

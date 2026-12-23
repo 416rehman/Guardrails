@@ -13,7 +13,7 @@ Sixteen targets in `fuzz_targets/`, registered with their schedule in [`security
 | Target | What it exercises |
 | --- | --- |
 | `fuzz_normalizers` | Shell, PowerShell and path normalisation (also on every pull request) |
-| `fuzz_hook_codec` | Hook event formats and process parsers |
+| `fuzz_hook_codec` | Signed floor table decoding and floor-rule matching |
 | `fuzz_hook_capture` | Bounded capture-only hook JSON parser across all catalogued dialects |
 | `fuzz_wire_frame` | Wire frames between local programs |
 | `fuzz_cedar_compile` | Cedar policy compilation and layering |

@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
+use grdr_fastpath::canonical_agent_id;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_wire::messages::WireVerdict;
 
@@ -22,7 +23,7 @@ use crate::offline_spool::{
 use crate::provider_exec::write_native_messaging_frame;
 
 const NO_HOOK_FORMAT_LABEL: &str = "hook-no-format";
-const MAX_RECORDED_AGENT_ID_CHARS: usize = 64;
+const UNRECOGNISED_AGENT_LABEL: &str = "unrecognised";
 
 pub fn record_offline(
     protected: bool,
@@ -172,7 +173,7 @@ pub fn fail_no_hook_format_within(
         protected,
         &spool_dir,
         OfflineSpoolEntry {
-            agent: &agent_label,
+            agent: agent_label,
             session_id: session_id.unwrap_or_default(),
             target: NO_HOOK_FORMAT_LABEL,
             verdict: NO_HOOK_FORMAT_LABEL,
@@ -193,19 +194,9 @@ fn wall_clock_ms() -> i64 {
         .as_millisecond()
 }
 
-/// The agent id is caller-supplied, so only a short identifier-shaped value is recorded.
-fn recordable_agent_id(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let identifier_shaped = !trimmed.is_empty()
-        && trimmed.chars().count() <= MAX_RECORDED_AGENT_ID_CHARS
-        && trimmed
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    if identifier_shaped {
-        trimmed.to_ascii_lowercase()
-    } else {
-        "unrecognised".to_string()
-    }
+/// The agent name is caller-supplied, so only a catalogue id is recorded.
+fn recordable_agent_id(raw: &str) -> &'static str {
+    canonical_agent_id(raw).unwrap_or(UNRECOGNISED_AGENT_LABEL)
 }
 
 #[cfg(test)]
@@ -213,11 +204,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_identifier_shaped_agent_ids_are_recorded() {
-        assert_eq!(recordable_agent_id(" Foo-Bar_1.2 "), "foo-bar_1.2");
+    fn only_catalogue_agent_ids_are_recorded() {
+        assert_eq!(recordable_agent_id(" Gemini "), "gemini-cli");
+        assert_eq!(recordable_agent_id("roo-code"), "roo-code");
+        assert_eq!(recordable_agent_id("foo-bar"), "unrecognised");
         assert_eq!(recordable_agent_id("foo; rm -rf /"), "unrecognised");
         assert_eq!(recordable_agent_id(""), "unrecognised");
-        assert_eq!(recordable_agent_id(&"a".repeat(65)), "unrecognised");
     }
 
     #[test]

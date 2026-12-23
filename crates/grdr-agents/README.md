@@ -14,7 +14,7 @@ The `grdr` command (`grdr scan`, `grdr doctor`, `grdr hook ...`) and the contrib
 - **Discovery over a snapshot**: `snapshot_fs::SnapshotLocalFs` presents files a privileged process captured as a read-only filesystem, so the sandboxed engine runs the four passes on them without touching the disk. `AgentCatalogue::with_entry` layers a runtime catalogue entry over the one built into the release, and `route_plan` lists the paths and model hosts the catalogue makes worth looking at. A process that matches no catalogue entry but calls a model host and then acts in a loop is listed as a `shadow-agent`, and observed hosts, signers and artifact digests feed the declared-versus-observed diff. YAML agent configurations, such as `.continue/config.yaml`, are read for MCP servers like JSON and TOML ones.
 - **Building blocks**: scans a workspace for agent SDKs and frameworks listed in [`packs/building-blocks/`](../../packs/building-blocks/), within fixed time and size budgets.
 - **Hook install and removal**: shows a dry-run diff, writes the hook where the agent loads it (a JSON hooks file, one executable per event, or a plugin module, as the catalogue entry's `install_layout` says), keeps a journal, and restores or removes it on uninstall (`install_hook`, `uninstall_hook`, `hook_status`). A script it did not write is never replaced.
-- **Hook health**: a canary check that proves the hook really runs.
+- **Hook health**: a canary check that proves the hook really runs. It reads its probe payload with the parser and classifier `grdr-hook` runs (`grdr-hook-capture`), so a "protected" report describes what happens on a customer machine. An agent the hook table does not carry fails the probe.
 - **Inventory**: compares what is declared with what is observed, notes drift, and exports an agent bill of materials in CycloneDX 1.7 or OCSF (an open security event schema) format.
 - **Credential inventory**: lists where credentials are stored, using the locators in [`packs/credential-locator/`](../../packs/credential-locator/).
 - **Triage** of findings, and importers for external agent catalogues.
@@ -33,11 +33,12 @@ LLM clients that don't follow model tool requests.
 
 ## Features
 
-- `content-scan` (enabled by default): includes `grdr-core` for `build_credential_inventory_record` deterministic secret scanning. Disable default features (`--no-default-features`) to drop `grdr-core` while keeping discovery, catalogues, hook dialects and codecs, install/uninstall, canary checks, building blocks, ABOM, triage, importers and credential locator loading.
+- `content-scan` (enabled by default): includes `grdr-core` for `build_credential_inventory_record` deterministic secret scanning. Disable default features (`--no-default-features`) to drop `grdr-core` while keeping discovery, catalogues, hook dialects, install/uninstall, canary checks, building blocks, ABOM, triage, importers and credential locator loading.
 
 ## Related
 
 - [`grdr-discover`](../grdr-discover/): agent identity, behavioural discovery and the YAML parser.
+- [`grdr-hook-capture`](../grdr-hook-capture/): the one hook payload parser and classifier, shared with the hook.
 - [`packs/catalogue`](../../packs/catalogue/): the agent list.
 - [`packs/artifact-inspection`](../../packs/README.md#artifact-inspection): the rules that flag a risky skill, rule or plugin.
 - [`grdr`](../../programs/grdr/): the command line that calls this crate.

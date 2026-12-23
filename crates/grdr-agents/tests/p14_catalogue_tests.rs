@@ -13,9 +13,9 @@ use grdr_agents::{
     InstallOutcome, MdmTemplateFormat, ObservedAgentState, PresenceState, WindowsProcessEntry,
     build_agent_bom, classify_process_entry_with_catalogue, discover_four_pass,
     discover_from_roots, dry_run_hook_diff, install_hook_in_state_dir, install_hook_with_catalogue,
-    parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect, reconcile_inventory_diff,
-    recorded_hook_command, render_mdm_snippet, scan_artifacts_for_roots_with_catalogue,
-    uninstall_hook_in_state_dir, uninstall_hook_with_catalogue, verify_hook_canary,
+    probe_action_class, reconcile_inventory_diff, recorded_hook_command, render_mdm_snippet,
+    scan_artifacts_for_roots_with_catalogue, uninstall_hook_in_state_dir,
+    uninstall_hook_with_catalogue, verify_hook_canary,
 };
 use grdr_discover::discover::{
     BehaviorVerdict, BehavioralObservation, ExecutionEnvironmentSignal, IdentityHints,
@@ -280,35 +280,14 @@ hook:
 
     let manifest = custom_cat.resolve("novabot").unwrap();
     let probe = r#"{"session_id":"s-nova","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
-    let static_canary =
-        verify_hook_canary(manifest, &home, "grdr-hook", probe, &custom_cat, &TestFs);
-    assert_eq!(static_canary.canary, CanaryStatus::Missed);
-    assert_eq!(static_canary.health, HookHealthState::Configured);
-    let mut passive_ok = grdr_agents::PassiveCanaryState::new();
-    passive_ok.apply(grdr_agents::PassiveCanaryEvent::SessionStart {
-        pid: 99,
-        session_key: "s-nova".into(),
-        at_ms: 100,
-    });
-    passive_ok.apply(grdr_agents::PassiveCanaryEvent::HookPreTool {
-        session_key: "s-nova".into(),
-        at_ms: 110,
-    });
-    passive_ok.apply(grdr_agents::PassiveCanaryEvent::OsSensorToolEffect {
-        pid: 99,
-        at_ms: 120,
-    });
-    let canary = grdr_agents::verify_hook_canary_with_passive(
-        manifest,
-        &home,
-        "grdr-hook",
-        probe,
-        &passive_ok,
-        &custom_cat,
-        &TestFs,
+    let unreadable = verify_hook_canary(manifest, &home, "grdr-hook", probe, &custom_cat, &TestFs);
+    assert_eq!(unreadable.canary, CanaryStatus::ProbeRejected);
+    assert_eq!(unreadable.health, HookHealthState::CanaryFailed);
+    assert!(
+        unreadable.detail.contains("GRDR-HOOK-0005"),
+        "{}",
+        unreadable.detail
     );
-    assert_eq!(canary.canary, CanaryStatus::Passed);
-    assert_eq!(canary.health, HookHealthState::Effective);
 
     let plist = render_mdm_snippet(manifest, "grdr-hook", MdmTemplateFormat::Plist).unwrap();
     let reg = render_mdm_snippet(manifest, "grdr-hook", MdmTemplateFormat::Reg).unwrap();
@@ -542,6 +521,33 @@ fn multi_harness_hook_install_supports_codex_copilot_and_windsurf() {
     assert_eq!(malformed.canary, CanaryStatus::ProbeRejected);
     assert_eq!(malformed.health, HookHealthState::CanaryFailed);
 
+    let probe = r#"{"session_id":"s-1","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
+    let mut passive_ok = grdr_agents::PassiveCanaryState::new();
+    passive_ok.apply(grdr_agents::PassiveCanaryEvent::SessionStart {
+        pid: 99,
+        session_key: "s-1".into(),
+        at_ms: 100,
+    });
+    passive_ok.apply(grdr_agents::PassiveCanaryEvent::HookPreTool {
+        session_key: "s-1".into(),
+        at_ms: 110,
+    });
+    passive_ok.apply(grdr_agents::PassiveCanaryEvent::OsSensorToolEffect {
+        pid: 99,
+        at_ms: 120,
+    });
+    let canary = grdr_agents::verify_hook_canary_with_passive(
+        claude,
+        &root,
+        "grdr-hook",
+        probe,
+        &passive_ok,
+        &cat,
+        &TestFs,
+    );
+    assert_eq!(canary.canary, CanaryStatus::Passed);
+    assert_eq!(canary.health, HookHealthState::Effective);
+
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -755,38 +761,10 @@ hook:
 }
 
 #[test]
-fn hook_codec_caps_oversized_stdin_and_discover_scrubs_urls_and_appdata() {
+fn canary_probe_caps_oversized_stdin_and_discover_scrubs_urls_and_appdata() {
     let oversized = format!("{{\"session_id\":\"{}\"}}", "a".repeat(1_048_600));
-    let err = parse_hook_stdin_with_dialect("auto", &oversized, "host").unwrap_err();
-    assert!(err.contains("GRDR-AGENTS-0002"));
-
-    let custom_cat = AgentCatalogue::from_agent_yamls([r#"schema: grdr.catalogue/v1alpha1
-id: event-bot
-name: EventBot
-routes:
-  state_dirs: [.eventbot]
-hook:
-  supported: true
-  response_format: hook-specific-output
-  observe_response:
-    stdout: ""
-    exit_code: 0
-  default_event: PreToolUse
-  config_rel: .eventbot/hooks.json
-  root_key: hooks
-  entry_style: matcher-hooks
-  events: [BeforeEventBotTool]
-"#])
-    .unwrap();
-    let attempt = parse_hook_stdin_with_catalogue(
-        "auto",
-        r#"{"session_id":"eb-1","hook_event_name":"BeforeEventBotTool","tool_name":"Bash","tool_input":{"command":"id"}}"#,
-        "host",
-        &custom_cat,
-    )
-    .unwrap();
-    assert_eq!(attempt.agent_name, "event-bot");
-    assert_eq!(attempt.session_id, "eb-1");
+    let err = probe_action_class("claude-code", &oversized).unwrap_err();
+    assert!(err.to_string().contains("GRDR-HOOK-0001"));
 
     let root = std::env::temp_dir().join(format!("grdr-sec-disc-{}", uuid::Uuid::now_v7()));
     let appdata = root.join("appdata");
@@ -1015,34 +993,6 @@ url = "https://user:secret_pass@mcp.example.com/sse?token=secret#frag"
     let post_uninstall = fs::read_to_string(&cursor_cfg).unwrap();
     assert!(post_uninstall.contains("userFlag"));
     assert!(!post_uninstall.contains("acme-hook"));
-
-    // Dynamic payload_session_keys matching without hardcoded harness checks.
-    let key_cat = AgentCatalogue::from_agent_yamls([r#"schema: grdr.catalogue/v1alpha1
-id: key-driven-agent
-name: KeyDrivenAgent
-routes:
-  state_dirs: [.keydriven]
-hook:
-  supported: true
-  response_format: hook-specific-output
-  observe_response:
-    stdout: ""
-    exit_code: 0
-  default_event: PreToolUse
-  config_rel: .keydriven/hooks.json
-  events: [CustomPreTool]
-  payload_session_keys: [custom_session_token]
-"#])
-    .unwrap();
-    let dyn_attempt = parse_hook_stdin_with_catalogue(
-        "auto",
-        r#"{"custom_session_token":"tok-99","tool_name":"Bash","tool_input":{"command":"pwd"}}"#,
-        "host",
-        &key_cat,
-    )
-    .unwrap();
-    assert_eq!(dyn_attempt.agent_name, "key-driven-agent");
-    assert_eq!(dyn_attempt.session_id, "tok-99");
 
     // MDM snippet respects timeout_unit_secs/entry_name and rejects bad plist_domain.
     let mdm_cat = AgentCatalogue::from_agent_yamls([r#"schema: grdr.catalogue/v1alpha1

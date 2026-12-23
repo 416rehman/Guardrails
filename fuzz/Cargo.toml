@@ -12,7 +12,6 @@ cargo-fuzz = true
 
 [dependencies]
 axum = { version = "0.8", features = ["json", "macros"] }
-grdr-agents = { path = "../crates/grdr-agents" }
 grdr-conformance = { path = "../crates/grdr-conformance" }
 grdr-core = { path = "../crates/grdr-core" }
 grdr-fastpath = { path = "../crates/grdr-fastpath" }

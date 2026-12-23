@@ -1,0 +1,15 @@
+# Hook payloads shared by the canary tests in grdr-agents and the hook tests in grdr-hook.
+# Columns, tab separated: catalogue agent id, action class, decision target, payload.
+claude-code	Exec	git status	{"session_id":"s1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"}}
+claude-code	FileWrite	.claude/settings.json	{"session_id":"s1","hook_event_name":"PreToolUse","tool_name":"Write","tool_input":{"file_path":".claude/settings.json"}}
+claude-code	FileRead	/etc/hosts	{"session_id":"s1","hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"/etc/hosts"}}
+claude-code	NetRequest	https://docs.rs	{"session_id":"s1","hook_event_name":"PreToolUse","tool_name":"WebFetch","tool_input":{"url":"https://docs.rs"}}
+claude-code	AgentSpawn	subtask	{"session_id":"s1","hook_event_name":"PreToolUse","tool_name":"Task","tool_input":{"prompt":"subtask"}}
+claude-code	LlmRequest	summarise the repo	{"session_id":"s1","hook_event_name":"UserPromptSubmit","prompt":"summarise the repo"}
+cursor	Exec	rm -rf /tmp/x	{"conversation_id":"cur-1","hook_event_name":"beforeShellExecution","command":"rm -rf /tmp/x"}
+cursor	FileRead	src/main.rs	{"conversation_id":"cur-1","hook_event_name":"beforeReadFile","file_path":"src/main.rs"}
+gemini-cli	FileWrite	.gemini/settings.json	{"session_id":"gem-1","hook_event_name":"BeforeTool","tool_name":"write_to_file","tool_input":{"TargetFile":".gemini/settings.json"}}
+gemini-cli	Exec	ls -la	{"session_id":"gem-1","hook_event_name":"BeforeTool","tool_name":"run_shell_command","tool_input":{"command":"ls -la"}}
+windsurf	FileRead	/home/u/.ssh/id_rsa	{"agent_action_name":"pre_read_code","trajectory_id":"t-1","tool_info":{"file_path":"/home/u/.ssh/id_rsa"}}
+windsurf	McpCall	github create_issue	{"agent_action_name":"pre_mcp_tool_use","tool_info":{"mcp_server_name":"github","mcp_tool_name":"create_issue","mcp_tool_arguments":{"title":"x"}}}
+cline	Exec	git push --force	{"hookName":"PreToolUse","taskId":"task-7","preToolUse":{"toolName":"execute_command","parameters":{"command":"git push --force"}}}

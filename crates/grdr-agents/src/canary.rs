@@ -8,11 +8,12 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
+use grdr_hook_capture::{AgentSelection, HookCodecError, capture_hook};
+use grdr_model::ActionClass;
 use grdr_ports::LocalFsPort;
 
 use crate::canary_exec::execute_live_canary_probe;
 use crate::catalogue::{AgentCatalogue, AgentManifest};
-use crate::hook_codec::parse_hook_stdin_with_catalogue;
 use crate::install::{HookInstallState, HookTargetKind, hook_status_with_catalogue};
 
 const FALLBACK_CANARY_TOLERANCE_MS: u64 = 50;
@@ -325,6 +326,17 @@ pub fn check_adapter_version_support(
     HookHealthState::Configured
 }
 
+/// The class the installed hook assigns to `probe_json`: the same capture and decision step
+/// `grdr-hook --agent <agent_id>` runs on a customer machine.
+///
+/// # Errors
+/// The hook's own rejection of the payload, such as a payload that names no target.
+pub fn probe_action_class(agent_id: &str, probe_json: &str) -> Result<ActionClass, HookCodecError> {
+    let observation = capture_hook(probe_json.as_bytes(), AgentSelection::from_cli(agent_id))?;
+    let (_, class) = observation.decided()?;
+    Ok(class)
+}
+
 pub fn verify_hook_canary(
     manifest: &AgentManifest,
     home_dir: &Path,
@@ -477,13 +489,11 @@ fn validate_hook_canary_prereqs(
             detail: format!("hook entry absent from {}", status.config_path.display()),
         });
     }
-    let attempt =
-        parse_hook_stdin_with_catalogue(&manifest.id, probe_json, "canary-host", catalogue)
-            .map_err(|err| HookCanaryReport {
-                agent_id: manifest.id.clone(),
-                health: HookHealthState::CanaryFailed,
-                canary: CanaryStatus::ProbeRejected,
-                detail: err,
-            })?;
-    Ok(format!("class={:?}", attempt.action_class))
+    let class = probe_action_class(&manifest.id, probe_json).map_err(|err| HookCanaryReport {
+        agent_id: manifest.id.clone(),
+        health: HookHealthState::CanaryFailed,
+        canary: CanaryStatus::ProbeRejected,
+        detail: err.to_string(),
+    })?;
+    Ok(format!("class={class:?}"))
 }

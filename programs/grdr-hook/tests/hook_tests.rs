@@ -274,7 +274,9 @@ fn hook_with_unknown_agent_never_answers_in_another_format_and_records_health() 
         .collect();
     assert_eq!(records.len(), 2, "{spool}");
     assert!(
-        records.iter().any(|l| l.contains("\"agent\":\"foo\"")),
+        records
+            .iter()
+            .any(|l| l.contains("\"agent\":\"unrecognised\"")),
         "{spool}"
     );
     assert!(
