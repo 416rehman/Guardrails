@@ -149,6 +149,31 @@ impl TenantRateLimiter {
         class: TrafficClass,
         limit: u32,
     ) -> RateDecision {
+        self.check_inner(tenant_id, principal_id, class, limit, false)
+            .await
+    }
+
+    /// Checks a rate bucket and evicts the soonest-expiring entry when full, avoiding global
+    /// lockout behind a shared table cap. Callers should shard by peer network prefix.
+    pub async fn check_with_limit_evicting(
+        &self,
+        tenant_id: &str,
+        principal_id: &str,
+        class: TrafficClass,
+        limit: u32,
+    ) -> RateDecision {
+        self.check_inner(tenant_id, principal_id, class, limit, true)
+            .await
+    }
+
+    async fn check_inner(
+        &self,
+        tenant_id: &str,
+        principal_id: &str,
+        class: TrafficClass,
+        limit: u32,
+        evict_blocked: bool,
+    ) -> RateDecision {
         let now = Timestamp::now().as_second();
         if class == TrafficClass::Ingest {
             return RateDecision {
@@ -180,22 +205,32 @@ impl TenantRateLimiter {
                     .filter(|(_, b)| b.blocked_until <= now)
                     .min_by_key(|(_, b)| b.last_seen_sec)
                     .map(|(k, _)| k.clone());
-                let Some(k) = oldest else {
-                    let shortest = guard
-                        .values()
-                        .map(|b| b.blocked_until.saturating_sub(now).max(1))
-                        .min()
-                        .unwrap_or(window_secs)
-                        .max(1);
-                    return RateDecision {
-                        allowed: false,
-                        limit: effective_limit,
-                        remaining: 0,
-                        reset_seconds: shortest,
-                        reason: "RATE_LIMIT_EXCEEDED",
-                    };
+                if let Some(k) = oldest {
+                    guard.remove(&k);
+                    continue;
+                }
+                if evict_blocked
+                    && let Some(k) = guard
+                        .iter()
+                        .min_by_key(|(_, b)| (b.blocked_until, b.last_seen_sec))
+                        .map(|(k, _)| k.clone())
+                {
+                    guard.remove(&k);
+                    continue;
+                }
+                let shortest = guard
+                    .values()
+                    .map(|b| b.blocked_until.saturating_sub(now).max(1))
+                    .min()
+                    .unwrap_or(window_secs)
+                    .max(1);
+                return RateDecision {
+                    allowed: false,
+                    limit: effective_limit,
+                    remaining: 0,
+                    reset_seconds: shortest,
+                    reason: "RATE_LIMIT_EXCEEDED",
                 };
-                guard.remove(&k);
             }
         }
 
@@ -333,6 +368,10 @@ pub fn rate_limited_response(decision: &RateDecision, window_secs: i64) -> Respo
         })),
     )
         .into_response();
+    resp.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
     attach_rate_limit_headers(resp.headers_mut(), decision, window_secs);
     resp
 }

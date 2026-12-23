@@ -149,6 +149,7 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
     crate::limits_rest::validate_rest(&s.rest)?;
     crate::limits_rest::validate_mcp(&s.mcp)?;
     crate::limits_rpc::validate_rpc(&s.rpc)?;
+    crate::limits_scale::validate_scale(&s.tiers, &s.router, &s.scale)?;
     crate::limits_rest::validate_ingest(&s.ingest)?;
     crate::limits_types_ops::validate_detect(&s.detect)?;
     crate::limits_tls::validate_tls(&s.tls)?;
@@ -487,6 +488,7 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             1,
             4_096,
         ),
+        // 512 chars stay within the 4,096-byte KMS plaintext limit even after UTF-8 and JSON escaping.
         (
             "server.operator.max_release_manifests",
             u64::try_from(s.operator.max_release_manifests).unwrap_or(u64::MAX),
@@ -503,7 +505,7 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             "server.operator.max_operator_note_chars",
             u64::try_from(s.operator.max_operator_note_chars).unwrap_or(u64::MAX),
             32,
-            16_384,
+            512,
         ),
         (
             "server.operator.max_audit_entries",

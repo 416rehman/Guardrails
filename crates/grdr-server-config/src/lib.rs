@@ -24,13 +24,15 @@ mod validate_fields;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use grdr_model::CodedError;
 use io::{max_bytes_for_kind, merge_tables, parse_table, read_bounded_into};
 
 pub use allowed_origin::{AllowedOrigin, CODE_BOOT_ALLOWED_ORIGIN, parse_allowed_origins};
 pub use io::{
-    BootFileKind, BootFileTrust, BootReferences, BootTokens, read_trusted_file, valid_bearer_token,
+    BootFileKind, BootFileTrust, BootReferences, BootTokens, TokenRealms, read_trusted_file,
+    valid_bearer_token,
 };
 pub use judge::{JudgePayer, JudgeSecretRef, parse_org_judge_setting_toml, save_org_judge_setting};
 pub use object_store::{ClusterLake, ObjectStoreCredentials, S3Lake};
@@ -48,6 +50,9 @@ pub const CODE_BOOT_CONFIG_INVALID: &str = "GRDR-CFG-0031";
 pub const BOOT_CONFIG_PATH_ENV: &str = "GRDR_CONFIG";
 const BOOT_DEFAULTS_TOML: &str = include_str!("../../../contracts/server-boot.toml");
 const BOOT_DEFAULTS_NAME: &str = "contracts/server-boot.toml";
+/// Every top-level table of the starting defaults except `options` is a runtime setting.
+const RUNTIME_SETTINGS_TOML: &str = include_str!("../../../contracts/defaults.toml");
+const RUNTIME_SETTINGS_CATALOGUE_TABLE: &str = "options";
 #[cfg(target_os = "linux")]
 const PACKAGE_BOOT_PATH: &str = "/etc/grdr-server/server.toml";
 
@@ -130,15 +135,17 @@ impl BootSettings {
         let mut merged = parse_table(BOOT_DEFAULTS_TOML, BOOT_DEFAULTS_NAME)?;
         let mut config_dir = None;
         let mut file_paths = BTreeSet::new();
+        let mut overlay_paths = BTreeSet::new();
         if let Some((text, shown, dir)) = overlay {
             config_dir = dir;
             let table = parse_table(text, shown)?;
             collect_leaf_keys(&table, "", &mut file_paths);
+            collect_all_keys(&table, "", &mut overlay_paths);
             merge_tables(&mut merged, table);
         }
         let file = toml::Value::Table(merged)
             .try_into()
-            .map_err(io::schema_error)?;
+            .map_err(|err| io::schema_error(err, &overlay_paths))?;
         let mut settings = Self {
             file,
             config_dir,
@@ -187,6 +194,60 @@ impl BootSettings {
         }
         Ok(())
     }
+}
+
+struct RuntimeSettingSchema {
+    tables: BTreeSet<String>,
+    leaves: BTreeSet<String>,
+}
+
+/// Whether `key` names a runtime setting (top-level table, dotted leaf key, or key under a
+/// runtime table), which the operator plane changes and a boot file never holds (`20` section 16.1).
+pub(crate) fn is_runtime_setting(key: &str) -> bool {
+    static SCHEMA: OnceLock<RuntimeSettingSchema> = OnceLock::new();
+    let schema = SCHEMA.get_or_init(|| {
+        let mut tables = BTreeSet::new();
+        let mut leaves = BTreeSet::new();
+        if let Ok(table) = RUNTIME_SETTINGS_TOML.parse::<toml::Table>() {
+            for (name, value) in table {
+                if value.is_table()
+                    && name != RUNTIME_SETTINGS_CATALOGUE_TABLE
+                    && let toml::Value::Table(inner) = value
+                {
+                    collect_leaf_keys(&inner, &name, &mut leaves);
+                    tables.insert(name);
+                }
+            }
+        }
+        RuntimeSettingSchema { tables, leaves }
+    });
+    if schema.tables.contains(key) || schema.leaves.contains(key) {
+        return true;
+    }
+    key.split_once('.')
+        .is_some_and(|(top, _)| schema.tables.contains(top))
+}
+
+fn collect_all_keys(table: &toml::Table, prefix: &str, out: &mut BTreeSet<String>) {
+    for (key, value) in table {
+        let dotted = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        out.insert(dotted.clone());
+        if let toml::Value::Table(inner) = value {
+            collect_all_keys(inner, &dotted, out);
+        }
+    }
+}
+
+pub(crate) fn runtime_setting_in_boot(key: &str) -> CodedError {
+    CodedError::new(
+        CODE_BOOT_CONFIG_INVALID,
+        format!("boot configuration key `{key}` is a runtime setting, not a boot key"),
+        "Remove it from the boot configuration and change it in the Operator app; boot keys are listed in contracts/server-boot.toml.",
+    )
 }
 
 fn collect_leaf_keys(table: &toml::Table, prefix: &str, out: &mut BTreeSet<String>) {
