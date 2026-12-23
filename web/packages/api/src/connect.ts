@@ -68,6 +68,8 @@ export const CONNECT_PATHS = {
   listRuleTunables: "/grdr.api.policy.v1alpha1.PolicyService/ListRuleTunables",
   setRuleTunable: "/grdr.api.policy.v1alpha1.PolicyService/SetRuleTunable",
   issueLiveTicket: "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket",
+  issueOperatorLiveTicket: "/grdr.operator.v1alpha1.OperatorService/IssueLiveTicket",
+  operatorLiveEvents: "/grdr.operator.v1alpha1.OperatorService/LiveEvents",
   explainReceipt: "/grdr.api.surfaces.v1alpha1.SurfaceService/ExplainReceipt",
   listReviewQueue: "/grdr.api.surfaces.v1alpha1.SurfaceService/ListReviewQueue",
   decideReviewCluster: "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
@@ -231,7 +233,12 @@ async function probeBffSession(signal?: AbortSignal): Promise<SessionProbeResult
   }
 }
 
-export async function fetchLiveEventsUrl(signal?: AbortSignal): Promise<string> {
+async function fetchScopedLiveEventsUrl(
+  issuePath: string,
+  streamPath: string,
+  requireTicket: boolean,
+  signal?: AbortSignal,
+): Promise<string> {
   let skipBffCsrf = false;
   if (!getApiToken()) {
     const probe = await probeBffSession(signal);
@@ -248,14 +255,35 @@ export async function fetchLiveEventsUrl(signal?: AbortSignal): Promise<string> 
     skipBffCsrf = true;
   }
   const res = await postJson<{ ticket?: string }>(
-    CONNECT_PATHS.issueLiveTicket,
+    issuePath,
     "{}",
     {},
     { skipBffCsrf, signal },
   );
+  if (!res.ticket && requireTicket) {
+    throw new Error("The server issued no live ticket.");
+  }
   return res.ticket
-    ? `${CONNECT_PATHS.liveEvents}?ticket=${encodeURIComponent(res.ticket)}`
-    : CONNECT_PATHS.liveEvents;
+    ? `${streamPath}?ticket=${encodeURIComponent(res.ticket)}`
+    : streamPath;
+}
+
+export function fetchLiveEventsUrl(signal?: AbortSignal): Promise<string> {
+  return fetchScopedLiveEventsUrl(
+    CONNECT_PATHS.issueLiveTicket,
+    CONNECT_PATHS.liveEvents,
+    false,
+    signal,
+  );
+}
+
+export function fetchOperatorLiveEventsUrl(signal?: AbortSignal): Promise<string> {
+  return fetchScopedLiveEventsUrl(
+    CONNECT_PATHS.issueOperatorLiveTicket,
+    CONNECT_PATHS.operatorLiveEvents,
+    true,
+    signal,
+  );
 }
 
 async function readCsrfToken(): Promise<string> {

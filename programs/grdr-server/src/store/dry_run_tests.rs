@@ -79,7 +79,13 @@ async fn approve_once(state: &AppState, approval_id: &str) {
 async fn a_hundred_dry_runs_change_nothing_and_emit_no_live_event() {
     let state = state_with_open_approval().await;
     let before = everything_stored(&state).await;
-    let mut live = state.live_tx.subscribe();
+    let mut live = state
+        .live
+        .subscribe(
+            &super::live::LiveScope::Organisation(DEFAULT_TENANT.into()),
+            None,
+        )
+        .receiver;
 
     for _ in 0..100 {
         let receipt = state

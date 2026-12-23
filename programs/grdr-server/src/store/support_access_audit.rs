@@ -7,6 +7,7 @@
 //! entries leave by age even without new support activity.
 
 use grdr_model::AuditEntry;
+use grdr_model::live_topic::LiveTopic;
 use grdr_ports::operator_namespaces::SUPPORT_PENDING_AUDIT;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,7 @@ use super::operator_realm::OperatorAuditRecord;
 use super::support_access_store::drop_grants_ended_before;
 
 pub(crate) const CODE_SUPPORT_AUDIT_MISSING: &str = "GRDR-OPERATOR-0003";
-pub(super) const LIVE_TOPIC: &str = "support.access";
+pub(super) const LIVE_TOPIC: LiveTopic = LiveTopic::SupportAccess;
 
 /// Which side(s) of a committed support change still need to be written to an audit log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -5,7 +5,7 @@
 import type { MessageKey } from "./generated";
 
 export type RouteScope = "device" | "operator" | "organisation" | "provider";
-export type LiveTopic = "session.verdict" | "approval.decided" | "policy.changed" | "inventory.device" | "finding.updated" | "kill_switch.updated" | "privacy.updated" | "support.access" | "uplink.batch";
+export type LiveTopic = "session.verdict" | "approval.decided" | "policy.changed" | "policy.org_intel" | "inventory.device" | "finding.updated" | "kill_switch.updated" | "privacy.updated" | "support.access" | "inventory.update_report" | "response.action" | "scim.sponsor.deprovisioned" | "scim.sponsor.deleted" | "operator.state.updated" | "uplink.batch" | "resync";
 export type AttentionKind = "approvals" | "incidents" | "unknown_agents";
 export type RouteRequirement = "daemon" | "server" | "provider" | "operator-api";
 
@@ -30,15 +30,22 @@ export type SearchKey = keyof typeof SEARCH_KEYS;
 
 /** Query-key resources each live topic refreshes; "all" refreshes every query. */
 export const TOPIC_QUERY_KEYS: Readonly<Record<LiveTopic, readonly string[] | "all">> = {
-  "session.verdict": ["sessions", "sessionsPage", "sessionDetail", "overview"],
+  "session.verdict": ["sessions", "sessionsPage", "sessionDetail", "findings", "findingsPage", "approvals", "approvalsPage", "reviewQueue", "complianceLiveSessions", "overview"],
   "approval.decided": ["approvals", "approvalsPage", "overview"],
   "policy.changed": ["packs", "browserPolicies", "overview"],
+  "policy.org_intel": ["packs", "overview"],
   "inventory.device": ["devices", "devicesPage", "agentsPage", "mcpServersPage", "artifactsPage", "overview"],
   "finding.updated": ["findings", "findingsPage", "incidents", "incidentsPage", "overview"],
   "kill_switch.updated": ["killSwitch", "overview"],
   "privacy.updated": ["privacyConfig", "users", "usersPage", "userDetail"],
   "support.access": ["supportAccess"],
+  "inventory.update_report": ["devices", "devicesPage"],
+  "response.action": ["killSwitch", "incidents", "incidentsPage", "overview"],
+  "scim.sponsor.deprovisioned": ["users", "usersPage", "userDetail", "devices", "devicesPage", "overview"],
+  "scim.sponsor.deleted": ["users", "usersPage", "userDetail", "devices", "devicesPage", "overview"],
+  "operator.state.updated": "all",
   "uplink.batch": "all",
+  "resync": "all",
 };
 
 export interface RouteDef {

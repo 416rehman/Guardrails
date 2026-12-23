@@ -1505,7 +1505,7 @@ async fn tenant_live_events_isolate_kill_privacy_and_first_run() {
     use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
 
     let app = AppState::init(StorageBackend::Memory, false).expect("init store");
-    let mut rx = app.live_tx.subscribe();
+    let mut rx = app.live.firehose();
 
     let kp1 = SigningKeypair::generate().expect("kp1");
     let kp2 = SigningKeypair::generate().expect("kp2");
@@ -1577,8 +1577,12 @@ async fn tenant_live_events_isolate_kill_privacy_and_first_run() {
         3,
         "expected kill, privacy, and first_run events"
     );
-    assert!(seen.iter().all(|ev| ev.tenant == "org-acme"));
-    assert!(!seen.iter().any(|ev| ev.tenant == "org-default"));
+    assert!(seen.iter().all(|ev| ev.event.organisation_id == "org-acme"));
+    assert!(
+        !seen
+            .iter()
+            .any(|ev| ev.event.organisation_id == "org-default")
+    );
 
     let guard = app.inner.read().await;
     let acme_audit = app

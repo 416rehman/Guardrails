@@ -281,7 +281,7 @@ impl AppState {
         self.emit_live(
             org_id,
             crate::access::perm::FINDING_READ,
-            "approval.decided",
+            grdr_model::live_topic::LiveTopic::ApprovalDecided,
             format!("Approval {} decided for {}", updated.id, updated.agent_name),
             None,
         );

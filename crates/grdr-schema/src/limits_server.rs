@@ -177,6 +177,7 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
         rest: crate::limits_rest::parse_rest(sections)?,
         mcp: crate::limits_rest::parse_mcp(sections)?,
         rpc: crate::limits_rpc::parse_rpc(sections)?,
+        live_stream: crate::limits_live_stream::parse_live_stream(sections)?,
         tiers: crate::limits_scale::parse_tiers(sections)?,
         router: crate::limits_scale::parse_router(sections)?,
         scale: crate::limits_scale::parse_scale(sections)?,

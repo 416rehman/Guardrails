@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use grdr_model::error::CODE_NOT_FOUND;
 use grdr_model::eval::add_seconds;
+use grdr_model::live_topic::LiveTopic;
 use grdr_model::{
     AuditEntry, CodedError, Finding, KillAction, KillScope, KillSwitchInput, KillSwitchState,
     UpdateFindingInput,
@@ -204,7 +205,7 @@ impl AppState {
         self.emit_live(
             org_id,
             crate::access::perm::FINDING_READ,
-            "finding.updated",
+            LiveTopic::FindingUpdated,
             format!("Finding {} marked {:?}", finding.id, finding.lifecycle),
             None,
         );
@@ -288,7 +289,7 @@ impl AppState {
         self.emit_live(
             org_id,
             crate::access::perm::FINDING_READ,
-            "kill_switch.updated",
+            LiveTopic::KillSwitchUpdated,
             "Kill switch state updated".into(),
             None,
         );

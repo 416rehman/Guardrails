@@ -6,7 +6,8 @@ import type { ActionAttempt, GrantScope, StepUpMutationOptions } from "@grdr/api
 import type { ConsoleRouteId } from "@grdr/i18n";
 import type { EntityTarget } from "@grdr/kit";
 import type { GrdrThemeMode } from "@grdr/ui";
-import type { ConsoleSnapshot, PrefillDraft, StreamState } from "./consoleState";
+import type { LiveStreamStatus } from "@grdr/api";
+import type { ConsoleSnapshot, PrefillDraft } from "./consoleState";
 import type { ConsoleSearchParams } from "./searchSchema";
 
 export type ConsoleLoadPhase =
@@ -17,7 +18,7 @@ export type ConsoleLoadPhase =
 export interface ConsoleWorkspaceContextValue {
   snapshot: ConsoleSnapshot;
   loadPhase: ConsoleLoadPhase;
-  streamState: StreamState;
+  streamStatus: LiveStreamStatus;
   streamVersion: number;
   invalidateAll: () => Promise<void>;
   theme: GrdrThemeMode;

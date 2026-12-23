@@ -519,6 +519,14 @@ pub(crate) fn try_build_operator_router_with_security(
             get(rpc::operator::list_deployment_keys).post(rpc::operator::list_deployment_keys),
         )
         .route(
+            "/grdr.operator.v1alpha1.OperatorService/IssueLiveTicket",
+            post(rpc::operator::issue_live_ticket),
+        )
+        .route(
+            "/grdr.operator.v1alpha1.OperatorService/LiveEvents",
+            get(rpc::operator::live_stream),
+        )
+        .route(
             "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
             get(rpc::operator::get_operator_state).post(rpc::operator::get_operator_state),
         )

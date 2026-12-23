@@ -6,22 +6,26 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Request, header};
 use axum::response::Response;
 
+use grdr_model::live_topic::LiveTopic;
 use grdr_model::proto_conv::key_to_proto;
 use grdr_proto::api::operator::{
     ApplyConfigRevisionRequest, ApplyConfigRevisionResponse, ApproveServerCertificateSwitchRequest,
     ApproveServerCertificateSwitchResponse, GetDeploymentHealthRequest,
     GetDeploymentHealthResponse, GetOperatorStateRequest, GetServerCertificateRotationRequest,
-    GetServerCertificateRotationResponse, ListDeploymentKeysRequest, ListDeploymentKeysResponse,
-    ResetTargetBreakerRequest, ResetTargetBreakerResponse, RollbackConfigRevisionRequest,
-    RollbackConfigRevisionResponse, RunBackupDrillRequest, RunBackupDrillResponse,
-    RunUpgradePreflightRequest, ServerCertificateRotation, StageConfigRevisionRequest,
-    StageConfigRevisionResponse, UnconfirmedDevice,
+    GetServerCertificateRotationResponse, IssueLiveTicketRequest, IssueLiveTicketResponse,
+    ListDeploymentKeysRequest, ListDeploymentKeysResponse, ResetTargetBreakerRequest,
+    ResetTargetBreakerResponse, RollbackConfigRevisionRequest, RollbackConfigRevisionResponse,
+    RunBackupDrillRequest, RunBackupDrillResponse, RunUpgradePreflightRequest,
+    ServerCertificateRotation, StageConfigRevisionRequest, StageConfigRevisionResponse,
+    UnconfirmedDevice,
 };
 use grdr_proto::common::CollectionKind;
 
 use crate::aip::pagination::OrderSpec;
+use crate::auth::AuthPlane;
 use crate::bff::OperatorBrowser;
 use crate::connect_error::ApiError;
+use crate::rpc::live_sse::serve_ticketed_stream;
 use crate::rpc::{CollectionPageSpec, PageParams, page_collection_at, run_rpc, run_rpc_ctx};
 use crate::store::kv::etag_mismatch;
 use crate::store::tls_pins::RotationProgress;
@@ -91,6 +95,29 @@ pub async fn list_deployment_keys(
     .await
 }
 
+pub async fn issue_live_ticket(State(state): State<AppState>, request: Request<Body>) -> Response {
+    run_rpc_ctx(
+        "/grdr.operator.v1alpha1.OperatorService/IssueLiveTicket",
+        state,
+        request,
+        |state, auth, _req: IssueLiveTicketRequest| async move {
+            let issued = state.live.issue_ticket(auth)?;
+            Ok((
+                IssueLiveTicketResponse {
+                    ticket: issued.ticket,
+                    expires_in_seconds: issued.expires_in_seconds,
+                },
+                None,
+            ))
+        },
+    )
+    .await
+}
+
+pub async fn live_stream(State(state): State<AppState>, request: Request<Body>) -> Response {
+    serve_ticketed_stream(state, &request, AuthPlane::Operator)
+}
+
 pub async fn get_operator_state(State(state): State<AppState>, request: Request<Body>) -> Response {
     let view = if request.extensions().get::<OperatorBrowser>().is_some() {
         OperatorView::Configuration
@@ -123,6 +150,10 @@ pub async fn stage_config_revision(
             let (revision, etag) = state
                 .stage_config_revision(req, &auth, if_match.as_deref())
                 .await?;
+            state.emit_operator_live(
+                LiveTopic::OperatorStateUpdated,
+                "Runtime configuration revision staged".into(),
+            );
             Ok((
                 StageConfigRevisionResponse {
                     revision: Some(revision),
@@ -148,6 +179,10 @@ pub async fn apply_config_revision(
             let (cfg, rev, etag) = state
                 .apply_config_revision(&req.revision_id, &auth, if_match.as_deref())
                 .await?;
+            state.emit_operator_live(
+                LiveTopic::OperatorStateUpdated,
+                "Runtime configuration revision applied".into(),
+            );
             Ok((
                 ApplyConfigRevisionResponse {
                     runtime_config: Some(cfg),
@@ -179,6 +214,10 @@ pub async fn rollback_config_revision(
                     if_match.as_deref(),
                 )
                 .await?;
+            state.emit_operator_live(
+                LiveTopic::OperatorStateUpdated,
+                "Runtime configuration rolled back".into(),
+            );
             Ok((
                 RollbackConfigRevisionResponse {
                     runtime_config: Some(cfg),
@@ -205,6 +244,10 @@ pub async fn run_upgrade_preflight(
             let (out, etag) = state
                 .run_upgrade_preflight(&req.target_version, &auth, if_match.as_deref())
                 .await?;
+            state.emit_operator_live(
+                LiveTopic::OperatorStateUpdated,
+                "Upgrade preflight finished".into(),
+            );
             Ok((out, Some(etag)))
         },
     )
@@ -225,6 +268,10 @@ pub async fn reset_target_breaker(
             let (target, etag) = state
                 .reset_target_breaker(&req.target_id, &auth, if_match.as_deref())
                 .await?;
+            state.emit_operator_live(
+                LiveTopic::OperatorStateUpdated,
+                "Target breaker reset".into(),
+            );
             Ok((
                 ResetTargetBreakerResponse {
                     target: Some(target),
@@ -247,6 +294,10 @@ pub async fn run_backup_drill(State(state): State<AppState>, request: Request<Bo
             let (drill, etag) = state
                 .run_backup_drill(&req.kind, req.note.as_deref(), &auth, if_match.as_deref())
                 .await?;
+            state.emit_operator_live(
+                LiveTopic::OperatorStateUpdated,
+                "Backup drill finished".into(),
+            );
             Ok((RunBackupDrillResponse { drill: Some(drill) }, Some(etag)))
         },
     )
@@ -320,6 +371,10 @@ pub async fn approve_server_certificate_switch(
             let (progress, revision) = state
                 .approve_server_certificate_switch(&req.next_pin, &auth, if_match.as_deref())
                 .await?;
+            state.emit_operator_live(
+                LiveTopic::OperatorStateUpdated,
+                "Server certificate switch approved".into(),
+            );
             Ok((
                 ApproveServerCertificateSwitchResponse {
                     rotation: Some(rotation_to_proto(&progress)),
