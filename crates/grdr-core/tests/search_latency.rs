@@ -17,6 +17,50 @@ mod suite {
     use grdr_schema::limits::load_embedded_limits;
     use jiff::Timestamp;
 
+    const WARMUP_RUNS: usize = 10;
+    const SAMPLE_COUNT: usize = 100;
+    const PERCENTILE: usize = 99;
+
+    fn host_hook_p99_budget() -> (&'static str, Duration) {
+        let latency = load_embedded_limits()
+            .expect("embedded limits")
+            .endpoint
+            .latency_ms;
+        let (name, millis) = if cfg!(target_os = "macos") {
+            ("hook_macos_p99", latency.hook_macos_p99)
+        } else if cfg!(target_os = "windows") {
+            ("hook_windows_p99", latency.hook_windows_p99)
+        } else {
+            ("hook_linux_p99", latency.hook_linux_p99)
+        };
+        (name, Duration::from_millis(u64::from(millis)))
+    }
+
+    fn nearest_rank_percentile(samples: &mut [Duration], percentile: usize) -> Duration {
+        samples.sort_unstable();
+        let rank = samples
+            .len()
+            .saturating_mul(percentile)
+            .div_ceil(100)
+            .max(1);
+        *samples
+            .get(rank.saturating_sub(1))
+            .expect("rank lies within a non-empty sample set")
+    }
+
+    fn sampled_p99(mut run: impl FnMut(usize)) -> Duration {
+        for index in 0..WARMUP_RUNS {
+            run(index);
+        }
+        let mut samples = Vec::with_capacity(SAMPLE_COUNT);
+        for index in WARMUP_RUNS..WARMUP_RUNS.saturating_add(SAMPLE_COUNT) {
+            let start = Instant::now();
+            run(index);
+            samples.push(start.elapsed());
+        }
+        nearest_rank_percentile(&mut samples, PERCENTILE)
+    }
+
     fn sample_bundle() -> VerifiedBundle {
         let packs = vec![canonical_essentials_pack().expect("canonical essentials")];
         let hash = VerifiedBundle::compute_bundle_hash(
@@ -60,8 +104,7 @@ mod suite {
 
     #[test]
     fn recursive_project_search_stays_within_hook_latency_budget() {
-        let limits = load_embedded_limits().expect("embedded limits");
-        let budget = Duration::from_millis(u64::from(limits.endpoint.latency_ms.hook_linux_p99));
+        let (budget_name, budget) = host_hook_p99_budget();
         let now = Timestamp::UNIX_EPOCH;
         let packs = vec![canonical_essentials_pack().expect("canonical essentials")];
 
@@ -72,36 +115,23 @@ mod suite {
             ..RequestBuildOptions::default()
         };
 
-        let warmup = engine
-            .step(
-                EngineInput::Evaluate {
-                    attempt: grep_attempt("att-warm"),
-                    options: Box::new(opts.clone()),
-                    host_deadline_ms: None,
-                },
-                &mut entropy,
-                now,
-            )
-            .expect("warmup");
-        assert!(matches!(warmup, EngineOutput::Evaluated { .. }));
-
-        let engine_start = Instant::now();
-        let engine_out = engine
-            .step(
-                EngineInput::Evaluate {
-                    attempt: grep_attempt("att-engine"),
-                    options: Box::new(opts.clone()),
-                    host_deadline_ms: None,
-                },
-                &mut entropy,
-                now,
-            )
-            .expect("engine eval");
-        let engine_elapsed = engine_start.elapsed();
-        assert!(matches!(engine_out, EngineOutput::Evaluated { .. }));
+        let engine_p99 = sampled_p99(|index| {
+            let output = engine
+                .step(
+                    EngineInput::Evaluate {
+                        attempt: grep_attempt(&format!("att-engine-{index}")),
+                        options: Box::new(opts.clone()),
+                        host_deadline_ms: None,
+                    },
+                    &mut entropy,
+                    now,
+                )
+                .expect("engine eval");
+            assert!(matches!(output, EngineOutput::Evaluated { .. }));
+        });
         assert!(
-            engine_elapsed < budget,
-            "engine path took {engine_elapsed:?}, exceeding hook_linux_p99 budget {budget:?}"
+            engine_p99 < budget,
+            "engine path p99 was {engine_p99:?}, exceeding {budget_name} budget {budget:?}"
         );
 
         let compiled = compile_packs_with_options(
@@ -113,38 +143,67 @@ mod suite {
             now,
         )
         .expect("compile once");
-        let stateless_start = Instant::now();
-        let built = build_cedar_request_with_options(
-            &grep_attempt("att-stateless"),
-            &packs,
-            &compiled.active_rules,
-            &[],
-            None,
-            &opts,
-            now,
-        )
-        .expect("build cedar request");
-        let verdict = grdr_core::policy::resolve_verdict(
-            &grep_attempt("att-stateless"),
-            &compiled,
-            &built,
-            &grdr_core::policy::VerdictEvalConfig {
-                host_profile: InstallProfile::User,
-                device_max_grade: ApprovalGrade::G2,
-                timelock_enabled: false,
-                observer: BoundaryObserver::None,
-                caps: control_point_caps_without_hold(ControlPoint::Hook),
-                modify_attempts: 0,
-            },
-            &mut entropy,
-        )
-        .expect("resolve verdict");
-        let stateless_elapsed = stateless_start.elapsed();
-        assert!(built.effect_requests.len() <= 8);
-        assert_eq!(verdict.verdict, grdr_model::Verdict::StepUp);
+        let stateless_p99 = sampled_p99(|index| {
+            let attempt = grep_attempt(&format!("att-stateless-{index}"));
+            let built = build_cedar_request_with_options(
+                &attempt,
+                &packs,
+                &compiled.active_rules,
+                &[],
+                None,
+                &opts,
+                now,
+            )
+            .expect("build cedar request");
+            let verdict = grdr_core::policy::resolve_verdict(
+                &attempt,
+                &compiled,
+                &built,
+                &grdr_core::policy::VerdictEvalConfig {
+                    host_profile: InstallProfile::User,
+                    device_max_grade: ApprovalGrade::G2,
+                    timelock_enabled: false,
+                    observer: BoundaryObserver::None,
+                    caps: control_point_caps_without_hold(ControlPoint::Hook),
+                    modify_attempts: 0,
+                },
+                &mut entropy,
+            )
+            .expect("resolve verdict");
+            assert!(built.effect_requests.len() <= 8);
+            assert_eq!(verdict.verdict, grdr_model::Verdict::StepUp);
+        });
         assert!(
-            stateless_elapsed < budget,
-            "stateless path took {stateless_elapsed:?}, exceeding hook_linux_p99 budget {budget:?}"
+            stateless_p99 < budget,
+            "stateless path p99 was {stateless_p99:?}, exceeding {budget_name} budget {budget:?}"
+        );
+    }
+
+    #[test]
+    fn one_slow_sample_does_not_move_the_p99() {
+        let mut samples = vec![Duration::from_millis(1); SAMPLE_COUNT];
+        samples[0] = Duration::from_secs(1);
+        assert_eq!(
+            nearest_rank_percentile(&mut samples, PERCENTILE),
+            Duration::from_millis(1)
+        );
+    }
+
+    #[test]
+    fn uniformly_slow_samples_exceed_the_budget() {
+        let (_, budget) = host_hook_p99_budget();
+        let mut samples = vec![budget.saturating_add(Duration::from_millis(1)); SAMPLE_COUNT];
+        assert!(nearest_rank_percentile(&mut samples, PERCENTILE) > budget);
+    }
+
+    #[test]
+    fn two_slow_samples_in_a_hundred_move_the_p99() {
+        let mut samples = vec![Duration::from_millis(1); SAMPLE_COUNT];
+        samples[0] = Duration::from_secs(1);
+        samples[1] = Duration::from_secs(1);
+        assert_eq!(
+            nearest_rank_percentile(&mut samples, PERCENTILE),
+            Duration::from_secs(1)
         );
     }
 }
