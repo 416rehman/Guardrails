@@ -1,0 +1,183 @@
+# Guardrails ADR entity registry (design/27 section 15.5, WEB-81). One row per kind of object
+# a person can open. grdr-interface-gen validates it and generates EntityLink's kind union,
+# the shell's open-entity table, the pasted-id recogniser, each kind's `open.<kind>` action
+# and the server's search kinds. A kind exists for every `object_type` of routes.toml.
+#
+# `open` names the page the console shell opens the object on while its own object route has
+# no web screen, and which search value carries it; a kind without `open` is not opened by
+# the shell yet.
+
+schema = "grdr.entities.v1alpha1"
+
+[[entity]]
+kind = "device"
+id_prefix = "dev_"
+resource_pattern = "devices/{device}"
+icon = "nav.devices"
+noun = "entities.device.noun"
+title_field = "display_name"
+subtitle = "entities.device.subtitle"
+detail_route = "inventory.devices.device"
+open = { route = "inventory.devices", param = "device", value = "id" }
+search = true
+default_actions = ["open.device", "sessions.show_for_device"]
+
+[[entity]]
+kind = "agent"
+id_prefix = "agt_"
+resource_pattern = "agents/{agent}"
+icon = "nav.agents"
+noun = "entities.agent.noun"
+title_field = "name"
+subtitle = "entities.agent.subtitle"
+detail_route = "inventory.agents.agent"
+open = { route = "inventory.agents", param = "agent", value = "label-lower" }
+search = true
+default_actions = ["open.agent", "filter.exclude_agent"]
+
+[[entity]]
+kind = "session"
+id_prefix = "ses_"
+resource_pattern = "sessions/{session}"
+icon = "nav.sessions"
+noun = "entities.session.noun"
+title_field = "id"
+subtitle = "entities.session.subtitle"
+detail_route = "activity.sessions.session"
+open = { route = "activity.sessions", param = "sessionId", value = "id" }
+search = true
+default_actions = ["open.session"]
+
+[[entity]]
+kind = "event"
+id_prefix = "evt_"
+resource_pattern = "events/{event}"
+icon = "nav.events"
+noun = "entities.event.noun"
+title_field = "action"
+subtitle = "entities.event.subtitle"
+detail_route = "activity.events.event"
+search = true
+default_actions = ["open.event"]
+
+[[entity]]
+kind = "approval"
+resource_pattern = "approvals/{approval}"
+icon = "nav.approvals"
+noun = "entities.approval.noun"
+title_field = "id"
+subtitle = "entities.approval.subtitle"
+detail_route = "respond.approvals.approval"
+search = true
+default_actions = ["open.approval", "approval.review"]
+
+[[entity]]
+kind = "finding"
+id_prefix = "fnd_"
+resource_pattern = "findings/{finding}"
+icon = "nav.findings"
+noun = "entities.finding.noun"
+title_field = "title"
+subtitle = "entities.finding.subtitle"
+detail_route = "respond.findings.finding"
+search = true
+default_actions = ["open.finding", "findings.acknowledge"]
+
+[[entity]]
+kind = "incident"
+id_prefix = "inc_"
+resource_pattern = "incidents/{incident}"
+icon = "nav.incidents"
+noun = "entities.incident.noun"
+title_field = "title"
+subtitle = "entities.incident.subtitle"
+detail_route = "respond.incidents.incident"
+search = true
+default_actions = ["open.incident"]
+
+[[entity]]
+kind = "receipt"
+id_prefix = "rcp_"
+resource_pattern = "receipts/{receipt}"
+icon = "security.lock"
+noun = "entities.receipt.noun"
+title_field = "id"
+subtitle = "entities.receipt.subtitle"
+detail_route = "why"
+search = false
+default_actions = ["open.receipt"]
+
+[[entity]]
+kind = "rule"
+resource_pattern = "rules/{rule}"
+icon = "nav.rules"
+noun = "entities.rule.noun"
+title_field = "name"
+subtitle = "entities.rule.subtitle"
+detail_route = "protect.rules.rule"
+open = { route = "protect.rules", param = "ruleId", value = "id" }
+search = true
+default_actions = ["open.rule", "events.show_for_rule", "rule.raise_mode"]
+
+[[entity]]
+kind = "pack"
+resource_pattern = "packs/{pack}"
+icon = "nav.packs"
+noun = "entities.pack.noun"
+title_field = "name"
+subtitle = "entities.pack.subtitle"
+detail_route = "protect.packs.pack"
+search = true
+default_actions = ["open.pack"]
+
+[[entity]]
+kind = "mcp_server"
+id_prefix = "mcp_"
+resource_pattern = "mcp-servers/{mcp_server}"
+icon = "nav.mcp_servers"
+noun = "entities.mcp_server.noun"
+title_field = "name"
+subtitle = "entities.mcp_server.subtitle"
+detail_route = "inventory.mcp_servers.mcp_server"
+open = { route = "inventory.mcp_servers", param = "q", value = "label" }
+search = true
+default_actions = ["open.mcp_server"]
+
+[[entity]]
+kind = "skill"
+id_prefix = "skl_"
+resource_pattern = "skills/{skill}"
+icon = "nav.skills"
+noun = "entities.skill.noun"
+title_field = "name"
+subtitle = "entities.skill.subtitle"
+detail_route = "inventory.skills.skill"
+open = { route = "inventory.skills", param = "q", value = "label" }
+search = true
+default_actions = ["open.skill"]
+
+[[entity]]
+kind = "user"
+id_prefix = "usr_"
+resource_pattern = "users/{user}"
+icon = "status.user"
+noun = "entities.user.noun"
+title_field = "display_name"
+title_class = "identifier"
+subtitle = "entities.user.subtitle"
+detail_route = "inventory.users.user"
+open = { route = "inventory.users", param = "userId", value = "id" }
+search = true
+identity_sensitive = true
+default_actions = ["open.user"]
+
+[[entity]]
+kind = "integration"
+resource_pattern = "integrations/{integration}"
+icon = "nav.integrations"
+noun = "entities.integration.noun"
+title_field = "name"
+subtitle = "entities.integration.subtitle"
+detail_route = "integrations.integration"
+search = false
+default_actions = ["open.integration"]

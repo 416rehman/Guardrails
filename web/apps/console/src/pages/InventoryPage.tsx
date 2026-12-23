@@ -81,11 +81,11 @@ export function InventoryPage({
       onSelectDevice(null);
       onNavigatePage("inventory.agents");
       onClearFocus?.();
-    } else if (focusedEntity.kind === "mcp") {
+    } else if (focusedEntity.kind === "mcp_server") {
       onSelectDevice(null);
       onNavigatePage("inventory.mcp_servers");
       onClearFocus?.();
-    } else if (focusedEntity.kind === "artifact") {
+    } else if (focusedEntity.kind === "skill") {
       onSelectDevice(null);
       onNavigatePage("inventory.skills");
       onClearFocus?.();

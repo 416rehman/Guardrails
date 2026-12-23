@@ -1,0 +1,8 @@
+# expect: is not in the API descriptors
+# target: actions
+[[action]]
+id = "x.nope"
+title = "actions.filter.focus.title"
+icon = "action.filter"
+area = "console"
+effect = { kind = "rpc", method = "grdr.api.response.v1alpha1.ResponseService/Teleport" }
