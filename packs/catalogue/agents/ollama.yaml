@@ -1,0 +1,63 @@
+schema: grdr.catalogue/v1alpha1
+id: ollama
+aliases: []
+name: Ollama
+vendor: Ollama
+kind: local-runtime
+catalogue_tier: B
+support_tier: tier2
+icon:
+  simple_icon: ollama
+  lucide: server
+  tone: primary
+surfaces: [local-runtime]
+declared_action_classes: [net.request, llm.request]
+containment_default: monitored
+adapter: provider-proxy
+enforcement_routes: [proxy, sensor]
+routes:
+  binaries: [ollama]
+  windows_exes: [ollama.exe]
+  wsl_harnesses: []
+  cmdline_markers: ['ollama serve', 'ollama runner']
+  npm: []
+  pypi: []
+  vscode_extensions: []
+  bundle_ids: [com.electron.ollama]
+  state_dirs: [.ollama]
+  config_paths: [.ollama/id_ed25519.pub]
+  admin_config_paths: {}
+  mcp_config_paths: []
+  mcp_config_key: ""
+  env_markers: [OLLAMA_HOST, OLLAMA_MODELS]
+  net: [ollama.com, registry.ollama.ai]
+  artifacts:
+    skills: []
+    plugins: []
+    rules: []
+    commands: []
+    subagents: []
+    transcripts: []
+  autonomy_flags: []
+hook:
+  supported: false
+  config_rel: ""
+  config_format: none
+  root_key: ""
+  entry_style: none
+  events: []
+  all_events: []
+  timeout_ms: 250
+  fail_mode: open
+  mdm_ids: {}
+attribution:
+  default_scope: instance-level
+  min_attribution_grade: 2
+  exec_tags: []
+  hosts:
+    - surface: local-runtime
+      shared_host: ollama
+      exclusivity: shared-host
+      min_attribution_grade: 2
+      attribution_scope: instance-level
+      binding_mode: strict-k5-and-direct-child

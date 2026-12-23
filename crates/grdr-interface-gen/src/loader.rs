@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use crate::catalogue_icons::{AGENT_KIND, load_catalogue_harness_icons};
+use crate::catalogue_icons::{is_agent_kind, load_catalogue_harness_icons};
 use crate::loader_extra::{
     ensure_not_symlink, load_optional_cli, load_optional_notifications, load_optional_shortcuts,
     load_translations, opt_str, opt_str_array, opt_table_array, parse_toml_file, req_str,
@@ -422,11 +422,11 @@ fn load_icons(path: &Path) -> Result<IconCatalogSpec, GenError> {
 
 fn harness_kind(row: &BTreeMap<String, TomlValue>, file: &str) -> Result<String, GenError> {
     let kind = req_str(row, "kind", file)?;
-    if kind == AGENT_KIND {
+    if is_agent_kind(&kind) {
         return Err(GenError::Validation {
             file: file.to_owned(),
             detail: format!(
-                "harness_icon '{}' is a coding agent: declare it in packs/catalogue/agents instead",
+                "harness_icon '{}' is an agent: declare it in packs/catalogue/agents instead",
                 opt_str(row, "id").unwrap_or_default()
             ),
         });

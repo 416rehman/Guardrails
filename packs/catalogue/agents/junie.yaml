@@ -3,7 +3,7 @@ id: junie
 aliases: [jetbrains-junie]
 name: JetBrains Junie
 vendor: JetBrains
-kind: coding-agent
+kind: ide-extension
 catalogue_tier: B
 support_tier: tier2
 icon:
@@ -14,6 +14,7 @@ surfaces: [ide-extension]
 declared_action_classes: [exec, file.read, file.write, net.request, mcp.call, llm.request]
 containment_default: monitored
 adapter: mcp-broker
+enforcement_routes: [mcp-broker, proxy, sandbox-wrap, sensor]
 routes:
   binaries: [junie]
   windows_exes: [junie.exe]

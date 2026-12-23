@@ -1,0 +1,63 @@
+schema: grdr.catalogue/v1alpha1
+id: trae
+aliases: [trae-ide]
+name: Trae
+vendor: ByteDance
+kind: desktop
+catalogue_tier: B
+support_tier: tier2
+icon:
+  lucide: code
+  tone: accent
+surfaces: [desktop]
+declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request]
+containment_default: monitored
+adapter: mcp-broker
+enforcement_routes: [mcp-broker, proxy, sensor]
+routes:
+  binaries: [trae]
+  windows_exes: [Trae.exe]
+  wsl_harnesses: []
+  cmdline_markers: [trae.app/contents]
+  npm: []
+  pypi: []
+  vscode_extensions: []
+  bundle_ids: [com.trae.app]
+  state_dirs: [.trae, 'Library/Application Support/Trae', AppData/Roaming/Trae, .config/Trae]
+  config_paths: []
+  admin_config_paths: {}
+  mcp_config_paths: []
+  mcp_config_key: ""
+  env_markers: []
+  net: [api.trae.ai]
+  artifacts:
+    skills: []
+    plugins: []
+    rules:
+      - {path: $WORKSPACE/.trae/rules, mode: files, extension: md}
+    commands: []
+    subagents: []
+    transcripts: []
+  autonomy_flags: []
+hook:
+  supported: false
+  config_rel: ""
+  config_format: none
+  root_key: ""
+  entry_style: none
+  events: []
+  all_events: []
+  timeout_ms: 250
+  fail_mode: open
+  mdm_ids: {}
+attribution:
+  default_scope: instance-level
+  min_attribution_grade: 2
+  exec_tags: []
+  hosts:
+    - surface: desktop
+      shared_host: trae
+      exclusivity: shared-host
+      min_attribution_grade: 2
+      attribution_scope: instance-level
+      binding_mode: strict-k5-and-direct-child

@@ -4,7 +4,8 @@
 
 use std::process::ExitCode;
 
-use grdr_agents::discover_local_agents;
+use grdr_agents::{AgentCatalogue, discover_local_agents};
+use grdr_model::DiscoveredAgent;
 use grdr_wire::peer_auth::Profile;
 
 use crate::{
@@ -229,10 +230,12 @@ fn run_scan(json: bool, profile: Option<ProfileArg>) -> ExitCode {
     if report.agents.is_empty() {
         println!("No local AI agents detected in standard paths.");
     } else {
+        let catalogue = AgentCatalogue::embedded().ok();
         for agent in &report.agents {
             println!(
-                "  - {} [{}] hook={} mcp={} ({})",
+                "  - {} <{}> [{}] hook={} mcp={} ({})",
                 agent.name,
+                agent_kind_label(catalogue.as_ref(), agent),
                 agent.assurance_level.label(),
                 agent.hook_installed,
                 agent.mcp_count,
@@ -252,9 +255,67 @@ fn run_scan(json: bool, profile: Option<ProfileArg>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// The catalogue kind of a discovered agent (`desktop`, `local-runtime`), or its own kind when the
+/// catalogue does not name it, as for a shadow agent.
+fn agent_kind_label<'a>(
+    catalogue: Option<&'a AgentCatalogue>,
+    agent: &'a DiscoveredAgent,
+) -> &'a str {
+    catalogue
+        .and_then(|catalogue| catalogue.resolve(&agent.kind))
+        .map_or(agent.kind.as_str(), |manifest| manifest.kind.as_str())
+}
+
 const fn to_wire_profile(profile: ProfileArg) -> Profile {
     match profile {
         ProfileArg::User => Profile::User,
         ProfileArg::Protected => Profile::Protected,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use grdr_model::{
+        AssuranceLevel, AssuranceRecord, ControlStrength, OnFailure, TamperGrade, Visibility,
+    };
+
+    use super::*;
+
+    fn discovered(kind: &str) -> DiscoveredAgent {
+        DiscoveredAgent {
+            id: format!("agent-{kind}"),
+            name: kind.to_owned(),
+            kind: kind.to_owned(),
+            config_path: String::new(),
+            hook_installed: false,
+            mcp_count: 0,
+            assurance: AssuranceRecord {
+                visibility: Visibility::Observed,
+                control: ControlStrength::None,
+                on_failure: OnFailure::Open,
+                tamper: TamperGrade::User,
+            },
+            assurance_level: AssuranceLevel::Al0Inventoried,
+            sponsor: None,
+            detected_at: jiff::Timestamp::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn scan_labels_an_agent_with_its_catalogue_kind() {
+        let catalogue = AgentCatalogue::embedded().expect("embedded catalogue loads");
+        assert_eq!(
+            agent_kind_label(Some(&catalogue), &discovered("ollama")),
+            "local-runtime"
+        );
+        assert_eq!(
+            agent_kind_label(Some(&catalogue), &discovered("claude-desktop")),
+            "desktop"
+        );
+        assert_eq!(
+            agent_kind_label(Some(&catalogue), &discovered("shadow-agent")),
+            "shadow-agent"
+        );
+        assert_eq!(agent_kind_label(None, &discovered("ollama")), "ollama");
     }
 }

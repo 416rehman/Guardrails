@@ -3,7 +3,7 @@ id: kiro
 aliases: [kiro-cli, kiro-ide]
 name: Kiro
 vendor: Amazon
-kind: coding-agent
+kind: desktop
 catalogue_tier: B
 support_tier: tier2
 icon:
@@ -13,6 +13,7 @@ surfaces: [ide, cli]
 declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request]
 containment_default: guided
 adapter: hook-shim
+enforcement_routes: [mcp-broker, proxy, sandbox-wrap, sensor]
 routes:
   binaries: [kiro, kiro-cli]
   windows_exes: [Kiro.exe, kiro.exe, kiro-cli.exe]

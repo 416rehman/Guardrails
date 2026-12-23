@@ -37,7 +37,7 @@ describe("@grdr/ui & @grdr/kit theme, RTL, and P14 icons", () => {
               id: "dynamic-agent",
               displayName: "Dynamic Agent",
               vendor: "Loonaro",
-              kind: "coding-agent",
+              kind: "cli",
               aliases: [],
               simpleIcon: "",
               lucide: "terminal",

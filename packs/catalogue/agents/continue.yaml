@@ -3,7 +3,7 @@ id: continue
 aliases: [continue-dev, cn]
 name: Continue
 vendor: Continue
-kind: coding-agent
+kind: ide-extension
 catalogue_tier: B
 support_tier: tier2
 icon:
@@ -13,6 +13,7 @@ surfaces: [ide-extension, cli]
 declared_action_classes: [exec, file.read, file.write, net.request, mcp.call, llm.request]
 containment_default: monitored
 adapter: mcp-broker
+enforcement_routes: [mcp-broker, proxy, sandbox-wrap, sensor]
 routes:
   binaries: [cn]
   windows_exes: [cn.exe]

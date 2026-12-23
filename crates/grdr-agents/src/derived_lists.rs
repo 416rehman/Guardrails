@@ -83,7 +83,9 @@ impl AgentControlPaths {
 
 /// Every path an agent reads its instructions, settings, commands, subagents, plugins, MCP servers
 /// or hooks from, normalised to the relative form the protected-path matcher compares: home,
-/// workspace and `%ProgramData%` prefixes removed, folders ending in `/`.
+/// workspace and `%ProgramData%` prefixes removed, folders ending in `/`. A path another entry
+/// already matches as a substring is left out: the substring match covers it, and the binary floor
+/// table holds at most 255 patterns per rule.
 pub fn agent_control_paths(catalogue: &AgentCatalogue) -> Result<AgentControlPaths, CodedError> {
     let mut paths = BTreeSet::new();
     let mut names = BTreeSet::new();
@@ -103,8 +105,17 @@ pub fn agent_control_paths(catalogue: &AgentCatalogue) -> Result<AgentControlPat
             }
         }
     }
+    let outermost: Vec<String> = paths
+        .iter()
+        .filter(|path| {
+            !paths
+                .iter()
+                .any(|other| other != *path && path.contains(other.as_str()))
+        })
+        .cloned()
+        .collect();
     Ok(AgentControlPaths {
-        paths: paths.into_iter().collect(),
+        paths: outermost,
         names: names.into_iter().collect(),
     })
 }

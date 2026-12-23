@@ -1,0 +1,62 @@
+schema: grdr.catalogue/v1alpha1
+id: crush
+aliases: [charm-crush]
+name: Crush
+vendor: Charm
+kind: cli
+catalogue_tier: B
+support_tier: tier2
+icon:
+  lucide: terminal
+  tone: accent
+surfaces: [cli]
+declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request]
+containment_default: monitored
+adapter: mcp-broker
+enforcement_routes: [mcp-broker, proxy, sandbox-wrap, sensor]
+routes:
+  binaries: [crush]
+  windows_exes: [crush.exe]
+  wsl_harnesses: [crush]
+  cmdline_markers: [charmbracelet/crush, '@charmland/crush']
+  npm: ['@charmland/crush']
+  pypi: []
+  vscode_extensions: []
+  state_dirs: [.config/crush, .local/share/crush]
+  config_paths: [.config/crush/crush.json, $WORKSPACE/crush.json, $WORKSPACE/.crush.json]
+  admin_config_paths: {}
+  mcp_config_paths: [.config/crush/crush.json, $WORKSPACE/crush.json, $WORKSPACE/.crush.json]
+  mcp_config_key: mcp
+  model_config_paths: [.config/crush/crush.json]
+  env_markers: []
+  net: []
+  artifacts:
+    skills: []
+    plugins: []
+    rules: []
+    commands: []
+    subagents: []
+    transcripts: []
+  autonomy_flags: []
+hook:
+  supported: false
+  config_rel: ""
+  config_format: none
+  root_key: ""
+  entry_style: none
+  events: []
+  all_events: []
+  timeout_ms: 250
+  fail_mode: open
+  mdm_ids: {}
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child

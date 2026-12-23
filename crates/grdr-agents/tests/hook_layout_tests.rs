@@ -330,7 +330,7 @@ fn claude_code_blocks_through_its_reply_and_codex_through_the_exit_status() {
 
 #[test]
 fn a_script_layout_without_its_script_or_with_a_json_script_is_refused() {
-    let base = "schema: grdr.catalogue/v1alpha1\nid: scripted\nname: Scripted\nroutes:\n  state_dirs: [.scripted]\nhook:\n  supported: true\n  config_rel: .scripted/hooks\n  events: [PreToolUse]\n";
+    let base = "schema: grdr.catalogue/v1alpha1\nid: scripted\nkind: cli\nenforcement_routes: [hook, sensor]\nname: Scripted\nroutes:\n  state_dirs: [.scripted]\nhook:\n  supported: true\n  config_rel: .scripted/hooks\n  events: [PreToolUse]\n";
     let no_script = format!("{base}  install_layout: per-event-executable\n");
     assert!(AgentCatalogue::from_agent_yamls([no_script.as_str()]).is_err());
     let unknown = format!("{base}  install_layout: per-event-executable\n  script: nope.sh\n");
@@ -372,7 +372,7 @@ fn a_hook_command_with_backslashes_is_recognised_as_ours_on_a_second_install() {
 
 #[test]
 fn plugin_module_rejects_reply_block_signal_and_multiple_events() {
-    let base = "schema: grdr.catalogue/v1alpha1\nid: plug\nname: Plug\nroutes:\n  state_dirs: [.plug]\nhook:\n  supported: true\n  config_rel: .plug/hook.js\n  install_layout: plugin-module\n  script: opencode-plugin.js\n  response_format: hook-specific-output\n  observe_response:\n    stdout: \"\"\n    exit_code: 0\n  default_event: tool.execute.before\n";
+    let base = "schema: grdr.catalogue/v1alpha1\nid: plug\nkind: cli\nenforcement_routes: [hook, sensor]\nname: Plug\nroutes:\n  state_dirs: [.plug]\nhook:\n  supported: true\n  config_rel: .plug/hook.js\n  install_layout: plugin-module\n  script: opencode-plugin.js\n  response_format: hook-specific-output\n  observe_response:\n    stdout: \"\"\n    exit_code: 0\n  default_event: tool.execute.before\n";
     let reply = format!("{base}  events: [tool.execute.before]\n  block_signal: reply\n");
     let err = AgentCatalogue::from_agent_yamls([reply.as_str()]).unwrap_err();
     assert_eq!(err.code, "GRDR-AGENTS-0004");
@@ -533,7 +533,7 @@ fn multi_event_layout_rolls_back_earlier_files_when_a_later_write_fails() {
         }
     }
 
-    let doc = "schema: grdr.catalogue/v1alpha1\nid: multi-sh\nname: MultiSh\nroutes:\n  state_dirs: [.multish]\nhook:\n  supported: true\n  config_rel: .multish/hooks\n  install_layout: per-event-executable\n  script: per-event-shell.sh\n  response_format: cancel-flag\n  observe_response:\n    stdout: \"\"\n    exit_code: 0\n  default_event: EventA\n  events: [EventA, EventB]\n";
+    let doc = "schema: grdr.catalogue/v1alpha1\nid: multi-sh\nkind: cli\nenforcement_routes: [hook, sensor]\nname: MultiSh\nroutes:\n  state_dirs: [.multish]\nhook:\n  supported: true\n  config_rel: .multish/hooks\n  install_layout: per-event-executable\n  script: per-event-shell.sh\n  response_format: cancel-flag\n  observe_response:\n    stdout: \"\"\n    exit_code: 0\n  default_event: EventA\n  events: [EventA, EventB]\n";
     let cat = AgentCatalogue::from_agent_yamls([doc]).unwrap();
     let home = Home::new("rollback");
     let target = HookTargetKind::from_name_with_catalogue("multi-sh", &cat).unwrap();

@@ -1,9 +1,10 @@
 schema: grdr.catalogue/v1alpha1
 id: zephyr-agent
+enforcement_routes: [mcp-broker, sensor]
 aliases: [zephyr]
 name: Zephyr Agent
 vendor: Zephyr Labs
-kind: coding-agent
+kind: cli
 catalogue_tier: C
 support_tier: tier2
 icon:

@@ -3,7 +3,7 @@ id: github-copilot
 aliases: [copilot, copilot-cli, gh-copilot]
 name: GitHub Copilot
 vendor: GitHub
-kind: coding-agent
+kind: cli
 catalogue_tier: A
 support_tier: tier1
 icon:
@@ -14,6 +14,7 @@ surfaces: [ide-extension, cli]
 declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request]
 containment_default: guided
 adapter: hook-shim
+enforcement_routes: [hook, mcp-broker, proxy, sandbox-wrap, sensor]
 routes:
   binaries: [copilot, copilot-language-server]
   windows_exes: [copilot.exe, copilot-language-server.exe]
@@ -21,14 +22,14 @@ routes:
   cmdline_markers: ['@github/copilot', copilot-language-server]
   npm: ['@github/copilot']
   pypi: []
-  vscode_extensions: [github.copilot, github.copilot-chat]
+  vscode_extensions: []
   state_dirs: [.copilot, .config/github-copilot]
   config_paths: [.copilot/hooks.json, .config/github-copilot/hosts.json, $WORKSPACE/.github/hooks/grdr.json]
   admin_config_paths:
     macos: "/Library/Application Support/GitHubCopilot/hooks.json"
     linux: "/etc/github-copilot/hooks.json"
     windows: '%ProgramData%\GitHubCopilot\hooks.json'
-  mcp_config_paths: [.copilot/mcp-config.json, $WORKSPACE/.vscode/mcp.json, $APPDATA/Code/User/mcp.json]
+  mcp_config_paths: [.copilot/mcp-config.json]
   mcp_config_key: servers
   env_markers: [GITHUB_COPILOT_TOKEN, GH_TOKEN]
   net: [api.githubcopilot.com, copilot-proxy.githubusercontent.com]

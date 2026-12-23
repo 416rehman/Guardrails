@@ -235,6 +235,16 @@ impl DiscoveryAdvisoryFact {
     pub const fn is_policy_readable(self) -> bool {
         false
     }
+
+    /// The fact name other components key on.
+    #[must_use]
+    pub const fn fact_id(self) -> &'static str {
+        match self {
+            Self::AgentSuspected => "discovery.agent_suspected",
+            Self::LlmClient => "discovery.llm_client",
+            Self::Blocked => "discovery.blocked",
+        }
+    }
 }
 
 impl BehavioralAssessment {

@@ -1361,7 +1361,7 @@ fn resolves_delegate_strategy_from_embedded_and_custom_catalogue() {
     assert!(!embedded.supports_delegation("codex", false));
 
     let custom_yaml = "\
-schema: grdr.catalogue/v1alpha1\nid: custom-sandbox-agent\naliases: [csa]\nname: Custom Sandbox Agent\ncatalogue_tier: A\ncontainment_default: guided\nroutes:\n  binaries: [csa]\nhook:\n  supported: true\n  config_rel: .csa/hooks.json\n";
+schema: grdr.catalogue/v1alpha1\nid: custom-sandbox-agent\nkind: cli\nenforcement_routes: [hook, sensor]\naliases: [csa]\nname: Custom Sandbox Agent\ncatalogue_tier: A\ncontainment_default: guided\nroutes:\n  binaries: [csa]\nhook:\n  supported: true\n  config_rel: .csa/hooks.json\n";
     let catalogue = grdr_agents::AgentCatalogue::from_agent_yamls([custom_yaml]).unwrap();
     let custom = AgentCataloguePolicy::from_catalogue(&catalogue);
     assert!(custom.supports_delegation("csa", true));

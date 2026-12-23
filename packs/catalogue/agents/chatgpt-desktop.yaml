@@ -1,0 +1,63 @@
+schema: grdr.catalogue/v1alpha1
+id: chatgpt-desktop
+aliases: [chatgpt, codex-app]
+name: ChatGPT Desktop
+vendor: OpenAI
+kind: desktop
+catalogue_tier: B
+support_tier: tier2
+icon:
+  simple_icon: openai
+  lucide: message-square
+  tone: allow
+surfaces: [desktop]
+declared_action_classes: [exec, file.read, file.write, net.request, mcp.call, llm.request]
+containment_default: monitored
+adapter: provider-proxy
+enforcement_routes: [mcp-broker, proxy, sensor]
+routes:
+  binaries: []
+  windows_exes: [chatgpt.exe]
+  wsl_harnesses: []
+  cmdline_markers: [chatgpt.app/contents, codex.app/contents, openai.chatgpt-desktop]
+  npm: []
+  pypi: []
+  vscode_extensions: []
+  bundle_ids: [com.openai.chat, com.openai.codex]
+  state_dirs: ['Library/Application Support/com.openai.chat']
+  config_paths: []
+  admin_config_paths: {}
+  mcp_config_paths: []
+  mcp_config_key: ""
+  env_markers: []
+  net: [chatgpt.com, api.openai.com]
+  artifacts:
+    skills: []
+    plugins: []
+    rules: []
+    commands: []
+    subagents: []
+    transcripts: []
+  autonomy_flags: []
+hook:
+  supported: false
+  config_rel: ""
+  config_format: none
+  root_key: ""
+  entry_style: none
+  events: []
+  all_events: []
+  timeout_ms: 250
+  fail_mode: open
+  mdm_ids: {}
+attribution:
+  default_scope: instance-level
+  min_attribution_grade: 2
+  exec_tags: []
+  hosts:
+    - surface: desktop
+      shared_host: chatgpt-desktop
+      exclusivity: shared-host
+      min_attribution_grade: 2
+      attribution_scope: instance-level
+      binding_mode: strict-k5-and-direct-child

@@ -96,6 +96,8 @@ fn embedded_catalogue_attribution_scopes_match_shared_host_policies() {
 
     let undeclared_cli = AgentCatalogue::from_agent_yamls([r#"schema: grdr.catalogue/v1alpha1
 id: undeclared-cli
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: UndeclaredCli
 surfaces: [cli]
 routes:
@@ -130,6 +132,8 @@ fn catalogue_attribution_rejects_malformed_and_unsafe_yaml() {
             "invalid default_scope",
             r#"schema: grdr.catalogue/v1alpha1
 id: bad-scope
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: BadScope
 surfaces: [cli]
 routes:
@@ -144,6 +148,8 @@ attribution:
             "grade out of range",
             r#"schema: grdr.catalogue/v1alpha1
 id: bad-grade
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: BadGrade
 surfaces: [cli]
 routes:
@@ -158,6 +164,8 @@ attribution:
             "shared host grade below Grade 2 floor",
             r#"schema: grdr.catalogue/v1alpha1
 id: low-grade-shared
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: LowGradeShared
 surfaces: [ide-extension]
 routes:
@@ -176,6 +184,8 @@ attribution:
             "unknown OS in scope_by_os",
             r#"schema: grdr.catalogue/v1alpha1
 id: bad-os
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: BadOs
 surfaces: [ide-extension]
 routes:
@@ -194,6 +204,8 @@ attribution:
             "undeclared surface in hosts",
             r#"schema: grdr.catalogue/v1alpha1
 id: undeclared-surface
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: UndeclaredSurface
 surfaces: [cli]
 routes:
@@ -210,6 +222,8 @@ attribution:
             "duplicate shared-host surface entry",
             r#"schema: grdr.catalogue/v1alpha1
 id: dup-host
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: DupHost
 surfaces: [ide-extension]
 routes:
@@ -228,6 +242,8 @@ attribution:
             "invalid binding_mode",
             r#"schema: grdr.catalogue/v1alpha1
 id: bad-bind
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: BadBind
 surfaces: [ide-extension]
 routes:
@@ -245,6 +261,8 @@ attribution:
             "invalid exec_tag env var name",
             r#"schema: grdr.catalogue/v1alpha1
 id: bad-tag
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: BadTag
 surfaces: [cli]
 routes:
@@ -259,6 +277,8 @@ attribution:
             "duplicate exec_tag",
             r#"schema: grdr.catalogue/v1alpha1
 id: dup-tag
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: DupTag
 surfaces: [cli]
 routes:
@@ -273,6 +293,8 @@ attribution:
             "contradictory session-exclusive with instance-level",
             r#"schema: grdr.catalogue/v1alpha1
 id: bad-combo
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: BadCombo
 surfaces: [cli]
 routes:
@@ -291,6 +313,8 @@ attribution:
             "host entry when surfaces is empty",
             r#"schema: grdr.catalogue/v1alpha1
 id: empty-surfaces
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: EmptySurfaces
 surfaces: []
 routes:
@@ -307,6 +331,8 @@ attribution:
             "duplicate OS key in scope_by_os after trim",
             r#"schema: grdr.catalogue/v1alpha1
 id: dup-os
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: DupOs
 surfaces: [ide-extension]
 routes:
@@ -326,6 +352,8 @@ attribution:
             "non-sequence attribution.hosts",
             r#"schema: grdr.catalogue/v1alpha1
 id: bad-hosts-type
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: BadHostsType
 surfaces: [cli]
 routes:
@@ -340,6 +368,8 @@ attribution:
             "non-map attribution.hosts entry",
             r#"schema: grdr.catalogue/v1alpha1
 id: bad-host-item
+kind: cli
+enforcement_routes: [mcp-broker, sensor]
 name: BadHostItem
 surfaces: [cli]
 routes:

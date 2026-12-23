@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::catalogue::{
-    AdminConfigPaths, AgentArtifactRoutes, AgentAttributionSpec, AgentIcon, AgentManifest,
-    AgentRoutes, AgentSupportTier, HookSpec, MacosSandbox, validate_slug_id,
+    AdminConfigPaths, AgentArtifactRoutes, AgentAttributionSpec, AgentIcon, AgentKind,
+    AgentManifest, AgentRoutes, AgentSupportTier, EnforcementRoute, HookSpec, MacosSandbox,
+    validate_slug_id,
 };
 
 const MAX_IMPORT_BYTES: usize = 2 * 1024 * 1024;
@@ -344,7 +345,8 @@ fn manifest_from_imported(
         aliases: Vec::new(),
         name: name.into(),
         vendor: vendor.into(),
-        kind: "coding-agent".into(),
+        kind: AgentKind::Cli,
+        enforcement_routes: vec![EnforcementRoute::Sensor],
         catalogue_tier: "B".into(),
         support_tier: AgentSupportTier::Tier2,
         icon: AgentIcon::default(),
@@ -361,11 +363,16 @@ fn manifest_from_imported(
             npm,
             pypi,
             vscode_extensions: Vec::new(),
+            jetbrains_plugins: Vec::new(),
+            bundle_ids: Vec::new(),
+            extension_ids: Vec::new(),
+            native_messaging_hosts: Vec::new(),
             state_dirs: Vec::new(),
             config_paths: Vec::new(),
             admin_config_paths: AdminConfigPaths::default(),
             mcp_config_paths: Vec::new(),
             mcp_config_key: String::new(),
+            model_config_paths: Vec::new(),
             env_markers,
             net,
             artifacts: AgentArtifactRoutes::default(),

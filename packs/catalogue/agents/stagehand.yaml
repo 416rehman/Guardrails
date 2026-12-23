@@ -1,0 +1,61 @@
+schema: grdr.catalogue/v1alpha1
+id: stagehand
+aliases: [browserbase-stagehand]
+name: Stagehand
+vendor: Browserbase
+kind: cli
+catalogue_tier: B
+support_tier: tier2
+icon:
+  lucide: globe
+  tone: primary
+surfaces: [cli]
+declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request]
+containment_default: monitored
+adapter: mcp-broker
+enforcement_routes: [mcp-broker, proxy, sandbox-wrap, sensor]
+routes:
+  binaries: []
+  windows_exes: []
+  wsl_harnesses: []
+  cmdline_markers: ['@browserbasehq/stagehand', stagehand]
+  npm: ['@browserbasehq/stagehand']
+  pypi: [stagehand]
+  vscode_extensions: []
+  state_dirs: []
+  config_paths: [$WORKSPACE/stagehand.config.ts]
+  admin_config_paths: {}
+  mcp_config_paths: []
+  mcp_config_key: ""
+  env_markers: [BROWSERBASE_API_KEY, BROWSERBASE_PROJECT_ID]
+  net: [api.browserbase.com]
+  artifacts:
+    skills: []
+    plugins: []
+    rules: []
+    commands: []
+    subagents: []
+    transcripts: []
+  autonomy_flags: []
+hook:
+  supported: false
+  config_rel: ""
+  config_format: none
+  root_key: ""
+  entry_style: none
+  events: []
+  all_events: []
+  timeout_ms: 250
+  fail_mode: open
+  mdm_ids: {}
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child

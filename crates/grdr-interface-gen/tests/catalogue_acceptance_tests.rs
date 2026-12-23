@@ -15,10 +15,11 @@ type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 const NEW_AGENT: &str = "schema: grdr.catalogue/v1alpha1
 id: acme-coder
+enforcement_routes: [hook, sensor]
 aliases: [acme]
 name: Acme Coder
 vendor: Acme
-kind: coding-agent
+kind: cli
 catalogue_tier: B
 support_tier: tier2
 icon:
