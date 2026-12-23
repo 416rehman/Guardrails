@@ -303,7 +303,7 @@ pub(crate) fn initialize_engine_child(
 
     sync_org_intel_packs(child, state);
 
-    let (data_dir, state_dir, dir_trust) = {
+    let (data_dir, state_dir, dir_trust, trusted_keys) = {
         let guard = state
             .inner
             .lock()
@@ -312,8 +312,10 @@ pub(crate) fn initialize_engine_child(
             guard.data_dir.clone(),
             guard.state_dir.clone(),
             guard.dir_trust,
+            keys_without_kernel_object(&guard.trusted_keys),
         )
     };
+    crate::catalogue_packs::sync_catalogue_packs(child, state, &data_dir, &trusted_keys, dir_trust);
     let snapshot =
         load_encrypted_engine_snapshot(&data_dir, &state_dir, &signing_key, &device_id, dir_trust)?;
     let restore_env = SnapshotRestoreWire {

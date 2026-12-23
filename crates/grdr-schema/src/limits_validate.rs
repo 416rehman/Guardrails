@@ -537,6 +537,7 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             1,
             4_096,
         ),
+        // 512 chars stay within the 4,096-byte KMS plaintext limit even after UTF-8 and JSON escaping.
         (
             "server.operator.max_release_manifests",
             u64::try_from(s.operator.max_release_manifests).unwrap_or(u64::MAX),
@@ -553,7 +554,7 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             "server.operator.max_operator_note_chars",
             u64::try_from(s.operator.max_operator_note_chars).unwrap_or(u64::MAX),
             32,
-            16_384,
+            512,
         ),
         (
             "server.operator.max_audit_entries",

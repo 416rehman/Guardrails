@@ -1,30 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+//! Building the server state at start: the storage a backend names, the tenant data restored from
+//! it, the operator realm, and the keys and identifiers every other part of the server reads.
 
-use jiff::Timestamp;
-use tokio::sync::{RwLock, broadcast};
+use super::*;
 
-use grdr_model::CodedError;
-use grdr_model::error::CODE_STORE_IO;
-use grdr_ports::ProfileKind;
-
-use super::{
-    AppState, BackendTrust, DeviceEndpoint, EmbeddedStorage, SeedMode, StorageBackend, StoreData,
-    defaults_source, deployment_credentials, integrity, kv, open_signing_key_and_storage,
-    operator_ceiling, operator_realm, surfaces_respond_store, validate_backend_endpoints,
-    write_revision,
-};
-use crate::aip::revision::RevisionTable;
-use crate::chat::ChatCallbacks;
-#[cfg(any(test, feature = "demo-seed"))]
-use crate::demo;
-use crate::feed::EventFeed;
-use crate::fleet_key::FleetKey;
-use crate::fleet_reply::FleetReplySigner;
-use crate::vpa::VpaHooks;
+enum SnapshotFallback {
+    Allow,
+    Refuse,
+}
 
 impl AppState {
     #[cfg(test)]
@@ -52,9 +37,28 @@ impl AppState {
         seed: SeedMode,
         trust: BackendTrust<'_>,
     ) -> Result<Self, CodedError> {
-        Self::init_with_boot_defaults(profile, backend, seed, trust, None)
+        Self::init_with_options(profile, backend, seed, trust, None, SnapshotFallback::Allow)
     }
 
+    /// Retries opening the store without reading `runtime-settings.json` or re-opening the Keys
+    /// back end while PostgreSQL is unreachable.
+    pub(crate) fn retry_init_with_boot_trust(
+        profile: ProfileKind,
+        backend: StorageBackend,
+        seed: SeedMode,
+        trust: BackendTrust<'_>,
+    ) -> Result<Self, CodedError> {
+        Self::init_with_options(
+            profile,
+            backend,
+            seed,
+            trust,
+            None,
+            SnapshotFallback::Refuse,
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn init_with_boot_defaults(
         profile: ProfileKind,
         backend: StorageBackend,
@@ -62,11 +66,62 @@ impl AppState {
         trust: BackendTrust<'_>,
         defaults_override: Option<grdr_wire::defaults::ResolvedDefaults>,
     ) -> Result<Self, CodedError> {
+        Self::init_with_options(
+            profile,
+            backend,
+            seed,
+            trust,
+            defaults_override,
+            SnapshotFallback::Allow,
+        )
+    }
+
+    fn init_with_options(
+        profile: ProfileKind,
+        backend: StorageBackend,
+        seed: SeedMode,
+        trust: BackendTrust<'_>,
+        defaults_override: Option<grdr_wire::defaults::ResolvedDefaults>,
+        snapshot_fallback: SnapshotFallback,
+    ) -> Result<Self, CodedError> {
         validate_backend_endpoints(profile, &backend, trust)?;
         let policy = backend.transport_policy()?;
 
         let now = Timestamp::now();
-        let (signing_key, storage) = open_signing_key_and_storage(&backend, policy, trust)?;
+        let limits = grdr_schema::limits::load_embedded_limits().map_err(|e| {
+            CodedError::new(
+                CODE_STORE_IO,
+                format!("Embedded operational limits failed to load: {e}"),
+                "Restore contracts/limits.toml.",
+            )
+        })?;
+        let opened = open_signing_key_and_storage(&backend, policy, trust);
+        let (signing_key, storage, runtime_snapshots, without_store) = match opened {
+            Ok(opened) => {
+                let snapshots = RuntimeSnapshots::for_backend(
+                    &backend,
+                    trust.keys_config,
+                    opened.snapshot_key,
+                    limits.server.operator.boot_file_max_bytes,
+                );
+                (opened.signing_key, opened.storage, snapshots, None)
+            }
+            Err(err) => {
+                if matches!(snapshot_fallback, SnapshotFallback::Refuse) {
+                    return Err(err);
+                }
+                let snapshots = RuntimeSnapshots::for_backend(
+                    &backend,
+                    trust.keys_config,
+                    None,
+                    limits.server.operator.boot_file_max_bytes,
+                );
+                let resumed = snapshots.resume_without_store(err)?;
+                // Only management /livez and /readyz run in this mode (startup_degraded.rs);
+                // nothing signs tokens, receipts, bundles or check-in replies with this key.
+                (ephemeral_signing_key()?, None, snapshots, Some(resumed))
+            }
+        };
 
         let schema_version = storage
             .as_deref()
@@ -77,13 +132,6 @@ impl AppState {
             Some(d) => Arc::new(d),
             None => Arc::new(defaults_source::load_server_defaults()?),
         };
-        let limits = grdr_schema::limits::load_embedded_limits().map_err(|e| {
-            CodedError::new(
-                CODE_STORE_IO,
-                format!("Embedded operational limits failed to load: {e}"),
-                "Restore contracts/limits.toml.",
-            )
-        })?;
         let mut data = match &storage {
             Some(store) => store.restore_store_data(&signing_key, now)?,
             None => StoreData::default(),
@@ -100,8 +148,11 @@ impl AppState {
                 defaults.config.install.recommended_profile.clone();
         }
         let signed_essentials = integrity::normalize_restored_packs(&signing_key, &mut data)?;
-        if let Some(respond) =
-            surfaces_respond_store::load_persisted_respond(&backend, &signing_key)?
+        // Degraded boot uses an ephemeral signing key, so skip respond-ops.json sealed under the
+        // cluster key rather than failing on key_id mismatch; management probes never read it.
+        if without_store.is_none()
+            && let Some(respond) =
+                surfaces_respond_store::load_persisted_respond(&backend, &signing_key)?
         {
             data.respond = respond;
         }
@@ -129,14 +180,26 @@ impl AppState {
             | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
             StorageBackend::Memory => None,
         };
-        let operator_realm = Arc::new(operator_realm::OperatorRealmStore::load_or_init(
-            &operator_kv,
-            &signing_key,
-            &limits.server.operator,
-            &defaults,
-            operator_realm::anchor::AuditAnchor::in_state_dir(identity_dir),
-        )?);
+        let operator_realm = Arc::new(match &without_store {
+            None => operator_realm::OperatorRealmStore::load_or_init(
+                &operator_kv,
+                &signing_key,
+                &limits.server.operator,
+                &defaults,
+                operator_realm::anchor::AuditAnchor::in_state_dir(identity_dir),
+            )?,
+            Some(resumed) => operator_realm::OperatorRealmStore::from_snapshot(
+                &operator_kv,
+                &signing_key,
+                &limits.server.operator,
+                &defaults,
+                &resumed.settings,
+            )?,
+        });
         let (version, governance) = operator_realm.snapshot_governance(&operator_kv)?;
+        if without_store.is_none() {
+            runtime_snapshots.record(&governance);
+        }
         data.held_ceiling = operator_ceiling::HeldCeiling::current(version, &governance.current);
         #[cfg(feature = "demo-seed")]
         if matches!(seed, SeedMode::Demo)
@@ -174,6 +237,7 @@ impl AppState {
             role_cache,
             operator_kv,
             operator_realm,
+            runtime_snapshots,
             policy_gate: Arc::new(tokio::sync::Mutex::new(())),
             support_request_gate: Arc::new(tokio::sync::Mutex::new(())),
             support_flush_gate: Arc::new(tokio::sync::Mutex::new(())),
@@ -191,7 +255,10 @@ impl AppState {
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,
-            schema_health: Arc::new(RwLock::new(Ok(schema_version))),
+            schema_health: Arc::new(RwLock::new(match &without_store {
+                None => Ok(schema_version),
+                Some(resumed) => Err(resumed.store_error.clone()),
+            })),
             backend,
             ephemeral_outbox: false,
             outbox_key_file: None,

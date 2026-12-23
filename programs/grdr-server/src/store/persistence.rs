@@ -40,9 +40,10 @@ mod snapshot;
 #[path = "persistence_tuning.rs"]
 mod tuning;
 
+pub(in crate::store) use keys::{SnapshotKey, SnapshotOpenError};
 use lease::WriterLease;
 pub(crate) use lease::{CODE_STORE_WRITER_STANDBY, LeaseConfig};
-pub(crate) use open::open_signing_key_and_storage;
+pub(crate) use open::{ephemeral_signing_key, open_signing_key_and_storage};
 pub(in crate::store) use snapshot::signed_packs_by_org;
 
 pub(super) const KV_NAMESPACE_STATE: &str = "server_state";

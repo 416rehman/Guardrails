@@ -228,6 +228,19 @@ async fn bind_one(key: &'static str, addr: &ListenAddress) -> Result<TcpListener
     })
 }
 
+/// Binds only the status listener, for a server that has not started the rest.
+pub async fn bind_management(boot: &BootConfig) -> Result<Option<TcpListener>, BindFailure> {
+    const KEY: &str = "server.management.listen";
+    let Some(text) = boot.management_listen.as_deref() else {
+        return Ok(None);
+    };
+    let planned = resolve_one(KEY, text, &|addr: String| async move {
+        tokio::net::lookup_host(addr).await.map(Iterator::collect)
+    })
+    .await?;
+    bind_one(KEY, &planned).await.map(Some)
+}
+
 async fn status_ok() -> &'static str {
     "ok"
 }
@@ -280,6 +293,18 @@ mod tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         path
+    }
+
+    #[test]
+    fn a_runtime_setting_in_the_boot_file_stops_the_start_with_a_typed_error() {
+        let path = write_boot_file(
+            "[server.api]\nlisten = \"127.0.0.1:0\"\n\n[retention]\npreset = \"hipaa\"\n",
+        );
+        let args = TestArgs::parse_from(["grdr-server", "--config", path.to_str().unwrap()]);
+        let err = args.boot.load(&no_env).unwrap_err();
+        assert_eq!(err.code, CODE_BOOT_CONFIG_INVALID);
+        assert!(err.message.contains("`retention`"), "{}", err.message);
+        assert!(err.message.contains("runtime setting"), "{}", err.message);
     }
 
     #[tokio::test]

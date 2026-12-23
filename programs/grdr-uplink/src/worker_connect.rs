@@ -693,6 +693,7 @@ mod tests {
             last_refusal: None,
             server_tls: None,
             leaving: false,
+            inventory_delta: None,
         })
         .expect("req json");
 
@@ -1043,6 +1044,7 @@ mod tests {
                     last_refusal: None,
                     server_tls: None,
                     leaving,
+                    inventory_delta: None,
                 },
             })
             .expect("cmd json")
@@ -1363,6 +1365,7 @@ mod tests {
                     last_refusal: None,
                     server_tls: None,
                     leaving: false,
+                    inventory_delta: None,
                 },
             })
             .expect("cmd json")

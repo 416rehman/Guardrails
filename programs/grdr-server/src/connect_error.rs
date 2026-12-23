@@ -276,6 +276,12 @@ impl ApiError {
                 "INGEST_BACKPRESSURE",
                 ErrorClass::RateLimit,
             )
+        } else if err.code == crate::store::CODE_OPERATOR_STORE_UNAVAILABLE {
+            (
+                ConnectCode::Unavailable,
+                "RELATIONAL_STORE_UNAVAILABLE",
+                ErrorClass::Internal,
+            )
         } else if err.code == CODE_DAEMON_UNREACHABLE {
             (
                 ConnectCode::Unavailable,

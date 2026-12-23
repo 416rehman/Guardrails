@@ -42,9 +42,11 @@ pub(crate) mod export_download;
 mod export_download_tests;
 #[cfg(test)]
 mod ingest_hardening_tests;
+mod init;
 mod integrity;
 #[cfg(test)]
 mod integrity_tests;
+mod inventory_merge;
 pub(crate) mod kv;
 mod lake_blobs;
 mod lake_task;
@@ -64,12 +66,14 @@ mod receipt_audit;
 mod receipt_dedup;
 mod response_ops;
 pub(crate) mod rule_tunables;
+mod runtime_snapshot;
+#[cfg(test)]
+mod runtime_snapshot_tests;
 mod session_evidence;
 mod session_history;
 pub(crate) use session_evidence::receipt_matches_attempt;
 mod session_ops;
 pub(crate) mod setup_progress;
-mod state_init;
 mod state_types;
 pub(crate) mod support_access;
 pub(crate) mod support_access_audit;
@@ -88,6 +92,7 @@ mod surfaces_operator;
 mod surfaces_operator_helpers;
 mod surfaces_operator_ops;
 mod surfaces_operator_releases;
+pub(crate) mod surfaces_operator_rollout;
 mod surfaces_provider;
 #[cfg_attr(
     not(test),
@@ -172,7 +177,7 @@ pub use lake_task::{CODE_INGEST_BACKPRESSURE, ingest_retry_after_s};
 #[cfg(test)]
 pub(crate) use persistence::LeaseConfig;
 pub(crate) use persistence::{
-    CODE_STORE_WRITER_STANDBY, EmbeddedStorage, open_signing_key_and_storage,
+    CODE_STORE_WRITER_STANDBY, EmbeddedStorage, ephemeral_signing_key, open_signing_key_and_storage,
 };
 pub(crate) use surfaces_operator::OperatorView;
 
@@ -187,17 +192,21 @@ use uuid::Uuid;
 use grdr_crypto::{AeadKey, SigningKeypair};
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{CodedError, LiveEvent, Verdict};
+use grdr_ports::ProfileKind;
 use grdr_proto::common::CollectionKind;
 
 use crate::aip::revision::RevisionTable;
 use crate::chat::ChatCallbacks;
+#[cfg(any(test, feature = "demo-seed"))]
+use crate::demo;
 use crate::feed::EventFeed;
 use crate::fleet_key::FleetKey;
 use crate::fleet_reply::FleetReplySigner;
 use crate::vpa::VpaHooks;
 pub(crate) use connect::CODE_CONNECT_NOT_FOUND;
 pub(crate) use operator_realm::{
-    AuditHistory, CODE_OPERATOR_AUDIT_TAMPERED, OperatorAuditRecord, SERVER_ACTOR,
+    AuditHistory, CODE_OPERATOR_AUDIT_TAMPERED, CODE_OPERATOR_STORE_UNAVAILABLE,
+    OperatorAuditRecord, SERVER_ACTOR,
 };
 pub(crate) use policy_audit::PolicyAuditKv;
 pub use profile::{BackendTrust, StorageBackend, validate_backend_endpoints};
@@ -206,6 +215,9 @@ pub use profile::{
     BlobAdapterKind, BusAdapterKind, CODE_STORE_PROFILE_MISMATCH, LakeAdapterKind,
     ProfileAdapterSet, RelationalAdapterKind, validate_profile_adapters,
 };
+use runtime_snapshot::RuntimeSnapshots;
+#[cfg(test)]
+pub(crate) use runtime_snapshot_tests::snapshot_only_state_for_tests;
 pub use state_types::DeviceOwner;
 pub use state_types::StoreData;
 pub(crate) use state_types::{LiveStreamTicket, RuleAuthor, is_baseline_rule, resolve_rule_author};
@@ -261,6 +273,8 @@ pub struct AppState {
     pub(crate) role_cache: Arc<crate::access::RoleCache>,
     pub operator_kv: kv::DurableKv,
     pub(crate) operator_realm: Arc<operator_realm::OperatorRealmStore>,
+    /// Where the applied runtime settings revision is kept for a start without the relational store.
+    pub(crate) runtime_snapshots: RuntimeSnapshots,
     /// Serialises every change to the policy packs and the GitOps binding across the console and
     /// operator planes, so a rollout and a new lock can never interleave.
     pub(crate) policy_gate: Arc<tokio::sync::Mutex<()>>,
