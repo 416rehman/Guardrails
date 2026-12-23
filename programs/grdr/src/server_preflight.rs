@@ -220,7 +220,7 @@ pub fn build_preflight_report_with_probes(
                 "PF-01",
                 "profile_selection",
                 CheckOutcome::Pass,
-                format!("Validated profile `{}` (P6/D-33).", p.as_str()),
+                format!("Validated profile `{}`.", p.as_str()),
                 None,
                 None,
             ));

@@ -10,7 +10,7 @@ use grdr_wire::peer_auth::Profile;
 use crate::{
     AuditCommand, Command, HookCommand, PolicyCommand, ProfileArg, airgap, audit, check,
     cli_commands, cli_inspect, cli_ops, comply, dispatch_hooks, doctor, egress, enrol,
-    enrol_install, import, intel, mcp_proxy, release_tuf, runner, server_cmd, status,
+    enrol_install, import, init, intel, mcp_proxy, release_tuf, runner, server_cmd, status,
     support_bundle, uninstall, version,
 };
 
@@ -29,8 +29,6 @@ pub(crate) fn contract_key(command: &Command) -> (&'static str, Option<&'static 
             }),
         ),
         Command::Audit { .. } => ("audit", Some("verify")),
-        Command::InstallHook { .. } => ("install-hook", None),
-        Command::UninstallHook { .. } => ("uninstall-hook", None),
         Command::McpProxy { .. } => ("mcp-proxy", None),
         Command::Run { .. } => ("run", None),
         Command::Doctor(_) => ("doctor", None),
@@ -131,12 +129,6 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
         Command::Audit { action } => match action {
             AuditCommand::Verify { json, path } => audit::run_audit_verify(json, path),
         },
-        Command::InstallHook {
-            agent,
-            command,
-            apply,
-        } => dispatch_hooks::install_hook(&agent, &command, apply),
-        Command::UninstallHook { agent } => dispatch_hooks::uninstall_hook(&agent),
         Command::McpProxy {
             server_name,
             agent,
@@ -189,7 +181,7 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
         Command::Uninstall(args) => uninstall::handle_uninstall_args(args),
         Command::Protect(args) => enrol::handle_protect_args(args),
         Command::Server { action } => server_cmd::handle_server_command(action),
-        Command::Init(args) => cli_commands::handle_init(args),
+        Command::Init(args) => init::handle_init(args),
         Command::Why(args) => cli_inspect::handle_why(args),
         Command::Mode { action } => cli_commands::handle_mode(action),
         Command::Approvals { action } => crate::cli_approvals::handle_approvals(action),

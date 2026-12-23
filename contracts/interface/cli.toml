@@ -43,8 +43,8 @@ desc = "Local daemon or remote server unreachable"
 [[command]]
 name = "init"
 kind = "top-level"
-desc = "Initialize local agent protection profile and run discovery scan"
-flags = ["--json", "--plain", "--lang", "--context"]
+desc = "Scan this machine, show what will change, and turn protection on for every agent found"
+flags = ["--yes", "--profile", "--command", "--json", "--plain", "--lang", "--context"]
 agent_callable = false
 effect = "mutate"
 
@@ -154,22 +154,6 @@ agent_callable = false
 effect = "mutate"
 
 [[command]]
-name = "login"
-kind = "top-level"
-desc = "Authenticate console or CLI session against remote server"
-flags = ["--json", "--plain", "--lang", "--context"]
-agent_callable = false
-effect = "mutate"
-
-[[command]]
-name = "logout"
-kind = "top-level"
-desc = "Clear active console or CLI authentication session"
-flags = ["--json", "--plain", "--lang", "--context"]
-agent_callable = false
-effect = "mutate"
-
-[[command]]
 name = "policy"
 kind = "noun"
 verbs = ["list", "get", "create", "update", "delete", "replay", "apply", "check"]
@@ -209,29 +193,10 @@ agent_callable = false
 effect = "mutate"
 
 [[command]]
-name = "response"
-kind = "noun"
-verbs = ["list", "approve", "deny", "kill", "release"]
-desc = "Inspect approvals, findings, and kill switches"
-flags = ["--json", "--plain", "--lang", "--context"]
-agent_callable = false
-effect = "mutate"
-read_verbs = ["list"]
-
-[[command]]
 name = "server"
 kind = "noun"
 verbs = ["init", "preflight", "migrate", "airgap-import", "egress"]
 desc = "Administer self-hosted Guardrails server lifecycle"
-flags = ["--json", "--plain", "--lang", "--context"]
-agent_callable = false
-effect = "mutate"
-
-[[command]]
-name = "operator"
-kind = "noun"
-verbs = ["config-export", "config-apply", "backup", "restore-drill"]
-desc = "Execute operator plane runtime administration tasks"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = false
 effect = "mutate"
@@ -257,22 +222,6 @@ effect = "mutate"
 read_verbs = ["status", "install"]
 
 # Previews unless it is given `--apply`; the command refuses an agent that asks to apply.
-[[command]]
-name = "install-hook"
-kind = "top-level"
-desc = "Install agent hooks"
-flags = ["--json", "--plain", "--lang", "--context"]
-agent_callable = true
-effect = "read"
-
-[[command]]
-name = "uninstall-hook"
-kind = "top-level"
-desc = "Remove agent hooks and restore the agent configuration"
-flags = ["--json", "--plain", "--lang", "--context"]
-agent_callable = false
-effect = "mutate"
-
 [[command]]
 name = "audit"
 kind = "noun"
