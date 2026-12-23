@@ -586,6 +586,8 @@ Generated automatically from `contracts/codes/registry.toml` (823 registered cod
 | `GRDR-OPERATOR-0001` | `grdr-server` | `programs/grdr-server/src/store/operator_realm_ledger_ops.rs` |
 | `GRDR-OPERATOR-0002` | `grdr-server` | `programs/grdr-server/src/store/surfaces_operator_ops.rs` |
 | `GRDR-OPERATOR-0003` | `grdr-server` | `programs/grdr-server/src/store/support_access_audit.rs` |
+| `GRDR-OPERATOR-0004` | `grdr-server` | `programs/grdr-server/src/store/surfaces_operator_rollout.rs` |
+| `GRDR-OPERATOR-0005` | `grdr-server` | `programs/grdr-server/src/store/operator_realm.rs` |
 | `GRDR-OUTBOX-0001` | `grdr-server` | `programs/grdr-server/src/outbox_secrets.rs` |
 | `GRDR-PEER-0001` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0002` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
@@ -602,6 +604,7 @@ Generated automatically from `contracts/codes/registry.toml` (823 registered cod
 | `GRDR-PG-0004` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
 | `GRDR-PG-0005` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
 | `GRDR-PG-0006` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
+| `GRDR-PG-0007` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
 | `GRDR-POL-0001` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0002` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0003` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
