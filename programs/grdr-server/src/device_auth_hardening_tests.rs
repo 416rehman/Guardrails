@@ -579,7 +579,9 @@ async fn unenrolled_signed_checkin_returns_signed_404_that_verifies_for_enrolmen
 
 #[tokio::test]
 async fn enrol_preauth_rejects_excess_json_depth_without_consuming_token() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, security_with_proxy());
     let candidate = TestEndpoint::named(&state, "deep-enrol-candidate");
     let key = deployment_key(&state, 1).await;
