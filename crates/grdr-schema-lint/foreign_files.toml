@@ -1,14 +1,15 @@
 # Allowlisted foreign protobuf descriptor imports pinned by FileDescriptorProto SHA-256 (SL10, RFC 0006 R14a).
+# The digests are those of the copies protox bundles; Cargo.lock pins the protox version (ADR-0060).
 schema = "grdr.foreign_files.v1alpha1"
 
 [[foreign_file]]
 path = "google/protobuf/descriptor.proto"
-sha256 = "478420cf441308e42bc0bb9df1773209edcc0e116df19c810785c70f94da7f8d"
+sha256 = "3bec5cd14038ce22d04491cf80b47343db1047917096af13c28fa24482e9ade5"
 
 [[foreign_file]]
 path = "google/protobuf/timestamp.proto"
-sha256 = "0144615a3be032081442aa4de128f4905e2391b803cfe1033579e5efbf80145e"
+sha256 = "422a163a2d7051465e0a516584b4d96d18c270ec4e7ad3c21ad33e5c440ebecc"
 
 [[foreign_file]]
 path = "google/protobuf/duration.proto"
-sha256 = "f26aeb32a2f7fa8cf4b74773eb3cc9e305d4422b0c167bd7a27c2b3674ed8e7f"
+sha256 = "623658ab5764fddc75283b29c9e740f500a43cbae015a572ccbce8a28396af0f"

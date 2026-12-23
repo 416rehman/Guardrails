@@ -13,7 +13,8 @@ use crate::descriptor_wire::{
     MAX_DESCRIPTOR_BYTES, decode_file_descriptor, read_len_delimited, skip_other_field,
 };
 
-pub const FILE_DESCRIPTOR_SET_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/proto.binpb"));
+pub const FILE_DESCRIPTOR_SET_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/proto.binpb"));
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DescriptorSet {

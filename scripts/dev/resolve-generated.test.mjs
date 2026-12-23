@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { classifyConflicts } from "./resolve-generated.mjs";

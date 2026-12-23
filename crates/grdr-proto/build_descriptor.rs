@@ -46,11 +46,7 @@ fn collect_proto_files(
             let relative = path.strip_prefix(root)?;
             let parts: Vec<&str> = relative
                 .components()
-                .map(|part| {
-                    part.as_os_str()
-                        .to_str()
-                        .ok_or("proto path is not UTF-8")
-                })
+                .map(|part| part.as_os_str().to_str().ok_or("proto path is not UTF-8"))
                 .collect::<Result<_, _>>()?;
             files.push(parts.join("/"));
         }

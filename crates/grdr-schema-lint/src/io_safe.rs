@@ -19,9 +19,7 @@ pub(crate) use crate::io_safe_fs::{
 };
 use crate::proto_lint::check_proto_sources_against_descriptors;
 use crate::schema_compare::validate_reclassifications_entries;
-use crate::{
-    LintError, LintFinding, MAX_LINT_DIR_DEPTH, MAX_LINT_FILE_BYTES,
-};
+use crate::{LintError, LintFinding, MAX_LINT_DIR_DEPTH, MAX_LINT_FILE_BYTES};
 
 pub(crate) fn run_descriptor_and_capture_checks(
     canon_root: &Path,

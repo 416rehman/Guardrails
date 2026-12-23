@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Merges origin/main into open PR branches whose only conflicts are files that are no longer
 // committed (ADR-0060), deletes those files and pushes the merge, so a branch that still edits one
 // never needs an agent.
