@@ -42,7 +42,16 @@ impl Fleet {
     }
 
     fn with_backend(backend: StorageBackend) -> Self {
-        let state = AppState::init(backend, false).expect("state");
+        let state = match backend {
+            StorageBackend::Disk(ref dir) => {
+                crate::fleet_key::ensure_online_keys(dir);
+                AppState::init(backend, false).expect("state")
+            }
+            StorageBackend::Memory => AppState::init(backend, false)
+                .expect("state")
+                .with_placed_fleet_key(),
+            other => AppState::init(other, false).expect("state"),
+        };
         let app = crate::routes::build_router_with_security(
             state.clone(),
             None,
@@ -80,7 +89,7 @@ impl Fleet {
                 CreateDeploymentKeyRequest {
                     label: "Wave".into(),
                     wave: String::new(),
-                    install_profile: "protected".into(),
+                    install_profile: Some(grdr_model::InstallProfile::Protected),
                     max_uses,
                     ttl_days: 1,
                     requires_approval,
@@ -663,11 +672,18 @@ async fn replacing_the_fleet_key_keeps_every_outstanding_deployment_key() {
         kept.enrolment_offer(&token).await.is_ok(),
         "a restart keeps the key"
     );
+    let deployment_id = kept.fleet_replies.deployment_id().to_owned();
+    let old_fleet_id = kept.fleet_signer().expect("fleet key").key_id().to_owned();
     drop(kept);
 
-    std::fs::remove_file(dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE))
-        .expect("drop the fleet key");
+    std::fs::remove_file(dir.join(grdr_server_config::state_layout::DEPLOYMENT_KEYS_FILE))
+        .expect("drop the online key set");
+    crate::fleet_key::place_online_keys(&dir, &deployment_id);
     let replaced = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("new fleet key");
+    assert_ne!(
+        replaced.fleet_signer().expect("fleet key").key_id(),
+        old_fleet_id
+    );
     assert!(
         replaced.enrolment_offer(&token).await.is_ok(),
         "the enrolment key digest does not depend on the fleet key"
@@ -686,7 +702,7 @@ async fn a_key_is_issued_only_in_the_default_organisation_until_packs_are_per_or
                 CreateDeploymentKeyRequest {
                     label: "Wave".into(),
                     wave: String::new(),
-                    install_profile: "protected".into(),
+                    install_profile: Some(grdr_model::InstallProfile::Protected),
                     max_uses: 5,
                     ttl_days: 1,
                     requires_approval: false,
@@ -919,7 +935,9 @@ async fn released_device_reenrols_with_key_quota_and_routine_checkin_skips_crede
 
 #[tokio::test]
 async fn cross_tenant_and_operator_realm_fail_on_keys_connect_mdm_and_device_credentials() {
-    let mut state = AppState::init(StorageBackend::Memory, false).expect("state");
+    let mut state = AppState::init(StorageBackend::Memory, false)
+        .expect("state")
+        .with_placed_fleet_key();
     state.device_endpoint.origin = Some("https://fleet.example.test".into());
     let app = crate::routes::build_router_with_security(
         state.clone(),
@@ -940,7 +958,7 @@ async fn cross_tenant_and_operator_realm_fail_on_keys_connect_mdm_and_device_cre
             CreateDeploymentKeyRequest {
                 label: "Default Wave".into(),
                 wave: String::new(),
-                install_profile: "protected".into(),
+                install_profile: Some(grdr_model::InstallProfile::Protected),
                 max_uses: 5,
                 ttl_days: 1,
                 requires_approval: false,
@@ -1042,7 +1060,7 @@ async fn cross_tenant_and_operator_realm_fail_on_keys_connect_mdm_and_device_cre
                 &key_org_b_id,
                 "dev-cross-admit",
                 &admit_info,
-                |_| Ok(DeviceAdmission::Admitted)
+                |_| DeviceAdmission::Admitted
             )
             .is_err()
     );
@@ -1095,7 +1113,7 @@ async fn cross_tenant_and_operator_realm_fail_on_keys_connect_mdm_and_device_cre
                 &created_default.key.id,
                 "dev-op-admit",
                 &admit_info,
-                |_| Ok(DeviceAdmission::Admitted)
+                |_| DeviceAdmission::Admitted
             )
             .is_err()
     );
@@ -1254,6 +1272,7 @@ async fn pending_and_released_checkins_never_receive_org_kill_switch_packs_or_gr
             reason_template: "blocked by org".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };
@@ -1452,4 +1471,85 @@ async fn revoked_or_reenrolment_allowed_pending_devices_leave_waiting_queue_and_
         .console("ApproveDeviceAdmission", json!({ "deviceId": device.id }))
         .await;
     assert_eq!(status, StatusCode::OK);
+}
+
+impl Fleet {
+    async fn publish_org_intel(&self, id: &str) {
+        let sample =
+            include_str!("../../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
+        let expires_at = jiff::Timestamp::now()
+            .checked_add(jiff::SignedDuration::from_secs(3600))
+            .expect("expiry");
+        self.state
+            .upsert_org_intel_pack(
+                DEFAULT_TENANT,
+                "acc-admin",
+                crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
+                    id: id.into(),
+                    version: 1,
+                    expires_at,
+                    mode: grdr_model::Mode::Ask,
+                    pack: sample.to_owned(),
+                },
+                jiff::Timestamp::now(),
+            )
+            .await
+            .expect("org intel pack");
+    }
+}
+
+#[tokio::test]
+async fn organisation_intel_follows_the_enrolment_lifecycle() {
+    let fleet = Fleet::new();
+    fleet.publish_org_intel("org.lifecycle").await;
+    let token = fleet.key(DEFAULT_TENANT, true, 5).await;
+    let device = TestEndpoint::named(&fleet.state, "intel-lifecycle");
+
+    let (_, waiting) = fleet.device_call(&device, Some(&token), false).await;
+    let waiting = waiting.expect("reply");
+    assert_eq!(admission(&waiting), DeviceAdmission::Pending);
+    assert!(waiting.org_intel_packs.is_empty());
+
+    let (status, _) = fleet
+        .console("ApproveDeviceAdmission", json!({ "deviceId": device.id }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, admitted) = fleet.device_call(&device, None, false).await;
+    let admitted = admitted.expect("reply");
+    assert_eq!(admission(&admitted), DeviceAdmission::Admitted);
+    assert_eq!(admitted.org_intel_packs.len(), 1);
+
+    let (_, left) = fleet.device_call(&device, None, true).await;
+    let left = left.expect("reply");
+    assert_eq!(admission(&left), DeviceAdmission::Released);
+    assert!(left.org_intel_packs.is_empty());
+}
+
+#[tokio::test]
+async fn an_organisation_intel_store_fault_does_not_block_the_check_in() {
+    let fleet = Fleet::new();
+    fleet.publish_org_intel("org.fault").await;
+    let org = grdr_ports::OrgId::new(DEFAULT_TENANT).expect("org");
+    {
+        let _gate = fleet.state.kv.lock().await;
+        fleet
+            .state
+            .kv
+            .for_org(&org)
+            .expect("view")
+            .put(
+                "org_intel",
+                &crate::store::org_intel_store::org_watermarks_key(&org),
+                crate::store::kv::Expect::Any,
+                &"corrupt-seal".to_owned(),
+            )
+            .expect("corrupt the watermark row");
+    }
+    let token = fleet.key(DEFAULT_TENANT, false, 5).await;
+    let device = TestEndpoint::named(&fleet.state, "intel-fault");
+    let (status, reply) = fleet.device_call(&device, Some(&token), false).await;
+    assert_eq!(status, StatusCode::OK);
+    let reply = reply.expect("reply");
+    assert_eq!(admission(&reply), DeviceAdmission::Admitted);
+    assert!(reply.org_intel_packs.is_empty());
 }

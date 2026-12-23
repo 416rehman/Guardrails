@@ -112,6 +112,7 @@ pub(crate) fn spawn_runtime(
         capacity: validated.queue_capacity,
         max_subscribers: validated.max_subscribers,
         max_sources: limits.kit.max_sources,
+        max_inventory_entries: limits.kit.max_inventory_entries,
     };
     let hub = SubscriberHub::new(
         hub_cfg,
@@ -199,7 +200,10 @@ fn source_loop(mut args: SourceLoopArgs) {
             .zip(next_due.iter_mut())
             .zip(source_errors.iter_mut())
         {
-            let due = due_slot.unwrap_or(now);
+            // `None` means `now + poll_interval` overflowed `Instant`; skip instead of spinning.
+            let Some(due) = *due_slot else {
+                continue;
+            };
             if now >= due {
                 match run_single_source(
                     src.as_mut(),
@@ -474,6 +478,7 @@ mod tests {
                 capacity: 16,
                 max_subscribers: 4,
                 max_sources: 4,
+                max_inventory_entries: 16,
             },
             Arc::clone(&filter),
             Arc::clone(&clock),

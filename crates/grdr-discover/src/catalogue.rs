@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use grdr_model::CodedError;
 use serde::{Deserialize, Serialize};
 
+use crate::attribution::HostExclusivity;
+pub use crate::catalogue_attribution::{AgentAttributionSpec, HostPlatform, SharedHostSurfaceSpec};
 use crate::catalogue_parse::{cat_err, parse_agent_map};
 use crate::discover::{IdentityHints, ProgramIdentity};
 use crate::yaml::parse_yaml;
@@ -20,6 +22,15 @@ pub const AGENT_ENTRY_EXT: &str = "yaml";
 /// Reserved agent flag name requesting payload auto-detection.
 pub const AUTO_DETECT_NAME: &str = "auto";
 
+/// The embedded script a catalogue entry names in `hook.script`.
+#[must_use]
+pub fn embedded_hook_script(name: &str) -> Option<&'static str> {
+    EMBEDDED_HOOK_SCRIPTS
+        .iter()
+        .find(|(script, _)| *script == name)
+        .map(|(_, text)| *text)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HookResponseFormat {
@@ -27,6 +38,20 @@ pub enum HookResponseFormat {
     ContinuePermission,
     DecisionReason,
     PermissionDecision,
+    /// `{"cancel": true, "errorMessage": ...}`, the only answer Cline acts on.
+    CancelFlag,
+}
+
+/// How the agent learns that its action is blocked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BlockSignal {
+    /// The agent blocks on exit status 2, so the shim ends with it; the reply is advisory.
+    #[default]
+    ExitCode,
+    /// The agent acts on the reply alone and reads a non-zero exit as a failed hook, so a block
+    /// ends with status 0 and only a hard shim failure ends with 2.
+    Reply,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,13 +61,34 @@ pub struct AdminConfigPaths {
     pub windows: Option<String>,
 }
 
+/// How the scanner reads the path of an artifact route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub enum ArtifactRouteMode {
+    /// Each child folder holding a `SKILL.md` is one artifact.
+    SkillDirs,
+    /// Each child folder is one artifact.
+    PluginDirs,
+    /// Each child file with this extension is one artifact.
+    Files { extension: String },
+    /// The path itself is one artifact file.
+    File,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactRoute {
+    pub path: String,
+    #[serde(flatten)]
+    pub mode: ArtifactRouteMode,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentArtifactRoutes {
-    pub skills: Vec<String>,
-    pub plugins: Vec<String>,
-    pub rules: Vec<String>,
-    pub commands: Vec<String>,
-    pub subagents: Vec<String>,
+    pub skills: Vec<ArtifactRoute>,
+    pub plugins: Vec<ArtifactRoute>,
+    pub rules: Vec<ArtifactRoute>,
+    pub commands: Vec<ArtifactRoute>,
+    pub subagents: Vec<ArtifactRoute>,
     pub transcripts: Vec<String>,
 }
 
@@ -84,6 +130,19 @@ pub enum TimeoutUnit {
     Seconds,
 }
 
+/// Where the agent loads a hook from, and so what the installer writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum HookInstallLayout {
+    /// Entries merged into one JSON hooks file at `config_rel`.
+    #[default]
+    JsonFile,
+    /// One executable per event in the directory `config_rel`, named after the event.
+    PerEventExecutable,
+    /// One script module at `config_rel` that the agent loads as a plugin.
+    PluginModule,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentFlagMode {
@@ -98,14 +157,24 @@ pub struct MdmIds {
     pub registry_subkey: Option<String>,
 }
 
-/// How the hook shim reads an agent's hook call and answers it.
+/// Native "no opinion" answer returned by a capture-only hook (`stdout` + `exit_code`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObserveResponse {
+    pub stdout: String,
+    pub exit_code: i32,
+}
+
+/// How the hook shim reads an agent's hook call and answers it. Absent when the agent has a native
+/// hook whose format Guardrails does not speak yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookFormat {
     pub response_format: HookResponseFormat,
+    pub observe_response: ObserveResponse,
     pub modify_field: String,
     pub default_event: String,
     pub event_hints: Vec<String>,
     pub tool_hints: Vec<String>,
+    pub block_signal: BlockSignal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +185,10 @@ pub struct HookSpec {
     pub config_format: String,
     pub root_key: String,
     pub version_field: Option<u32>,
+    pub install_layout: HookInstallLayout,
+    /// Name of the embedded script in `packs/catalogue/hook-scripts/` that the installer writes
+    /// for the `per-event-executable` and `plugin-module` layouts.
+    pub script: Option<String>,
     pub entry_style: HookEntryStyle,
     pub matcher: Option<String>,
     pub entry_name: Option<String>,
@@ -187,6 +260,7 @@ pub struct AgentManifest {
     pub adapter: String,
     pub routes: AgentRoutes,
     pub hook: HookSpec,
+    pub attribution: AgentAttributionSpec,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,6 +276,29 @@ impl HookResponseFormat {
             "continue-permission" => Some(Self::ContinuePermission),
             "decision-reason" => Some(Self::DecisionReason),
             "permission-decision" => Some(Self::PermissionDecision),
+            "cancel-flag" => Some(Self::CancelFlag),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn expects_json_stdout(self) -> bool {
+        match self {
+            Self::HookSpecificOutput
+            | Self::ContinuePermission
+            | Self::DecisionReason
+            | Self::PermissionDecision
+            | Self::CancelFlag => true,
+        }
+    }
+}
+
+impl BlockSignal {
+    #[must_use]
+    pub fn from_id(raw: &str) -> Option<Self> {
+        match raw {
+            "exit-code" => Some(Self::ExitCode),
+            "reply" => Some(Self::Reply),
             _ => None,
         }
     }
@@ -216,6 +313,8 @@ impl Default for HookSpec {
             config_format: String::new(),
             root_key: String::new(),
             version_field: None,
+            install_layout: HookInstallLayout::JsonFile,
+            script: None,
             entry_style: HookEntryStyle::MatcherHooks,
             matcher: None,
             entry_name: None,
@@ -351,6 +450,21 @@ impl AgentCatalogue {
     #[must_use]
     pub fn hook_targets(&self) -> Vec<&AgentManifest> {
         self.agents.iter().filter(|a| a.hook.supported).collect()
+    }
+
+    #[must_use]
+    pub fn shared_host_entries(&self) -> Vec<(&AgentManifest, &SharedHostSurfaceSpec)> {
+        self.agents
+            .iter()
+            .flat_map(|agent| {
+                agent
+                    .attribution
+                    .hosts
+                    .iter()
+                    .filter(|host| host.exclusivity == HostExclusivity::SharedHost)
+                    .map(move |host| (agent, host))
+            })
+            .collect()
     }
 }
 

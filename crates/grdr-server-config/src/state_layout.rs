@@ -10,12 +10,17 @@ use std::path::{Component, Path, PathBuf};
 use grdr_model::CodedError;
 use grdr_ports::{JobPort, LeaseState};
 
+/// The organisation that owns installation-wide state in the key-value store.
+pub const EMBEDDED_ORG_ID: &str = "org-embedded";
 pub const RELATIONAL_FILE: &str = "relational.sqlite3";
 pub const BUS_FILE: &str = "bus.sqlite3";
 pub const BLOBS_DIR: &str = "blobs";
 pub const SIGNING_KEY_FILE: &str = "signing.key";
 pub const LAKE_KEK_FILE: &str = "lake.kek";
 pub const DEPLOYMENT_ID_FILE: &str = "deployment.id";
+/// The signed high-water mark of the operator audit ledger, kept apart from the database
+/// that holds the ledger so rolling the database back cannot also roll the mark back.
+pub const OPERATOR_AUDIT_ANCHOR_FILE: &str = "operator-audit.anchor";
 /// The secret enrolment keys are stored as keyed digests under, apart from the fleet key.
 pub const ENROLMENT_DIGEST_KEY_FILE: &str = "enrolment-digest.key";
 /// The online deployment keys, sealed under a KEK the Keys back end wraps.
@@ -81,6 +86,9 @@ pub enum Migration {
     /// cluster's PostgreSQL outbox, sealed under its outbox key. Queued exports and
     /// destinations naming a `keystore` secret refuse the migration.
     Outbox,
+    /// A server secret: imported into the cluster's Keys back end, where every replica opens
+    /// it, and never written into a cluster directory.
+    Keys,
     /// Secrets sealed to this host's keystore; they cannot be opened on another machine.
     HostBound,
     /// Jobs and their steps, copied through the job port into the cluster database, whose
@@ -108,15 +116,16 @@ pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
     entry(RELATIONAL_FILE, EntryKind::Sqlite, Migration::Rows),
     entry(BUS_FILE, EntryKind::Sqlite, Migration::Bus),
     entry(BLOBS_DIR, EntryKind::Dir, Migration::Objects),
-    entry(
-        SIGNING_KEY_FILE,
-        EntryKind::File,
-        state(ClusterHome::StateDir),
-    ),
-    entry(LAKE_KEK_FILE, EntryKind::File, state(ClusterHome::StateDir)),
+    entry(SIGNING_KEY_FILE, EntryKind::KeyFile, Migration::Keys),
+    entry(LAKE_KEK_FILE, EntryKind::KeyFile, Migration::Keys),
     entry(
         DEPLOYMENT_ID_FILE,
         EntryKind::File,
+        state(ClusterHome::StateDir),
+    ),
+    entry(
+        OPERATOR_AUDIT_ANCHOR_FILE,
+        EntryKind::KeyFile,
         state(ClusterHome::StateDir),
     ),
     entry(
@@ -360,7 +369,11 @@ mod tests {
         );
         assert_eq!(
             embedded_entry_for(SIGNING_KEY_FILE).map(|e| e.migration),
-            Some(Migration::Copy(ClusterHome::StateDir))
+            Some(Migration::Keys)
+        );
+        assert_eq!(
+            embedded_entry_for(LAKE_KEK_FILE).map(|e| e.migration),
+            Some(Migration::Keys)
         );
         assert!(embedded_entry_for("signing.key-wal").is_none());
         assert!(embedded_entry_for("federation.json.tmp").is_none());

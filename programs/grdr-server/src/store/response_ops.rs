@@ -4,11 +4,10 @@
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND};
+use grdr_model::error::CODE_NOT_FOUND;
 use grdr_model::eval::add_seconds;
 use grdr_model::{
-    ApprovalRequest, ApprovalState, AuditEntry, CodedError, DecideApprovalInput, Finding, Grant,
-    GrantScope, KillAction, KillScope, KillSwitchInput, KillSwitchState, SigningKeypairExt as _,
+    AuditEntry, CodedError, Finding, KillAction, KillScope, KillSwitchInput, KillSwitchState,
     UpdateFindingInput,
 };
 use grdr_proto::common::CollectionKind;
@@ -18,7 +17,7 @@ use crate::auth::AuthContext;
 
 use super::AppState;
 use super::kv::{Expect, tenant_key, tenant_prefix};
-use super::surfaces_exports::{OutboxMode, org_owns_device, org_owns_record, owns_unassigned};
+use super::surfaces_exports::{OutboxMode, org_owns_device, org_owns_finding, owns_unassigned};
 
 const NS_SESSION_SPONSORS: &str = "access.session_sponsors";
 
@@ -41,7 +40,7 @@ impl AppState {
         guard
             .findings
             .iter()
-            .filter(|f| org_owns_record(&guard, org_id, &f.session_id, &f.device_id, local))
+            .filter(|f| org_owns_finding(&guard, org_id, f, local))
             .cloned()
             .collect()
     }
@@ -142,185 +141,15 @@ impl AppState {
         Some(ApprovalRequester { session_id, person })
     }
 
-    pub async fn decide_approval(
-        &self,
-        org_id: &str,
-        approval_id: &str,
-        input: DecideApprovalInput,
-    ) -> Result<ApprovalRequest, CodedError> {
-        self.decide_approval_with_auth(org_id, approval_id, input, None)
-            .await
-    }
-
-    pub(crate) async fn decide_approval_as(
-        &self,
-        approval_id: &str,
-        mut input: DecideApprovalInput,
-        auth: &AuthContext,
-    ) -> Result<ApprovalRequest, CodedError> {
-        input.actor = Some(auth.principal_id.clone());
-        self.decide_approval_with_auth(&auth.tenant_id, approval_id, input, Some(auth))
-            .await
-    }
-
-    async fn decide_approval_with_auth(
-        &self,
-        org_id: &str,
-        approval_id: &str,
-        input: DecideApprovalInput,
-        auth: Option<&AuthContext>,
-    ) -> Result<ApprovalRequest, CodedError> {
-        let now = Timestamp::now();
-        let local = self.outbox_mode() != OutboxMode::Shared;
-        let actor = auth
-            .map(|a| a.principal_id.clone())
-            .or(input.actor)
-            .unwrap_or_else(|| "console-operator".into());
-        let note = input.note.unwrap_or_default();
-        let scope = input.scope.unwrap_or(GrantScope::Session);
-
-        let updated =
-            {
-                let mut guard = self.inner.write().await;
-                let idx = guard
-                    .approvals
-                    .iter()
-                    .position(|a| {
-                        a.id == approval_id
-                            && org_owns_record(&guard, org_id, &a.session_id, &a.device_id, local)
-                    })
-                    .ok_or_else(|| {
-                        CodedError::new(
-                            CODE_NOT_FOUND,
-                            format!("Approval request `{approval_id}` not found."),
-                            "Refresh Respond to see current requests.",
-                        )
-                    })?;
-
-                let req =
-                    guard.approvals.get(idx).cloned().ok_or_else(|| {
-                        CodedError::new(CODE_NOT_FOUND, "Missing approval", "Retry.")
-                    })?;
-
-                match req.state {
-                    ApprovalState::Pending { expires_at } if expires_at <= now => {
-                        if let Some(slot) = guard.approvals.get_mut(idx) {
-                            slot.state = ApprovalState::Expired { expired_at: now };
-                        }
-                        self.persist_store(&guard)?;
-                        return Err(CodedError::new(
-                            CODE_CONFLICT,
-                            "This approval request has expired.",
-                            "Trigger a new action attempt to request fresh approval.",
-                        ));
-                    }
-                    ApprovalState::Pending { .. } => {}
-                    _ => {
-                        return Err(CodedError::new(
-                            CODE_CONFLICT,
-                            "This approval request has already been decided or expired.",
-                            "Refresh the queue.",
-                        ));
-                    }
-                }
-
-                let new_state = if input.approve {
-                    let grant_id = format!("grn_{}", Uuid::now_v7().simple());
-                    let (expires_at, remaining_uses) = match scope {
-                        GrantScope::Once => (Some(add_seconds(now, 300)), Some(1)),
-                        GrantScope::Session => (Some(add_seconds(now, 14_400)), None),
-                        GrantScope::OneHour => (Some(add_seconds(now, 3_600)), None),
-                    };
-                    let mut grant = Grant {
-                        grant_id: grant_id.clone(),
-                        rule_id: req.rule_id.clone(),
-                        session_id: req.session_id.clone(),
-                        device_id: req.device_id.clone(),
-                        action_class: req.action_class,
-                        target_pattern: req.target.clone(),
-                        scope,
-                        grade: req.required_grade,
-                        granted_at: now,
-                        expires_at,
-                        remaining_uses,
-                        note: note.clone(),
-                        key_id: None,
-                        signature: None,
-                    };
-                    let _ = self.signing_key.sign_grant(&mut grant);
-                    guard.grants.insert(0, grant);
-                    ApprovalState::Approved {
-                        grant_id,
-                        scope,
-                        decided_at: now,
-                        note: note.clone(),
-                    }
-                } else {
-                    ApprovalState::Denied {
-                        decided_at: now,
-                        note: note.clone(),
-                    }
-                };
-
-                if let Some(slot) = guard.approvals.get_mut(idx) {
-                    slot.state = new_state;
-                }
-                let decided =
-                    guard.approvals.get(idx).cloned().ok_or_else(|| {
-                        CodedError::new(CODE_NOT_FOUND, "Approval missing", "Retry.")
-                    })?;
-
-                let base_summary = format!(
-                    "{} `{}` for {}",
-                    if input.approve { "Approved" } else { "Denied" },
-                    decided.target,
-                    decided.agent_name
-                );
-                let summary = match auth {
-                    Some(ctx) => ctx.with_confirm_note(base_summary),
-                    None => base_summary,
-                };
-                guard.audit.insert(
-                    0,
-                    AuditEntry {
-                        policy_change: None,
-                        id: format!("aud_{}", Uuid::now_v7().simple()),
-                        timestamp: now,
-                        kind: if input.approve {
-                            "approval.granted".into()
-                        } else {
-                            "approval.denied".into()
-                        },
-                        actor,
-                        summary,
-                        target: decided.id.clone(),
-                        org_id: Some(org_id.to_owned()),
-                    },
-                );
-
-                self.persist_store(&guard)?;
-                if let Some(ctx) = auth {
-                    ctx.mark_confirm_audit_recorded();
-                }
-                decided
-            };
-
-        self.emit_live(
-            org_id,
-            crate::access::perm::FINDING_READ,
-            "approval.decided",
-            format!("Approval {} decided for {}", updated.id, updated.agent_name),
-            None,
-        );
-        Ok(updated)
-    }
-
     pub async fn update_finding(
         &self,
         org_id: &str,
         finding_id: &str,
+        actor: &str,
         input: UpdateFindingInput,
     ) -> Result<Finding, CodedError> {
+        super::device_credentials::ensure_tenant_realm(org_id)?;
+        let actor = super::connect::require_non_empty_actor(actor, "Finding update")?;
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let finding = {
@@ -328,10 +157,7 @@ impl AppState {
             let idx = guard
                 .findings
                 .iter()
-                .position(|f| {
-                    f.id == finding_id
-                        && org_owns_record(&guard, org_id, &f.session_id, &f.device_id, local)
-                })
+                .position(|f| f.id == finding_id && org_owns_finding(&guard, org_id, f, local))
                 .ok_or_else(|| {
                     CodedError::new(
                         CODE_NOT_FOUND,
@@ -355,7 +181,7 @@ impl AppState {
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "finding.lifecycle_updated".into(),
-                    actor: "console-operator".into(),
+                    actor: actor.to_owned(),
                     summary: format!(
                         "Updated finding `{}` to {:?}{}",
                         updated.title,
@@ -385,37 +211,17 @@ impl AppState {
         Ok(finding)
     }
 
-    #[allow(dead_code)]
-    pub async fn set_kill_switch(
-        &self,
-        org_id: &str,
-        input: KillSwitchInput,
-    ) -> Result<KillSwitchState, CodedError> {
-        self.set_kill_switch_with_auth(org_id, None, input).await
-    }
-
     pub(crate) async fn set_kill_switch_as(
         &self,
         auth: &AuthContext,
         input: KillSwitchInput,
     ) -> Result<KillSwitchState, CodedError> {
-        self.set_kill_switch_with_auth(&auth.tenant_id, Some(auth), input)
-            .await
-    }
-
-    async fn set_kill_switch_with_auth(
-        &self,
-        org_id: &str,
-        auth: Option<&AuthContext>,
-        input: KillSwitchInput,
-    ) -> Result<KillSwitchState, CodedError> {
+        let org_id = auth.tenant_id.as_str();
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let target_id = input.target_id.clone();
         let scope = input.scope;
-        let actor = auth
-            .map(|a| a.principal_id.clone())
-            .unwrap_or_else(|| "console-operator".into());
+        let actor = auth.principal_id.clone();
         let next = match input.action {
             KillAction::Release => KillSwitchState::Inactive,
             KillAction::Freeze => {
@@ -437,10 +243,7 @@ impl AppState {
             },
         };
         let base_summary = format!("Updated kill switch state: {next:?}");
-        let summary = match auth {
-            Some(ctx) => ctx.with_confirm_note(base_summary),
-            None => base_summary,
-        };
+        let summary = auth.with_confirm_note(base_summary);
 
         {
             let mut guard = self.inner.write().await;
@@ -479,9 +282,7 @@ impl AppState {
                 },
             );
             self.persist_store(&guard)?;
-            if let Some(ctx) = auth {
-                ctx.mark_confirm_audit_recorded();
-            }
+            auth.mark_confirm_audit_recorded();
         }
 
         self.emit_live(

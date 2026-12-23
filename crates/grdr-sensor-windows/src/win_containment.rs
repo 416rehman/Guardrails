@@ -7,6 +7,14 @@ use serde::{Deserialize, Serialize};
 use crate::WindowsSensorError;
 use crate::containment::{DenyAcePlan, JobObjectPlan, WriteRestrictedTokenPlan};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenIntegrityLevel {
+    Low,
+    Medium,
+    Inherit,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppContainerProvisioned {
     pub profile_name: String,
@@ -162,6 +170,32 @@ impl WinRestrictedTokenHandle {
         #[cfg(not(windows))]
         {
             let _ = (deny_elevate, low_integrity);
+            Err(WindowsSensorError::Containment(
+                "Win32 restricted token unavailable on non-Windows host".to_string(),
+            ))
+        }
+    }
+
+    pub fn for_child_process(
+        deny_elevate: bool,
+        integrity: TokenIntegrityLevel,
+        disable_admins: bool,
+    ) -> Result<Self, WindowsSensorError> {
+        #[cfg(windows)]
+        {
+            let inner = crate::win_containment_sys::WinRestrictedToken::for_child_process(
+                deny_elevate,
+                integrity,
+                disable_admins,
+            )?;
+            Ok(Self {
+                inner,
+                sandbox_sid: String::new(),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (deny_elevate, integrity, disable_admins);
             Err(WindowsSensorError::Containment(
                 "Win32 restricted token unavailable on non-Windows host".to_string(),
             ))
@@ -362,6 +396,14 @@ mod tests {
         let lua_token = WinRestrictedTokenHandle::from_current_lua(true, true)
             .expect("derive LUA Low-IL restricted token");
         assert!(lua_token.is_valid());
+        let child_low =
+            WinRestrictedTokenHandle::for_child_process(true, TokenIntegrityLevel::Low, true)
+                .expect("derive Low-IL child restricted token");
+        assert!(child_low.is_valid());
+        let child_med =
+            WinRestrictedTokenHandle::for_child_process(true, TokenIntegrityLevel::Medium, true)
+                .expect("derive Medium-IL child restricted token");
+        assert!(child_med.is_valid());
     }
 
     #[cfg(windows)]

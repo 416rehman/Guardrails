@@ -14,10 +14,12 @@ renders = "none"
 [dependencies]
 grdr-compat = { workspace = true }
 grdr-model = { workspace = true }
-grdr-schema = { workspace = true }
+grdr-schema = { workspace = true, default-features = false }
 jiff = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+toml = { workspace = true }
+url = { workspace = true }
 zeroize = { workspace = true }
 
 [lints]

@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import {
   api,
+  INSTALL_PROFILE_VALUES,
+  parseEnumWireValue,
   type ConnectConfigResponse,
   type CreateDeploymentKeyResponse,
   type IntegrationEntry,
@@ -15,16 +17,14 @@ import {
   Banner,
   Button,
   Card,
-  EmptyState,
   GrdrIcon,
   Heading,
   HStack,
-  OsIcon,
   StatusInline,
   Text,
-  UiSdkSegmentedControl,
   VStack,
 } from "@grdr/ui";
+import { ConnectInstallersCard } from "./ConnectInstallersCard";
 import { ConnectMdmAndIntegrations } from "./ConnectMdmAndIntegrations";
 import { ConnectAdmissionsSection } from "./ConnectAdmissionsSection";
 import {
@@ -63,7 +63,6 @@ type CopyState =
 
 export function ConnectSection() {
   const [loadState, setLoadState] = useState<ConnectLoadState>({ kind: "loading" });
-  const [platform, setPlatform] = useState<string>("macos");
   const [copyState, setCopyState] = useState<CopyState>({ kind: "idle" });
 
   const [keyForm, setKeyForm] = useState<WaveKeyForm>(DEFAULT_WAVE_KEY_FORM);
@@ -199,7 +198,7 @@ export function ConnectSection() {
       const res = await api.createDeploymentKey({
         label: keyForm.label,
         wave: keyForm.wave,
-        install_profile: keyForm.profile,
+        install_profile: parseEnumWireValue(INSTALL_PROFILE_VALUES, keyForm.profile),
         max_uses: Math.max(1, Number.parseInt(keyForm.maxUses, 10) || fallbackMaxUses),
         ttl_days: Math.max(1, Number.parseInt(keyForm.ttlDays, 10) || fallbackTtlDays),
         requires_approval: keyForm.requiresApproval,
@@ -308,9 +307,6 @@ export function ConnectSection() {
     browserOrigin !== config.server_origin &&
     !browserOrigin.startsWith("http://localhost:");
 
-  const activeInstaller =
-    config.installers.find((item) => item.platform === platform) ?? config.installers[0];
-
   return (
     <VStack gap={4}>
       {errorMessage && <Banner status="error" title={errorMessage} collapsible={false} />}
@@ -342,86 +338,7 @@ export function ConnectSection() {
       )}
 
       <div className="grid-2">
-        <Card padding={3}>
-          <VStack gap={3}>
-            <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 8 }}>
-              <HStack gap={2} align="center">
-                <GrdrIcon name="terminal" size={16} />
-                <Heading level={2}>Endpoint installers</Heading>
-              </HStack>
-              <UiSdkSegmentedControl<string>
-                ariaLabel="Installer operating system"
-                value={platform}
-                options={[
-                  { value: "macos", label: "macOS", icon: <OsIcon os="macos" size={13} /> },
-                  { value: "windows", label: "Windows", icon: <OsIcon os="windows" size={13} /> },
-                  { value: "linux", label: "Linux", icon: <OsIcon os="linux" size={13} /> },
-                ]}
-                onChange={setPlatform}
-              />
-            </HStack>
-
-            {config.server_origin && (
-              <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 8 }}>
-                <Text size="sm" color="secondary">
-                  Enrollment server origin
-                </Text>
-                <Quoted text={config.server_origin} />
-              </HStack>
-            )}
-
-            {activeInstaller ? (
-              <VStack gap={2}>
-                <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 8 }}>
-                  <Text size="sm" weight="semibold">
-                    {`${activeInstaller.label} v${activeInstaller.version}`}
-                  </Text>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    label={copiedId === "installer-cmd" ? "Copied" : "Copy install command"}
-                    onClick={() => copySnippet("installer-cmd", activeInstaller.command)}
-                  />
-                </HStack>
-                <pre
-                  className="connect-payload mono"
-                  style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
-                >
-                  {activeInstaller.command}
-                </pre>
-                <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 8 }}>
-                  <Text size="sm" color="secondary">
-                    SHA-256 verification digest
-                  </Text>
-                  <HStack gap={2} align="center" style={{ flexWrap: "wrap" }}>
-                    <Quoted text={`${activeInstaller.sha256.slice(0, 16)}...`} />
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      label={copiedId === "installer-sha" ? "Copied" : "Copy SHA-256"}
-                      onClick={() => copySnippet("installer-sha", activeInstaller.sha256)}
-                    />
-                  </HStack>
-                </HStack>
-                <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 8 }}>
-                  <Text size="sm" color="secondary">
-                    Connectivity & proxy preflight
-                  </Text>
-                  <Quoted text={activeInstaller.doctor_command} />
-                </HStack>
-                <Text size="sm" color="secondary">
-                  {activeInstaller.notes}
-                </Text>
-              </VStack>
-            ) : (
-              <EmptyState
-                title="No installer manifests returned"
-                description="Verify server binary packaging and download route availability."
-                icon={<GrdrIcon name="terminal" size={20} />}
-              />
-            )}
-          </VStack>
-        </Card>
+        <ConnectInstallersCard config={config} copiedId={copiedId} onCopy={copySnippet} />
 
         <Card padding={3}>
           <VStack gap={3}>

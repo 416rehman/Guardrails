@@ -11,10 +11,11 @@ use grdr_ports::{
 use grdr_ports_testkit::MemoryBlobStore;
 
 use crate::crypto::derive_segment_dek;
-use crate::parquet_modular::{ParquetSliceDecryptCtx, open_modular_parquet};
 use crate::segment_bounds::SegmentBounds;
+use crate::segment_crypto::ObjectKeys;
+use crate::segment_read::decode_segment;
 use crate::segment_split::{
-    SealedSegment, SegmentOrigin, SegmentSealer, seal_bounded_segments, sort_segment_records,
+    SealedSegment, SegmentOrigin, SegmentSealer, order_segment_records, seal_bounded_segments,
 };
 use crate::store::LakeStore;
 
@@ -105,6 +106,7 @@ fn timeline(
         &TenantCtx::Single(ctx.clone()),
         &LakeQueryIr::Timeline {
             root_session_id: SESSION.into(),
+            time_window: None,
             include_content: false,
             limit: 100_000,
         },
@@ -138,25 +140,25 @@ fn splitter_cuts_segments_at_the_row_bound_and_keeps_order() {
     let bounds = SegmentBounds::new(10, UNBOUNDED_BYTES);
     let mut input = records(25);
     input.reverse();
-    sort_segment_records(&mut input);
+    order_segment_records(&mut input);
     let expected = input.clone();
 
     let sealed = seal(&kek, &org, &bounds, input).unwrap();
 
     let rows: Vec<usize> = sealed.iter().map(|s| s.records.len()).collect();
     assert_eq!(rows, vec![10, 10, 5]);
-    let (_, dek) = derive_segment_dek(&kek, &org, RetentionClass::Activity.as_str(), DAY);
+    let (key_id, dek) = derive_segment_dek(&kek, &org, RetentionClass::Activity.as_str(), DAY);
     let mut read_back = Vec::new();
     for seg in &sealed {
-        let decrypt = ParquetSliceDecryptCtx {
+        let keys = ObjectKeys {
             org_id: &org,
-            class: RetentionClass::Activity,
+            class_label: RetentionClass::Activity.as_str(),
             day: DAY,
+            data_key_id: &key_id,
             rel_key: &seg.object_key,
             day_dek: &dek,
-            bounds: &bounds,
         };
-        read_back.extend(open_modular_parquet(&decrypt, &seg.bytes, None).unwrap());
+        read_back.extend(decode_segment(&keys, seg.bytes.clone(), seg.row_count()).unwrap());
     }
     assert_eq!(read_back, expected);
 }
@@ -259,7 +261,7 @@ fn compaction_output_obeys_the_bounds_and_a_second_pass_changes_nothing() {
     lake.compact_and_retain(&ctx, FencingToken::new(1), OBSERVED_MS)
         .unwrap();
 
-    assert_eq!(after_first, vec![100, 80]);
+    assert_eq!(after_first, vec![90, 90]);
     assert_eq!(lake.active_segment_rows(&ctx).unwrap(), after_first);
     assert_eq!(timeline(&lake, &ctx).unwrap(), expected_event_ids(180));
 }
@@ -458,4 +460,55 @@ fn rebuild_leaves_segments_under_legal_hold_untouched() {
     assert_eq!(released.segments_held, 0);
     assert_eq!(released.segments_rewritten, 1);
     assert_eq!(lake.active_segment_rows(&ctx).unwrap(), vec![100, 100, 50]);
+}
+
+#[test]
+fn retention_and_rebuild_keep_hold_pinned_past_review_date() {
+    let lake = lake_with(SegmentBounds::new(1_000, UNBOUNDED_BYTES));
+    let ctx = ctx();
+    flush_batch(&lake, &ctx, 1, records(250));
+    let lake = lake.with_segment_bounds(SegmentBounds::new(100, UNBOUNDED_BYTES));
+    let review_by_ms = OBSERVED_MS.saturating_add(1_000);
+    lake.place_hold(
+        &ctx,
+        &LegalHoldRequest {
+            hold_id: "hold-overdue".into(),
+            scope: LegalHoldScope {
+                tables: vec![RetentionClass::Activity],
+                day_start: None,
+                day_end: None,
+                device_ids: Vec::new(),
+                root_session_ids: Vec::new(),
+            },
+            reason: "pending review".into(),
+            incident_ref: None,
+            created_by: "dpo".into(),
+            created_at_ms: OBSERVED_MS,
+            expires_at_ms: Some(review_by_ms),
+        },
+    )
+    .unwrap();
+    let past_review_ms = review_by_ms.saturating_add(86_400_000_i64.saturating_mul(400));
+    let before = catalogue_state(&lake, &ctx);
+
+    let rebuilt = lake
+        .rebuild_oversized_segments(&ctx, FencingToken::new(1), past_review_ms)
+        .unwrap();
+    assert_eq!(rebuilt.segments_held, 1);
+    assert_eq!(rebuilt.segments_rewritten, 0);
+    assert_catalogue_unchanged(&before, &catalogue_state(&lake, &ctx));
+
+    let compacted = lake
+        .compact_and_retain(&ctx, FencingToken::new(1), past_review_ms)
+        .unwrap();
+    assert!(compacted.segments_held >= 1);
+    assert_eq!(compacted.segments_physically_deleted, 0);
+
+    lake.release_hold(&ctx, "hold-overdue", past_review_ms.saturating_add(1))
+        .unwrap();
+    let after_release = lake
+        .rebuild_oversized_segments(&ctx, FencingToken::new(1), past_review_ms.saturating_add(2))
+        .unwrap();
+    assert_eq!(after_release.segments_held, 0);
+    assert_eq!(after_release.segments_rewritten, 1);
 }

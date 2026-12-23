@@ -31,7 +31,9 @@ routes:
   artifacts:
     skills: []
     plugins: []
-    rules: [$WORKSPACE/.augment/rules, $WORKSPACE/AGENTS.md]
+    rules:
+      - {path: $WORKSPACE/.augment/rules, mode: files, extension: md}
+      - {path: $WORKSPACE/AGENTS.md, mode: file}
     commands: [.augment/commands, $WORKSPACE/.augment/commands]
     subagents: [.augment/agents, $WORKSPACE/.augment/agents]
     transcripts: []
@@ -47,6 +49,9 @@ hook:
   all_events: [PreToolUse, PostToolUse, SessionStart, SessionEnd]
   payload_session_keys: [session_id]
   response_format: hook-specific-output
+  observe_response:
+    stdout: ""
+    exit_code: 0
   modify_field: updatedInput
   default_event: PreToolUse
   event_hints: [PromptSubmit]
@@ -56,3 +61,14 @@ hook:
   mdm_ids:
     plist_domain: com.augmentcode.auggie
     registry_subkey: 'Software\Policies\AugmentCode\Auggie'
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child

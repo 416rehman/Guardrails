@@ -13,7 +13,7 @@ use crate::yaml::YamlValue;
 
 pub const CATALOGUE_SCHEMA: &str = "grdr.catalogue/v1alpha1";
 
-const TOP_KEYS: [&str; 16] = [
+const TOP_KEYS: [&str; 17] = [
     "schema",
     "id",
     "aliases",
@@ -30,6 +30,7 @@ const TOP_KEYS: [&str; 16] = [
     "adapter",
     "routes",
     "hook",
+    "attribution",
 ];
 const ICON_KEYS: [&str; 3] = ["simple_icon", "lucide", "tone"];
 const MACOS_SANDBOX_KEYS: [&str; 2] = ["native_sandbox", "delegation_mode"];
@@ -60,10 +61,12 @@ const ARTIFACT_KEYS: [&str; 6] = [
     "subagents",
     "transcripts",
 ];
-const HOOK_KEYS: [&str; 21] = [
+const HOOK_KEYS: [&str; 24] = [
     "supported",
     "config_rel",
     "config_format",
+    "install_layout",
+    "script",
     "root_key",
     "version_field",
     "entry_style",
@@ -73,17 +76,34 @@ const HOOK_KEYS: [&str; 21] = [
     "all_events",
     "payload_session_keys",
     "response_format",
+    "block_signal",
+    "observe_response",
     "modify_field",
     "default_event",
     "event_hints",
     "tool_hints",
     "timeout_ms",
     "timeout_unit_secs",
-    "append_agent_flag",
     "fail_mode",
     "mdm_ids",
 ];
+const OBSERVE_RESPONSE_KEYS: [&str; 2] = ["stdout", "exit_code"];
 const MDM_KEYS: [&str; 2] = ["plist_domain", "registry_subkey"];
+const ATTRIBUTION_KEYS: [&str; 4] = [
+    "default_scope",
+    "min_attribution_grade",
+    "exec_tags",
+    "hosts",
+];
+const ATTRIBUTION_HOST_KEYS: [&str; 7] = [
+    "surface",
+    "shared_host",
+    "exclusivity",
+    "min_attribution_grade",
+    "attribution_scope",
+    "scope_by_os",
+    "binding_mode",
+];
 
 /// Refuses an entry with a wrong schema, an unknown field at any level, or a nested block that is
 /// not a map.
@@ -105,17 +125,40 @@ pub fn check_entry_keys(entry: &BTreeMap<String, YamlValue>) -> Result<(), Coded
         ("macos_sandbox", &MACOS_SANDBOX_KEYS[..]),
         ("routes", &ROUTES_KEYS[..]),
         ("hook", &HOOK_KEYS[..]),
+        ("attribution", &ATTRIBUTION_KEYS[..]),
     ] {
         let Some(map) = nested(entry, block, id)? else {
             continue;
         };
         reject_unknown(map, keys, id, block)?;
+        if block == "attribution"
+            && let Some(raw_hosts) = map.get("hosts")
+        {
+            let hosts = raw_hosts.as_seq().ok_or_else(|| {
+                cat_err(
+                    "GRDR-AGENTS-0004",
+                    format!("agent `{id}`: `attribution.hosts` must be a YAML sequence"),
+                )
+            })?;
+            for item in hosts {
+                let host_map = item.as_map().ok_or_else(|| {
+                    cat_err(
+                        "GRDR-AGENTS-0004",
+                        format!("agent `{id}`: `attribution.hosts` entry must be a YAML map"),
+                    )
+                })?;
+                reject_unknown(host_map, &ATTRIBUTION_HOST_KEYS, id, "attribution.hosts")?;
+            }
+        }
         let children: &[(&str, &[&str])] = match block {
             "routes" => &[
                 ("admin_config_paths", &ADMIN_KEYS),
                 ("artifacts", &ARTIFACT_KEYS),
             ],
-            "hook" => &[("mdm_ids", &MDM_KEYS)],
+            "hook" => &[
+                ("mdm_ids", &MDM_KEYS),
+                ("observe_response", &OBSERVE_RESPONSE_KEYS),
+            ],
             _ => &[],
         };
         for (child, child_keys) in children {

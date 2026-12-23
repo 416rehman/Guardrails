@@ -262,6 +262,7 @@ fn build_path_ref(
     match entry {
         Some((path, template, path_class, is_file)) => {
             let normalized = display_path(&path);
+            // Keep raw path here; CaptureFilter HMACs path_digest below full_content so it is never double-HMACed.
             let ref_path = PathRef {
                 path_class: path_class as i32,
                 prefix_template: template,

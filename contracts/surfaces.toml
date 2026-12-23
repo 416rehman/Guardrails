@@ -17,7 +17,7 @@ notes = "Generated protobuf wire and contract messages (contracts/proto/grdr/*).
 layer = 0
 stability = "experimental"
 publish = true
-notes = "Embedded Cedar schemas (v1alpha1), operational limits loader, and validation contracts."
+notes = "Embedded Cedar schemas (v1alpha2 runtime), operational limits loader, and validation contracts."
 
 [crates.grdr-model]
 layer = 1
@@ -43,6 +43,12 @@ layer = 1
 stability = "experimental"
 publish = true
 notes = "Sans-IO 4-pass agent discovery and bounded pure-Rust YAML 1.2 subset parser."
+
+[crates.grdr-session-join]
+layer = 1
+stability = "experimental"
+publish = true
+notes = "Rule-free session/process/hook correlation, depth-bounded lineage graph, and outward pseudonyms."
 
 [crates.grdr-fastpath]
 layer = 1
@@ -104,6 +110,12 @@ stability = "experimental"
 publish = true
 notes = "ICU4X localization runtime and MessageFormat2 token formatting."
 
+[crates.grdr-hook-capture]
+layer = 2
+stability = "experimental"
+publish = true
+notes = "Capture-only hook stdin parser, classifier, and native observe_response table."
+
 [crates.grdr-mcp-relay]
 layer = 2
 stability = "experimental"
@@ -146,9 +158,9 @@ stability = "experimental"
 spec = "crates/grdr-wire"
 
 [protocols.cedar_schema]
-version = "grdr.cedar.v1alpha1"
+version = "grdr.cedar.v1alpha2"
 stability = "experimental"
-spec = "contracts/cedar/v1alpha1.cedarschema"
+spec = "contracts/cedar/v1alpha2.cedarschema"
 
 [protocols.limits]
 version = "grdr.limits.v1alpha1"
@@ -221,10 +233,6 @@ class = "experimental"
 
 [[proto_package]]
 package = "bootstrap.v1"
-class = "experimental"
-
-[[proto_package]]
-package = "embed.v1alpha1"
 class = "experimental"
 
 [[proto_package]]

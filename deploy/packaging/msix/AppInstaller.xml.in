@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AppInstaller xmlns="http://schemas.microsoft.com/appx/appinstaller/2018" Uri="@APP_INSTALLER_URI@" Version="@VERSION@">
+  <MainBundle Name="@IDENTITY_NAME@" Version="@VERSION@" Publisher="@PUBLISHER@" Uri="@BUNDLE_URI@" />
+  <UpdateSettings>
+    <OnLaunch HoursBetweenUpdateChecks="@HOURS_BETWEEN_UPDATE_CHECKS@" ShowPrompt="false" UpdateBlocksActivation="false" />
+    <AutomaticBackgroundTask />
+  </UpdateSettings>
+</AppInstaller>

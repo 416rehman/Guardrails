@@ -23,6 +23,10 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        crate::limits_types_ops::DETECT_SECTION,
+        crate::limits_types_ops::DETECT_KEYS,
+    ),
+    (
         "server.lake",
         &[
             "small_org_day_max_objects",
@@ -38,6 +42,18 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "archive_lag_p99_s",
             "row_group_max_rows",
             "segment_max_bytes",
+            "segment_max_rows",
+            "zstd_level",
+            "bloom_filter_fpp",
+            "bloom_filter_min_rows",
+            "query_memory_bytes",
+            "query_prefetch_batches",
+            "query_batch_rows",
+            "read_merge_gap_bytes",
+            "query_default_rows",
+            "query_max_rows",
+            "query_max_group_by_keys",
+            "compaction_merge_buffer_rows",
         ],
     ),
     (
@@ -70,6 +86,10 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "custom_role_summary_max_chars",
             "custom_role_cache_secs",
             "custom_role_cache_entries",
+            "service_accounts_max",
+            "service_account_name_max_chars",
+            "service_account_token_default_days",
+            "service_account_token_max_days",
         ],
     ),
     (
@@ -203,5 +223,9 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "deny_reason_max_chars",
             "identifier_max_chars",
         ],
+    ),
+    (
+        crate::limits_judge::JUDGE_SECTION,
+        crate::limits_judge::JUDGE_KEYS,
     ),
 ];

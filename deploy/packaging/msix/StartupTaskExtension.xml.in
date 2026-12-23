@@ -1,0 +1,3 @@
+        <desktop:Extension Category="windows.startupTask" Executable="@EXECUTABLE@" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="@TASK_ID@" Enabled="true" DisplayName="@TASK_NAME@" />
+        </desktop:Extension>

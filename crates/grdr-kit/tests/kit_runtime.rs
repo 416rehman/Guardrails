@@ -1599,17 +1599,35 @@ fn dropping_last_handle_inside_callback_does_not_hang() {
     let (done_tx, done_rx) = mpsc::channel();
     let holder = Arc::new(std::sync::Mutex::new(Some(Arc::clone(&kit))));
     let cb_holder = Arc::clone(&holder);
-    kit.subscribe_callback(move |_| {
-        // Dropping the final strong handle here runs `Kit::drop` on the callback thread.
-        let taken = cb_holder.lock().expect("lock").take();
-        drop(taken);
-        let _ = done_tx.send(());
-    })
-    .expect("subscribe callback");
+    let _sub = kit
+        .subscribe_callback(move |_| {
+            // Dropping the final strong handle here runs `Kit::drop` on the callback thread.
+            let taken = cb_holder.lock().expect("lock").take();
+            drop(taken);
+            let _ = done_tx.send(());
+        })
+        .expect("subscribe callback");
     let agent = tmp.home().join(".claude");
     fs::create_dir_all(&agent).expect("create agent dir");
     drop(kit);
     done_rx
         .recv_timeout(Duration::from_secs(5))
         .expect("callback finished without deadlock");
+}
+
+#[test]
+fn dropping_subscription_handle_releases_subscriber_slot() {
+    let tmp = TempWorkspace::new("sub-handle-drop");
+    let limits = grdr_schema::limits::load_embedded_limits().expect("embedded limits");
+    let kit = Kit::start_with_ports(
+        fast_discovery_config(tmp.roots()),
+        Arc::new(TestLocalFs),
+        Arc::new(TestClock::new()),
+    )
+    .expect("start kit");
+    for _ in 0..limits.kit.max_subscribers.saturating_add(8) {
+        let sub = kit.subscribe_callback(|_| {}).expect("subscribe callback");
+        drop(sub);
+    }
+    kit.stop().expect("stop kit");
 }

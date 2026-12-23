@@ -39,5 +39,11 @@ pub trait LocalFsPort: Send + Sync {
         bytes: &[u8],
         private_file: bool,
     ) -> Result<(), String>;
+    fn atomic_write_executable_nofollow(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
+        self.atomic_write_nofollow(path, bytes, false)
+    }
+    fn is_executable_nofollow(&self, path: &Path) -> Result<bool, String> {
+        Ok(self.inspect_nofollow(path)? == RegularEntryKind::File)
+    }
     fn remove_regular_file_nofollow(&self, path: &Path) -> Result<(), String>;
 }

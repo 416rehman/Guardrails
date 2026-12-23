@@ -52,7 +52,8 @@ routes:
     windows: '%ProgramData%\\Acme\\managed.json'
   mcp_config_paths: [$APPDATA/AcmeCoder/mcp.json]
   artifacts:
-    rules: [$WORKSPACE/ACME.md]
+    rules:
+      - {path: $WORKSPACE/ACME.md, mode: file}
     commands: [$WORKSPACE/.acme/commands]
 hook:
   supported: true
@@ -61,6 +62,9 @@ hook:
   events: [PreTool]
   payload_session_keys: [acme_session]
   response_format: decision-reason
+  observe_response:
+    stdout: \"\"
+    exit_code: 0
   default_event: PreTool
 ";
 /// Fields whose values name catalogue agents, in packs and contracts.

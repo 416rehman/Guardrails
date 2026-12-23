@@ -3,6 +3,7 @@
 
 //! Route, config, process, and assurance helpers for `discover.rs`.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::path::{Path, PathBuf};
 
@@ -18,10 +19,12 @@ use grdr_model::{
 };
 use grdr_ports::{LocalFsPort, validate_safe_rel_path};
 
-use crate::catalogue::AgentManifest;
+use crate::catalogue::{AgentManifest, HookInstallLayout};
+use crate::install_layout;
 use crate::parse::{
     extract_mcp_servers_by_key, extract_toml_mcp_headers, json_contains_hook_command, read_json,
 };
+use crate::resolved_set::{ResolvedSet, resolved_path};
 use crate::windows_process_parse::{WindowsProcessEntry, executable_basename};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -115,7 +118,19 @@ pub(crate) fn scan_manifest_filesystem_routes(
         && validate_safe_rel_path(&manifest.hook.config_rel, false, false, false).is_ok()
     {
         let hook_cfg = home_dir.join(&manifest.hook.config_rel);
-        if fs.is_regular_file_nofollow(&hook_cfg) {
+        if manifest.hook.install_layout != HookInstallLayout::JsonFile {
+            match install_layout::status_installed(manifest, home_dir, hook_command, fs) {
+                Ok(true) => {
+                    matched_routes.push(format!("hook:{}", manifest.hook.config_rel));
+                    *hook_installed = true;
+                }
+                Ok(false) => {}
+                Err(err) => warnings.push(format!(
+                    "Could not inspect hook layout at {} ({err})",
+                    hook_cfg.display()
+                )),
+            }
+        } else if fs.is_regular_file_nofollow(&hook_cfg) {
             matched_routes.push(format!("hook:{}", manifest.hook.config_rel));
             if let Ok(val) = read_json(&hook_cfg, fs) {
                 match json_contains_hook_command(&val, &manifest.hook.root_key, hook_command) {
@@ -129,6 +144,24 @@ pub(crate) fn scan_manifest_filesystem_routes(
 }
 
 pub(crate) use grdr_discover::catalogue::build_program_identity;
+
+/// Adds one agent's MCP servers to the device inventory and returns how many distinct servers it
+/// declares. A server read from the same real file under the same name, whether through two
+/// routes of one agent or through two agents, is one entry that lists every agent.
+pub(crate) fn absorb_mcp_servers(
+    inventory: &mut ResolvedSet<McpServerEntry>,
+    declared: Vec<McpServerEntry>,
+) -> usize {
+    declared
+        .into_iter()
+        .map(|server| {
+            let file = resolved_path(Path::new(&server.config_path));
+            let name = server.name.clone();
+            inventory.absorb(file, &name, server)
+        })
+        .collect::<BTreeSet<_>>()
+        .len()
+}
 
 fn inspect_config_file(
     manifest: &AgentManifest,
@@ -287,5 +320,74 @@ pub(crate) fn empty_report(device_name: &str, profile: InstallProfile) -> Discov
         scanned_paths: Vec::new(),
         warnings: vec!["Failed loading embedded P14 agent catalogue.".into()],
         scanned_at: Timestamp::now(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalogue::AgentCatalogue;
+    use grdr_ports::RegularEntryKind;
+
+    struct ErrOnInspectFs;
+    impl LocalFsPort for ErrOnInspectFs {
+        fn check_no_ancestor_symlinks(&self, _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn inspect_nofollow(&self, _: &Path) -> Result<RegularEntryKind, String> {
+            Err("permission denied".into())
+        }
+        fn read_bounded_regular_bytes(&self, _: &Path, _: u64) -> Result<Vec<u8>, String> {
+            Err("permission denied".into())
+        }
+        fn read_bounded_regular_string(&self, _: &Path, _: u64) -> Result<String, String> {
+            Err("permission denied".into())
+        }
+        fn read_dir_entries(&self, _: &Path) -> Result<Vec<PathBuf>, String> {
+            Err("permission denied".into())
+        }
+        fn ensure_dir_nofollow(&self, _: &Path, _: bool) -> Result<(), String> {
+            Err("permission denied".into())
+        }
+        fn atomic_write_nofollow(&self, _: &Path, _: &[u8], _: bool) -> Result<(), String> {
+            Err("permission denied".into())
+        }
+        fn remove_regular_file_nofollow(&self, _: &Path) -> Result<(), String> {
+            Err("permission denied".into())
+        }
+    }
+
+    #[test]
+    fn layout_status_errors_are_recorded_in_warnings() {
+        let cat = AgentCatalogue::embedded().unwrap();
+        let cline = cat.resolve("cline").unwrap();
+        let mut matched = Vec::new();
+        let mut primary = None;
+        let mut installed = false;
+        let mut mcp = Vec::new();
+        let mut scanned = Vec::new();
+        let mut warnings = Vec::new();
+        scan_manifest_filesystem_routes(
+            cline,
+            Some(Path::new("/home/u")),
+            None,
+            None,
+            "grdr-hook",
+            &ErrOnInspectFs,
+            &mut matched,
+            &mut primary,
+            &mut installed,
+            &mut mcp,
+            &mut scanned,
+            &mut warnings,
+        );
+        assert!(!installed);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("Could not inspect hook layout")
+                    && w.contains("permission denied")),
+            "{warnings:?}"
+        );
     }
 }

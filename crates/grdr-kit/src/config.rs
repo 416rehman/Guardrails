@@ -11,6 +11,7 @@ use grdr_crypto::public_key_id_b64;
 use grdr_kit_schema::CaptureLevel;
 use grdr_schema::capture::{DEFAULT_CAPTURE_LEVEL, find_capture_level};
 use grdr_schema::limits::LimitsConfig;
+use zeroize::Zeroize;
 
 use crate::check_abi_version;
 use crate::declaration::{SignedAgentDeclaration, VerifiedDeclaration, verify_signed_declaration};
@@ -207,11 +208,28 @@ impl KitConfig {
     }
 }
 
+struct RedactedSource<'a>(&'a KitSourceSpec);
+
+impl fmt::Debug for RedactedSource<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            KitSourceSpec::Discovery(disc) => f
+                .debug_struct("Discovery")
+                .field("interval_ms", &disc.interval_ms)
+                .field("hook_command_len", &disc.hook_command.len())
+                .field("has_root_overrides", &disc.root_overrides.is_some())
+                .finish(),
+        }
+    }
+}
+
 impl fmt::Debug for KitConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let sources: Vec<RedactedSource<'_>> =
+            self.enabled_sources.iter().map(RedactedSource).collect();
         f.debug_struct("KitConfig")
             .field("capture_level", &self.capture_level)
-            .field("enabled_sources", &self.enabled_sources)
+            .field("enabled_sources", &sources)
             .field("catalogue", &self.catalogue)
             .field("host_declarations_count", &self.host_declarations.len())
             .field(
@@ -229,8 +247,8 @@ impl fmt::Debug for KitConfig {
 
 impl Drop for KitConfig {
     fn drop(&mut self) {
-        self.pseudonym_key.fill(0);
-        self.digest_key.fill(0);
+        self.pseudonym_key.zeroize();
+        self.digest_key.zeroize();
     }
 }
 
@@ -314,12 +332,14 @@ pub(crate) fn validate_kit_config(
         match source {
             KitSourceSpec::Discovery(disc) => {
                 if let Some(ms) = disc.interval_ms
-                    && ms < kit_limits.discovery_min_interval_ms
+                    && (ms < kit_limits.discovery_min_interval_ms
+                        || ms > kit_limits.discovery_max_interval_ms)
                 {
                     return Err(KitError::ConfigRejected {
                         detail: format!(
-                            "discovery interval {ms}ms below discovery_min_interval_ms {}ms",
-                            kit_limits.discovery_min_interval_ms
+                            "discovery interval {ms}ms must be in {}..={}ms",
+                            kit_limits.discovery_min_interval_ms,
+                            kit_limits.discovery_max_interval_ms
                         ),
                     });
                 }
@@ -353,6 +373,15 @@ pub(crate) fn validate_kit_config(
         trusted_key_ids.insert(key_id);
     }
 
+    if cfg.host_declarations.len() > kit_limits.max_declarations {
+        return Err(KitError::ResourceExceeded {
+            detail: format!(
+                "host_declarations count {} exceeds max_declarations {}",
+                cfg.host_declarations.len(),
+                kit_limits.max_declarations
+            ),
+        });
+    }
     let mut verified_declarations = Vec::with_capacity(cfg.host_declarations.len());
     let mut declared_ids = BTreeSet::new();
     for signed in &cfg.host_declarations {
@@ -368,6 +397,24 @@ pub(crate) fn validate_kit_config(
         verified_declarations.push(verified);
     }
 
+    if cfg
+        .device_id
+        .as_deref()
+        .is_some_and(|s| s.chars().any(char::is_control))
+    {
+        return Err(KitError::ConfigRejected {
+            detail: "device_id contains control character".to_owned(),
+        });
+    }
+    if cfg
+        .user_id
+        .as_deref()
+        .is_some_and(|s| s.chars().any(char::is_control))
+    {
+        return Err(KitError::ConfigRejected {
+            detail: "user_id contains control character".to_owned(),
+        });
+    }
     let device_id = cfg
         .device_id
         .as_deref()
@@ -422,4 +469,50 @@ fn detect_user_name() -> Option<String> {
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grdr_schema::limits::load_embedded_limits;
+
+    fn sample_config() -> KitConfig {
+        KitConfig::new(vec![1u8; 32], vec![2u8; 32])
+    }
+
+    #[test]
+    fn debug_redacts_root_overrides_and_hook_command() {
+        let cfg =
+            sample_config().with_sources(vec![KitSourceSpec::Discovery(DiscoverySourceConfig {
+                interval_ms: Some(100),
+                hook_command: "/secret/path/grdr-hook".to_owned(),
+                root_overrides: Some(DiscoveryRoots {
+                    home: Some(PathBuf::from("/Users/private-user")),
+                    appdata: None,
+                    workspace: Some(PathBuf::from("/work/secret-repo")),
+                }),
+            })]);
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("private-user"), "{dbg}");
+        assert!(!dbg.contains("secret-repo"), "{dbg}");
+        assert!(!dbg.contains("/secret/path/grdr-hook"), "{dbg}");
+        assert!(dbg.contains("has_root_overrides: true"), "{dbg}");
+    }
+
+    #[test]
+    fn validates_max_interval_and_rejects_control_chars_in_identity() {
+        let limits = load_embedded_limits().expect("embedded limits");
+        let too_high =
+            sample_config().with_sources(vec![KitSourceSpec::Discovery(DiscoverySourceConfig {
+                interval_ms: Some(limits.kit.discovery_max_interval_ms.saturating_add(1)),
+                ..DiscoverySourceConfig::default()
+            })]);
+        assert!(validate_kit_config(&too_high, &limits).is_err());
+
+        let bad_dev = sample_config().with_identity_hints(Some("host\n1".to_owned()), None);
+        assert!(validate_kit_config(&bad_dev, &limits).is_err());
+
+        let bad_user = sample_config().with_identity_hints(None, Some("user\0id".to_owned()));
+        assert!(validate_kit_config(&bad_user, &limits).is_err());
+    }
 }

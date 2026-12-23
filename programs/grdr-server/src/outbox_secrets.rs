@@ -9,23 +9,24 @@ use grdr_identity::keystore::OsKeystore;
 use grdr_identity::openbao_store::OpenBaoSecretStore;
 use grdr_identity::secret_store::SecretStore;
 use grdr_integrations::CODE_WEBHOOK_SIGNING;
-use grdr_integrations::mailer::SmtpAuthMode;
 use grdr_integrations::manifest::SecretRef;
 use grdr_integrations::notifications::NotificationChannelKind;
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
 use grdr_ports::OrgId;
 
-use super::dispatch::{OutboxDestinationSpec, OutboxSinkKind};
+use super::dispatch::OutboxDestinationSpec;
+use super::env_grants::{EnvSecretGrants, EnvSecretSource};
 use crate::store::StorageBackend;
 
 pub(crate) use grdr_server_config::outbox_keystore::{
     DEFAULT_OPENBAO_KV_MOUNT, ENV_REF_STORE, KEYSTORE_ENTROPY, KEYSTORE_NAMESPACE,
     KEYSTORE_REF_STORE, OPENBAO_KV_MOUNT_ENV, OPENBAO_REF_STORE, OPENBAO_TOKEN_ENV,
-    OPENBAO_URL_ENV, env_secret_name, keystore_key,
+    OPENBAO_URL_ENV, keystore_key,
 };
 const KEYSTORE_SUBDIR: &str = grdr_server_config::state_layout::OUTBOX_SECRETS_DIR;
-const MAX_SECRET_KEY_CHARS: usize = 64;
+pub(super) const MAX_SECRET_KEY_CHARS: usize = 64;
+pub(crate) const CODE_OUTBOX_ENV_SECRET_DENIED: &str = "GRDR-OUTBOX-0001";
 const PROBE_KEY_PREFIX: &str = "outbox-probe-";
 const PROBE_SUFFIX_BYTES: usize = 8;
 const PROBE_VALUE: &[u8] = b"probe";
@@ -83,37 +84,35 @@ pub(crate) fn open_openbao() -> Result<Option<Arc<OpenBaoSecretStore>>, CodedErr
 
 /// Rejects destination secret references that cannot be resolved by the worker.
 pub(crate) fn validate_secret_refs(spec: &OutboxDestinationSpec) -> Result<(), CodedError> {
-    if let OutboxSinkKind::Notification {
-        channel, signing, ..
-    } = &spec.sink_kind
-    {
-        let detail = match (channel, signing) {
-            (NotificationChannelKind::SignedWebhook, None) => {
-                Some("a primary signing key reference is required")
-            }
-            (NotificationChannelKind::SignedWebhook, Some(keys))
-                if keys.previous.as_ref().is_some_and(|prior| {
-                    let previous = &prior.key.secret_ref;
-                    let primary = &keys.primary.secret_ref;
-                    previous.key == primary.key
-                        || (cfg!(windows)
-                            && previous.store == ENV_REF_STORE
-                            && primary.store == ENV_REF_STORE
-                            && previous.key.eq_ignore_ascii_case(&primary.key))
-                }) =>
-            {
-                Some("the primary and previous keys must have distinct reference names")
-            }
-            (NotificationChannelKind::SignedWebhook, Some(_)) | (_, None) => None,
-            (_, Some(_)) => Some("signing keys are only accepted for Signed webhook channels"),
-        };
-        if let Some(detail) = detail {
-            return Err(CodedError::new(
-                CODE_WEBHOOK_SIGNING,
-                detail,
-                "Configure the notification channel's signing key references.",
-            ));
+    let settings = &spec.sink_kind.settings;
+    let detail = match (settings.channel, &settings.signing) {
+        (Some(NotificationChannelKind::SignedWebhook), None) => {
+            Some("a primary signing key reference is required")
         }
+        (Some(NotificationChannelKind::SignedWebhook) | None, Some(keys))
+            if keys.previous.as_ref().is_some_and(|prior| {
+                let previous = &prior.key.secret_ref;
+                let primary = &keys.primary.secret_ref;
+                previous.key == primary.key
+                    || (cfg!(windows)
+                        && previous.store == ENV_REF_STORE
+                        && primary.store == ENV_REF_STORE
+                        && previous.key.eq_ignore_ascii_case(&primary.key))
+            }) =>
+        {
+            Some("the primary and previous keys must have distinct reference names")
+        }
+        (Some(_), Some(_)) if settings.channel != Some(NotificationChannelKind::SignedWebhook) => {
+            Some("signing keys are only accepted for Signed webhook channels")
+        }
+        _ => None,
+    };
+    if let Some(detail) = detail {
+        return Err(CodedError::new(
+            CODE_WEBHOOK_SIGNING,
+            detail,
+            "Configure the destination's signing key references.",
+        ));
     }
     for secret_ref in secret_refs(spec) {
         let key = &secret_ref.key;
@@ -157,37 +156,32 @@ pub(crate) async fn probe_keystore(store: &OsKeystore) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-pub(crate) fn secret_refs(spec: &OutboxDestinationSpec) -> Vec<&SecretRef> {
-    match &spec.sink_kind {
-        OutboxSinkKind::SplunkHec { secret_ref, .. }
-        | OutboxSinkKind::ChronicleUdm { secret_ref } => vec![secret_ref],
-        OutboxSinkKind::SmtpSmartHost { config } => match &config.auth {
-            SmtpAuthMode::Plain { secret_ref, .. } | SmtpAuthMode::Login { secret_ref, .. } => {
-                vec![secret_ref]
-            }
-            SmtpAuthMode::None => Vec::new(),
-        },
-        OutboxSinkKind::Notification {
-            routing_key_secret,
-            signing,
-            ..
-        } => routing_key_secret
-            .iter()
-            .chain(signing.iter().map(|keys| &keys.primary.secret_ref))
-            .chain(
-                signing
-                    .iter()
-                    .filter_map(|keys| keys.previous.as_ref())
-                    .map(|prior| &prior.key.secret_ref),
-            )
-            .collect(),
-        OutboxSinkKind::ObjectStorage {
-            access_key_id,
-            secret_access_key,
-            ..
-        } => vec![access_key_id, secret_access_key],
-        _ => Vec::new(),
+/// Refuses a destination whose `env` references name a shared variable the operator has not
+/// granted to `org`.
+pub(crate) fn check_env_refs(
+    org: &OrgId,
+    spec: &OutboxDestinationSpec,
+    grants: &EnvSecretGrants,
+) -> Result<(), CodedError> {
+    let denied = secret_refs(spec).into_iter().any(|secret_ref| {
+        secret_ref.store == ENV_REF_STORE
+            && grants.source(org, &secret_ref.key) == EnvSecretSource::NotGranted
+    });
+    if !denied {
+        return Ok(());
     }
+    Err(CodedError::new(
+        CODE_OUTBOX_ENV_SECRET_DENIED,
+        format!(
+            "Destination `{}` names an environment secret this organisation may not use.",
+            spec.destination_id
+        ),
+        "Use a keystore or openbao secret, or ask the operator to grant the variable to this organisation.",
+    ))
+}
+
+pub(crate) fn secret_refs(spec: &OutboxDestinationSpec) -> Vec<&SecretRef> {
+    spec.sink_kind.secret_refs()
 }
 
 pub(crate) async fn resolve_destination_secrets(
@@ -204,6 +198,7 @@ pub(crate) async fn resolve_destination_secrets(
 pub(crate) struct SecretStores<'a> {
     pub(crate) keystore: Option<&'a OsKeystore>,
     pub(crate) openbao: Option<&'a OpenBaoSecretStore>,
+    pub(crate) env_grants: &'a EnvSecretGrants,
 }
 
 pub(crate) async fn resolve_refs(
@@ -218,7 +213,17 @@ pub(crate) async fn resolve_refs(
             continue;
         }
         let value = match secret_ref.store.as_str() {
-            ENV_REF_STORE => std::env::var(env_secret_name(org, &secret_ref.key)).ok(),
+            ENV_REF_STORE => match stores.env_grants.source(org, &secret_ref.key) {
+                EnvSecretSource::Variable(name) => std::env::var(name).ok(),
+                EnvSecretSource::NotGranted => {
+                    tracing::error!(
+                        code = CODE_OUTBOX_ENV_SECRET_DENIED,
+                        organisation = org.as_str(),
+                        "environment secret reference is not granted to this organisation"
+                    );
+                    None
+                }
+            },
             KEYSTORE_REF_STORE => match stores.keystore {
                 Some(store) => load_utf8(store, &keystore_key(org, &secret_ref.key)).await,
                 None => None,
@@ -290,6 +295,8 @@ mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD as B64;
 
+    use grdr_server_config::outbox_keystore::env_secret_name;
+
     use super::*;
 
     #[tokio::test]
@@ -335,9 +342,11 @@ mod tests {
             key: "hec".to_owned(),
             store: OPENBAO_REF_STORE.to_owned(),
         };
+        let grants = EnvSecretGrants::default();
         let stores = SecretStores {
             keystore: None,
             openbao: Some(&store),
+            env_grants: &grants,
         };
         let resolved = resolve_refs(stores, &org, &[&by_ref], &BTreeMap::new()).await;
         assert_eq!(resolved.get("hec").map(String::as_str), Some("hec-secret"));
@@ -350,6 +359,7 @@ mod tests {
         let without = SecretStores {
             keystore: None,
             openbao: None,
+            env_grants: &grants,
         };
         assert!(
             resolve_refs(without, &org, &[&by_ref], &BTreeMap::new())
@@ -361,8 +371,11 @@ mod tests {
     #[test]
     fn untyped_settings_name_the_same_secret_references_as_the_typed_sink() {
         for sink in [
-            r#"{"kind":"splunk_hec","secret_ref":{"key":"hec","store":"keystore"},"index":"main"}"#,
-            r#"{"kind":"object_storage","access_key_id":{"key":"ak","store":"keystore"},"secret_access_key":{"key":"sk","store":"env"},"region":"eu"}"#,
+            r#"{"kind":"splunk_hec","auth":{"scheme":"bearer","secret_ref":{"key":"hec","store":"keystore"}},"index":"main"}"#,
+            r#"{"kind":"object_storage","auth":{"scheme":"aws_sigv4","access_key_id":{"key":"ak","store":"keystore"},"secret_access_key":{"key":"sk","store":"env"},"region":"eu"}}"#,
+            r#"{"kind":"elastic_bulk","index":"x","auth":{"scheme":"api_key","secret_ref":{"key":"es","store":"openbao"}}}"#,
+            r#"{"kind":"sentinel_logs","auth":{"scheme":"oauth2_client_credentials","token_url":"https://login.example/token","client_id":"app","secret_ref":{"key":"cs","store":"env"}}}"#,
+            r#"{"kind":"webhook_hmac","signing":{"primary":{"scheme":"v1_hmac_sha256","secret_ref":{"key":"wh","store":"keystore"}}}}"#,
             r#"{"kind":"webhook_ed25519"}"#,
             r#"{"kind":"notification","channel":"signed_webhook","routing_key_secret":{"key":"rk","store":"env"},"signing":{"primary":{"scheme":"v1a_ed25519","secret_ref":{"key":"p","store":"keystore"}},"previous":{"key":{"scheme":"v1_hmac_sha256","secret_ref":{"key":"o","store":"openbao"}},"expires_at":"2030-01-01T00:00:00Z"}}}"#,
             r#"{"kind":"notification","channel":"slack","routing_key_secret":null,"signing":null}"#,

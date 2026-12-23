@@ -10,13 +10,14 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::arithmetic_side_effects)]
 
-use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::Instant;
 
 use grdr_ports::{Clock, LocalFsPort};
 
+mod callback;
 pub mod config;
 pub mod declaration;
 pub mod discovery;
@@ -29,6 +30,7 @@ mod queue_gaps;
 mod runtime;
 pub mod source;
 
+pub use callback::SubscriptionHandle;
 pub use config::{
     CatalogueSource, DiscoveryRoots, DiscoverySourceConfig, KitConfig, KitSourceSpec,
 };
@@ -47,15 +49,12 @@ pub use grdr_kit_schema::{
 };
 pub use queue::KitReceiver;
 
+use callback::{CallbackRegistry, CallbackRuntimeGuard, CallbackSlot};
 use os_fs::ReadOnlyOsFs;
 use runtime::{RuntimeInstance, SystemKitClock, spawn_runtime};
 
 /// Packed C/FFI ABI version (`(major << 16) | minor`) exported by `grdr-kit` (`docs/spec/telemetry-kit/c-abi.md`).
 pub const KIT_ABI_VERSION: u32 = 0x0000_0001;
-
-thread_local! {
-    static ACTIVE_CALLBACK_RUNTIMES: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
-}
 
 /// Explicit runtime lifecycle state (`grdr-structure` S4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,36 +64,16 @@ pub enum KitLifecycle {
     Stopping,
 }
 
-/// Handle returned when registering a callback subscriber via [`Kit::subscribe_callback`].
-pub struct SubscriptionHandle {
-    _marker: (),
-}
-
 struct KitInner {
     transition: Mutex<()>,
     lifecycle: Mutex<KitLifecycle>,
     runtime: Mutex<Option<RuntimeInstance>>,
-    callbacks: Mutex<Vec<JoinHandle<()>>>,
+    callbacks: Arc<CallbackRegistry>,
 }
 
 /// Running or stopped Guardrails telemetry kit runtime instance.
 pub struct Kit {
     inner: Arc<KitInner>,
-}
-
-struct CallbackRuntimeGuard {
-    id: u64,
-}
-
-impl Drop for CallbackRuntimeGuard {
-    fn drop(&mut self) {
-        ACTIVE_CALLBACK_RUNTIMES.with(|ids| {
-            let mut list = ids.borrow_mut();
-            if let Some(pos) = list.iter().rposition(|x| *x == self.id) {
-                list.remove(pos);
-            }
-        });
-    }
 }
 
 impl Kit {
@@ -119,7 +98,7 @@ impl Kit {
                 transition: Mutex::new(()),
                 lifecycle: Mutex::new(KitLifecycle::Running),
                 runtime: Mutex::new(Some(runtime)),
-                callbacks: Mutex::new(Vec::new()),
+                callbacks: Arc::new(Mutex::new(BTreeMap::new())),
             }),
         })
     }
@@ -179,7 +158,7 @@ impl Kit {
                 ),
             });
         }
-        let (receiver, runtime_id, stop_signal) = {
+        let (receiver, runtime_id) = {
             let rt_guard = self.inner.runtime.lock().map_err(|_| KitError::Internal {
                 detail: "runtime lock poisoned".to_owned(),
             })?;
@@ -189,33 +168,27 @@ impl Kit {
                 });
             };
             let rx = rt.hub.subscribe()?;
-            (rx, rt.id, Arc::clone(&rt.stop_state))
+            (rx, rt.id)
         };
+        let sub_id = receiver.id();
+        let close_handle = receiver.close_handle();
 
         let handle = thread::Builder::new()
             .name("grdr-kit-callback".to_owned())
             .spawn(move || {
-                loop {
-                    match receiver.recv() {
-                        Ok(Some(event)) => {
-                            ACTIVE_CALLBACK_RUNTIMES.with(|ids| ids.borrow_mut().push(runtime_id));
-                            let _guard = CallbackRuntimeGuard { id: runtime_id };
-                            callback(&event);
-                        }
-                        Ok(None) => {
-                            let is_stopped = stop_signal.0.lock().map(|g| *g).unwrap_or(true);
-                            if is_stopped {
-                                break;
-                            }
-                        }
-                        Err(_) => break,
-                    }
+                while let Ok(Some(event)) = receiver.recv() {
+                    let _guard = CallbackRuntimeGuard::enter(runtime_id);
+                    callback(&event);
                 }
             })
             .map_err(|err| KitError::Internal {
                 detail: format!("failed spawning callback delivery thread: {err}"),
             })?;
 
+        let slot = Arc::new(CallbackSlot {
+            close_handle,
+            join: Mutex::new(Some(handle)),
+        });
         let mut cbs = self
             .inner
             .callbacks
@@ -223,10 +196,14 @@ impl Kit {
             .map_err(|_| KitError::Internal {
                 detail: "callback thread list lock poisoned".to_owned(),
             })?;
-        cbs.push(handle);
+        cbs.insert(sub_id, Arc::clone(&slot));
         drop(cbs);
         drop(state);
-        Ok(SubscriptionHandle { _marker: () })
+        Ok(SubscriptionHandle::new(
+            sub_id,
+            slot,
+            Arc::downgrade(&self.inner.callbacks),
+        ))
     }
 
     /// Stops all active sources and delivery threads, transitioning `Running -> Stopping -> Stopped`.
@@ -235,13 +212,12 @@ impl Kit {
             let rt_guard = self.inner.runtime.lock().map_err(|_| KitError::Internal {
                 detail: "runtime lock poisoned".to_owned(),
             })?;
-            if let Some(rt) = rt_guard.as_ref() {
-                let reentrant = ACTIVE_CALLBACK_RUNTIMES.with(|ids| ids.borrow().contains(&rt.id));
-                if reentrant {
-                    return Err(KitError::InvalidState {
-                        detail: "cannot call stop() from inside subscriber callback".to_owned(),
-                    });
-                }
+            if let Some(rt) = rt_guard.as_ref()
+                && CallbackRuntimeGuard::is_active(rt.id)
+            {
+                return Err(KitError::InvalidState {
+                    detail: "cannot call stop() from inside subscriber callback".to_owned(),
+                });
             }
         }
         {
@@ -391,7 +367,7 @@ impl Kit {
         if let Some(mut rt) = taken {
             rt.shutdown();
         }
-        let handles = {
+        let slots = {
             let mut cbs = self
                 .inner
                 .callbacks
@@ -402,12 +378,14 @@ impl Kit {
             std::mem::take(&mut *cbs)
         };
         let current = thread::current().id();
-        for handle in handles {
+        for slot in slots.into_values() {
+            let handle = slot.join.lock().ok().and_then(|mut g| g.take());
             // A callback that drops the last `Kit` handle runs this on its own thread.
-            if handle.thread().id() == current {
-                continue;
+            if let Some(handle) = handle
+                && handle.thread().id() != current
+            {
+                let _ = handle.join();
             }
-            let _ = handle.join();
         }
         Ok(())
     }

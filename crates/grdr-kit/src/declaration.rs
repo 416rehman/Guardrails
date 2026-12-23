@@ -22,6 +22,7 @@ const DECLARATION_SCHEMA_TAG: &str = "grdr.agent/v1alpha1";
 
 /// Ed25519-signed vendor host [`AgentDeclaration`] (`#386`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SignedAgentDeclaration {
     /// Canonical inventory declaration identifying expected program identity, signer, hosts, and artifacts.
     pub declaration: AgentDeclaration,
@@ -88,6 +89,21 @@ impl SignedAgentDeclaration {
     ) -> Result<Self, KitError> {
         Self::sign(manifest.to_agent_declaration(), probe_paths, keypair)
     }
+
+    /// Parses JSON bytes enforcing `max_bytes` before deserialization.
+    pub fn from_json_slice(bytes: &[u8], max_bytes: usize) -> Result<Self, KitError> {
+        if bytes.len() > max_bytes {
+            return Err(KitError::DeclarationInvalid {
+                detail: format!(
+                    "declaration JSON {} bytes exceeds max_declaration_bytes {max_bytes}",
+                    bytes.len()
+                ),
+            });
+        }
+        serde_json::from_slice(bytes).map_err(|err| KitError::DeclarationInvalid {
+            detail: format!("invalid declaration JSON: {err}"),
+        })
+    }
 }
 
 pub(crate) fn verify_signed_declaration(
@@ -117,7 +133,7 @@ pub(crate) fn verify_signed_declaration(
             ),
         });
     }
-    if signed.public_key_b64.trim().is_empty() || signed.signature_b64.trim().is_empty() {
+    if signed.public_key_b64.is_empty() || signed.signature_b64.is_empty() {
         return Err(KitError::DeclarationInvalid {
             detail: "signed vendor agent declaration requires non-empty public key and signature"
                 .to_owned(),
@@ -128,11 +144,10 @@ pub(crate) fn verify_signed_declaration(
             detail: "host declarations require a non-empty trusted_declaration_keys".to_owned(),
         });
     }
-    let key_id = public_key_id_b64(signed.public_key_b64.trim()).map_err(|err| {
-        KitError::DeclarationInvalid {
+    let key_id =
+        public_key_id_b64(&signed.public_key_b64).map_err(|err| KitError::DeclarationInvalid {
             detail: format!("invalid Ed25519 verifying key: {err}"),
-        }
-    })?;
+        })?;
     if !trusted_key_ids.contains(&key_id) {
         return Err(KitError::DeclarationInvalid {
             detail: "declaration signing key is not in trusted_declaration_keys".to_owned(),
@@ -169,4 +184,43 @@ fn canonical_declaration_bytes(
     serde_json::to_vec(&payload).map_err(|err| KitError::DeclarationInvalid {
         detail: format!("failed serializing canonical declaration payload: {err}"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grdr_crypto::SigningKeypair;
+    use grdr_schema::limits::load_embedded_limits;
+
+    #[test]
+    fn rejects_oversized_unknown_fields_and_whitespace_keys() {
+        let limits = load_embedded_limits().expect("embedded limits");
+        let kp = SigningKeypair::generate().expect("keygen");
+        let decl = AgentDeclaration {
+            agent_id: "acme-agent".to_owned(),
+            expected_program_id: None,
+            expected_signer: None,
+            allowed_hosts: BTreeSet::new(),
+            approved_artifacts: BTreeMap::new(),
+        };
+        let signed = SignedAgentDeclaration::sign(decl, Vec::new(), &kp).expect("sign");
+        let encoded = serde_json::to_vec(&signed).expect("encode");
+        assert!(SignedAgentDeclaration::from_json_slice(&encoded, encoded.len()).is_ok());
+        assert!(
+            SignedAgentDeclaration::from_json_slice(&encoded, encoded.len().saturating_sub(1))
+                .is_err()
+        );
+
+        let mut val: serde_json::Value = serde_json::from_slice(&encoded).expect("json");
+        val.as_object_mut()
+            .expect("object")
+            .insert("unexpected".to_owned(), serde_json::json!(true));
+        let with_unknown = serde_json::to_vec(&val).expect("encode unknown");
+        assert!(SignedAgentDeclaration::from_json_slice(&with_unknown, 4096).is_err());
+
+        let mut padded = signed.clone();
+        padded.public_key_b64 = format!(" {} ", padded.public_key_b64);
+        let trusted = BTreeSet::from([public_key_id_b64(&signed.public_key_b64).expect("key id")]);
+        assert!(verify_signed_declaration(&padded, &limits.kit, &trusted).is_err());
+    }
 }

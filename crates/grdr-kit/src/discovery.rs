@@ -19,6 +19,7 @@ use grdr_kit_schema::{
     ExecutableRef, KitIdentity, kit_event,
 };
 use grdr_ports::LocalFsPort;
+use zeroize::Zeroize;
 
 use crate::config::{CatalogueSource, DiscoveryRoots, DiscoverySourceConfig, ValidatedKitConfig};
 use crate::declaration::VerifiedDeclaration;
@@ -256,7 +257,7 @@ impl DiscoverySource {
 
 impl Drop for DiscoverySource {
     fn drop(&mut self) {
-        self.pseudonym_key.fill(0);
+        self.pseudonym_key.zeroize();
     }
 }
 

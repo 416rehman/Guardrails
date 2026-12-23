@@ -9,13 +9,13 @@ use std::sync::OnceLock;
 
 use grdr_crypto::sha256_hex;
 use grdr_model::InstallProfile;
-use grdr_model::session_join::{
-    CorrelationKeyKind, HostSharingMode, JoinCandidate, JoinConsumptionState, JoinContext,
-    JoinResult, K4MatchStrength, ProcessRoleHint, ProvenanceKind, resolve_correlation_join,
-};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_peer_os::decision::ProcessKey;
 use grdr_peer_os::lineage_probe::cmdline_reader;
+use grdr_session_join::join::{
+    CorrelationKeyKind, HostSharingMode, JoinCandidate, JoinConsumptionState, JoinContext,
+    JoinResult, K4MatchStrength, ProcessRoleHint, ProvenanceKind, resolve_correlation_join,
+};
 use grdr_wire::messages::{DecideRequestFrame, WireControlPoint};
 use jiff::Timestamp;
 
@@ -26,9 +26,18 @@ use crate::session_claims::check_claims_and_record;
 use crate::state::{CallerPrincipal, DaemonData};
 use crate::types::{Containment, DecisionOrigin};
 
+/// The executables that may host a browser extension's native messaging session.
+pub(crate) const BROWSER_HOST_EXE_STEMS: [&str; 2] = ["grdr-hook", "grdr"];
+
 const MAX_PARENT_CHAIN_DEPTH: usize = 32;
 
 static BOOT_ID_CACHE: OnceLock<String> = OnceLock::new();
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VerifiedCallerKind {
+    General,
+    McpBroker,
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedCallerSession {
@@ -139,11 +148,12 @@ pub(crate) fn validate_decide_control_point(
     guard: &DaemonData,
     req: &DecideRequestFrame,
     caller: &CallerPrincipal,
-) -> Result<(), String> {
+) -> Result<VerifiedCallerKind, String> {
     let cp = WireControlPoint::from_wire_i32(req.control_point);
+    let mut verified_kind = VerifiedCallerKind::General;
     let sibling_candidates: &[&str] = match cp {
         Some(WireControlPoint::Hook | WireControlPoint::PostHook | WireControlPoint::Connector) => {
-            return Ok(());
+            return Ok(VerifiedCallerKind::General);
         }
         Some(WireControlPoint::Sensor | WireControlPoint::Unspecified) | None => {
             return Err(
@@ -152,24 +162,33 @@ pub(crate) fn validate_decide_control_point(
             );
         }
         Some(WireControlPoint::McpBroker) => {
-            if !crate::decision_outcome::proxy_payload_is_mediated(DecisionOrigin::Interactive, req)
-            {
-                return Ok(());
+            if !crate::decision_outcome::payload_claims_mediated(req) {
+                return Ok(VerifiedCallerKind::General);
             }
+            verified_kind = VerifiedCallerKind::McpBroker;
             &["grdr-mcp"]
         }
         Some(WireControlPoint::Gateway) => {
-            if !crate::decision_outcome::proxy_payload_is_mediated(DecisionOrigin::Interactive, req)
-            {
-                return Ok(());
+            if !crate::decision_outcome::payload_claims_mediated(req) {
+                return Ok(VerifiedCallerKind::General);
             }
             &["grdr-acp"]
         }
         Some(WireControlPoint::Proxy) => &["grdr-proxy"],
         Some(WireControlPoint::Sandbox) => &["grdr-run"],
-        Some(WireControlPoint::Browser) => &["grdr-browser", "grdr"],
+        Some(WireControlPoint::Browser) => &BROWSER_HOST_EXE_STEMS,
     };
+    verify_sibling_caller(guard, caller, sibling_candidates)?;
+    Ok(verified_kind)
+}
 
+/// Accepts a caller only when the kernel-verified executable behind its peer is one of the
+/// Guardrails siblings named by `sibling_candidates`.
+pub(crate) fn verify_sibling_caller(
+    guard: &DaemonData,
+    caller: &CallerPrincipal,
+    sibling_candidates: &[&str],
+) -> Result<(), String> {
     if caller.containment != Containment::Standard {
         return Err(
             "GRDR-DAEM-0004: non-hook control points are restricted to uncontained sibling components"
@@ -511,16 +530,26 @@ fn join_with_correlation(
             user_id: owner_scope.to_owned(),
         });
     }
-    let ctx = JoinContext {
-        process_boot_id: boot_id.to_owned(),
-        actor_user_id: owner_scope.to_owned(),
-        provenance: ProvenanceKind::ObservedKernel,
-        host_sharing: HostSharingMode::IsolatedAgentTree,
-        process_role: ProcessRoleHint::AgentOrSubprocess,
-    };
-    let matched_sid = match resolve_correlation_join(&candidates, &ctx) {
-        JoinResult::Matched { session_id, .. } => session_id,
-        JoinResult::Ambiguous { .. } | JoinResult::Unmatched { .. } => k4_sid.to_owned(),
+    let matched_sid = match grdr_model::session_join_limits() {
+        Ok(limits) => {
+            let ctx = JoinContext::new(
+                &limits,
+                HostSharingMode::IsolatedAgentTree,
+                None,
+                boot_id.to_owned(),
+                owner_scope.to_owned(),
+                ProvenanceKind::ObservedKernel,
+                ProcessRoleHint::AgentOrSubprocess,
+            );
+            match resolve_correlation_join(&candidates, &ctx) {
+                JoinResult::Matched { session_id, .. } => session_id,
+                JoinResult::Ambiguous { .. } | JoinResult::Unmatched { .. } => k4_sid.to_owned(),
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "session join limits unavailable; keeping the process-lineage session");
+            k4_sid.to_owned()
+        }
     };
     let root_sid = tracked
         .map_or(derived_root, |e| e.root_session_id.as_str())
@@ -834,6 +863,11 @@ mod tests {
             let err = validate_decide_control_point(&guard, &req, &caller).unwrap_err();
             assert!(err.starts_with("GRDR-DAEM-0004"), "{err}");
         }
+        let err = verify_sibling_caller(&guard, &caller, &BROWSER_HOST_EXE_STEMS).unwrap_err();
+        assert!(
+            err.starts_with("GRDR-DAEM-0004"),
+            "a process named like the browser host is not the host unless it is the verified sibling: {err}"
+        );
         for (wire_cp, model_cp) in [
             (WireControlPoint::Gateway, grdr_model::ControlPoint::Gateway),
             (
@@ -853,7 +887,8 @@ mod tests {
                 raw_payload: serde_json::to_vec(&mediated_attempt).unwrap(),
                 ..Default::default()
             };
-            assert!(validate_decide_control_point(&guard, &mediated_req, &caller).is_ok());
+            let err = validate_decide_control_point(&guard, &mediated_req, &caller).unwrap_err();
+            assert!(err.starts_with("GRDR-DAEM-0004"), "{err}");
             assert_eq!(
                 crate::decision_outcome::effective_control_point(
                     DecisionOrigin::Interactive,

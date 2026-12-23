@@ -1569,6 +1569,7 @@ dependencies = [
  "grdr-peer-os",
  "grdr-ports",
  "grdr-schema",
+ "grdr-session-join",
  "jiff 1.0.3",
  "serde",
  "serde_json",
@@ -1743,6 +1744,8 @@ dependencies = [
  "jiff 1.0.3",
  "serde",
  "serde_json",
+ "toml",
+ "url",
  "zeroize",
 ]
 
@@ -1753,6 +1756,7 @@ dependencies = [
  "prost",
  "serde",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]
@@ -1767,10 +1771,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-session-join"
+version = "0.1.0"
+dependencies = [
+ "grdr-crypto",
+ "grdr-discover",
+ "grdr-model",
+ "grdr-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "grdr-strings"
 version = "0.1.0"
 dependencies = [
- "grdr-model",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -1787,6 +1802,8 @@ dependencies = [
  "grdr-wire",
  "jiff 1.0.3",
  "serde",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]
@@ -1800,10 +1817,12 @@ dependencies = [
  "grdr-proto",
  "grdr-schema",
  "jiff 1.0.3",
+ "libc",
  "prost",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "toml",
  "zeroize",
 ]
 

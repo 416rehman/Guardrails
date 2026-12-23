@@ -11,7 +11,7 @@ use grdr_comply::{
 };
 use grdr_export::redaction::{RedactionPolicy, redact_untrusted_text};
 use grdr_model::error::CODE_INVALID_INPUT;
-use grdr_model::{AuditEntry, CodedError, IdentityMode, InstallProfile};
+use grdr_model::{AuditEntry, CodedError, IdentityMode};
 use grdr_ports::{OrgId, SingleCtx};
 use grdr_proto::api::surfaces::{
     CompleteFirstRunRequest, FirstRunState, GetComplianceWorkspaceResponse, RetentionStateSummary,
@@ -30,14 +30,13 @@ use super::surfaces_comply_helpers::{
 };
 use super::surfaces_comply_seed::ensure_compliance_seeded_for;
 use super::surfaces_exports::{
-    OutboxMode, org_owns_device, org_owns_record, outbox::OutboxWorker, tenant_evidence,
-    tenant_evidence_for_org,
+    OutboxMode, org_owns_record, outbox::OutboxWorker, tenant_evidence, tenant_evidence_for_org,
 };
 use super::surfaces_types::DisclosureRecord;
 use super::{AppState, StoreData};
 
 #[path = "surfaces_comply_dsar.rs"]
-mod dsar;
+pub(crate) mod dsar;
 
 #[path = "surfaces_comply_ops.rs"]
 #[allow(dead_code)]
@@ -105,6 +104,12 @@ impl AppState {
             persist_error.as_deref(),
             now,
         );
+        workspace.first_run = Some(build_first_run_state(
+            &guard,
+            &evidence,
+            tenant_id,
+            self.approval_method_reading(tenant_id),
+        ));
         drop(guard);
         if self.outbox_mode() != OutboxMode::Disabled
             && let Some(org) = org_id
@@ -336,22 +341,6 @@ impl AppState {
             fr.confirmed = req.confirm_protection;
             fr.step_up_enabled = req.step_up_enabled;
         }
-        let next_profile = if profile == "protected" {
-            InstallProfile::Protected
-        } else {
-            InstallProfile::User
-        };
-        let owned_devices: std::collections::BTreeSet<String> = guard
-            .devices
-            .iter()
-            .filter(|dev| org_owns_device(&guard, &auth.tenant_id, &dev.id, local))
-            .map(|dev| dev.id.clone())
-            .collect();
-        for dev in &mut guard.devices {
-            if owned_devices.contains(&dev.id) {
-                dev.install_profile = next_profile;
-            }
-        }
         guard.audit.insert(
             0,
             AuditEntry {
@@ -371,13 +360,18 @@ impl AppState {
         self.persist_store(&guard)?;
         auth.mark_confirm_audit_recorded();
         let evidence = tenant_evidence_for_org(&guard, &auth.tenant_id, local);
-        let out = build_first_run_state(&guard, &evidence, &auth.tenant_id);
+        let out = build_first_run_state(
+            &guard,
+            &evidence,
+            &auth.tenant_id,
+            self.approval_method_reading(&auth.tenant_id),
+        );
         drop(guard);
         self.emit_live(
             &auth.tenant_id,
             crate::access::perm::INVENTORY_READ,
             "inventory.device",
-            "Updated local endpoint protection profile".to_owned(),
+            "Set the organisation's target install mode".to_owned(),
             None,
         );
         Ok(out)

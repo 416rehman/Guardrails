@@ -5,7 +5,10 @@
 
 pub mod abom;
 pub mod abom_formats;
+mod artifact_identity;
+mod artifact_tables;
 pub mod artifacts;
+mod artifacts_entry;
 mod artifacts_scan;
 pub mod blocks_catalogue;
 mod blocks_env_scan;
@@ -21,15 +24,28 @@ pub mod discover_routes;
 pub mod endpoints_creds;
 mod endpoints_pack;
 pub mod hook_codec;
+mod hook_codec_fields;
 pub mod hook_dialects;
+mod hook_search;
 pub mod importers;
+mod inspection_engine;
+#[cfg(feature = "content-scan")]
+mod inspection_load;
+pub mod inspection_pack;
+#[cfg(test)]
+#[cfg(feature = "content-scan")]
+mod inspection_tests;
 pub mod install;
+mod install_audit;
 mod install_entries;
 mod install_journal;
+mod install_layout;
+mod install_preview;
 mod json_edit;
 pub mod lineage;
 pub mod mdm_render;
 mod parse;
+mod resolved_set;
 #[cfg(test)]
 mod test_fs;
 pub mod triage;
@@ -59,10 +75,12 @@ pub use canary::{
     verify_hook_canary_exec, verify_hook_canary_with_passive,
 };
 pub use catalogue::{
-    AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentFlagMode, AgentIcon, AgentManifest,
-    AgentRoutes, AgentSupportTier, BuildingBlockCatalogue, BuildingBlockManifest,
-    EcosystemPackages, HookEntryStyle, HookFormat, HookSpec, MacosSandbox, MdmIds, NativeSandbox,
-    SandboxDelegation, TimeoutUnit, load_agent_catalogue_from_dir,
+    AdminConfigPaths, AgentArtifactRoutes, AgentAttributionSpec, AgentCatalogue, AgentFlagMode,
+    AgentIcon, AgentManifest, AgentRoutes, AgentSupportTier, ArtifactRoute, ArtifactRouteMode,
+    BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages, HookEntryStyle, HookFormat,
+    HookInstallLayout, HookSpec, HostPlatform, MacosSandbox, MdmIds, NativeSandbox,
+    ObserveResponse, SandboxDelegation, SharedHostSurfaceSpec, TimeoutUnit,
+    load_agent_catalogue_from_dir,
 };
 pub use discover::{
     FourPassDiscoveryInput, FourPassDiscoveryReport, Pass1CandidateSummary, detect_home_dir,
@@ -77,9 +95,10 @@ pub use endpoints_creds::{
     ModelEndpointBasis, ModelEndpointRecord, ModelEndpointRegistry, ModelEndpointState,
     load_embedded_credential_locators,
 };
+pub use grdr_discover::FORBIDDEN_OBSERVE_TOKENS;
 pub use hook_codec::{parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect};
 pub use hook_dialects::{
-    AUTO_DETECT_NAME, CLASSIFICATION_KEYS, FIELD_SLOTS, HOOK_CLASSIFICATION_SCHEMA,
+    AUTO_DETECT_NAME, BlockSignal, CLASSIFICATION_KEYS, FIELD_SLOTS, HOOK_CLASSIFICATION_SCHEMA,
     HookDialectSpec, HookDialectTable, HookFieldKeys, HookFormatState, HookResponseFormat,
     SESSION_SLOT,
 };
@@ -87,6 +106,7 @@ pub use importers::{
     ImportSummary, QuarantineList, import_acp_registry, import_ai_detection_spec,
     import_uber_adr_signatures, lint_catalogue_pack_yaml, lint_cedar_block_on_advisory,
 };
+pub use inspection_pack::{INSPECTION_PACK_ID, InspectionBounds, InspectionPack, InspectionRule};
 pub use install::{
     HookDryRunDiff, HookInstallReport, HookInstallState, HookStatusReport, HookTargetKind,
     InstallOutcome, dry_run_hook_diff, hook_status, hook_status_with_canary,

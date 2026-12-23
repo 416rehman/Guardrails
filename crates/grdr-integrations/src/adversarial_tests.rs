@@ -104,7 +104,7 @@ async fn mailer_rejects_plaintext_auth_crlf_and_html_injection() {
             dkim_signing_enabled: false,
         },
         secrets: BTreeMap::from([("smtp_pass".to_owned(), "p".to_owned())]),
-        ledger: Arc::new(AddressSuppressionLedger::default()),
+        suppressions: Arc::new(AddressSuppressionLedger::default()),
         custom_tls_config: None,
         egress: strict_policy(),
     };
@@ -131,7 +131,7 @@ async fn mailer_rejects_plaintext_auth_crlf_and_html_injection() {
             dkim_signing_enabled: false,
         },
         secrets: BTreeMap::new(),
-        ledger: Arc::new(AddressSuppressionLedger::default()),
+        suppressions: Arc::new(AddressSuppressionLedger::default()),
         custom_tls_config: None,
         egress: strict_policy(),
     };
@@ -356,6 +356,7 @@ fn vpa_jwt_checks_importers_and_extender_scrubbing_hold() {
             reason_template: "no".to_owned(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };

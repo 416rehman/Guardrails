@@ -10,6 +10,7 @@
 
 use grdr_crypto::{SigningKeypair, sha256_digest, verify_bytes};
 use grdr_model::enrolment::{CaptureLevel, is_spki_pin, validate_server_fields};
+pub use grdr_model::enrolment::{ROOT_FINGERPRINT_PREFIX, is_root_fingerprint};
 use grdr_model::{KeyPurpose, TrustedKeyInfo};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
@@ -114,6 +115,15 @@ impl EnrolmentFile {
         {
             return Err(refused(
                 "the enrolment file holds a malformed certificate pin",
+            ));
+        }
+        if identity
+            .deployment_root_fingerprint
+            .as_deref()
+            .is_some_and(|fp| !is_root_fingerprint(fp))
+        {
+            return Err(refused(
+                "the enrolment file holds a malformed deployment root fingerprint",
             ));
         }
         if self.signature.trim().is_empty() {
@@ -312,5 +322,30 @@ mod tests {
         assert!(fp.starts_with(FINGERPRINT_PREFIX));
         assert_eq!(fp.len(), FINGERPRINT_PREFIX.len() + 64);
         assert!(key_fingerprint("not base64!").is_err());
+    }
+
+    #[test]
+    fn deployment_root_fingerprint_must_be_canonical_fp_hex() {
+        let key = fleet();
+        let valid_fp = format!("{ROOT_FINGERPRINT_PREFIX}{}", "0a".repeat(32));
+        assert!(is_root_fingerprint(&valid_fp));
+        for bad in [
+            "",
+            "fp_",
+            "sha256:00",
+            &format!("fp_{}", "0A".repeat(32)),
+            &format!("fp_{}", "0a".repeat(31)),
+            &format!(" fp_{}", "0a".repeat(32)),
+        ] {
+            assert!(!is_root_fingerprint(bad), "{bad:?}");
+            let mut id = identity(&key);
+            id.deployment_root_fingerprint = Some(bad.to_owned());
+            let signed = file(id.clone(), id.sign(&key).expect("sign"));
+            assert!(signed.verified_identity().is_err(), "{bad:?}");
+        }
+        let mut id = identity(&key);
+        id.deployment_root_fingerprint = Some(valid_fp);
+        let signed = file(id.clone(), id.sign(&key).expect("sign"));
+        assert_eq!(signed.verified_identity().expect("verifies"), &id);
     }
 }

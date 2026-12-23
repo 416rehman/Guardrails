@@ -16,6 +16,11 @@ use super::schema::BOOT_KEYS;
 use super::*;
 use zeroize::Zeroizing;
 
+const BOTH_DATABASES: DatabaseReferences = DatabaseReferences {
+    runtime: true,
+    operator: true,
+};
+
 fn no_env(_: &str) -> Option<String> {
     None
 }
@@ -55,7 +60,7 @@ fn defaults_come_from_the_contract_file() {
     assert_eq!(cfg.management_listen, None);
     assert_eq!(cfg.object_store.region, None);
     assert!(!cfg.object_store.path_style);
-    assert_eq!(cfg.keys, KeysConfig::Local);
+    assert_eq!(cfg.keys_config_file, None);
     assert_eq!(cfg.tls.server, ServerTlsConfig::Disabled);
     assert_eq!(cfg.tls.ca_file, None);
     assert_eq!(cfg.tls.operator_client_ca_file, None);
@@ -311,81 +316,75 @@ fn shared_and_overlapping_listeners_are_refused() {
 }
 
 #[test]
-fn keys_backend_schema_resolves_and_enforces_invariants() {
-    let kms_path = write_file(
-        "kms",
-        "[keys]\nbackend = \"kms\"\nendpoint = \"https://vault.example.invalid:8200/v1/transit\"\nkey_id = \"grdr-root\"\n",
+fn keys_config_file_names_the_keys_back_end_settings() {
+    let file = write_file(
+        "keys-config",
+        "[keys]\nconfig_file = \"/etc/grdr/keys.json\"\n",
     );
-    let cfg = BootSettings::load_unchecked(Some(&kms_path), &no_env)
+    let cfg = BootSettings::load_unchecked(Some(&file), &no_env)
         .unwrap()
         .resolve()
         .unwrap();
     assert_eq!(
-        cfg.keys,
-        KeysConfig::Kms {
-            endpoint: "https://vault.example.invalid:8200/v1/transit".into(),
-            key_id: Some("grdr-root".into()),
-        }
+        cfg.keys_config_file,
+        Some(PathBuf::from("/etc/grdr/keys.json"))
     );
 
-    let pkcs11_path = write_file(
-        "pkcs11",
-        "[keys]\nbackend = \"pkcs11\"\npkcs11_socket = \"/run/grdr/keys/pkcs11.sock\"\n",
-    );
-    let cfg = BootSettings::load_unchecked(Some(&pkcs11_path), &no_env)
+    let relative = write_file("keys-relative", "[keys]\nconfig_file = \"keys.json\"\n");
+    let cfg = BootSettings::load_unchecked(Some(&relative), &no_env)
         .unwrap()
         .resolve()
         .unwrap();
     assert_eq!(
-        cfg.keys,
-        KeysConfig::Pkcs11 {
-            socket: PathBuf::from("/run/grdr/keys/pkcs11.sock"),
-            key_id: None,
-        }
+        cfg.keys_config_file,
+        relative.parent().map(|dir| dir.join("keys.json"))
     );
 
-    for (name, body) in [
-        (
-            "local-with-endpoint",
-            "[keys]\nbackend = \"local\"\nendpoint = \"https://vault.example.invalid\"\n",
-        ),
-        (
-            "local-with-socket",
-            "[keys]\nbackend = \"local\"\npkcs11_socket = \"/run/grdr/keys/pkcs11.sock\"\n",
-        ),
-        ("kms-missing-endpoint", "[keys]\nbackend = \"kms\"\n"),
-        (
-            "kms-http-remote",
-            "[keys]\nbackend = \"kms\"\nendpoint = \"http://vault.example.invalid:8200\"\n",
-        ),
-        (
-            "kms-userinfo",
-            "[keys]\nbackend = \"kms\"\nendpoint = \"https://user:pass@vault.example.invalid\"\n",
-        ),
-        (
-            "kms-with-socket",
-            "[keys]\nbackend = \"kms\"\nendpoint = \"https://vault.example.invalid\"\npkcs11_socket = \"/run/grdr/keys/pkcs11.sock\"\n",
-        ),
-        ("pkcs11-missing-socket", "[keys]\nbackend = \"pkcs11\"\n"),
-        (
-            "pkcs11-with-endpoint",
-            "[keys]\nbackend = \"pkcs11\"\npkcs11_socket = \"/run/grdr/keys/pkcs11.sock\"\nendpoint = \"https://vault.example.invalid\"\n",
-        ),
+    let env = BTreeMap::from([("GRDR_KEYS_CONFIG_FILE", "/run/grdr/keys.json")]);
+    let cfg = load(None, &env).unwrap().resolve().unwrap();
+    assert_eq!(
+        cfg.keys_config_file,
+        Some(PathBuf::from("/run/grdr/keys.json"))
+    );
+}
+
+#[test]
+fn the_keys_back_end_settings_file_is_read_through_the_boot_file_trust() {
+    let settings = write_file("keys-settings", r#"{"backend":"pkcs11","socket":"/s"}"#);
+    let boot = load(None, &BTreeMap::new()).unwrap().resolve().unwrap();
+    assert_eq!(boot.read_keys_config(&no_trust).unwrap(), None);
+
+    let env = BTreeMap::from([("GRDR_KEYS_CONFIG_FILE", settings.to_str().unwrap())]);
+    let boot = load(None, &env).unwrap().resolve().unwrap();
+    assert_eq!(
+        boot.read_keys_config(&no_trust).unwrap().as_deref(),
+        Some(r#"{"backend":"pkcs11","socket":"/s"}"#)
+    );
+    let reject = |_: &std::fs::File, _: &Path, _: BootFileKind| {
+        Err(CodedError::new(
+            CODE_BOOT_CONFIG_UNREADABLE,
+            "untrusted",
+            "fix it",
+        ))
+    };
+    assert_eq!(
+        boot.read_keys_config(&reject).unwrap_err().code,
+        CODE_BOOT_CONFIG_UNREADABLE
+    );
+}
+
+#[test]
+fn the_unwired_keys_backend_settings_are_gone() {
+    for body in [
+        "[keys]\nbackend = \"local\"\n",
+        "[keys]\nendpoint = \"https://vault.example.invalid\"\n",
+        "[keys]\nkey_id = \"grdr-root\"\n",
+        "[keys]\npkcs11_socket = \"/run/grdr/keys/pkcs11.sock\"\n",
     ] {
-        let path = write_file(name, body);
-        let err = BootSettings::load_unchecked(Some(&path), &no_env)
-            .unwrap()
-            .resolve()
-            .unwrap_err();
-        assert_eq!(
-            err.code, CODE_BOOT_CONFIG_INVALID,
-            "{name}: {}",
-            err.message
-        );
+        let path = write_file("keys-removed", body);
+        let err = BootSettings::load_unchecked(Some(&path), &no_env).unwrap_err();
+        assert_eq!(err.code, CODE_BOOT_CONFIG_INVALID, "{body}");
     }
-
-    let env = BTreeMap::from([("GRDR_KEYS_BACKEND", "hsm-magic")]);
-    assert_eq!(load(None, &env).unwrap_err().code, CODE_BOOT_CONFIG_INVALID);
 }
 
 #[test]
@@ -728,7 +727,7 @@ fn outbox_key_file_reads_boot_and_env_and_rejects_embedded_or_missing_ha() {
         Some(PathBuf::from("/etc/grdr/secrets/outbox-key"))
     );
     assert_eq!(cfg.public_url_https(), Some("https://grdr.example.invalid"));
-    assert!(cfg.validate_storage(true).is_ok());
+    assert!(cfg.validate_storage(BOTH_DATABASES).is_ok());
 
     let missing_outbox = write_file(
         "ha-missing-outbox",
@@ -738,7 +737,7 @@ fn outbox_key_file_reads_boot_and_env_and_rejects_embedded_or_missing_ha() {
         .unwrap()
         .resolve()
         .unwrap();
-    let missing_err = missing_cfg.validate_storage(true).unwrap_err();
+    let missing_err = missing_cfg.validate_storage(BOTH_DATABASES).unwrap_err();
     assert_eq!(missing_err.code, CODE_BOOT_CONFIG_INVALID);
     assert!(missing_err.message.contains("storage.outbox.key_file"));
 
@@ -757,7 +756,116 @@ fn outbox_key_file_reads_boot_and_env_and_rejects_embedded_or_missing_ha() {
         .unwrap()
         .resolve()
         .unwrap();
-    let err = emb_cfg.validate_storage(false).unwrap_err();
+    let err = emb_cfg
+        .validate_storage(DatabaseReferences::NONE)
+        .unwrap_err();
     assert_eq!(err.code, CODE_BOOT_CONFIG_INVALID);
     assert_eq!(emb_cfg.public_url_https(), None);
+}
+
+#[test]
+fn the_release_manifest_path_is_a_boot_key_with_file_flag_and_environment_forms() {
+    let no_env = |_: &str| None;
+    let from_file = BootSettings::load_from_str(
+        "[server]\nrelease_manifest = \"release-manifest.json\"\n",
+        std::path::Path::new("/etc/grdr-server/server.toml"),
+        &no_env,
+    )
+    .unwrap()
+    .resolve()
+    .unwrap();
+    assert!(
+        from_file
+            .release_manifest
+            .as_deref()
+            .is_some_and(|path| path.ends_with("release-manifest.json"))
+    );
+
+    let from_env = BootSettings::load_unchecked(None, &|key| {
+        (key == "GRDR_RELEASE_MANIFEST").then(|| "/srv/release-manifest.json".to_owned())
+    })
+    .unwrap()
+    .resolve()
+    .unwrap();
+    assert_eq!(
+        from_env.release_manifest.as_deref(),
+        Some(std::path::Path::new("/srv/release-manifest.json"))
+    );
+    assert!(
+        BootSettings::load_unchecked(None, &no_env)
+            .unwrap()
+            .resolve()
+            .unwrap()
+            .release_manifest
+            .is_none()
+    );
+}
+
+#[test]
+fn cluster_storage_needs_the_operator_database_beside_the_runtime_one() {
+    let path = write_file(
+        "ha-operator-dsn",
+        "[server]\nprofile = \"ha\"\npublic_url = \"https://grdr.example.invalid\"\ndata_dir = \"/var/lib/grdr\"\n\n[storage.outbox]\nkey_file = \"/etc/grdr/secrets/outbox-key\"\n\n[storage.database]\noperator_dsn_file = \"/etc/grdr/secrets/operator-dsn\"\n",
+    );
+    let cfg = BootSettings::load_unchecked(Some(&path), &no_env)
+        .unwrap()
+        .resolve()
+        .unwrap();
+    assert_eq!(
+        cfg.operator_database_dsn_file,
+        Some(PathBuf::from("/etc/grdr/secrets/operator-dsn"))
+    );
+    let runtime_only = DatabaseReferences {
+        runtime: true,
+        operator: false,
+    };
+    let err = cfg.validate_storage(runtime_only).unwrap_err();
+    assert_eq!(err.code, CODE_BOOT_CONFIG_INVALID);
+    assert!(err.message.contains("operator PostgreSQL DSN"));
+    assert!(cfg.validate_storage(BOTH_DATABASES).is_ok());
+
+    let embedded = DatabaseReferences {
+        runtime: false,
+        operator: true,
+    };
+    let embedded_cfg = BootSettings::load_unchecked(None, &no_env)
+        .unwrap()
+        .resolve()
+        .unwrap();
+    assert_eq!(
+        embedded_cfg.validate_storage(embedded).unwrap_err().code,
+        CODE_BOOT_CONFIG_INVALID
+    );
+
+    let env = BTreeMap::from([(
+        "GRDR_OPERATOR_POSTGRES_DSN_FILE",
+        "/run/secrets/operator-dsn",
+    )]);
+    let overridden = load(Some(&path), &env).unwrap().resolve().unwrap();
+    assert_eq!(
+        overridden.operator_database_dsn_file,
+        Some(PathBuf::from("/run/secrets/operator-dsn"))
+    );
+}
+
+#[test]
+fn operator_dsn_value_wins_over_the_referenced_file() {
+    let path = write_file(
+        "operator-dsn-file",
+        "[server]\nprofile = \"ha\"\n\n[storage.database]\noperator_dsn_file = \"/etc/grdr/secrets/operator-dsn\"\n",
+    );
+    let cfg = BootSettings::load_unchecked(Some(&path), &no_env)
+        .unwrap()
+        .resolve()
+        .unwrap();
+    let value = Zeroizing::new("postgres://grdr_operator@db/grdr".to_owned());
+    let resolved = cfg
+        .resolve_operator_database(Some(value), &no_trust)
+        .unwrap();
+    assert_eq!(
+        resolved.as_deref().map(String::as_str),
+        Some("postgres://grdr_operator@db/grdr")
+    );
+    let empty = cfg.resolve_operator_database(Some(Zeroizing::new(String::new())), &no_trust);
+    assert!(empty.is_err());
 }

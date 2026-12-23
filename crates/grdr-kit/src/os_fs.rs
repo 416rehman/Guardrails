@@ -3,7 +3,9 @@
 
 //! Strictly read-only, descriptor-verified local filesystem adapter implementing [`grdr_ports::LocalFsPort`].
 
-use std::fs::{self, File, OpenOptions};
+#[cfg(not(unix))]
+use std::fs::OpenOptions;
+use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
@@ -62,15 +64,22 @@ impl LocalFsPort for ReadOnlyOsFs {
     }
 
     fn read_dir_entries(&self, dir: &Path) -> Result<Vec<PathBuf>, String> {
-        let pre_meta = verify_dir_nofollow(dir)?;
-        let rd = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let mut out = Vec::new();
-        for entry in rd {
-            out.push(entry.map_err(|e| format!("{}: {e}", dir.display()))?.path());
+        #[cfg(unix)]
+        {
+            read_dir_entries_unix(dir)
         }
-        out.sort();
-        verify_dir_post_read(dir, &pre_meta)?;
-        Ok(out)
+        #[cfg(not(unix))]
+        {
+            let pre_meta = verify_dir_nofollow(dir)?;
+            let rd = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let mut out = Vec::new();
+            for entry in rd {
+                out.push(entry.map_err(|e| format!("{}: {e}", dir.display()))?.path());
+            }
+            out.sort();
+            verify_dir_post_read(dir, &pre_meta)?;
+            Ok(out)
+        }
     }
 
     fn ensure_dir_nofollow(&self, _dir: &Path, _private_dir: bool) -> Result<(), String> {
@@ -99,7 +108,10 @@ fn reject_path_traversal(path: &Path) -> Result<(), String> {
     if text.chars().any(|c| c == '\0' || c.is_control()) {
         return Err("path contains NUL or control character".to_owned());
     }
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+    if path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
         return Err(format!("path traversal disallowed at {}", path.display()));
     }
     Ok(())
@@ -148,10 +160,7 @@ fn check_no_ancestor_symlinks_impl(path: &Path) -> Result<(), String> {
     let mut acc = PathBuf::new();
     for comp in parent.components() {
         acc.push(comp.as_os_str());
-        if matches!(
-            comp,
-            Component::Prefix(_) | Component::RootDir | Component::CurDir
-        ) {
+        if matches!(comp, Component::Prefix(_) | Component::RootDir) {
             continue;
         }
         match fs::symlink_metadata(&acc) {
@@ -173,100 +182,61 @@ fn check_no_ancestor_symlinks_impl(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn apply_nofollow_file_flags(opts: &mut OpenOptions) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.custom_flags(unix_open_flags());
+#[cfg(unix)]
+fn open_nofollow_unix(path: &Path, is_dir: bool) -> Result<File, String> {
+    use rustix::fs::{Mode, OFlags, open};
+    let mut flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    if is_dir {
+        flags |= OFlags::DIRECTORY;
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-}
-
-fn apply_nofollow_dir_flags(opts: &mut OpenOptions) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.custom_flags(unix_open_flags());
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        opts.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
-    }
+    let fd = open(path, flags, Mode::empty())
+        .map_err(|e| format!("failed opening {}: {e}", path.display()))?;
+    Ok(File::from(fd))
 }
 
 #[cfg(unix)]
-const fn unix_open_flags() -> i32 {
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "arm",
-            target_arch = "aarch64",
-            target_arch = "powerpc",
-            target_arch = "powerpc64"
-        )
-    ))]
-    {
-        0o100_000 | 0o4000
+fn read_dir_entries_unix(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    check_no_ancestor_symlinks_impl(dir)?;
+    let pre_meta = fs::symlink_metadata(dir)
+        .map_err(|e| format!("failed inspecting {}: {e}", dir.display()))?;
+    if is_symlink_or_reparse(&pre_meta) || !pre_meta.file_type().is_dir() {
+        return Err("not a regular directory".to_owned());
     }
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(target_arch = "mips", target_arch = "mips64")
-    ))]
-    {
-        0x20000 | 0x0080
+    let file = open_nofollow_unix(dir, true)?;
+    let fd_meta = file
+        .metadata()
+        .map_err(|e| format!("failed stating opened {}: {e}", dir.display()))?;
+    if is_symlink_or_reparse(&fd_meta) || !fd_meta.file_type().is_dir() {
+        return Err("opened descriptor is not a regular directory".to_owned());
     }
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(target_arch = "sparc", target_arch = "sparc64")
-    ))]
-    {
-        0x20000 | 0x4000
+    verify_same_entry_identity(dir, &pre_meta, &fd_meta)?;
+    let reader = rustix::fs::Dir::new(file)
+        .map_err(|e| format!("failed reading directory {}: {e}", dir.display()))?;
+    let mut out = Vec::new();
+    for entry in reader {
+        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let name = entry.file_name().to_bytes();
+        if name == b"." || name == b".." {
+            continue;
+        }
+        out.push(dir.join(OsStr::from_bytes(name)));
     }
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        not(any(
-            target_arch = "arm",
-            target_arch = "aarch64",
-            target_arch = "powerpc",
-            target_arch = "powerpc64",
-            target_arch = "mips",
-            target_arch = "mips64",
-            target_arch = "sparc",
-            target_arch = "sparc64"
-        ))
-    ))]
-    {
-        0o400_000 | 0o4000
-    }
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-        target_os = "netbsd"
-    ))]
-    {
-        0x0100 | 0x0004
-    }
-    #[cfg(not(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-        target_os = "netbsd"
-    )))]
-    {
-        compile_error!("Unsupported Unix target_os for O_NOFOLLOW")
-    }
+    out.sort();
+    Ok(out)
+}
+
+#[cfg(windows)]
+fn apply_nofollow_file_flags(opts: &mut OpenOptions) {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+}
+
+#[cfg(windows)]
+fn apply_nofollow_dir_flags(opts: &mut OpenOptions) {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    opts.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
 }
 
 fn verify_same_entry_identity(
@@ -283,6 +253,7 @@ fn verify_same_entry_identity(
     }
     #[cfg(windows)]
     {
+        // Volume serial + file index need unsafe Win32 FFI; grdr-kit forbids unsafe code.
         use std::os::windows::fs::MetadataExt as _;
         if pre_meta.creation_time() != other_meta.creation_time()
             || pre_meta.file_size() != other_meta.file_size()
@@ -311,12 +282,17 @@ fn open_nofollow_regular_file(path: &Path, max_bytes: u64) -> Result<File, Strin
         return Err("file exceeds bounded read cap".to_owned());
     }
 
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    apply_nofollow_file_flags(&mut opts);
-    let file = opts
-        .open(path)
-        .map_err(|e| format!("failed opening {}: {e}", path.display()))?;
+    #[cfg(unix)]
+    let file = open_nofollow_unix(path, false)?;
+    #[cfg(not(unix))]
+    let file = {
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(windows)]
+        apply_nofollow_file_flags(&mut opts);
+        opts.open(path)
+            .map_err(|e| format!("failed opening {}: {e}", path.display()))?
+    };
     let fd_meta = file
         .metadata()
         .map_err(|e| format!("failed stating opened {}: {e}", path.display()))?;
@@ -330,6 +306,7 @@ fn open_nofollow_regular_file(path: &Path, max_bytes: u64) -> Result<File, Strin
     Ok(file)
 }
 
+#[cfg(not(unix))]
 fn verify_dir_nofollow(dir: &Path) -> Result<fs::Metadata, String> {
     check_no_ancestor_symlinks_impl(dir)?;
     let pre_meta = fs::symlink_metadata(dir)
@@ -339,6 +316,7 @@ fn verify_dir_nofollow(dir: &Path) -> Result<fs::Metadata, String> {
     }
     let mut opts = OpenOptions::new();
     opts.read(true);
+    #[cfg(windows)]
     apply_nofollow_dir_flags(&mut opts);
     let handle = opts
         .open(dir)
@@ -353,6 +331,7 @@ fn verify_dir_nofollow(dir: &Path) -> Result<fs::Metadata, String> {
     Ok(pre_meta)
 }
 
+#[cfg(not(unix))]
 fn verify_dir_post_read(dir: &Path, pre_meta: &fs::Metadata) -> Result<(), String> {
     check_no_ancestor_symlinks_impl(dir)?;
     let post_meta = fs::symlink_metadata(dir)
@@ -403,6 +382,7 @@ mod tests {
                 .inspect_nofollow(&tmp.root.join("../escape"))
                 .is_err()
         );
+        assert!(fs_port.inspect_nofollow(Path::new("./local")).is_err());
         assert!(
             fs_port
                 .read_bounded_regular_bytes(&tmp.root.join("../escape"), 64)

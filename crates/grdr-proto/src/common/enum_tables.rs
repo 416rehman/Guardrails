@@ -284,33 +284,6 @@ pub static ARTIFACT_KIND_VALUES: EnumValueTable = EnumValueTable {
     ],
 };
 
-pub static ARTIFACT_RISK_FLAG_VALUES: EnumValueTable = EnumValueTable {
-    enum_name: "ArtifactRiskFlag",
-    unspecified_name: "ARTIFACT_RISK_FLAG_UNSPECIFIED",
-    entries: &[
-        EnumValueEntry {
-            number: 1,
-            proto_name: "ARTIFACT_RISK_FLAG_HAS_SCRIPTS",
-            wire_name: "has_scripts",
-        },
-        EnumValueEntry {
-            number: 2,
-            proto_name: "ARTIFACT_RISK_FLAG_REQUESTS_BROAD_TOOLS",
-            wire_name: "requests_broad_tools",
-        },
-        EnumValueEntry {
-            number: 3,
-            proto_name: "ARTIFACT_RISK_FLAG_BIDI_OBFUSCATION",
-            wire_name: "bidi_obfuscation",
-        },
-        EnumValueEntry {
-            number: 4,
-            proto_name: "ARTIFACT_RISK_FLAG_UNPINNED_DIGEST",
-            wire_name: "unpinned_digest",
-        },
-    ],
-};
-
 pub static ARTIFACT_SCOPE_VALUES: EnumValueTable = EnumValueTable {
     enum_name: "ArtifactScope",
     unspecified_name: "ARTIFACT_SCOPE_UNSPECIFIED",
@@ -1529,6 +1502,23 @@ pub static ON_FAILURE_VALUES: EnumValueTable = EnumValueTable {
     ],
 };
 
+pub static ORG_INTEL_SIGNER_ROLE_VALUES: EnumValueTable = EnumValueTable {
+    enum_name: "OrgIntelSignerRole",
+    unspecified_name: "ORG_INTEL_SIGNER_ROLE_UNSPECIFIED",
+    entries: &[
+        EnumValueEntry {
+            number: 1,
+            proto_name: "ORG_INTEL_SIGNER_ROLE_DEPLOYMENT",
+            wire_name: "deployment",
+        },
+        EnumValueEntry {
+            number: 2,
+            proto_name: "ORG_INTEL_SIGNER_ROLE_ORGANISATION",
+            wire_name: "organisation",
+        },
+    ],
+};
+
 pub static PATH_CLASS_VALUES: EnumValueTable = EnumValueTable {
     enum_name: "PathClass",
     unspecified_name: "PATH_CLASS_UNSPECIFIED",
@@ -2073,7 +2063,6 @@ pub static COMMON_ENUM_TABLES: &[&EnumValueTable] = &[
     &APPROVAL_GRADE_VALUES,
     &APPROVAL_STATUS_VALUES,
     &ARTIFACT_KIND_VALUES,
-    &ARTIFACT_RISK_FLAG_VALUES,
     &ARTIFACT_SCOPE_VALUES,
     &ASSURANCE_LEVEL_VALUES,
     &ATTRIBUTION_EVIDENCE_KIND_VALUES,
@@ -2118,6 +2107,7 @@ pub static COMMON_ENUM_TABLES: &[&EnumValueTable] = &[
     &MDM_FORMAT_VALUES,
     &MODE_VALUES,
     &ON_FAILURE_VALUES,
+    &ORG_INTEL_SIGNER_ROLE_VALUES,
     &PATH_CLASS_VALUES,
     &PROVENANCE_KIND_VALUES,
     &PROVENANCE_SOURCE_VALUES,

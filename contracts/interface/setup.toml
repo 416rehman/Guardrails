@@ -1,0 +1,103 @@
+# The setup checklist of each persona (design/27). The server and the desktop view-model read this
+# file and render the same step ids. A step is done only when its fact reads true from a stored
+# record; no step is done by default. Titles and details are language tokens (D-69).
+#
+# fact:
+#   device_inventory_reported  a machine has checked in and reported its inventory
+#   policy_reached_device      a machine that reported inventory holds an enabled rule
+#   target_mode_confirmed      the install mode was confirmed on purpose
+#   devices_run_target_mode    every machine reports the confirmed install mode
+#   hook_canary_fired          a machine proved a hook fired in a real session
+#   approval_method_enrolled   a person enrolled a way to approve (passkey or OS prompt)
+# action: a route id from routes.toml, opened by the step's button.
+
+schema = "grdr.interface.setup.v1"
+
+[[persona]]
+id = "organisation"
+
+[[persona.step]]
+id = "enrol-devices"
+fact = "device_inventory_reported"
+title = "common.setup.enrol_devices.title"
+done = "common.setup.enrol_devices.done"
+todo = "common.setup.enrol_devices.todo"
+action = "inventory.devices.add"
+
+[[persona.step]]
+id = "policy-reached"
+fact = "policy_reached_device"
+title = "common.setup.policy_reached.title"
+done = "common.setup.policy_reached.done"
+todo = "common.setup.policy_reached.todo"
+action = "protect"
+
+[[persona.step]]
+id = "confirm-mode"
+fact = "target_mode_confirmed"
+title = "common.setup.confirm_mode.title"
+done = "common.setup.confirm_mode.done"
+todo = "common.setup.confirm_mode.todo"
+action = "setup"
+
+[[persona.step]]
+id = "devices-run-mode"
+fact = "devices_run_target_mode"
+title = "common.setup.devices_run_mode.title"
+done = "common.setup.devices_run_mode.done"
+todo = "common.setup.devices_run_mode.todo"
+action = "inventory"
+
+[[persona.step]]
+id = "prove-hook"
+fact = "hook_canary_fired"
+title = "common.setup.prove_hook.title"
+done = "common.setup.prove_hook.done"
+todo = "common.setup.prove_hook.todo"
+action = "inventory"
+
+[[persona.step]]
+id = "approval-method"
+fact = "approval_method_enrolled"
+title = "common.setup.approval_method.title"
+done = "common.setup.approval_method.done"
+todo = "common.setup.approval_method.todo"
+action = "settings.members"
+
+[[persona]]
+id = "developer_device"
+
+[[persona.step]]
+id = "scan-agents"
+fact = "device_inventory_reported"
+title = "common.setup.scan_agents.title"
+done = "common.setup.scan_agents.done"
+todo = "common.setup.scan_agents.todo"
+
+[[persona.step]]
+id = "policy-reached"
+fact = "policy_reached_device"
+title = "common.setup.policy_reached.title"
+done = "common.setup.policy_reached.done"
+todo = "common.setup.policy_reached.todo"
+
+[[persona.step]]
+id = "confirm-mode"
+fact = "target_mode_confirmed"
+title = "common.setup.confirm_mode.title"
+done = "common.setup.confirm_mode.done"
+todo = "common.setup.confirm_mode.todo"
+
+[[persona.step]]
+id = "prove-hook"
+fact = "hook_canary_fired"
+title = "common.setup.prove_hook.title"
+done = "common.setup.prove_hook.done"
+todo = "common.setup.prove_hook.todo"
+
+[[persona.step]]
+id = "approval-method"
+fact = "approval_method_enrolled"
+title = "common.setup.approval_method.title"
+done = "common.setup.approval_method.done"
+todo = "common.setup.approval_method.todo"

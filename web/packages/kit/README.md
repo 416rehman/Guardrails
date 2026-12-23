@@ -13,7 +13,7 @@
 | `EntityLink` | A link to a device, session, rule or other entity |
 | `InsightTile` | One summary figure with its context |
 | `DeviceAssuranceDrawer` | How well a device is observed and contained (its Assurance level) |
-| `ViewStateFrame` | The loading, empty, partial, stale, unreachable and error states of a screen |
+| `ViewStateFrame` | The loading, empty, partial, stale, unreachable and error states of a screen, with an optional retry action on error |
 | `WhyCardDrawer` | Why a Verdict was given |
 
 The parts are registered in [`contracts/interface/patterns.toml`](../../../contracts/interface/patterns.toml), which also names the states each part must handle. The registry also lists `scale-cohort-grid` and `causal-taint-edge`, which the kit does not provide yet, and `VerdictBadge` and `WhyCardDrawer` are not in the registry.

@@ -6,12 +6,13 @@
 //! reaches the root back end, so the Keys port is called once per load, never per signature.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use grdr_crypto::SigningKeypair;
+use grdr_crypto::{KeyFileScope, SigningKeypair, read_verified_key_bytes};
 use grdr_ports::{KeyError, KeyPort, RootBinding, WrappedRootSecret};
 use grdr_schema::{is_valid_deployment_id, is_valid_rfc9421_token};
 
@@ -104,35 +105,77 @@ impl OnlineKeySet {
         self.open_with_kek(&kek)
     }
 
+    /// Reads the set stored at `path`, or `None` when no set was placed there.
+    pub fn read(path: &Path, max_bytes: usize) -> Result<Option<Self>, KeyError> {
+        let Some(raw) =
+            read_verified_key_bytes(path, max_bytes, KeyFileScope::User).map_err(|e| {
+                KeyError::unavailable(
+                    format!("`{}` could not be read: {e}", path.display()),
+                    "Make the deployment key file owner-only and readable by the server.",
+                )
+            })?
+        else {
+            return Ok(None);
+        };
+        serde_json::from_slice(&raw).map(Some).map_err(|e| {
+            KeyError::integrity(
+                format!("`{}` is not a deployment key file: {e}", path.display()),
+                "Restore the deployment key file this deployment placed.",
+            )
+        })
+    }
+
+    /// Unwraps the KEK once through `port` and unseals only the key of `role`, so a server that
+    /// signs with one role never holds the others. The set must hold that role exactly once.
+    pub fn open_role(&self, port: &dyn KeyPort, role: &str) -> Result<SigningKeypair, KeyError> {
+        check_deployment_id(&self.deployment_id)?;
+        let mut records = self.keys.iter().filter(|record| record.role == role);
+        let (Some(record), None) = (records.next(), records.next()) else {
+            return Err(KeyError::integrity(
+                format!("The deployment key file does not hold exactly one `{role}` key."),
+                "Restore the deployment key file this deployment placed.",
+            ));
+        };
+        let kek = self.unwrap_kek(port)?;
+        self.open_record(&kek, record)
+    }
+
     fn open_with_kek(&self, kek: &AesKey) -> Result<OnlineSigners, KeyError> {
-        let mut signers = Vec::with_capacity(self.keys.len());
-        for record in &self.keys {
-            let aad = seed_aad(&self.deployment_id, &record.role, &record.key_id);
-            let seed = kek.open(&aad, &record.sealed_seed).map_err(|_| {
+        let signers = self
+            .keys
+            .iter()
+            .map(|record| Ok((record.role.clone(), self.open_record(kek, record)?)))
+            .collect::<Result<Vec<_>, KeyError>>()?;
+        Ok(OnlineSigners { signers })
+    }
+
+    fn open_record(
+        &self,
+        kek: &AesKey,
+        record: &OnlineKeyRecord,
+    ) -> Result<SigningKeypair, KeyError> {
+        let aad = seed_aad(&self.deployment_id, &record.role, &record.key_id);
+        let seed = kek.open(&aad, &record.sealed_seed).map_err(|_| {
+            KeyError::integrity(
+                format!("The `{}` key did not authenticate.", record.role),
+                "Restore the deployment key file this deployment placed.",
+            )
+        })?;
+        let seed: Zeroizing<[u8; SEED_LEN]> =
+            Zeroizing::new(seed.as_slice().try_into().map_err(|_| {
                 KeyError::integrity(
-                    format!("The `{}` key did not authenticate.", record.role),
+                    format!("The `{}` key has the wrong length.", record.role),
                     "Restore the deployment key file this deployment placed.",
                 )
-            })?;
-            let seed: Zeroizing<[u8; SEED_LEN]> =
-                Zeroizing::new(seed.as_slice().try_into().map_err(|_| {
-                    KeyError::integrity(
-                        format!("The `{}` key has the wrong length.", record.role),
-                        "Restore the deployment key file this deployment placed.",
-                    )
-                })?);
-            let keypair = SigningKeypair::from_seed(*seed);
-            if keypair.key_id() != record.key_id
-                || keypair.public_key_b64() != record.public_key_b64
-            {
-                return Err(KeyError::integrity(
-                    format!("The `{}` key does not match its public key.", record.role),
-                    "Restore the deployment key file this deployment placed.",
-                ));
-            }
-            signers.push((record.role.clone(), keypair));
+            })?);
+        let keypair = SigningKeypair::from_seed(*seed);
+        if keypair.key_id() != record.key_id || keypair.public_key_b64() != record.public_key_b64 {
+            return Err(KeyError::integrity(
+                format!("The `{}` key does not match its public key.", record.role),
+                "Restore the deployment key file this deployment placed.",
+            ));
         }
-        Ok(OnlineSigners { signers })
+        Ok(keypair)
     }
 
     /// Refuses a set that does not hold exactly one key for each of `roles` and nothing else,

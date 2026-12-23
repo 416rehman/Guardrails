@@ -20,14 +20,20 @@ use crate::fs_open::{
     open_nofollow_dir_pinned,
 };
 use crate::fs_open_win::{
-    ClaimHandleAccess, ClaimLockAccess, ClaimLockOrigin, FileDisposition, MissingLockPolicy,
-    WinHandleIdentity, is_valid_single_entry_name, open_nofollow_claim_file_exclusive,
-    open_nofollow_claim_lock_with_policy, windows_file_id_if_linked, windows_final_dos_path,
-    windows_handle_identity, windows_rename_handle_into_dir, windows_set_dispose_on_close,
+    ClaimLockAccess, ClaimLockOrigin, FileDisposition, MissingLockPolicy, WinHandleIdentity,
+    is_valid_single_entry_name, open_nofollow_claim_lock_with_policy, windows_file_id_if_linked,
+    windows_final_dos_path, windows_handle_identity, windows_rename_handle_into_dir,
+    windows_set_dispose_on_close,
 };
 use crate::hook_spool_claim::bucket_has_only_lock_or_empty;
-use crate::hook_spool_claim_win_copy::commit_protected_ingest_copies;
-use crate::hook_spool_fs::verify_open_dropbox_claim_file_trust;
+use crate::hook_spool_claim_owner::{
+    ClaimOwnerExpectation, verify_windows_claim_file_owner_matches,
+    verify_windows_dir_for_expectation,
+};
+use crate::hook_spool_claim_win_copy::{
+    check_optional_regular_file, clear_stale_pending_file, commit_protected_ingest_copies,
+    open_and_verify_claim_file, precheck_required_regular_file,
+};
 use crate::win_acl::query_handle_security_sddl;
 use crate::win_acl_sddl::is_foreign_daemon_lock_owner_for;
 
@@ -39,11 +45,12 @@ struct WinClaimRequest<'a> {
     pending_drops_name: &'a str,
     protected: bool,
     remove_empty_after_claim: bool,
+    owner_expectation: &'a ClaimOwnerExpectation<'a>,
 }
 
 enum WinClaimExit {
-    Keep(bool),
-    ReapBucket(bool),
+    Keep(Option<String>),
+    ReapBucket(Option<String>),
 }
 
 pub(crate) fn windows_lock_file_id_and_pending(
@@ -96,6 +103,7 @@ fn check_windows_foreign_daemon_lock(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn claim_spool_pinned(
     source_dir: &Path,
     state_dir: &Path,
@@ -104,7 +112,8 @@ pub(crate) fn claim_spool_pinned(
     pending_drops_name: &str,
     protected: bool,
     remove_empty_after_claim: bool,
-) -> Result<bool, PeerError> {
+    owner_expectation: &ClaimOwnerExpectation<'_>,
+) -> Result<Option<String>, PeerError> {
     claim_spool_pinned_with_lock_check(
         &WinClaimRequest {
             source_dir,
@@ -114,6 +123,7 @@ pub(crate) fn claim_spool_pinned(
             pending_drops_name,
             protected,
             remove_empty_after_claim,
+            owner_expectation,
         },
         check_windows_foreign_daemon_lock,
     )
@@ -122,7 +132,7 @@ pub(crate) fn claim_spool_pinned(
 fn claim_spool_pinned_with_lock_check<F>(
     req: &WinClaimRequest<'_>,
     is_foreign_daemon_lock: F,
-) -> Result<bool, PeerError>
+) -> Result<Option<String>, PeerError>
 where
     F: FnOnce(&File, &File) -> Result<bool, PeerError>,
 {
@@ -139,10 +149,13 @@ where
 
     let src_handle = match open_nofollow_dir_pinned(req.source_dir) {
         Ok(handle) => handle,
-        Err(PeerError::PathNotFound(_)) => return Ok(false),
+        Err(PeerError::PathNotFound(_)) => return Ok(None),
         Err(err) => return Err(err),
     };
     let src_pre = verify_pinned_dir_handle(&src_handle, req.source_dir, "spool source")?;
+    if req.protected {
+        let _ = verify_windows_dir_for_expectation(&src_handle, req.owner_expectation)?;
+    }
     let dst_handle = open_nofollow_dir_pinned(req.state_dir)?;
     let dst_pre = verify_pinned_dir_handle(&dst_handle, req.state_dir, "spool destination")?;
 
@@ -160,7 +173,7 @@ where
         && !(can_reap && bucket_has_only_lock_or_empty(req.source_dir))
         && !has_protected_lock
     {
-        return Ok(false);
+        return Ok(None);
     }
     let drops = req.source_dir.join(HOOK_OFFLINE_DROPS_FILE);
     check_optional_regular_file(&drops)?;
@@ -185,7 +198,7 @@ where
             drop(src_handle);
             reap_dir_if_empty_no_lock(req.source_dir);
         }
-        return Ok(false);
+        return Ok(None);
     };
 
     let mut lock_acquired = false;
@@ -197,12 +210,12 @@ where
             foreign_daemon_lock = is_foreign_daemon_lock(&opened_lock.file, &src_handle)?;
         }
         if !spool_preexists && !can_reap && !foreign_daemon_lock {
-            return Ok(WinClaimExit::Keep(false));
+            return Ok(WinClaimExit::Keep(None));
         }
         if !lock_spool_within(&opened_lock.file, req.lock_wait)
             .map_err(|e| PeerError::PathUnsafe(format!("lock offline hook spool: {e}")))?
         {
-            return Ok(WinClaimExit::Keep(false));
+            return Ok(WinClaimExit::Keep(None));
         }
         lock_acquired = true;
 
@@ -212,6 +225,11 @@ where
                 "spool source identity changed while pinned".to_string(),
             ));
         }
+        let dir_owner_sid = if req.protected {
+            verify_windows_dir_for_expectation(&src_handle, req.owner_expectation)?
+        } else {
+            None
+        };
         let dst_post = verify_pinned_dir_handle(&dst_handle, req.state_dir, "spool destination")?;
         if dst_post != dst_pre {
             return Err(PeerError::PathUnsafe(
@@ -220,16 +238,37 @@ where
         }
         verify_lock_handle(&opened_lock.file, &lock_path, &src_post)?;
 
-        let Some(spool_handle) =
+        let Some((spool_handle, spool_owner_key)) =
             open_and_verify_claim_file(&spool, &src_post, HOOK_OFFLINE_SPOOL_FILE, req.protected)?
         else {
             if can_reap && bucket_has_only_lock_or_empty(req.source_dir) {
-                return Ok(WinClaimExit::ReapBucket(false));
+                return Ok(WinClaimExit::ReapBucket(None));
             }
-            return Ok(WinClaimExit::Keep(false));
+            return Ok(WinClaimExit::Keep(None));
         };
-        let drops_handle =
+        let verified_owner = if req.protected {
+            verify_windows_claim_file_owner_matches(
+                &spool_owner_key,
+                dir_owner_sid.as_deref(),
+                req.owner_expectation,
+                None,
+            )?
+        } else {
+            String::new()
+        };
+        let drops_pair =
             open_and_verify_claim_file(&drops, &src_post, HOOK_OFFLINE_DROPS_FILE, req.protected)?;
+        if req.protected
+            && let Some((_, ref drops_owner_key)) = drops_pair
+        {
+            let _ = verify_windows_claim_file_owner_matches(
+                drops_owner_key,
+                dir_owner_sid.as_deref(),
+                req.owner_expectation,
+                Some(&spool_owner_key),
+            )?;
+        }
+        let drops_handle = drops_pair.map(|(file, _)| file);
 
         check_optional_regular_file(&req.state_dir.join(req.pending_spool_name))?;
         clear_stale_pending_file(
@@ -257,9 +296,9 @@ where
         drop(drops_handle);
         drop(spool_handle);
         if can_reap && bucket_has_only_lock_or_empty(req.source_dir) {
-            return Ok(WinClaimExit::ReapBucket(true));
+            return Ok(WinClaimExit::ReapBucket(Some(verified_owner)));
         }
-        Ok(WinClaimExit::Keep(true))
+        Ok(WinClaimExit::Keep(Some(verified_owner)))
     })();
 
     let should_unlink_lock = req.protected
@@ -382,117 +421,6 @@ fn verify_lock_handle(
     Ok(())
 }
 
-fn precheck_required_regular_file(path: &Path) -> Result<bool, PeerError> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if is_reparse_or_symlink(&meta) || !meta.is_file() {
-                return Err(PeerError::PathUnsafe(format!(
-                    "spool entry {} is a symlink, reparse point, or non-regular file",
-                    path.display()
-                )));
-            }
-            Ok(true)
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(PeerError::PathUnsafe(format!(
-            "stat spool entry {}: {err}",
-            path.display()
-        ))),
-    }
-}
-
-fn check_optional_regular_file(path: &Path) -> Result<(), PeerError> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if is_reparse_or_symlink(&meta) || !meta.is_file() => {
-            Err(PeerError::PathUnsafe(format!(
-                "spool entry {} is a symlink, reparse point, or non-regular file",
-                path.display()
-            )))
-        }
-        Ok(_) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(PeerError::PathUnsafe(format!(
-            "stat spool entry {}: {err}",
-            path.display()
-        ))),
-    }
-}
-
-fn open_verified_regular_handle(
-    path: &Path,
-    access: ClaimHandleAccess,
-    dir_id: &WinHandleIdentity,
-    expected_leaf: &str,
-) -> Result<Option<File>, PeerError> {
-    let Some(file) = open_nofollow_claim_file_exclusive(path, access)? else {
-        return Ok(None);
-    };
-    let meta = file
-        .metadata()
-        .map_err(|e| PeerError::PathUnsafe(format!("stat claim handle failed: {e}")))?;
-    if is_reparse_or_symlink(&meta) || !meta.is_file() {
-        return Err(PeerError::PathUnsafe(
-            "spool claim entry is a directory, symlink, or reparse point".to_string(),
-        ));
-    }
-    let id = windows_handle_identity(&file)?;
-    if !id.is_regular_non_reparse_file() {
-        return Err(PeerError::PathUnsafe(
-            "spool claim handle is a directory or reparse point".to_string(),
-        ));
-    }
-    if matches!(access, ClaimHandleAccess::ReadClaim) && id.n_number_of_links != 1 {
-        return Err(PeerError::PathUnsafe(format!(
-            "spool claim handle has link count {}, expected 1",
-            id.n_number_of_links
-        )));
-    }
-    if !id.matches_parent_and_leaf(dir_id, expected_leaf) {
-        return Err(PeerError::PathUnsafe(
-            "spool claim handle final path disagrees with pinned directory".to_string(),
-        ));
-    }
-    Ok(Some(file))
-}
-
-fn open_and_verify_claim_file(
-    path: &Path,
-    src_dir_id: &WinHandleIdentity,
-    expected_leaf: &str,
-    protected: bool,
-) -> Result<Option<File>, PeerError> {
-    let Some(file) = open_verified_regular_handle(
-        path,
-        ClaimHandleAccess::ReadClaim,
-        src_dir_id,
-        expected_leaf,
-    )?
-    else {
-        return Ok(None);
-    };
-    verify_open_dropbox_claim_file_trust(&file, protected)?;
-    Ok(Some(file))
-}
-
-fn clear_stale_pending_file(
-    path: &Path,
-    dst_dir_id: &WinHandleIdentity,
-    expected_leaf: &str,
-) -> Result<(), PeerError> {
-    let Some(file) = open_verified_regular_handle(
-        path,
-        ClaimHandleAccess::DisposeOnly,
-        dst_dir_id,
-        expected_leaf,
-    )?
-    else {
-        return Ok(());
-    };
-    windows_set_dispose_on_close(&file, FileDisposition::DeleteOnClose)?;
-    drop(file);
-    Ok(())
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -511,6 +439,7 @@ pub(crate) mod tests {
     use crate::hook_spool_fs::{
         current_spool_principal_key, ensure_protected_spool_dropbox_dir,
         prepare_hook_offline_spool_dir, set_offline_spool_file_mode,
+        verify_open_dropbox_claim_file_trust,
     };
 
     pub(crate) fn unlink_windows_lock_file_posix(lock_path: &Path, lock: &File) {
@@ -1510,6 +1439,7 @@ pub(crate) mod tests {
             pending_drops_name: &pending_drops,
             protected: true,
             remove_empty_after_claim: remove_empty,
+            owner_expectation: &ClaimOwnerExpectation::ClaimFileOwner,
         };
 
         write_protected_file(&dropbox, &lock_path, "");
@@ -1517,6 +1447,7 @@ pub(crate) mod tests {
         assert!(
             claim_spool_pinned_with_lock_check(&make_req(false), simulate_foreign_daemon_lock)
                 .expect("claim canonical with pre-existing daemon lock")
+                .is_some()
         );
         assert!(
             !lock_path.exists(),
@@ -1525,8 +1456,9 @@ pub(crate) mod tests {
 
         write_protected_file(&dropbox, &lock_path, "");
         assert!(
-            !claim_spool_pinned_with_lock_check(&make_req(false), simulate_foreign_daemon_lock)
+            claim_spool_pinned_with_lock_check(&make_req(false), simulate_foreign_daemon_lock)
                 .expect("sweep canonical with orphaned daemon lock and no spool")
+                .is_none()
         );
         assert!(
             !lock_path.exists(),
@@ -1554,8 +1486,9 @@ pub(crate) mod tests {
             .expect("open busy lock");
         busy_lock.lock().expect("hold busy byte lock");
         assert!(
-            !claim_spool_pinned_with_lock_check(&make_req(false), simulate_foreign_daemon_lock)
+            claim_spool_pinned_with_lock_check(&make_req(false), simulate_foreign_daemon_lock)
                 .expect("busy lock returns false without unlinking")
+                .is_none()
         );
         assert!(
             lock_path.exists(),
@@ -1568,6 +1501,7 @@ pub(crate) mod tests {
         assert!(
             claim_spool_pinned_with_lock_check(&make_req(false), simulate_foreign_daemon_lock)
                 .expect("non-deletable sharing conflict claims without failing DeletePosix")
+                .is_some()
         );
         assert!(
             lock_path.exists(),
@@ -1593,5 +1527,53 @@ pub(crate) mod tests {
             lock_path.exists(),
             "pre-existing user-owned lock without spool must be preserved"
         );
+    }
+
+    #[test]
+    fn windows_verified_claim_enforces_bucket_owner_and_attributes_direct_dropbox() {
+        use crate::hook_spool_claim::claim_spool_dir_entries_verified;
+        use grdr_wire::hook_spool::SpoolBucketOwner;
+
+        let (_scratch, state_dir, dropbox, bucket) = setup_protected_layout("verified-owner");
+        let pending_spool = format!("{HOOK_OFFLINE_SPOOL_FILE}.ingest");
+        let pending_drops = format!("{HOOK_OFFLINE_DROPS_FILE}.ingest");
+        let spool = bucket.join(HOOK_OFFLINE_SPOOL_FILE);
+        write_protected_file(&dropbox, &spool, "{\"ts_ms\":40}\n");
+
+        let foreign_bucket = SpoolBucketOwner::WindowsSid {
+            sid: "S-1-5-21-999-888-777-4242".to_owned(),
+            elevated_admin: false,
+        };
+        let err = claim_spool_dir_entries_verified(
+            &bucket,
+            &state_dir,
+            Duration::ZERO,
+            &pending_spool,
+            &pending_drops,
+            true,
+            false,
+            &ClaimOwnerExpectation::Bucket(&foreign_bucket),
+        )
+        .expect_err("mismatched bucket owner must be refused before claim");
+        assert_eq!(err, PeerError::PathForeign);
+        assert!(spool.exists());
+        assert!(!state_dir.join(&pending_spool).exists());
+
+        let direct_spool = dropbox.join(HOOK_OFFLINE_SPOOL_FILE);
+        write_protected_file(&dropbox, &direct_spool, "{\"ts_ms\":41}\n");
+        let owner = claim_spool_dir_entries_verified(
+            &dropbox,
+            &state_dir,
+            Duration::ZERO,
+            &pending_spool,
+            &pending_drops,
+            true,
+            false,
+            &ClaimOwnerExpectation::ClaimFileOwner,
+        )
+        .expect("direct dropbox claim succeeds")
+        .expect("direct dropbox returns owner");
+        assert!(owner.starts_with("s-"), "unexpected owner key: {owner}");
+        assert!(!direct_spool.exists());
     }
 }

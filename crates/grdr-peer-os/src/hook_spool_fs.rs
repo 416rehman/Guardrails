@@ -19,8 +19,10 @@ use crate::fs_open::{
 };
 use crate::fs_open_trust::verify_open_file_trust;
 pub use crate::hook_spool_claim::{
-    claim_spool_dir_entries, claim_spool_dir_entries_for_bucket, verify_open_lock_file_linked,
+    claim_spool_dir_entries, claim_spool_dir_entries_for_bucket, claim_spool_dir_entries_verified,
+    verify_open_lock_file_linked,
 };
+pub use crate::hook_spool_claim_owner::ClaimOwnerExpectation;
 
 const UNIX_DROPBOX_DIR_MODE: u32 = 0o1733;
 const UNIX_PRIVATE_BUCKET_MODE: u32 = 0o700;
@@ -207,32 +209,10 @@ pub fn inspect_protected_bucket_owner(
     check_no_ancestor_symlinks(bucket_dir)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt as _;
-
-        let SpoolBucketOwner::UnixUid(expected_uid) = expected else {
-            return Err(PeerError::PathForeign);
-        };
         let handle = open_nofollow_dir_for_inspection(bucket_dir)?;
-        let meta = handle.metadata().map_err(|e| {
-            PeerError::PathUnsafe(format!("stat bucket {} failed: {e}", bucket_dir.display()))
-        })?;
-        if is_reparse_or_symlink(&meta) || !meta.is_dir() {
-            return Err(PeerError::PathUnsafe(format!(
-                "spool bucket {} is not a regular directory",
-                bucket_dir.display()
-            )));
-        }
-        let owner_uid = meta.uid();
-        if owner_uid != *expected_uid && owner_uid != 0 {
-            return Err(PeerError::PathForeign);
-        }
-        if (meta.mode() & 0o022) != 0 {
-            return Err(PeerError::PathUnsafe(format!(
-                "spool bucket {} has group/world write permissions {:04o}",
-                bucket_dir.display(),
-                meta.mode() & 0o7777
-            )));
-        }
+        let owner_uid = crate::hook_spool_claim_owner::inspect_unix_bucket_owner_handle(
+            &handle, bucket_dir, expected,
+        )?;
         Ok(format!("u-{owner_uid}"))
     }
     #[cfg(windows)]
@@ -301,21 +281,12 @@ fn prepare_dropbox_root_if_present(_dropbox: Option<&Path>) -> Result<Vec<String
 }
 
 #[cfg(unix)]
-fn verify_unix_dropbox_dir(
+pub(crate) fn verify_unix_dropbox_meta(
+    meta: &fs::Metadata,
     dropbox: &Path,
-    pre_meta: Option<&fs::Metadata>,
 ) -> Result<(), PeerError> {
     use std::os::unix::fs::MetadataExt as _;
 
-    let owned_meta;
-    let meta = match pre_meta {
-        Some(m) => m,
-        None => {
-            owned_meta = fs::symlink_metadata(dropbox)
-                .map_err(|e| io_open_error("stat dropbox", dropbox, e))?;
-            &owned_meta
-        }
-    };
     if is_reparse_or_symlink(meta) || !meta.is_dir() {
         return Err(PeerError::PathUnsafe(format!(
             "dropbox {} is a symlink or non-directory",
@@ -336,6 +307,23 @@ fn verify_unix_dropbox_dir(
         )));
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn verify_unix_dropbox_dir(
+    dropbox: &Path,
+    pre_meta: Option<&fs::Metadata>,
+) -> Result<(), PeerError> {
+    let owned_meta;
+    let meta = match pre_meta {
+        Some(m) => m,
+        None => {
+            owned_meta = fs::symlink_metadata(dropbox)
+                .map_err(|e| io_open_error("stat dropbox", dropbox, e))?;
+            &owned_meta
+        }
+    };
+    verify_unix_dropbox_meta(meta, dropbox)
 }
 
 fn prepare_protected_bucket_dir(
@@ -432,8 +420,18 @@ pub fn set_offline_spool_file_mode(
 /// no group/world or broad write permissions, rejecting symlinks, reparse points, hardlinks, and
 /// broad/foreign-writer ACLs.
 pub fn verify_open_dropbox_claim_file_trust(file: &File, protected: bool) -> Result<(), PeerError> {
+    verify_open_dropbox_claim_file_owner(file, protected).map(|_| ())
+}
+
+/// Verifies an open claimed offline spool file and returns its verified OS owner key (`u-<uid>`
+/// on Unix, `s-<sid>` on Windows, or empty string on User profile).
+pub fn verify_open_dropbox_claim_file_owner(
+    file: &File,
+    protected: bool,
+) -> Result<String, PeerError> {
     if !protected {
-        return verify_open_file_trust(file, false);
+        verify_open_file_trust(file, false)?;
+        return Ok(String::new());
     }
     let meta = file
         .metadata()
@@ -460,19 +458,22 @@ pub fn verify_open_dropbox_claim_file_trust(file: &File, protected: bool) -> Res
                 mode & 0o7777
             )));
         }
-        if meta.uid() == u32::MAX {
+        let uid = meta.uid();
+        if uid == u32::MAX {
             return Err(PeerError::PathForeign);
         }
-        Ok(())
+        Ok(format!("u-{uid}"))
     }
     #[cfg(windows)]
     {
         use std::os::windows::io::AsHandle as _;
-        crate::win_spool_acl::verify_windows_dropbox_claim_file(file.as_handle())
+        let owner_sid =
+            crate::win_spool_acl::verify_windows_dropbox_claim_file_owner(file.as_handle())?;
+        Ok(format!("s-{owner_sid}"))
     }
     #[cfg(not(any(unix, windows)))]
     {
-        Ok(())
+        Ok("default".to_owned())
     }
 }
 

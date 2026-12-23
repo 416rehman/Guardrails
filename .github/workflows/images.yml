@@ -8,6 +8,7 @@ name: images
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "crates/**"
       - "programs/**"
@@ -79,6 +80,7 @@ env:
 jobs:
   server:
     name: Server image and embedded Compose stack
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
@@ -120,6 +122,7 @@ jobs:
 
   node-sensor:
     name: Node sensor image
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
@@ -167,6 +170,7 @@ jobs:
 
   server-fips:
     name: FIPS server image
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:

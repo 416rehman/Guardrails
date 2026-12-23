@@ -15,8 +15,9 @@ schema = "grdr.architecture.v1"
   "grdr-mcp-proto",
   "grdr-model",
   "grdr-review",
+  "grdr-session-join",
 ]
-2 = ["grdr-egress", "grdr-mcp-relay", "grdr-messages", "grdr-ports", "grdr-ports-testkit", "grdr-strings", "grdr-wire"]
+2 = ["grdr-egress", "grdr-hook-capture", "grdr-mcp-relay", "grdr-messages", "grdr-ports", "grdr-ports-testkit", "grdr-strings", "grdr-wire"]
 3 = [
   "grdr-agents",
   "grdr-blob",
@@ -91,6 +92,7 @@ tool = ["grdr-cabi-testkit", "grdr-conformance", "grdr-policy-ref", "grdr-schema
 "grdr-sandbox-engine" = ["grdr-sensor-macos", "grdr-sensor-windows"]
 "grdr-sensor-host" = ["grdr-sensor-linux", "grdr-sensor-macos", "grdr-sensor-windows"]
 "grdr-sensor-windows" = ["grdr-os-service", "grdr-windows-wire"]
+"grdr-session-join" = ["grdr-crypto", "grdr-discover", "grdr-model"]
 
 [crypto_boundary]
 # ARCH-006: cryptography primitive crates may only be directly linked by grdr-crypto.
@@ -129,6 +131,8 @@ os_adapters = [
 # Output-only telemetry kit closure boundary (ADR-0058, docs/design/26 section 2).
 roots = ["grdr-kit"]
 forbidden = [
+  "cedar-policy",
+  "cedar-policy-core",
   "grdr-daemon",
   "grdr-server",
   "grdr-uplink",
@@ -142,4 +146,11 @@ forbidden = [
   "grdr-broker",
   "grdr-sandbox-engine",
   "grdr-core",
+  "grdr-agents",
+  "grdr-peer-os",
+  "grdr-os-clock",
+  "grdr-os-service",
+  "grdr-ipc-os",
+  "grdr-export",
+  "grdr-update",
 ]

@@ -108,6 +108,23 @@
       "read_verbs": []
     },
     {
+      "name": "install",
+      "kind": "noun",
+      "verbs": [
+        "apply"
+      ],
+      "desc": "Apply the install settings file a silent install carries and enrol the machine it names",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
+    },
+    {
       "name": "leave",
       "kind": "top-level",
       "verbs": [],
@@ -575,6 +592,21 @@
       "read_verbs": []
     },
     {
+      "name": "release",
+      "kind": "top-level",
+      "verbs": [],
+      "desc": "Build, sign, check and publish the project TUF metadata of a release",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
+    },
+    {
       "name": "verify-artefact",
       "kind": "top-level",
       "verbs": [],
@@ -722,6 +754,31 @@
       "effect": "mutate",
       "read_verbs": [
         "status"
+      ]
+    },
+    {
+      "name": "intel",
+      "kind": "noun",
+      "verbs": [
+        "status",
+        "lookup",
+        "import",
+        "export",
+        "off"
+      ],
+      "desc": "Inspect, look up, import, export, or disable local threat intelligence packs",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": [
+        "status",
+        "lookup",
+        "export"
       ]
     }
   ]

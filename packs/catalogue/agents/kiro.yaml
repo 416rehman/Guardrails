@@ -31,24 +31,38 @@ routes:
   artifacts:
     skills: [.kiro/powers]
     plugins: []
-    rules: [.kiro/steering, $WORKSPACE/.kiro/steering]
+    rules:
+      - {path: .kiro/steering, mode: files, extension: md}
+      - {path: $WORKSPACE/.kiro/steering, mode: files, extension: md}
     commands: []
     subagents: [.kiro/agents]
     transcripts: []
   autonomy_flags: [--trust-all-tools]
 hook:
-  supported: true
-  config_rel: .kiro/hooks.json
-  config_format: json
-  root_key: hooks
-  entry_style: matcher-hooks
-  events: [PreToolUse]
-  all_events: [PreToolUse, PostToolUse]
-  payload_session_keys: [session_id]
-  response_format: decision-reason
-  default_event: PreToolUse
+  supported: false
+  config_rel: ""
+  config_format: none
+  root_key: ""
+  entry_style: none
+  events: []
+  all_events: []
   timeout_ms: 250
-  fail_mode: closed
-  mdm_ids:
-    plist_domain: dev.kiro.agent
-    registry_subkey: 'Software\Policies\Amazon\Kiro'
+  fail_mode: open
+  mdm_ids: {}
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child
+    - surface: ide
+      shared_host: kiro
+      exclusivity: shared-host
+      min_attribution_grade: 2
+      attribution_scope: instance-level
+      binding_mode: strict-k5-and-direct-child

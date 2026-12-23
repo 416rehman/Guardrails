@@ -25,6 +25,11 @@ pub(crate) struct Args {
     #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
     pub(crate) postgres_dsn: Option<SecretToken>,
 
+    /// The operator realm's PostgreSQL connection, which logs in as the `grdr_operator` role,
+    /// the only one granted `operator_kv`.
+    #[arg(long, env = "GRDR_OPERATOR_POSTGRES_DSN", hide_env_values = true)]
+    pub(crate) operator_postgres_dsn: Option<SecretToken>,
+
     /// Read a separate PostgreSQL migration DSN from stdin at boot.
     #[arg(long, conflicts_with_all = ["apply_outbox_config", "memory", "provision_outbox_secret"])]
     pub(crate) postgres_migration_dsn_stdin: bool,
@@ -71,6 +76,16 @@ pub(crate) struct Args {
 
     #[arg(long, env = "GRDR_TRUSTED_PROXIES", value_delimiter = ',')]
     pub(crate) trusted_proxies: Vec<String>,
+
+    /// An organisation key this server trusts to sign offline policy bundles, as
+    /// `policy-bundle:<key id>=<base64 public key>`; repeat for more.
+    #[arg(
+        long = "trusted-org-signer",
+        env = "GRDR_TRUSTED_ORG_SIGNERS",
+        value_delimiter = ';',
+        value_name = "SPEC"
+    )]
+    pub(crate) trusted_org_signers: Vec<String>,
 
     /// Largest request body the API listeners read; `server.rest.max_body_bytes` in
     /// `contracts/limits.toml` when unset.

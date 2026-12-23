@@ -15,9 +15,10 @@ message TrustedKeyInfo {
   string key_id = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
   // Base64-encoded 32-byte Ed25519 verifying key.
   string public_key_b64 = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
-  // What the key may verify: policy-bundle, grant, receipt, org-intel, checkin-reply,
-  // kernel-object, envelope, evidence or model-pack. A name a reader does not know
-  // grants nothing, and a key with no purposes is trusted for nothing.
+  // What the key may verify: policy-bundle, grant, receipt, org-intel,
+  // org-intel-organisation, checkin-reply, kernel-object, envelope, evidence or
+  // model-pack. A name a reader does not know grants nothing, and a key with no
+  // purposes is trusted for nothing.
   repeated string purposes = 3 [(data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
@@ -53,12 +54,14 @@ message McpServerEntry {
   string transport = 2 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
   // Executable command or endpoint URL.
   string command = 3 [(data_class) = DATA_CLASS_CONTENT, (content_kind) = CONTENT_KIND_ARGUMENT, (sealable) = true];
-  // Agent harness that declared this MCP server.
+  // First of source_agents: the agent harness that declared this MCP server.
   string source_agent = 4 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
   // Host configuration file path.
   string config_path = 5 [(data_class) = DATA_CLASS_CONTENT, (content_kind) = CONTENT_KIND_ARGUMENT, (sealable) = true];
   // True when pinned to an approved digest or manifest.
   bool pinned = 6 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
+  // Every agent harness that declares this server in the same configuration file, sorted by name.
+  repeated string source_agents = 7 [(data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
@@ -89,7 +92,7 @@ message DiscoveredAgent {
 
 // Discovered agent artifact such as a skill, rule, plugin, command, or subagent.
 message ArtifactEntry {
-  // Unique artifact identifier.
+  // Stable identity over install scope, route and relative path; content_digest is the version.
   string id = 1 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true, (sortable) = true];
   // Artifact name.
   string name = 2 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true, (sortable) = true];
@@ -97,22 +100,23 @@ message ArtifactEntry {
   ArtifactKind kind = 3 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true, (sortable) = true];
   // Filesystem installation scope.
   ArtifactScope scope = 4 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
-  // Originating agent harness.
+  // First of source_agents: the originating agent harness.
   string source_agent = 5 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
   // Host path of the artifact manifest or file.
   string path = 6 [(data_class) = DATA_CLASS_CONTENT, (content_kind) = CONTENT_KIND_ARGUMENT, (sealable) = true];
   // SHA-256 content digest.
-  string content_digest = 7 [(data_class) = DATA_CLASS_STRUCTURAL];
+  string content_digest = 7 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
   // File count inside the artifact directory.
   uint64 file_count = 8 [(data_class) = DATA_CLASS_STRUCTURAL];
   // Total byte size.
   uint64 total_bytes = 9 [(data_class) = DATA_CLASS_STRUCTURAL];
   // Observed invocation count.
-  uint32 usage_count = 10 [(data_class) = DATA_CLASS_STRUCTURAL, (sortable) = true];
+  uint32 usage_count = 10 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true, (sortable) = true];
   // True when pinned by policy or digest.
   bool pinned = 11 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
-  // Automated risk flags detected on inspection.
-  repeated ArtifactRiskFlag risk_flags = 12 [(data_class) = DATA_CLASS_DERIVED];
+  // Retired: risk flags are now rule matches in `risk_signals`.
+  reserved 12;
+  reserved "risk_flags";
   // Owning endpoint device identifier.
   string device_id = 13 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
   // Owning endpoint hostname.
@@ -123,6 +127,21 @@ message ArtifactEntry {
   string detected_at = 16 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true, (sortable) = true];
   // Optional custom artifact kind label when ARTIFACT_KIND_OTHER is used.
   optional string kind_other = 17 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Every agent harness whose route leads to this artifact, sorted by name.
+  repeated string source_agents = 18 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Rules of the artifact-inspection pack that matched the artifact.
+  repeated ArtifactRiskSignal risk_signals = 19 [(data_class) = DATA_CLASS_DERIVED, (filterable) = true];
+  reserved 900 to 999;
+}
+
+// One rule of the artifact-inspection pack that matched an artifact.
+message ArtifactRiskSignal {
+  // Pack rule identifier, for example `has-scripts`; policy reads it as a set member.
+  string rule_id = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Severity the pack declares for the rule.
+  FindingSeverity severity = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Text the pack declares for the rule, shown to the person reviewing the artifact.
+  string message = 3 [(data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
@@ -459,6 +478,8 @@ message PolicyPack {
   optional string key_id = 7 [(data_class) = DATA_CLASS_STRUCTURAL];
   // Base64 Ed25519 pack signature.
   optional string signature = 8 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Declared Cedar read paths required by rules in this pack.
+  repeated string declared_reads = 9 [(data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
@@ -688,5 +709,28 @@ message OrgPrivacyConfig {
   IdentityMode identity_mode = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
   // Whether additive user risk scoring is enabled.
   bool user_risk_scoring = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Signed organisation threat-intelligence pack envelope.
+message SignedOrgIntelPack {
+  // Envelope kind tag ("org-intel").
+  string kind = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Stable organisation intel pack identifier.
+  string id = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Monotonic positive pack version for rollback protection.
+  uint64 version = 3 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 expiration timestamp after which the pack stops loading.
+  string expires_at = 4 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Declared enforcement mode (watch, ask, or block) within signer authority.
+  Mode mode = 5 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Signer role whose key signed the envelope.
+  OrgIntelSignerRole signer_role = 6 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Trusted key identifier of the signer.
+  string key_id = 7 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Base64 Ed25519 signature over the canonical envelope and pack payload.
+  string signature = 8 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Exact UTF-8 JSON text of the inner intel pack.
+  string pack = 9 [(data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }

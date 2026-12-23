@@ -8,7 +8,8 @@ use axum::response::Response;
 
 use grdr_model::proto_conv::{
     agent_to_proto, artifact_to_proto, connect_config_to_proto, deployment_key_to_proto,
-    device_to_proto, integration_to_proto, mcp_to_proto, mdm_render_to_proto, proto_to_mdm_format,
+    device_to_proto, integration_to_proto, inventory_summary_to_proto, mcp_to_proto,
+    mdm_render_to_proto, proto_to_mdm_format, proto_to_requested_install_profile,
 };
 use grdr_model::{
     CreateDeploymentKeyRequest as ModelCreateKeyReq, MdmRenderRequest as ModelMdmReq,
@@ -16,10 +17,10 @@ use grdr_model::{
 use grdr_proto::api::inventory::{
     AgentInventoryItem, CheckIntegrationReadinessRequest, CheckIntegrationReadinessResponse,
     CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, GetConnectConfigRequest,
-    ListAgentsRequest, ListAgentsResponse, ListArtifactsRequest, ListArtifactsResponse,
-    ListDevicesRequest, ListDevicesResponse, ListIntegrationsRequest, ListIntegrationsResponse,
-    ListMcpServersRequest, ListMcpServersResponse, McpInventoryItem, RenderMdmConfigRequest,
-    RevokeDeploymentKeyRequest, RevokeDeploymentKeyResponse,
+    GetInventorySummaryRequest, ListAgentsRequest, ListAgentsResponse, ListArtifactsRequest,
+    ListArtifactsResponse, ListDevicesRequest, ListDevicesResponse, ListIntegrationsRequest,
+    ListIntegrationsResponse, ListMcpServersRequest, ListMcpServersResponse, McpInventoryItem,
+    RenderMdmConfigRequest, RevokeDeploymentKeyRequest, RevokeDeploymentKeyResponse,
 };
 use grdr_proto::common::CollectionKind;
 
@@ -217,6 +218,27 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
     .await
 }
 
+pub async fn get_inventory_summary(
+    State(state): State<AppState>,
+    request: Request<Body>,
+) -> Response {
+    run_rpc_ctx(
+        "/grdr.api.inventory.v1alpha1.InventoryService/GetInventorySummary",
+        state,
+        request,
+        |state, auth, _req: GetInventorySummaryRequest| async move {
+            require_tenant_console(&auth)?;
+            let rev = revision_for_ctx(&state, &auth, CollectionKind::Devices, "inventory_summary");
+            let summary = state.inventory_summary_in(&auth.tenant_id).await?;
+            Ok((
+                inventory_summary_to_proto(&summary, Some(rev.clone())),
+                Some(rev),
+            ))
+        },
+    )
+    .await
+}
+
 pub async fn get_connect_config(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
         "/grdr.api.inventory.v1alpha1.InventoryService/GetConnectConfig",
@@ -253,7 +275,7 @@ pub async fn create_deployment_key(
                     ModelCreateKeyReq {
                         label: req.label,
                         wave: req.wave,
-                        install_profile: req.install_profile,
+                        install_profile: proto_to_requested_install_profile(req.install_profile)?,
                         max_uses: req.max_uses,
                         ttl_days: req.ttl_days,
                         requires_approval: req.requires_approval,
@@ -367,7 +389,7 @@ pub async fn check_integration_readiness(
         request,
         |state, auth, req: CheckIntegrationReadinessRequest| async move {
             let entry = state
-                .check_integration_readiness(&auth.tenant_id, &req.id)
+                .check_integration_readiness(&auth.tenant_id, &req.id, &auth.principal_id)
                 .await?;
             state.bump_revision(CollectionKind::Integrations);
             state.bump_revision(CollectionKind::ConnectConfig);
