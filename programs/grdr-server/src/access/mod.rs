@@ -12,6 +12,7 @@ mod cache;
 mod cedar;
 pub(crate) mod custom_roles;
 mod denial;
+pub(crate) mod host_identity;
 pub(crate) mod perm;
 mod refusal;
 mod role_guard;
@@ -46,7 +47,17 @@ pub(crate) use bindings::{
 pub(crate) use cache::RoleCache;
 pub(crate) use cedar::preflight;
 pub(crate) use denial::Denial;
-pub(crate) use service_account_token::authenticate as authenticate_service_account;
+
+/// The Console caller a bearer token stands for, when it is a live service account token or a
+/// live host session.
+pub(crate) fn authenticate_token(
+    kv: &DurableKv,
+    token: &str,
+    headers: &axum::http::HeaderMap,
+) -> Option<AuthContext> {
+    service_account_token::authenticate(kv, token, headers)
+        .or_else(|| host_identity::authenticate(kv, token, headers))
+}
 
 /// What a request acts on. Most checks are against the organisation's collection of the
 /// permission's resource type; a decision about one record names it and its owner.

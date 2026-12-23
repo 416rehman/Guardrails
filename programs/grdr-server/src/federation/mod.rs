@@ -16,6 +16,11 @@ mod enrol_rules_api;
 #[cfg(test)]
 mod enrol_rules_tests;
 mod enrol_validate;
+mod host_exchange;
+#[cfg(test)]
+mod host_identity_tests;
+mod host_keys;
+mod host_trust_api;
 mod id_jag;
 mod instances;
 mod instances_ops;
@@ -63,6 +68,7 @@ use crate::http_routes::{
     RouteTableError, binding_from_table, ids_from_table, mount_owner_routes,
 };
 
+pub use host_keys::HostKeyCache;
 #[cfg(test)]
 pub(crate) use mcp_access::TEST_SPONSOR;
 pub use persist::load_limits;
@@ -211,6 +217,18 @@ pub fn try_protected_routes(state: FederationState) -> Result<Router<()>, RouteT
         .route(
             "/grdr.api.identity.v1alpha1.IdentityService/RemoveTrustAnchor",
             post(trust_anchors::remove_trust_anchor),
+        )
+        .route(
+            "/grdr.api.identity.v1alpha1.IdentityService/RegisterHostTrust",
+            post(host_trust_api::register_host_trust),
+        )
+        .route(
+            "/grdr.api.identity.v1alpha1.IdentityService/ListHostTrusts",
+            post(host_trust_api::list_host_trusts),
+        )
+        .route(
+            "/grdr.api.identity.v1alpha1.IdentityService/WithdrawHostTrust",
+            post(host_trust_api::withdraw_host_trust),
         )
         .route(
             "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",

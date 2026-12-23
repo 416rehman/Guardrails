@@ -227,6 +227,7 @@ fn build_federation_state(
         app,
         runtime: Arc::new(RwLock::new(rt)),
         ledger,
+        host_keys: super::HostKeyCache::default(),
         enrol_limiter,
         trusted_proxies: Arc::default(),
         state_dir,

@@ -220,7 +220,7 @@ impl WorkloadTrustAnchor {
     }
 }
 
-async fn fetch(url: &str) -> Result<Vec<u8>, FedError> {
+pub(super) async fn fetch(url: &str) -> Result<Vec<u8>, FedError> {
     let policy = EgressPolicy::embedded()
         .map_err(|_| lookup_failed())?
         .with_max_response_bytes_cap(MAX_OIDC_DOCUMENT_BYTES);
