@@ -477,6 +477,7 @@ async fn checkin_keeps_server_owned_install_profile_and_rejects_unknown_tag() {
                 last_refusal: None,
                 server_tls: None,
                 leaving: false,
+                inventory_delta: None,
             },
             now,
         )
@@ -508,6 +509,7 @@ async fn checkin_keeps_server_owned_install_profile_and_rejects_unknown_tag() {
                 last_refusal: None,
                 server_tls: None,
                 leaving: false,
+                inventory_delta: None,
             },
             now,
         )
@@ -551,6 +553,7 @@ async fn checkin_keeps_server_owned_install_profile_and_rejects_unknown_tag() {
                 last_refusal: None,
                 server_tls: None,
                 leaving: false,
+                inventory_delta: None,
             },
             now,
         )
@@ -577,6 +580,7 @@ async fn checkin_keeps_server_owned_install_profile_and_rejects_unknown_tag() {
                 last_refusal: None,
                 server_tls: None,
                 leaving: false,
+                inventory_delta: None,
             },
             now,
         )

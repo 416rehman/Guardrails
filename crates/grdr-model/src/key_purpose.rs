@@ -61,6 +61,8 @@ key_purposes! {
     Receipt => "receipt", FleetDelegable;
     /// Deployment-role organisation intel packs (capped at Ask).
     OrgIntel => "org-intel", FleetDelegable;
+    /// Runtime agent catalogue packs.
+    CataloguePack => "catalogue-pack", FleetDelegable;
     /// Organisation-role organisation intel packs (up to Block, operator-pinned).
     OrgIntelOrganisation => "org-intel-organisation", DeviceLocal;
     /// The certificate chain and signature of a fleet check-in reply.
@@ -315,6 +317,7 @@ mod tests {
             KeyPurpose::Grant,
             KeyPurpose::Receipt,
             KeyPurpose::OrgIntel,
+            KeyPurpose::CataloguePack,
             KeyPurpose::CheckinReply,
             KeyPurpose::UpdateCommand,
         ] {
