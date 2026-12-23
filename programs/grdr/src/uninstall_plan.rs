@@ -59,6 +59,8 @@ struct Windows {
     home_roots: Vec<PathBuf>,
     product_code_key: String,
     product_code_value: String,
+    /// The updater command that removes the journal key; its program sits beside this one.
+    journal_key_command: Vec<String>,
 }
 
 /// One action of a removal. Only `Command` can fail without stopping the rest when `tolerate`.
@@ -113,6 +115,11 @@ pub(crate) fn parse_manifest(text: &str) -> Result<Manifest, String> {
         return Err(
             "GRDR-UNINSTALL-0005: Windows service stop wait timeout and poll interval must be greater than zero"
                 .to_owned(),
+        );
+    }
+    if parsed.windows.journal_key_command.is_empty() {
+        return Err(
+            "GRDR-UNINSTALL-0005: the Windows journal key command must name a program".to_owned(),
         );
     }
     if parsed.windows.service_stop_poll_ms > parsed.windows.service_stop_timeout_ms {
@@ -225,6 +232,9 @@ impl Manifest {
             });
         }
         if !opts.keep_data {
+            if let Some((program, args)) = w.journal_key_command.split_first() {
+                steps.push(tolerated(program, args.to_vec()));
+            }
             steps.extend(trees(opts.data_dirs.iter()));
         }
         if !opts.package_removal {
@@ -404,6 +414,47 @@ mod tests {
                 assert!(matches!(steps.last(), Some(Step::RemoveMsi { .. })));
             }
         }
+    }
+
+    #[test]
+    fn windows_removes_the_journal_key_after_the_stop_and_before_any_data_goes() {
+        let m = manifest().expect("manifest");
+        for package_removal in [false, true] {
+            let steps = m.plan(PlatformKind::Windows, &opts(false, package_removal));
+            let key = steps
+                .iter()
+                .position(|s| {
+                    matches!(
+                        s,
+                        Step::Command { program, args, tolerate: true }
+                        if program == "grdr-updater.exe"
+                            && args.first().map(String::as_str) == Some("remove-journal-key")
+                    )
+                })
+                .expect("journal key step");
+            let last_wait = steps
+                .iter()
+                .rposition(|s| matches!(s, Step::WaitServiceStopped { .. }))
+                .expect("service wait");
+            let first_tree = steps
+                .iter()
+                .position(|s| matches!(s, Step::RemoveTree(_)))
+                .expect("tree removal step");
+            assert!(
+                last_wait < key && key < first_tree,
+                "package_removal={package_removal}"
+            );
+        }
+    }
+
+    #[test]
+    fn keeping_data_keeps_the_journal_key() {
+        let steps = manifest()
+            .expect("manifest")
+            .plan(PlatformKind::Windows, &opts(true, true));
+        assert!(!steps.iter().any(
+            |s| matches!(s, Step::Command { args, .. } if args.iter().any(|a| a == "remove-journal-key"))
+        ));
     }
 
     #[test]

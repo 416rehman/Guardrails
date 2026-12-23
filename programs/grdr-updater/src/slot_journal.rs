@@ -7,13 +7,13 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use grdr_crypto::SigningKeypair;
 pub use grdr_model::update::UpdateAuthority;
 use grdr_update::{SlotState, UpdateSlot};
 use serde::{Deserialize, Serialize};
 
 use crate::error::UpdaterError;
 use crate::fs_safe::{atomic_write_bytes, read_bounded_bytes};
+use crate::journal_signer::JournalSigner;
 use crate::limits::limits;
 use crate::signed_state::{SLOT_JOURNAL_FILE, verify_seal};
 
@@ -118,7 +118,7 @@ pub(crate) fn sync_slot_state_floor(journal: &mut SlotJournal) {
 /// Read `slots.journal.json` and check its seal against the journal key.
 fn open_sealed_journal(
     journal_path: &Path,
-    journal_signer: &SigningKeypair,
+    journal_signer: &JournalSigner,
 ) -> Result<SlotJournal, UpdaterError> {
     let raw = read_bounded_bytes(journal_path, limits()?.max_slot_journal_bytes)?;
     let envelope: SignedSlotJournal =
@@ -138,7 +138,7 @@ fn open_sealed_journal(
 
 pub(crate) fn verify_slot_journal_file(
     journal_path: &Path,
-    journal_signer: &SigningKeypair,
+    journal_signer: &JournalSigner,
 ) -> Result<(), UpdaterError> {
     open_sealed_journal(journal_path, journal_signer).map(drop)
 }
@@ -146,7 +146,7 @@ pub(crate) fn verify_slot_journal_file(
 pub(crate) fn load_verified_journal(
     journal_path: &Path,
     authority: UpdateAuthority,
-    journal_signer: &SigningKeypair,
+    journal_signer: &JournalSigner,
 ) -> Result<SlotJournal, UpdaterError> {
     let journal = open_sealed_journal(journal_path, journal_signer)?;
     if journal.authority != authority {
@@ -181,13 +181,21 @@ pub(crate) fn load_verified_journal(
 
 pub(crate) fn persist_signed_journal(
     journal_path: &Path,
-    journal_signer: &SigningKeypair,
+    journal_signer: &JournalSigner,
     journal: &SlotJournal,
 ) -> Result<(), UpdaterError> {
+    atomic_write_bytes(journal_path, &sign_journal(journal_signer, journal)?)
+}
+
+/// The signed journal file contents, built without touching disk.
+pub(crate) fn sign_journal(
+    journal_signer: &JournalSigner,
+    journal: &SlotJournal,
+) -> Result<Vec<u8>, UpdaterError> {
     let canonical = serde_json::to_vec(journal).map_err(|e| UpdaterError::Io {
         detail: format!("failed to canonicalize slot journal: {e}"),
     })?;
-    let signature_b64 = journal_signer.sign_bytes(SLOT_JOURNAL_DOMAIN, &canonical);
+    let signature_b64 = journal_signer.sign_bytes(SLOT_JOURNAL_DOMAIN, &canonical)?;
     let envelope = SignedSlotJournal {
         journal: journal.clone(),
         key_id: journal_signer.key_id().to_string(),
@@ -196,7 +204,7 @@ pub(crate) fn persist_signed_journal(
     let encoded = serde_json::to_vec_pretty(&envelope).map_err(|e| UpdaterError::Io {
         detail: format!("failed to encode slot journal: {e}"),
     })?;
-    atomic_write_bytes(journal_path, &encoded)
+    Ok(encoded)
 }
 
 pub(crate) fn initial_slot_journal(

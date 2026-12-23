@@ -85,6 +85,8 @@ pub(crate) fn handle_local_status(
             let mut device_key = g.device_keystore.report();
             device_key.fallback_reason = device_key.fallback_reason.map(|r| scrub_p8_text(&r));
             let key_custody_tier = device_key.custody_tier.as_str();
+            let (updater_journal_key, updater_journal_key_error) =
+                crate::status_projection::project_updater_journal_key(&g);
             if let Some(ref mut s) = update_status
                 && s.missing_root_reason.is_none()
             {
@@ -112,6 +114,8 @@ pub(crate) fn handle_local_status(
                 "sensors": g.sensors,
                 "device_key": device_key,
                 "key_custody_tier": key_custody_tier,
+                "updater_journal_key": updater_journal_key,
+                "updater_journal_key_error": updater_journal_key_error,
                 "identity_signing_custody": "software-file",
                 "update_authority": g.update_authority.as_str(),
                 "update_status": update_status,

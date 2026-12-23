@@ -14,7 +14,7 @@ use jiff::Timestamp;
 use crate::DaemonError;
 use crate::child_loop::retire_slot;
 use crate::state::DaemonState;
-use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild};
+use crate::supervisor::{ChildRole, RestartSpec};
 
 pub(crate) struct UplinkArgSpec<'a> {
     pub state_dir: &'a Path,
@@ -175,7 +175,7 @@ pub(crate) fn build_updater_args(
         }
     };
 
-    let updater_root = state_dir.join("updater-slots");
+    let updater_root = state_dir.join(grdr_wire::data_dirs::UPDATER_STATE_LEAF);
     let mut args = vec![
         "daemon-worker".to_string(),
         "--state-root".to_string(),
@@ -251,6 +251,7 @@ pub(crate) fn reconcile_updater_child(
 ) {
     let Some(bin_path) = updater_bin else {
         retire_slot(&state.updater_child);
+        crate::runtime_loops::retire_updater_status(state);
         return;
     };
     #[cfg_attr(not(windows), allow(unused_mut))]
@@ -259,6 +260,7 @@ pub(crate) fn reconcile_updater_child(
         Err(err) => {
             tracing::warn!(error = %err, "refusing invalid deployment_id on updater reconcile");
             retire_slot(&state.updater_child);
+            crate::runtime_loops::retire_updater_status(state);
             return;
         }
     };
@@ -284,12 +286,7 @@ pub(crate) fn reconcile_updater_child(
         slot.retry_not_before_s = 0;
         new_spec
     };
-    if let Ok(child) = SupervisedChild::spawn(&updated_spec, now)
-        && let Ok(mut slot) = state.updater_child.lock()
-    {
-        slot.last_ladder_rung = child.ladder.rung();
-        slot.child = Some(child);
-    }
+    crate::runtime_loops::spawn_updater_into_slot(state, updated_spec, now);
 }
 
 #[cfg(test)]

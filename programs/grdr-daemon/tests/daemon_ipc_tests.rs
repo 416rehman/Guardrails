@@ -6,10 +6,12 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::error::Error;
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use grdr_crypto::{SigningKeypair, load_or_create_keypair};
@@ -44,8 +46,7 @@ use grdr_wire::peer_auth::{ClientIdentityPolicy, Evidence, OsPeerClaims, Profile
 use jiff::Timestamp;
 use prost::Message;
 use support::{
-    built_sibling_exe, open_daemon_sealed_snapshot_store, stage_trusted_test_bin,
-    stage_trusted_test_bin_as,
+    open_daemon_sealed_snapshot_store, stage_trusted_test_bin, stage_trusted_test_bin_as,
 };
 
 /// One staged engine copy at a time: each copy is a full debug binary, and the test root may be
@@ -54,6 +55,112 @@ static STAGED_ENGINE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const SAMPLE_INTEL_PACK_JSON: &str =
     include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
 const DAEMON_LOG_TAIL_LINES: usize = 40;
+static SIBLING_BUILDS: OnceLock<SiblingBuildCache> = OnceLock::new();
+static HOST_TPM_LOCK: Mutex<()> = Mutex::new(());
+const PREBUILT_SIBLINGS: [&str; 4] = ["grdr-engine", "grdr-hook", "grdr-uplink", "grdr-updater"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SiblingCargoProfile {
+    Dev,
+    Release,
+    Custom(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SiblingBuildPlan {
+    exe: PathBuf,
+    target_dir: Option<PathBuf>,
+    target_triple: Option<String>,
+    profile: SiblingCargoProfile,
+}
+
+type SiblingBuildCell = Arc<OnceLock<Result<PathBuf, String>>>;
+
+#[derive(Default)]
+struct SiblingBuildCache {
+    build_lock: Mutex<()>,
+    builds: Mutex<BTreeMap<String, SiblingBuildCell>>,
+}
+
+impl SiblingBuildCache {
+    fn cell(&self, package: &str) -> Result<SiblingBuildCell, String> {
+        let mut map = self
+            .builds
+            .lock()
+            .map_err(|_| "sibling build cache mutex poisoned".to_string())?;
+        Ok(Arc::clone(
+            map.entry(package.to_owned())
+                .or_insert_with(|| Arc::new(OnceLock::new())),
+        ))
+    }
+
+    fn get_or_build(
+        &self,
+        package: &str,
+        build: impl FnOnce() -> Result<PathBuf, String>,
+    ) -> Result<PathBuf, String> {
+        let cell = self.cell(package)?;
+        if let Some(cached) = cell.get() {
+            return cached.clone();
+        }
+        let _lock = self
+            .build_lock
+            .lock()
+            .map_err(|_| "sibling build lock poisoned".to_string())?;
+        cell.get_or_init(build).clone()
+    }
+}
+
+struct UpdaterStateGuard {
+    updater_exe: PathBuf,
+    updater_state_root: PathBuf,
+}
+
+impl UpdaterStateGuard {
+    fn new(updater_exe: PathBuf, state_dir: &Path) -> Self {
+        Self {
+            updater_exe,
+            updater_state_root: state_dir.join(grdr_wire::data_dirs::UPDATER_STATE_LEAF),
+        }
+    }
+
+    fn cleanup(&self) -> Result<i32, Box<dyn Error>> {
+        for attempt in 0..20 {
+            let output = Command::new(&self.updater_exe)
+                .args([
+                    "remove-journal-key",
+                    "--install-profile",
+                    "user",
+                    "--state-root",
+                ])
+                .arg(&self.updater_state_root)
+                .env_remove("GRDR_TEST_JOURNAL_KEY_STORE")
+                .output()?;
+            let code = output.status.code().unwrap_or(-1);
+            if output.status.success() || code == 5 {
+                return Ok(code);
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if attempt < 19 && stderr.contains("GRDR-UPDATER-0022") {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            return Err(format!(
+                "grdr-updater remove-journal-key failed ({}): {}",
+                output.status,
+                stderr.trim()
+            )
+            .into());
+        }
+        Err("grdr-updater remove-journal-key timed out waiting for state lock".into())
+    }
+}
+
+impl Drop for UpdaterStateGuard {
+    fn drop(&mut self) {
+        let _ = self.cleanup();
+    }
+}
 
 struct ChildGuard(Child);
 
@@ -271,6 +378,57 @@ fn wait_for_engine_alive_for_daemon(
     }
     Err(format!(
         "live grdr-engine did not become ready (last={last_status}); stderr:\n{}",
+        read_log_tail(stderr_log)
+    )
+    .into())
+}
+
+fn wait_for_updater_alive_for_daemon(
+    local_ep: &str,
+    daemon: &mut Child,
+    stderr_log: &std::path::Path,
+) -> Result<(), Box<dyn Error>> {
+    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
+    let mut last_status = "updater_alive=false".to_owned();
+    while std::time::Instant::now() < deadline {
+        if let Ok(Some(exit)) = daemon.try_wait() {
+            return Err(format!(
+                "daemon exited early ({exit}) while waiting for updater readiness; stderr:\n{}",
+                read_log_tail(stderr_log)
+            )
+            .into());
+        }
+        match query_status_json_and_health(local_ep, 1) {
+            Ok((_, health)) if health.updater_alive => return Ok(()),
+            Ok((doc, health)) => {
+                let err_code = doc
+                    .get("updater_journal_key_error")
+                    .and_then(serde_json::Value::as_str);
+                if let Some(code) = err_code
+                    && matches!(
+                        code,
+                        "GRDR-UPDATER-0014" | "GRDR-UPDATER-0015" | "GRDR-UPDATER-0016"
+                    )
+                {
+                    return Err(format!(
+                        "grdr-updater hit fatal start error {code}; stderr:\n{}",
+                        read_log_tail(stderr_log)
+                    )
+                    .into());
+                }
+                last_status = format!(
+                    "updater_alive=false updater_journal_key_error={err_code:?} degraded_reason={}",
+                    health.degraded_reason
+                );
+            }
+            Err(err) => {
+                last_status = err.to_string();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(format!(
+        "live grdr-updater did not become ready (last={last_status}); stderr:\n{}",
         read_log_tail(stderr_log)
     )
     .into())
@@ -585,14 +743,7 @@ fn engine_asks_for_a_relative_read_by_its_resolved_path() {
 /// `approvals::tests::an_approved_relative_read_matches_its_resolved_retry` covers the retry.
 fn run_relative_read_checks(root: &std::path::Path, pid: u32) -> Result<(), Box<dyn Error>> {
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
-    let Some(engine_exe) = daemon_exe
-        .parent()
-        .map(|p| p.join(format!("grdr-engine{}", std::env::consts::EXE_SUFFIX)))
-        .filter(|p| p.is_file())
-    else {
-        eprintln!("grdr-engine is not built beside grdr-daemon; relative read check skipped");
-        return Ok(());
-    };
+    let engine_exe = built_sibling_exe("grdr-engine")?;
     let bin_dir = staged_bin_dir(pid);
     let _ = std::fs::remove_dir_all(&bin_dir);
     let _bin_guard = TempDirGuard::new(bin_dir.clone());
@@ -1539,14 +1690,7 @@ fn daemon_protected_accepts_packaging_flags_and_status_reports_hostname_discover
 fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
     let _turn = staged_engine_turn();
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
-    let Some(engine_exe) = daemon_exe
-        .parent()
-        .map(|p| p.join(format!("grdr-engine{}", std::env::consts::EXE_SUFFIX)))
-        .filter(|p| p.is_file())
-    else {
-        // Standalone `-p grdr-daemon` invocation without prior `grdr-engine` binary build.
-        return;
-    };
+    let engine_exe = built_sibling_exe("grdr-engine").expect("grdr-engine binary");
     let base_id = std::process::id().saturating_add(720_000);
     let root = test_root_dir(base_id);
     let _ = std::fs::remove_dir_all(&root);
@@ -2247,10 +2391,186 @@ impl EnrolmentFixture {
     }
 }
 
+/// `cargo test -p grdr-daemon` does not rebuild sibling binaries, so `built_sibling_exe`
+/// compiles each needed package once per test process against the daemon's target dir.
 /// `cargo test -p grdr-daemon` does not build the sibling `grdr-uplink`, so build it next to the
 /// daemon when it is missing. A build that fails fails the test.
 fn built_uplink_exe() -> Result<PathBuf, Box<dyn Error>> {
     built_sibling_exe("grdr-uplink")
+}
+
+fn same_dir_path(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => a == b,
+    }
+}
+
+fn explicit_target_dir(
+    profile_parent: &Path,
+    env_build_target: Option<&OsStr>,
+) -> Result<PathBuf, String> {
+    match env_build_target.filter(|val| !val.is_empty()) {
+        Some(triple) if profile_parent.file_name() == Some(triple) => profile_parent
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| "target-triple directory has no target dir".to_string()),
+        _ => Ok(profile_parent.to_path_buf()),
+    }
+}
+
+fn resolve_sibling_build_plan(
+    daemon_exe: &Path,
+    package: &str,
+    env_target_dir: Option<&OsStr>,
+    env_build_target: Option<&OsStr>,
+) -> Result<SiblingBuildPlan, String> {
+    let bin_dir = daemon_exe
+        .parent()
+        .ok_or_else(|| "daemon binary has no directory".to_string())?;
+    let exe = bin_dir.join(format!("{package}{}", std::env::consts::EXE_SUFFIX));
+    let profile_name = bin_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "daemon binary directory has no profile name".to_string())?;
+    let profile = match profile_name {
+        "debug" => SiblingCargoProfile::Dev,
+        "release" => SiblingCargoProfile::Release,
+        other => SiblingCargoProfile::Custom(other.to_owned()),
+    };
+    let profile_parent = bin_dir
+        .parent()
+        .ok_or_else(|| "daemon binary directory has no target dir".to_string())?;
+
+    let (target_dir, target_triple) = match env_target_dir.filter(|val| !val.is_empty()) {
+        Some(td) => {
+            let td_path = Path::new(td);
+            if same_dir_path(profile_parent, td_path) {
+                (None, None)
+            } else if profile_parent
+                .parent()
+                .is_some_and(|grandparent| same_dir_path(grandparent, td_path))
+            {
+                let triple = profile_parent
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_owned);
+                (None, triple)
+            } else {
+                (
+                    Some(explicit_target_dir(profile_parent, env_build_target)?),
+                    None,
+                )
+            }
+        }
+        None => (
+            Some(explicit_target_dir(profile_parent, env_build_target)?),
+            None,
+        ),
+    };
+
+    Ok(SiblingBuildPlan {
+        exe,
+        target_dir,
+        target_triple,
+        profile,
+    })
+}
+
+fn sibling_cargo_args(
+    plan: &SiblingBuildPlan,
+    package: &str,
+    features: &[&str],
+    disable_rustc_wrapper: bool,
+) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![
+        "build".into(),
+        "--locked".into(),
+        "-p".into(),
+        package.into(),
+        "--bin".into(),
+        package.into(),
+    ];
+    if disable_rustc_wrapper {
+        args.push("--config".into());
+        args.push("build.rustc-wrapper=\"\"".into());
+    }
+    if let Some(target_dir) = &plan.target_dir {
+        args.push("--target-dir".into());
+        args.push(target_dir.as_os_str().to_os_string());
+    }
+    if let Some(triple) = &plan.target_triple {
+        args.push("--target".into());
+        args.push(triple.into());
+    }
+    match &plan.profile {
+        SiblingCargoProfile::Dev => {}
+        SiblingCargoProfile::Release => args.push("--release".into()),
+        SiblingCargoProfile::Custom(profile) => {
+            args.push("--profile".into());
+            args.push(profile.into());
+        }
+    }
+    if !features.is_empty() {
+        args.push("--features".into());
+        args.push(features.join(",").into());
+    }
+    args
+}
+
+fn sibling_package_features(package: &str) -> Vec<&'static str> {
+    let mut features = Vec::new();
+    // Preserve grdr-updater's test-build feature set so shared Cargo target dirs do not clobber
+    // CARGO_BIN_EXE_grdr-updater between grdr-daemon and grdr-updater test suites.
+    if package == "grdr-updater" {
+        features.push("test-journal-key-store");
+        if cfg!(feature = "fips") {
+            features.push("fips");
+        }
+    }
+    features
+}
+
+fn build_sibling_exe_uncached(package: &str) -> Result<PathBuf, String> {
+    let env_target_dir = std::env::var_os("CARGO_TARGET_DIR");
+    let env_build_target = std::env::var_os("CARGO_BUILD_TARGET");
+    let plan = resolve_sibling_build_plan(
+        Path::new(env!("CARGO_BIN_EXE_grdr-daemon")),
+        package,
+        env_target_dir.as_deref(),
+        env_build_target.as_deref(),
+    )?;
+    let features = sibling_package_features(package);
+    let disable_rustc_wrapper = std::env::var_os("GRDR_NO_KACHE").is_some_and(|val| val == "1");
+    let args = sibling_cargo_args(&plan, package, &features, disable_rustc_wrapper);
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = Command::new(cargo)
+        .args(&args)
+        .output()
+        .map_err(|err| format!("invoking cargo build for {package}: {err}"))?;
+    if !output.status.success() || !plan.exe.is_file() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "building {package} failed ({}): {}",
+            output.status,
+            stderr.trim()
+        ));
+    }
+    Ok(plan.exe)
+}
+
+fn built_sibling_exe(package: &str) -> Result<PathBuf, Box<dyn Error>> {
+    let cache = SIBLING_BUILDS.get_or_init(SiblingBuildCache::default);
+    let mut requested = None;
+    for sibling in PREBUILT_SIBLINGS {
+        let built = cache.get_or_build(sibling, || build_sibling_exe_uncached(sibling));
+        if sibling == package {
+            requested = Some(built);
+        }
+    }
+    requested
+        .unwrap_or_else(|| cache.get_or_build(package, || build_sibling_exe_uncached(package)))
+        .map_err(Into::into)
 }
 
 impl Drop for EnrolmentFixture {
@@ -2396,19 +2716,9 @@ fn run_daemon_self_test_and_dacl_checks() -> Result<(), Box<dyn Error>> {
 fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     let _turn = staged_engine_turn();
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
-    let bin_dir = daemon_exe.parent();
-    let engine_exe = bin_dir
-        .map(|p| p.join(format!("grdr-engine{}", std::env::consts::EXE_SUFFIX)))
-        .filter(|p| p.is_file());
-    let hook_exe = bin_dir
-        .map(|p| p.join(format!("grdr-hook{}", std::env::consts::EXE_SUFFIX)))
-        .filter(|p| p.is_file());
-    let uplink_exe = bin_dir
-        .map(|p| p.join(format!("grdr-uplink{}", std::env::consts::EXE_SUFFIX)))
-        .filter(|p| p.is_file());
-    let updater_exe = bin_dir
-        .map(|p| p.join(format!("grdr-updater{}", std::env::consts::EXE_SUFFIX)))
-        .filter(|p| p.is_file());
+    let engine_exe = built_sibling_exe("grdr-engine")?;
+    let hook_exe = built_sibling_exe("grdr-hook")?;
+    let uplink_exe = built_sibling_exe("grdr-uplink")?;
 
     let id = std::process::id();
     let root = test_root_dir(id);
@@ -2429,6 +2739,8 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     );
     std::fs::create_dir_all(&root)?;
     let daemon_stderr_log = root.join("daemon-e2e.stderr");
+    let staged_engine = stage_trusted_test_bin(&test_bin_dir, &engine_exe)?;
+    let staged_uplink = stage_trusted_test_bin(&test_bin_dir, &uplink_exe)?;
     let mut cmd = Command::new(&daemon_exe);
     cmd.args(["--profile", "user", "--data-dir"])
         .arg(&data_dir)
@@ -2438,28 +2750,18 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         .args(["--local-endpoint", &local_ep])
         .args(["--sensor-ingest-endpoint", &ingest_ep])
         .args(["--pinned-key", &grant_pin])
+        .args(["--engine-bin"])
+        .arg(&staged_engine)
+        .args(["--uplink-bin"])
+        .arg(&staged_uplink)
         .stdout(Stdio::null())
         .stderr(Stdio::from(std::fs::File::create(&daemon_stderr_log)?));
-    if let Some(ref eng) = engine_exe {
-        let staged = stage_trusted_test_bin(&test_bin_dir, eng)?;
-        cmd.args(["--engine-bin"]).arg(staged);
-    }
-    if let Some(ref up) = uplink_exe {
-        let staged = stage_trusted_test_bin(&test_bin_dir, up)?;
-        cmd.args(["--uplink-bin"]).arg(staged);
-    }
-    if let Some(ref upd) = updater_exe {
-        let staged = stage_trusted_test_bin(&test_bin_dir, upd)?;
-        cmd.args(["--updater-bin"]).arg(staged);
-    }
     let mut _daemon = ChildGuard(cmd.spawn()?);
 
     let decide_addr = endpoint_to_addr(&decide_ep);
     let local_addr = endpoint_to_addr(&local_ep);
 
-    if engine_exe.is_some() {
-        wait_for_engine_alive_for_daemon(&local_ep, &mut _daemon.0, &daemon_stderr_log)?;
-    }
+    wait_for_engine_alive_for_daemon(&local_ep, &mut _daemon.0, &daemon_stderr_log)?;
 
     // 1. Live DecideRequest -> DecideAck + DecideVerdict over OS IPC.
     let mut chan = connect_and_open_for_daemon(
@@ -2498,12 +2800,12 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     let Some(WirePayload::DecideVerdict(verdict)) = second.payload else {
         return Err("expected DecideVerdict frame after DecideAck".into());
     };
-    let expected_non_allow = verdict.verdict == WireVerdict::Block as i32
-        || (engine_exe.is_some() && verdict.verdict == WireVerdict::Ask as i32);
+    let expected_non_allow =
+        verdict.verdict == WireVerdict::Block as i32 || verdict.verdict == WireVerdict::Ask as i32;
     if !expected_non_allow || !verdict.audit_fsynced {
         return Err(format!("expected fsynced enforcement verdict, got {verdict:?}").into());
     }
-    if engine_exe.is_some() && verdict.floor_fallback {
+    if verdict.floor_fallback {
         return Err(
             format!("expected live engine verdict, got floor fallback: {verdict:?}").into(),
         );
@@ -3078,45 +3380,42 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     }
 
     // 4. Live grdr-hook subprocess check against running grdr-daemon.
-    if let Some(hook) = hook_exe {
-        let mut hcmd = Command::new(hook)
-            .args(["--agent", "claude-code", "--state-dir"])
-            .arg(&state_dir)
-            .args(["--socket", &decide_ep])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        if let Some(mut stdin) = hcmd.stdin.take() {
-            stdin.write_all(
-                br#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf /etc"},"session_id":"hook-e2e"}"#,
-            )?;
-        }
-        let out = hcmd.wait_with_output()?;
-        // Claude Code declares block_signal: reply, so denials return exit 0 with a deny JSON reply.
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        if out.status.code() != Some(0) {
-            return Err(format!(
-                "expected live grdr-hook exit 0 with deny reply, got {:?}: {stdout}",
-                out.status.code()
-            )
-            .into());
-        }
-        let reply: serde_json::Value = serde_json::from_slice(&out.stdout)
-            .map_err(|e| format!("invalid grdr-hook JSON reply ({e}): {stdout}"))?;
-        let decision = reply
-            .get("hookSpecificOutput")
-            .and_then(|v| v.get("permissionDecision"))
-            .and_then(serde_json::Value::as_str);
-        if decision != Some("deny") {
-            return Err(format!(
-                "expected permissionDecision=deny from live grdr-hook, got {reply}"
-            )
-            .into());
-        }
-        if out.stderr.is_empty() {
-            return Err("expected live grdr-hook denial reason on stderr".into());
-        }
+    let mut hcmd = Command::new(&hook_exe)
+        .args(["--agent", "claude-code", "--state-dir"])
+        .arg(&state_dir)
+        .args(["--socket", &decide_ep])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = hcmd.stdin.take() {
+        stdin.write_all(
+            br#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf /etc"},"session_id":"hook-e2e"}"#,
+        )?;
+    }
+    let out = hcmd.wait_with_output()?;
+    // Claude Code declares block_signal: reply, so denials return exit 0 with a deny JSON reply.
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if out.status.code() != Some(0) {
+        return Err(format!(
+            "expected live grdr-hook exit 0 with deny reply, got {:?}: {stdout}",
+            out.status.code()
+        )
+        .into());
+    }
+    let reply: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("invalid grdr-hook JSON reply ({e}): {stdout}"))?;
+    let decision = reply
+        .get("hookSpecificOutput")
+        .and_then(|v| v.get("permissionDecision"))
+        .and_then(serde_json::Value::as_str);
+    if decision != Some("deny") {
+        return Err(
+            format!("expected permissionDecision=deny from live grdr-hook, got {reply}").into(),
+        );
+    }
+    if out.stderr.is_empty() {
+        return Err("expected live grdr-hook denial reason on stderr".into());
     }
 
     drop(_daemon);
@@ -3238,6 +3537,40 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn is_windows_tpm_not_ready_fail_closed(
+    local_ep: &str,
+    daemon: &mut Child,
+    stderr_log: &std::path::Path,
+) -> Result<bool, Box<dyn Error>> {
+    if daemon.try_wait()?.is_some() {
+        return Ok(false);
+    }
+    let (doc, health) = query_status_json_and_health(local_ep, 1)?;
+    let err_code = doc
+        .get("updater_journal_key_error")
+        .and_then(serde_json::Value::as_str);
+    let key_is_null = doc
+        .get("updater_journal_key")
+        .is_some_and(serde_json::Value::is_null);
+    let stderr_has_not_ready = read_log_tail(stderr_log)
+        .to_ascii_lowercase()
+        .contains("0x80090030");
+    Ok(!health.updater_alive
+        && err_code == Some("GRDR-UPDATER-0021")
+        && key_is_null
+        && stderr_has_not_ready)
+}
+
+#[cfg(not(windows))]
+fn is_windows_tpm_not_ready_fail_closed(
+    _local_ep: &str,
+    _daemon: &mut Child,
+    _stderr_log: &std::path::Path,
+) -> Result<bool, Box<dyn Error>> {
+    Ok(false)
+}
+
 #[test]
 fn local_update_status_and_handover_flag_fail_closed() {
     let res = run_local_update_status_and_handover_checks();
@@ -3246,6 +3579,10 @@ fn local_update_status_and_handover_flag_fail_closed() {
 
 fn run_local_update_status_and_handover_checks() -> Result<(), Box<dyn Error>> {
     let _turn = staged_engine_turn();
+    // Serialize host TPM probes with daemon_surfaces_updater_start_error_in_status_and_keeps_running.
+    let _tpm_lock = HOST_TPM_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = RunRoot::create()?;
     let data_dir = root.path.join("data");
     let state_dir = root.path.join("state");
@@ -3307,6 +3644,12 @@ fn run_local_update_status_and_handover_checks() -> Result<(), Box<dyn Error>> {
         .into());
     }
 
+    if let Err(err) = wait_for_updater_alive_for_daemon(&local, &mut _daemon.0, &stderr_log) {
+        if is_windows_tpm_not_ready_fail_closed(&local, &mut _daemon.0, &stderr_log)? {
+            return Ok(());
+        }
+        return Err(err);
+    }
     let mut lchan = connect_and_open_for_daemon(
         &local_addr,
         EndpointServiceKind::Local,
@@ -3342,7 +3685,8 @@ fn run_local_update_status_and_handover_checks() -> Result<(), Box<dyn Error>> {
     }
     if snapshot.active_slot.as_deref() != Some("slot_a") || snapshot.active_binary_path.is_some() {
         return Err(format!(
-            "expected initial unpopulated slot_a snapshot without fake slot binary: {snapshot:?}"
+            "expected initial unpopulated slot_a snapshot without fake slot binary: {snapshot:?}; stderr:\n{}",
+            read_log_tail(&stderr_log)
         )
         .into());
     }
@@ -3794,6 +4138,224 @@ fn test_client_policy() -> Result<ClientIdentityPolicy, Box<dyn Error>> {
         require_start_time_before_connect: true,
         require_kernel_peer_token: true,
     })
+}
+
+#[test]
+fn daemon_surfaces_updater_start_error_in_status_and_keeps_running() {
+    let updater_src = built_sibling_exe("grdr-updater").expect("grdr-updater binary");
+    let _tpm_lock = HOST_TPM_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let pid = std::process::id().saturating_add(900_000);
+    let root = test_root_dir(pid);
+    let _ = std::fs::remove_dir_all(&root);
+    let _root_guard = TempDirGuard::new(root.clone());
+    let updater_exe =
+        stage_trusted_test_bin(&root.join("bin"), &updater_src).expect("stage updater");
+    let state_dir = root.join("state");
+    let _updater_guard = UpdaterStateGuard::new(updater_exe.clone(), &state_dir);
+    let slots_dir = state_dir.join(grdr_wire::data_dirs::UPDATER_STATE_LEAF);
+    std::fs::create_dir_all(&slots_dir).expect("create slots dir");
+    // Planting an unverified journal without a key forces GRDR-UPDATER-0014 on worker start.
+    std::fs::write(slots_dir.join("slots.journal.json"), b"{}\n").expect("seed journal");
+
+    let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, pid);
+    let _daemon = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_grdr-daemon"))
+            .args(["--profile", "user", "--data-dir"])
+            .arg(root.join("data"))
+            .args(["--state-dir"])
+            .arg(&state_dir)
+            .args(["--decide-endpoint", &decide_ep])
+            .args(["--local-endpoint", &local_ep])
+            .args(["--sensor-ingest-endpoint", &ingest_ep])
+            .args(["--updater-bin"])
+            .arg(&updater_exe)
+            .env_remove("GRDR_TEST_JOURNAL_KEY_STORE")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn daemon"),
+    );
+
+    let (doc, health) = query_status_json_and_health(&local_ep, 1).expect("status reply");
+    assert!(!health.updater_alive);
+    assert!(doc.get("updater_journal_key").is_some_and(|v| v.is_null()));
+    let err_code = doc
+        .get("updater_journal_key_error")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    assert!(
+        err_code == "GRDR-UPDATER-0014" || err_code == "GRDR-UPDATER-0021",
+        "expected updater start error code, got {doc:?}"
+    );
+}
+
+#[test]
+fn sibling_build_cache_rebuilds_once_even_when_stale_file_exists_and_synchronizes_concurrent_callers()
+ {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let run = RunRoot::create().expect("run root");
+    let stale_exe = run
+        .path
+        .join(format!("grdr-updater{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&stale_exe, b"stale-binary").expect("seed stale sibling binary");
+    assert!(stale_exe.is_file());
+
+    let cache = Arc::new(SiblingBuildCache::default());
+    let updater_builds = Arc::new(AtomicUsize::new(0));
+    let uplink_builds = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(std::sync::Barrier::new(4));
+
+    std::thread::scope(|scope| {
+        let mut updater_threads = Vec::new();
+        for _ in 0..4 {
+            let cache = Arc::clone(&cache);
+            let builds = Arc::clone(&updater_builds);
+            let gate = Arc::clone(&gate);
+            let stale_exe = stale_exe.clone();
+            updater_threads.push(scope.spawn(move || {
+                gate.wait();
+                cache.get_or_build("grdr-updater", || {
+                    builds.fetch_add(1, Ordering::SeqCst);
+                    std::fs::write(&stale_exe, b"fresh-binary")
+                        .map_err(|err| format!("write fresh binary: {err}"))?;
+                    Ok(stale_exe.clone())
+                })
+            }));
+        }
+
+        let cache_uplink = Arc::clone(&cache);
+        let builds_uplink = Arc::clone(&uplink_builds);
+        let uplink_path = run
+            .path
+            .join(format!("grdr-uplink{}", std::env::consts::EXE_SUFFIX));
+        let uplink_thread = scope.spawn(move || {
+            cache_uplink.get_or_build("grdr-uplink", || {
+                builds_uplink.fetch_add(1, Ordering::SeqCst);
+                Ok(uplink_path)
+            })
+        });
+
+        for handle in updater_threads {
+            let res = handle.join().expect("join updater thread");
+            assert_eq!(res.expect("updater build result"), stale_exe);
+        }
+        assert!(uplink_thread.join().expect("join uplink thread").is_ok());
+    });
+
+    assert_eq!(updater_builds.load(Ordering::SeqCst), 1);
+    assert_eq!(uplink_builds.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        std::fs::read(&stale_exe).expect("read rebuilt sibling"),
+        b"fresh-binary"
+    );
+
+    let cached = cache
+        .get_or_build("grdr-updater", || {
+            updater_builds.fetch_add(1, Ordering::SeqCst);
+            Ok(stale_exe.clone())
+        })
+        .expect("cached sibling build");
+    assert_eq!(cached, stale_exe);
+    assert_eq!(updater_builds.load(Ordering::SeqCst), 1);
+
+    let failed = cache.get_or_build("grdr-broken", || Err("compile error".to_string()));
+    assert_eq!(failed.expect_err("propagates failure"), "compile error");
+}
+
+#[test]
+fn resolve_sibling_build_plan_computes_target_dir_and_profile_from_bin_dir() {
+    let run = RunRoot::create().expect("run root");
+    let pool = run.path.join("pool-p0");
+    let other_pool = run.path.join("other-pool");
+    let debug_bin_dir = pool.join("debug");
+    let release_bin_dir = pool.join("release");
+    let custom_bin_dir = pool.join("ci-fast");
+    let triple_bin_dir = pool.join("x86_64-unknown-linux-gnu").join("release");
+    std::fs::create_dir_all(&debug_bin_dir).expect("debug dir");
+    std::fs::create_dir_all(&other_pool).expect("other pool dir");
+
+    let daemon_debug = debug_bin_dir.join(format!("grdr-daemon{}", std::env::consts::EXE_SUFFIX));
+    let expected_updater =
+        debug_bin_dir.join(format!("grdr-updater{}", std::env::consts::EXE_SUFFIX));
+
+    let plan_unset = resolve_sibling_build_plan(&daemon_debug, "grdr-updater", None, None)
+        .expect("plan with unset CARGO_TARGET_DIR");
+    assert_eq!(plan_unset.exe, expected_updater);
+    assert_eq!(plan_unset.target_dir.as_deref(), Some(pool.as_path()));
+    assert_eq!(plan_unset.target_triple, None);
+    assert_eq!(plan_unset.profile, SiblingCargoProfile::Dev);
+    let args_unset = sibling_cargo_args(
+        &plan_unset,
+        "grdr-updater",
+        &["test-journal-key-store"],
+        true,
+    );
+    assert!(args_unset.windows(2).any(|w| {
+        w.first().is_some_and(|flag| flag == "--target-dir")
+            && w.get(1).is_some_and(|dir| Path::new(dir) == pool)
+    }));
+    assert!(args_unset.windows(2).any(|w| {
+        w.first().is_some_and(|flag| flag == "--features")
+            && w.get(1)
+                .is_some_and(|feat| feat == "test-journal-key-store")
+    }));
+
+    let plan_mismatch = resolve_sibling_build_plan(
+        &daemon_debug,
+        "grdr-updater",
+        Some(other_pool.as_os_str()),
+        None,
+    )
+    .expect("plan with mismatched CARGO_TARGET_DIR");
+    assert_eq!(plan_mismatch.target_dir.as_deref(), Some(pool.as_path()));
+
+    let plan_match =
+        resolve_sibling_build_plan(&daemon_debug, "grdr-updater", Some(pool.as_os_str()), None)
+            .expect("plan with matching CARGO_TARGET_DIR");
+    assert_eq!(plan_match.target_dir, None);
+
+    let daemon_release =
+        release_bin_dir.join(format!("grdr-daemon{}", std::env::consts::EXE_SUFFIX));
+    let plan_release =
+        resolve_sibling_build_plan(&daemon_release, "grdr-uplink", Some(pool.as_os_str()), None)
+            .expect("release plan");
+    assert_eq!(plan_release.profile, SiblingCargoProfile::Release);
+    assert!(
+        sibling_cargo_args(&plan_release, "grdr-uplink", &[], false)
+            .iter()
+            .any(|arg| arg == "--release")
+    );
+
+    let daemon_custom = custom_bin_dir.join(format!("grdr-daemon{}", std::env::consts::EXE_SUFFIX));
+    let plan_custom =
+        resolve_sibling_build_plan(&daemon_custom, "grdr-uplink", Some(pool.as_os_str()), None)
+            .expect("custom profile plan");
+    assert_eq!(
+        plan_custom.profile,
+        SiblingCargoProfile::Custom("ci-fast".to_owned())
+    );
+    assert!(
+        sibling_cargo_args(&plan_custom, "grdr-uplink", &[], false)
+            .windows(2)
+            .any(|w| {
+                w.first().is_some_and(|flag| flag == "--profile")
+                    && w.get(1).is_some_and(|name| name == "ci-fast")
+            })
+    );
+
+    let daemon_triple = triple_bin_dir.join(format!("grdr-daemon{}", std::env::consts::EXE_SUFFIX));
+    let plan_triple =
+        resolve_sibling_build_plan(&daemon_triple, "grdr-uplink", Some(pool.as_os_str()), None)
+            .expect("triple plan");
+    assert_eq!(plan_triple.target_dir, None);
+    assert_eq!(
+        plan_triple.target_triple.as_deref(),
+        Some("x86_64-unknown-linux-gnu")
+    );
+    assert_eq!(plan_triple.profile, SiblingCargoProfile::Release);
 }
 
 #[test]
