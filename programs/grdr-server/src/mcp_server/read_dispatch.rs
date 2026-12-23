@@ -186,7 +186,7 @@ async fn read_method(
         "/grdr.api.tenancy.v1alpha1.UserService/ListUsers" => {
             let users: Vec<_> = state
                 .users_for(&auth.tenant_id)
-                .await
+                .await?
                 .iter()
                 .map(user_to_proto)
                 .collect();
@@ -306,7 +306,7 @@ pub(super) async fn dispatch_list_sessions(
     let tenant = tenant_ctx(auth)?;
     let sessions: Vec<_> = state
         .org_sessions(&tenant)
-        .await
+        .await?
         .into_iter()
         .filter(|s| !is_self_lineage(auth, Some(&s.id), Some(&s.agent_name)))
         .take(state.limits.server.rest.mcp_read_page_max)

@@ -40,6 +40,7 @@ mod device_inventory;
 pub(crate) mod export_download;
 #[cfg(test)]
 mod export_download_tests;
+pub(crate) mod identity_vault;
 #[cfg(test)]
 mod ingest_hardening_tests;
 mod integrity;
@@ -66,6 +67,8 @@ mod response_ops;
 pub(crate) mod rule_tunables;
 mod session_evidence;
 pub(crate) use session_evidence::receipt_matches_attempt;
+#[cfg(test)]
+mod identity_vault_tests;
 mod session_ops;
 pub(crate) mod setup_progress;
 mod state_types;
@@ -164,6 +167,7 @@ pub(crate) mod tls_pins;
 #[cfg(test)]
 mod transport_parity_tests;
 pub(crate) mod users;
+mod users_mask;
 pub(crate) mod write_revision;
 
 #[cfg(test)]
@@ -421,6 +425,9 @@ impl AppState {
         let enrolment_digest_key = Arc::new(deployment_credentials::load_enrolment_digest_key(
             identity_dir,
         )?);
+        data.identity_vault_root = Some(Arc::new(identity_vault::load_identity_vault_key(
+            identity_dir,
+        )?));
         let role_cache = Arc::new(crate::access::RoleCache::from_limits(
             &limits.server.tenancy,
         ));

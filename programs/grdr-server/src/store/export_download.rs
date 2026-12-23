@@ -21,12 +21,11 @@ use serde_json::Value;
 use super::StoreData;
 use super::device_admission::capture_level;
 use super::device_audit::audit_belongs_to_org;
+use super::identity_vault::{MASKED_EMAIL, OrgVaultKeys, org_vault_keys};
 use super::surfaces_exports::{org_owns_device, org_owns_record, owns_unassigned};
 use super::users::{DirectoryUserRecord, mask_attempts};
 
 type AttemptKey<'a> = (&'a str, &'a str, &'a str);
-
-const MASKED_PSEUDONYM: &str = "prn_masked";
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "record_type", rename_all = "snake_case")]
@@ -67,32 +66,39 @@ pub(crate) fn exported_actions(
     data: &StoreData,
     org_id: &str,
     attempts: &[&ActionAttempt],
-) -> Vec<ExportedAction> {
+) -> Result<Vec<ExportedAction>, CodedError> {
     let mut masked: Vec<ActionAttempt> = attempts.iter().map(|a| (*a).clone()).collect();
-    mask_attempts(&mut masked, data, org_id);
+    mask_attempts(&mut masked, data, org_id)?;
     let mode = data.effective_privacy_for(org_id).identity_mode;
-    masked
+    Ok(masked
         .into_iter()
         .map(|attempt| {
             let person = person_of(&attempt, mode);
             ExportedAction::new(attempt, person)
         })
-        .collect()
+        .collect())
 }
 
 /// An audit entry with its actor and policy-change approver resolved under the organisation's
 /// identity mode so raw admin identities never leave under `Pseudonymous`.
-pub(crate) fn exported_audit(data: &StoreData, org_id: &str, entry: &AuditEntry) -> ExportedAudit {
-    let mode = data.effective_privacy_for(org_id).identity_mode;
-    let actor = resolve_identity(data, mode, &entry.actor);
+pub(crate) fn exported_audit(
+    data: &StoreData,
+    org_id: &str,
+    entry: &AuditEntry,
+) -> Result<ExportedAudit, CodedError> {
+    let vault_keys = (data.effective_privacy_for(org_id).identity_mode
+        == IdentityMode::Pseudonymous)
+        .then(|| org_vault_keys(data, org_id))
+        .transpose()?;
+    let actor = resolve_identity(data, vault_keys.as_ref(), &entry.actor);
     let approver = entry
         .policy_change
         .as_deref()
         .and_then(|c| c.approver.as_deref())
         .map_or(ExportPerson::Unattributed, |id| {
-            resolve_identity(data, mode, id)
+            resolve_identity(data, vault_keys.as_ref(), id)
         });
-    ExportedAudit::new(entry.clone(), actor, approver)
+    Ok(ExportedAudit::new(entry.clone(), actor, approver))
 }
 
 pub(crate) fn attempt_key(attempt: &ActionAttempt) -> AttemptKey<'_> {
@@ -131,7 +137,7 @@ pub(crate) fn scope_user_directory(
         foreign_ids: &mut BTreeSet<&'a str>,
         foreign_lower: &mut BTreeSet<String>,
     ) {
-        if raw.is_empty() {
+        if raw.is_empty() || raw.eq_ignore_ascii_case(MASKED_EMAIL) {
             return;
         }
         if owned {
@@ -195,9 +201,11 @@ pub(crate) fn scope_user_directory(
         .iter()
         .filter(|u| {
             let email_lower = u.email.to_ascii_lowercase();
-            let is_foreign =
-                foreign_ids.contains(u.id.as_str()) || foreign_lower.contains(&email_lower);
-            let is_owned = owned_ids.contains(u.id.as_str()) || owned_lower.contains(&email_lower);
+            let match_email = !u.email.eq_ignore_ascii_case(MASKED_EMAIL);
+            let is_foreign = foreign_ids.contains(u.id.as_str())
+                || (match_email && foreign_lower.contains(&email_lower));
+            let is_owned = owned_ids.contains(u.id.as_str())
+                || (match_email && owned_lower.contains(&email_lower));
             !is_foreign && (is_owned || allow_unassigned)
         })
         .cloned()
@@ -221,11 +229,11 @@ pub(crate) fn ocsf_events(
             .push((idx, receipt));
     }
     let attempts: Vec<&ActionAttempt> = owned.attempts.iter().collect();
-    let actions = exported_actions(owned, org_id, &attempts);
+    let actions = exported_actions(owned, org_id, &attempts)?;
     let exported_audits: Vec<ExportedAudit> = audit
         .iter()
         .map(|entry| exported_audit(owned, org_id, entry))
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
 
     let mut subjects = Vec::new();
     let mut matched: BTreeSet<usize> = BTreeSet::new();
@@ -276,8 +284,8 @@ pub(crate) fn audit_jsonl(
         .collect();
     let masked_audits: Vec<AuditEntry> = audit
         .iter()
-        .map(|entry| exported_audit(owned, org_id, entry).masked_entry())
-        .collect();
+        .map(|entry| Ok(exported_audit(owned, org_id, entry)?.masked_entry()))
+        .collect::<Result<Vec<_>, CodedError>>()?;
     let records = owned
         .receipts
         .iter()
@@ -320,7 +328,7 @@ fn person_of(attempt: &ActionAttempt, mode: IdentityMode) -> ExportPerson {
     }
 }
 
-fn resolve_identity(data: &StoreData, mode: IdentityMode, raw: &str) -> ExportPerson {
+fn resolve_identity(data: &StoreData, keys: Option<&OrgVaultKeys>, raw: &str) -> ExportPerson {
     if raw.is_empty() {
         return ExportPerson::Unattributed;
     }
@@ -330,20 +338,22 @@ fn resolve_identity(data: &StoreData, mode: IdentityMode, raw: &str) -> ExportPe
             name: None,
         };
     }
-    match mode {
-        IdentityMode::Named => ExportPerson::Named {
+    let Some(vault) = keys else {
+        return ExportPerson::Named {
             uid: raw.to_owned(),
             name: None,
-        },
-        IdentityMode::Pseudonymous => {
-            let pseudonym = data
-                .user_directory
-                .iter()
-                .find(|u| u.id == raw || u.email.eq_ignore_ascii_case(raw))
-                .map_or(MASKED_PSEUDONYM, |u| u.pseudonym_id.as_str());
-            ExportPerson::Pseudonym {
-                pseudonym: pseudonym.to_owned(),
-            }
-        }
+        };
+    };
+    let matched_id = data
+        .user_directory
+        .iter()
+        .find(|u| {
+            u.id == raw
+                || (!u.email.eq_ignore_ascii_case(MASKED_EMAIL)
+                    && u.email.eq_ignore_ascii_case(raw))
+        })
+        .map(|u| u.id.as_str());
+    ExportPerson::Pseudonym {
+        pseudonym: vault.pseudonym_for(matched_id.unwrap_or(raw)),
     }
 }

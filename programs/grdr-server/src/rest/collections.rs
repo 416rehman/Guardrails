@@ -335,7 +335,10 @@ pub async fn list_sessions(
     ) {
         return api_error_json_response(&err);
     }
-    let rows = state.org_sessions(&tenant).await;
+    let rows = match state.org_sessions(&tenant).await {
+        Ok(rows) => rows,
+        Err(err) => return api_error_json_response(&err.into()),
+    };
     match page_collection_ctx(
         &state,
         &auth,

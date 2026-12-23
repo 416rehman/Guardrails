@@ -530,7 +530,7 @@ async fn receipts_past_the_store_horizon_leave_coverage_incomplete() {
         grdr_ports::SingleCtx::new(grdr_ports::OrgId::new(crate::auth::DEFAULT_TENANT).unwrap());
     let before = {
         use grdr_model::activity::ActivitySource as _;
-        state.org_activity(&tenant).await.source.revision()
+        state.org_activity(&tenant).await.unwrap().source.revision()
     };
     {
         let mut data = state.inner.write().await;
@@ -585,7 +585,7 @@ async fn receipts_past_the_store_horizon_leave_coverage_incomplete() {
     }
     let after = {
         use grdr_model::activity::ActivitySource as _;
-        state.org_activity(&tenant).await.source.revision()
+        state.org_activity(&tenant).await.unwrap().source.revision()
     };
     assert!(
         after > before,
@@ -898,7 +898,12 @@ async fn shared_session_id_does_not_mix_organisations_in_session_service() {
         assert_eq!(ses0["agentName"], "codex", "{label}: {ses0}");
         assert_eq!(ses0["totalActions"].as_u64(), Some(1), "{label}: {ses0}");
         assert_eq!(ses0["stepUpCount"].as_u64(), Some(1), "{label}: {ses0}");
-        assert_eq!(ses0["userDisplay"], "prn_other", "{label}: {ses0}");
+        let ses0_display = ses0["userDisplay"].as_str().unwrap_or_default();
+        assert!(
+            ses0_display.starts_with("prn_org_"),
+            "{label}: expected keyed org pseudonym, got {ses0}"
+        );
+        assert_eq!(ses0["userId"], ses0_display, "{label}: {ses0}");
         assert!(
             !theirs.to_string().contains("usr_"),
             "{label}: pseudonymous ListSessions leaked usr_ id: {theirs}"
@@ -1124,7 +1129,7 @@ async fn default_revision(state: &AppState) -> u64 {
     use grdr_model::activity::ActivitySource as _;
     let tenant =
         grdr_ports::SingleCtx::new(grdr_ports::OrgId::new(crate::auth::DEFAULT_TENANT).unwrap());
-    state.org_activity(&tenant).await.source.revision()
+    state.org_activity(&tenant).await.unwrap().source.revision()
 }
 
 #[tokio::test]
@@ -1520,8 +1525,16 @@ async fn pseudonymous_mode_omits_user_ids_and_rejects_user_id_filters_on_session
     .await;
     assert_eq!(status, StatusCode::OK, "{det_resp}");
     assert!(!det_resp.to_string().contains("usr_"), "{det_resp}");
+    assert!(!det_resp.to_string().contains("Alice Pseudo"), "{det_resp}");
+    let det_pseudo = det_resp["user"]["id"].as_str().unwrap_or_default();
     assert!(
-        det_resp.get("user").is_none_or(Value::is_null),
+        det_pseudo.starts_with("prn_org_"),
+        "expected keyed org pseudonym: {det_resp}"
+    );
+    assert_eq!(det_resp["user"]["displayName"], det_pseudo, "{det_resp}");
+    assert_eq!(
+        det_resp["user"]["email"],
+        crate::store::identity_vault::MASKED_EMAIL,
         "{det_resp}"
     );
 
@@ -1532,8 +1545,12 @@ async fn pseudonymous_mode_omits_user_ids_and_rejects_user_id_filters_on_session
     let (status, rest_det) = get_as(&app, ALICE, "/v1/sessions/ses_0").await;
     assert_eq!(status, StatusCode::OK, "{rest_det}");
     assert!(!rest_det.to_string().contains("usr_"), "{rest_det}");
-    assert!(
-        rest_det.get("user").is_none_or(Value::is_null),
+    assert!(!rest_det.to_string().contains("Alice Pseudo"), "{rest_det}");
+    assert_eq!(rest_det["user"]["id"], det_pseudo, "{rest_det}");
+    assert_eq!(rest_det["user"]["displayName"], det_pseudo, "{rest_det}");
+    assert_eq!(
+        rest_det["user"]["email"],
+        crate::store::identity_vault::MASKED_EMAIL,
         "{rest_det}"
     );
 
@@ -2017,11 +2034,12 @@ async fn inventory_connect_list_devices_and_artifacts_enforce_pseudonymous_mode(
     );
     let devices = pseudo_page["devices"].as_array().unwrap();
     let dev_default = devices.iter().find(|d| d["id"] == "dev_default").unwrap();
-    assert_eq!(dev_default["userDisplay"], "prn_default_dev");
+    let default_pseudo = dev_default["userDisplay"].as_str().unwrap_or_default();
     assert!(
-        dev_default.get("userId").is_none_or(Value::is_null),
-        "{dev_default}"
+        default_pseudo.starts_with("prn_org_"),
+        "expected keyed org pseudonym, got {dev_default}"
     );
+    assert_eq!(dev_default["userId"], default_pseudo);
     assert!(
         dev_default["artifacts"][0]
             .get("userId")
@@ -2029,11 +2047,12 @@ async fn inventory_connect_list_devices_and_artifacts_enforce_pseudonymous_mode(
         "{dev_default}"
     );
     let dev_unlisted = devices.iter().find(|d| d["id"] == "dev_unlisted").unwrap();
-    assert_eq!(dev_unlisted["userDisplay"], "prn_masked");
+    let unlisted_pseudo = dev_unlisted["userDisplay"].as_str().unwrap();
     assert!(
-        dev_unlisted.get("userId").is_none_or(Value::is_null),
-        "{dev_unlisted}"
+        unlisted_pseudo.starts_with("prn_org_"),
+        "expected vault pseudonym, got {unlisted_pseudo}"
     );
+    assert_eq!(dev_unlisted["userId"], unlisted_pseudo);
 
     let (status, stale_cursor_err) = post_as(
         &app,

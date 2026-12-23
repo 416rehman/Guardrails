@@ -97,7 +97,10 @@ impl TailPollGate {
 
 impl AppState {
     /// Summarised sessions built strictly from the records `tenant` owns.
-    pub(crate) async fn org_sessions(&self, tenant: &SingleCtx) -> Vec<SessionSummary> {
+    pub(crate) async fn org_sessions(
+        &self,
+        tenant: &SingleCtx,
+    ) -> Result<Vec<SessionSummary>, CodedError> {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
         let owned = tenant_evidence(&guard, tenant, local);
@@ -122,13 +125,13 @@ impl AppState {
     /// store keeps the newest `MAX_RETAINED_EVENTS` receipts; what it dropped of this
     /// organisation's is reported as a gap, and the revision counts every receipt and Finding
     /// the organisation ever had, so it only moves forward and says nothing of other tenants.
-    pub(crate) async fn org_activity(&self, tenant: &SingleCtx) -> OrgActivity {
+    pub(crate) async fn org_activity(&self, tenant: &SingleCtx) -> Result<OrgActivity, CodedError> {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
         let org = tenant.organisation_id().as_str();
         let mut owned = tenant_evidence(&guard, tenant, local);
-        let sessions = summarize_sessions_for(&owned, &guard, org);
-        users::mask_attempts(&mut owned.attempts, &guard, org);
+        let sessions = summarize_sessions_for(&owned, &guard, org)?;
+        users::mask_attempts(&mut owned.attempts, &guard, org)?;
         let horizon = guard.retained.for_org(org, owns_unassigned(org, local));
         let held = u64::try_from(owned.receipts.len().saturating_add(owned.findings.len()))
             .unwrap_or(u64::MAX);
@@ -140,11 +143,11 @@ impl AppState {
             revision: held.saturating_add(horizon.dropped_receipts),
             dropped_through: horizon.dropped_through,
         });
-        OrgActivity {
+        Ok(OrgActivity {
             source,
             sessions,
             identity_mode: guard.effective_privacy_for(org).identity_mode,
-        }
+        })
     }
 }
 
@@ -152,12 +155,12 @@ pub(super) fn summarize_sessions_for(
     data: &StoreData,
     mask_source: &StoreData,
     org_id: &str,
-) -> Vec<SessionSummary> {
+) -> Result<Vec<SessionSummary>, CodedError> {
     let states = session::replay_session_states(&data.attempts, &data.receipts);
     let mut summaries = summarize_sessions(&data.attempts, &data.receipts);
     session::attach_session_labels(&mut summaries, &states);
-    users::mask_sessions(&mut summaries, mask_source, org_id);
-    summaries
+    users::mask_sessions(&mut summaries, mask_source, org_id)?;
+    Ok(summaries)
 }
 
 pub(super) fn build_session_detail(
@@ -166,7 +169,7 @@ pub(super) fn build_session_detail(
     org_id: &str,
     session_id: &str,
 ) -> Result<SessionDetailResponse, CodedError> {
-    let summary = summarize_sessions_for(data, data, org_id)
+    let summary = summarize_sessions_for(data, data, org_id)?
         .into_iter()
         .find(|s| s.id == session_id)
         .ok_or_else(|| {
@@ -183,7 +186,7 @@ pub(super) fn build_session_detail(
         .filter(|a| a.session_id == session_id)
         .cloned()
         .collect();
-    users::mask_attempts(&mut attempts, data, org_id);
+    users::mask_attempts(&mut attempts, data, org_id)?;
 
     let enrolled_keys = state.receipt_device_keys()?;
     let fleet_keys = state.trusted_keys();
@@ -209,11 +212,12 @@ pub(super) fn build_session_detail(
         .collect();
 
     let turns = summarize_session_turns(&attempts, &receipts);
-    let user = summary.user_id.as_deref().and_then(|uid| {
-        users::build_user_profiles_for(data, org_id)
+    let user = match summary.user_id.as_deref() {
+        Some(uid) => users::build_user_profiles_for(data, org_id)?
             .into_iter()
-            .find(|u| u.id == uid)
-    });
+            .find(|u| u.id == uid),
+        None => None,
+    };
 
     Ok(SessionDetailResponse {
         session: summary,

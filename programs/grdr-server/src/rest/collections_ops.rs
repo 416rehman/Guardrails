@@ -194,7 +194,10 @@ pub async fn list_users(
     if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
-    let rows = state.users_for(&auth.tenant_id).await;
+    let rows = match state.users_for(&auth.tenant_id).await {
+        Ok(rows) => rows,
+        Err(err) => return api_error_json_response(&err.into()),
+    };
     match page_collection_ctx(
         &state,
         &auth,

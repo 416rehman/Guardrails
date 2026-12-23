@@ -10,7 +10,7 @@ use grdr_model::{
 };
 use grdr_ports::SingleCtx;
 
-use super::users::{build_user_profiles_for, mask_attempts, mask_sessions};
+use super::users::{build_user_profiles_for, mask_attempts, mask_sessions, pseudonym_for_id};
 use super::{AppState, OutboxMode, surfaces_exports::tenant_evidence};
 
 const UNTRUSTED_DATA_WARNING: &str =
@@ -108,67 +108,49 @@ impl AppState {
         let candidates: Vec<BTreeMap<String, QueryCellValue>> = match plan.entity.as_str() {
             "sessions" => {
                 let mut rows = summarize_sessions(&owned.attempts, &owned.receipts);
-                let pseudo_by_session: BTreeMap<String, String> = rows
-                    .iter()
-                    .map(|s| {
-                        let p = s
-                            .user_id
-                            .as_deref()
-                            .and_then(|uid| {
-                                owned
-                                    .user_directory
-                                    .iter()
-                                    .find(|u| u.id == uid)
-                                    .map(|u| u.pseudonym_id.clone())
-                            })
-                            .or_else(|| {
-                                s.user_display
-                                    .as_deref()
-                                    .filter(|d| d.starts_with("prn_"))
-                                    .map(str::to_string)
-                            })
-                            .unwrap_or_else(|| "prn_unknown".into());
-                        (s.id.clone(), p)
-                    })
-                    .collect();
-                mask_sessions(&mut rows, &owned, org_id);
-                rows.into_iter()
-                    .map(|s| {
-                        let pseudo = pseudo_by_session
-                            .get(&s.id)
-                            .cloned()
-                            .unwrap_or_else(|| "prn_unknown".into());
-                        let mut m = BTreeMap::new();
-                        m.insert("id".into(), QueryCellValue::Text(s.id));
-                        m.insert("device_id".into(), QueryCellValue::Text(s.device_id));
-                        m.insert("device_name".into(), QueryCellValue::Text(s.device_name));
-                        m.insert("agent_name".into(), QueryCellValue::Text(s.agent_name));
-                        m.insert("pseudonym_id".into(), QueryCellValue::Text(pseudo));
-                        if let Some(uid) = s.user_id {
-                            m.insert("user_id".into(), QueryCellValue::Text(uid));
-                        }
-                        if let Some(ud) = s.user_display {
-                            m.insert("user_display".into(), QueryCellValue::Text(ud));
-                        }
-                        m.insert(
-                            "total_actions".into(),
-                            QueryCellValue::Number(s.total_actions),
-                        );
-                        m.insert(
-                            "blocked_count".into(),
-                            QueryCellValue::Number(s.blocked_count),
-                        );
-                        m.insert(
-                            "assurance_level".into(),
-                            QueryCellValue::Text(json_enum_label(&s.assurance_level)),
-                        );
-                        m
-                    })
-                    .collect()
+                let mut pseudo_by_session: BTreeMap<String, String> = BTreeMap::new();
+                for s in &rows {
+                    let key = s.user_id.as_deref().unwrap_or(s.id.as_str());
+                    pseudo_by_session.insert(s.id.clone(), pseudonym_for_id(&owned, org_id, key)?);
+                }
+                mask_sessions(&mut rows, &owned, org_id)?;
+                let mut out = Vec::with_capacity(rows.len());
+                for s in rows {
+                    let pseudo = match pseudo_by_session.get(&s.id) {
+                        Some(p) => p.clone(),
+                        None => pseudonym_for_id(&owned, org_id, &s.id)?,
+                    };
+                    let mut m = BTreeMap::new();
+                    m.insert("id".into(), QueryCellValue::Text(s.id));
+                    m.insert("device_id".into(), QueryCellValue::Text(s.device_id));
+                    m.insert("device_name".into(), QueryCellValue::Text(s.device_name));
+                    m.insert("agent_name".into(), QueryCellValue::Text(s.agent_name));
+                    m.insert("pseudonym_id".into(), QueryCellValue::Text(pseudo));
+                    if let Some(uid) = s.user_id {
+                        m.insert("user_id".into(), QueryCellValue::Text(uid));
+                    }
+                    if let Some(ud) = s.user_display {
+                        m.insert("user_display".into(), QueryCellValue::Text(ud));
+                    }
+                    m.insert(
+                        "total_actions".into(),
+                        QueryCellValue::Number(s.total_actions),
+                    );
+                    m.insert(
+                        "blocked_count".into(),
+                        QueryCellValue::Number(s.blocked_count),
+                    );
+                    m.insert(
+                        "assurance_level".into(),
+                        QueryCellValue::Text(json_enum_label(&s.assurance_level)),
+                    );
+                    out.push(m);
+                }
+                out
             }
             "attempts" => {
                 let mut rows = owned.attempts.clone();
-                mask_attempts(&mut rows, &owned, org_id);
+                mask_attempts(&mut rows, &owned, org_id)?;
                 rows.into_iter()
                     .map(|a| {
                         let mut m = BTreeMap::new();
@@ -195,7 +177,7 @@ impl AppState {
                     })
                     .collect()
             }
-            "users" => build_user_profiles_for(&owned, org_id)
+            "users" => build_user_profiles_for(&owned, org_id)?
                 .into_iter()
                 .map(|u| {
                     let mut m = BTreeMap::new();

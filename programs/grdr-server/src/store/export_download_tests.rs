@@ -239,6 +239,7 @@ async fn download(state: &AppState, org: &str) -> Vec<Value> {
 async fn stream_records(state: &AppState, org: &str) -> Vec<Value> {
     let guard = state.inner.read().await;
     changes_since(&guard, org, false, &BTreeSet::new())
+        .expect("changes")
         .0
         .iter()
         .map(|event| envelope(org, event).expect("envelope").record)
@@ -372,15 +373,20 @@ async fn a_pseudonymous_organisation_masks_users_audit_actors_and_approvers() {
     })
     .await;
 
+    let (expected_user, expected_admin) = {
+        let guard = state.inner.read().await;
+        let keys = super::identity_vault::org_vault_keys(&guard, ORG_A).expect("keys");
+        (keys.pseudonym_for("usr-a"), keys.pseudonym_for("admin-a"))
+    };
     for events in [
         download(&state, ORG_A).await,
         stream_records(&state, ORG_A).await,
     ] {
         let rcpt = event_by_id(&events, "rcpt-a");
-        assert_eq!(rcpt["actor"]["user"]["uid"], "prn_a");
+        assert_eq!(rcpt["actor"]["user"]["uid"], expected_user);
         let aud = event_by_id(&events, "aud-a");
-        assert_eq!(aud["actor"]["user"]["uid"], "prn_admin_a");
-        assert_eq!(aud["unmapped"]["policy_change"]["approver"], "prn_admin_a");
+        assert_eq!(aud["actor"]["user"]["uid"], expected_admin);
+        assert_eq!(aud["unmapped"]["policy_change"]["approver"], expected_admin);
         let text = aud.to_string();
         assert!(
             !text.contains("admin-a@example.test"),
@@ -391,7 +397,7 @@ async fn a_pseudonymous_organisation_masks_users_audit_actors_and_approvers() {
         .org_audit_jsonl(&tenant(ORG_A), ORG_A)
         .await
         .expect("audit jsonl");
-    assert!(jsonl.contains("prn_admin_a"), "{jsonl}");
+    assert!(jsonl.contains(&expected_admin), "{jsonl}");
     assert!(!jsonl.contains("admin-a@example.test"), "{jsonl}");
 }
 
@@ -471,15 +477,28 @@ async fn foreign_directory_user_matching_pseudonymous_audit_emits_prn_masked() {
     })
     .await;
 
+    let (expected_actor, foreign_dir_pseudo) = {
+        let guard = state.inner.read().await;
+        let keys_a = super::identity_vault::org_vault_keys(&guard, ORG_A).expect("keys a");
+        let keys_b = super::identity_vault::org_vault_keys(&guard, ORG_B).expect("keys b");
+        (
+            keys_a.pseudonym_for("admin-b@example.test"),
+            keys_b.pseudonym_for("admin-b"),
+        )
+    };
     for events in [
         download(&state, ORG_A).await,
         stream_records(&state, ORG_A).await,
     ] {
         let aud = event_by_id(&events, "aud-a");
-        assert_eq!(aud["actor"]["user"]["uid"], "prn_masked");
-        assert_eq!(aud["unmapped"]["policy_change"]["approver"], "prn_masked");
+        assert_eq!(aud["actor"]["user"]["uid"], expected_actor);
+        assert_eq!(aud["unmapped"]["policy_change"]["approver"], expected_actor);
         let text = aud.to_string();
         assert!(!text.contains("prn_admin_b"), "foreign pseudonym leaked");
+        assert!(
+            !text.contains(&foreign_dir_pseudo),
+            "foreign vault pseudonym leaked"
+        );
         assert!(
             !text.contains("admin-b@example.test"),
             "foreign email leaked"
@@ -489,7 +508,127 @@ async fn foreign_directory_user_matching_pseudonymous_audit_emits_prn_masked() {
         .org_audit_jsonl(&tenant(ORG_A), ORG_A)
         .await
         .expect("audit jsonl");
-    assert!(jsonl.contains("\"prn_masked\""), "{jsonl}");
+    assert!(jsonl.contains(&expected_actor), "{jsonl}");
     assert!(!jsonl.contains("prn_admin_b"), "{jsonl}");
+    assert!(!jsonl.contains(&foreign_dir_pseudo), "{jsonl}");
     assert!(!jsonl.contains("admin-b@example.test"), "{jsonl}");
+}
+
+#[tokio::test]
+async fn masked_email_sentinel_never_matches_sealed_directory_users() {
+    use super::identity_vault::{MASKED_EMAIL, org_vault_keys};
+    use super::surfaces_exports::tenant_evidence_for_org;
+
+    let state = state_with(|data| {
+        seed(data, "a", ORG_A);
+        seed(data, "b", ORG_B);
+        for rec in &mut data.user_directory {
+            rec.email = MASKED_EMAIL.into();
+            rec.display_name = rec.pseudonym_id.clone();
+        }
+        data.user_directory.push(DirectoryUserRecord {
+            id: "usr-unassigned".into(),
+            display_name: "prn_unassigned".into(),
+            email: MASKED_EMAIL.into(),
+            department: "Legal".into(),
+            idp_source: "oidc".into(),
+            pseudonym_id: "prn_unassigned".into(),
+        });
+        data.identity_vault_subjects
+            .entry(ORG_A.into())
+            .or_default()
+            .insert("usr-a".into(), "sealed-a".into());
+        data.identity_vault_subjects
+            .entry(ORG_A.into())
+            .or_default()
+            .insert("usr-unassigned".into(), "sealed-unassigned".into());
+        data.identity_vault_subjects
+            .entry(ORG_B.into())
+            .or_default()
+            .insert("usr-b".into(), "sealed-b".into());
+
+        let foreign_chg = policy_change("b-mask", MASKED_EMAIL, "forbid (principal);");
+        let mut foreign_entry = audit_entry("b-mask", ORG_B, Some(foreign_chg));
+        foreign_entry.actor = MASKED_EMAIL.into();
+        data.audit.push(foreign_entry);
+
+        let own_chg = policy_change("a-mask", MASKED_EMAIL, "forbid (principal);");
+        let mut own_entry = audit_entry("a-mask", ORG_A, Some(own_chg));
+        own_entry.actor = MASKED_EMAIL.into();
+        data.audit.push(own_entry);
+
+        data.privacy_by_org
+            .entry(ORG_A.into())
+            .or_default()
+            .identity_mode = IdentityMode::Pseudonymous;
+    })
+    .await;
+
+    let (expected_sentinel_pseudo, user_a_pseudo) = {
+        let guard = state.inner.read().await;
+        let scoped_a = tenant_evidence_for_org(&guard, ORG_A, false);
+        let dir_ids: BTreeSet<&str> = scoped_a
+            .user_directory
+            .iter()
+            .map(|u| u.id.as_str())
+            .collect();
+        assert!(
+            dir_ids.contains("usr-a"),
+            "ORG_A sealed user dropped: {dir_ids:?}"
+        );
+        assert!(
+            !dir_ids.contains("usr-b"),
+            "ORG_B sealed user leaked: {dir_ids:?}"
+        );
+        assert!(
+            !dir_ids.contains("usr-unassigned"),
+            "unassigned sealed user pulled into ORG_A: {dir_ids:?}"
+        );
+        let subjects_a = scoped_a
+            .identity_vault_subjects
+            .get(ORG_A)
+            .expect("ORG_A sealed subjects kept");
+        assert!(subjects_a.contains_key("usr-a"));
+        assert!(!subjects_a.contains_key("usr-unassigned"));
+        assert!(!subjects_a.contains_key("usr-b"));
+
+        let keys_a = org_vault_keys(&guard, ORG_A).expect("keys a");
+        (
+            keys_a.pseudonym_for(MASKED_EMAIL),
+            keys_a.pseudonym_for("usr-a"),
+        )
+    };
+
+    assert_ne!(expected_sentinel_pseudo, user_a_pseudo);
+    for events in [
+        download(&state, ORG_A).await,
+        stream_records(&state, ORG_A).await,
+    ] {
+        let aud = event_by_id(&events, "aud-a-mask");
+        assert_eq!(aud["actor"]["user"]["uid"], expected_sentinel_pseudo);
+        assert_eq!(
+            aud["unmapped"]["policy_change"]["approver"],
+            expected_sentinel_pseudo
+        );
+        assert_ne!(aud["actor"]["user"]["uid"], user_a_pseudo);
+        assert_ne!(aud["unmapped"]["policy_change"]["approver"], user_a_pseudo);
+        let text = aud.to_string();
+        assert!(!text.contains(MASKED_EMAIL), "masked email leaked: {text}");
+    }
+    let jsonl = state
+        .org_audit_jsonl(&tenant(ORG_A), ORG_A)
+        .await
+        .expect("audit jsonl");
+    assert!(jsonl.contains(&expected_sentinel_pseudo), "{jsonl}");
+    assert!(!jsonl.contains(MASKED_EMAIL), "{jsonl}");
+}
+
+#[tokio::test]
+async fn org_vault_keys_fails_closed_without_root_key() {
+    let data = StoreData::default();
+    let err = match super::identity_vault::org_vault_keys(&data, ORG_A) {
+        Ok(_) => panic!("org_vault_keys must fail when identity_vault_root is None"),
+        Err(err) => err,
+    };
+    assert_eq!(err.code, grdr_model::error::CODE_STORE_IO);
 }

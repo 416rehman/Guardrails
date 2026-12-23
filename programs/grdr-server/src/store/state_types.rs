@@ -138,6 +138,19 @@ pub struct StoreData {
     /// Verified essentials baseline for seeding per-org pack forks without leaking unsigned packs.
     #[serde(skip)]
     pub(crate) signed_baseline: Option<PolicyPack>,
+    /// AEAD-sealed directory user identity tokens keyed by organisation ID then user ID.
+    #[serde(default)]
+    pub(crate) identity_vault_subjects: BTreeMap<String, BTreeMap<String, String>>,
+    /// Server root secret deriving per-organisation identity vault and pseudonym keys.
+    #[serde(skip)]
+    pub(crate) identity_vault_root:
+        Option<Arc<grdr_crypto::Zeroizing<[u8; grdr_crypto::SECRET_KEY_LEN]>>>,
+    /// Per-organisation HMAC pseudonym key overrides (never persisted with snapshots).
+    #[serde(skip)]
+    pub(crate) org_vault_keys: BTreeMap<String, [u8; grdr_crypto::SECRET_KEY_LEN]>,
+    /// Per-organisation pseudonym epoch overrides (persisted in server state).
+    #[serde(default)]
+    pub(crate) org_vault_epochs: BTreeMap<String, u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -393,6 +406,10 @@ impl Default for StoreData {
             ceiling_epoch: 0,
             defaults: super::defaults_source::default_store_defaults(),
             signed_baseline: None,
+            identity_vault_subjects: BTreeMap::new(),
+            identity_vault_root: None,
+            org_vault_keys: BTreeMap::new(),
+            org_vault_epochs: BTreeMap::new(),
         }
     }
 }

@@ -474,3 +474,34 @@ fn rejects_empty_ceiling_prefix_bypass_role_violation_and_debug_leakage() {
         Err(IdentityError::VaultState(_))
     ));
 }
+
+#[test]
+fn vault_aad_is_length_prefixed_and_unseal_checks_org_pseudonym() {
+    let aead = grdr_crypto::AeadKey::from_bytes([0x55; 32]);
+    let v1 = IdentityVault::new("a|b", [0x11; 32], aead.clone(), 1, VaultPolicy::default());
+    let v2 = IdentityVault::new("a", [0x11; 32], aead, 1, VaultPolicy::default());
+    assert_ne!(v1.vault_aad("c"), v2.vault_aad("b|c"));
+
+    let sealed = v1
+        .seal_subject_token("prn_expected", "usr_1", "hint")
+        .expect("seal");
+    assert!(
+        v1.open_subject_token(
+            "prn_expected",
+            &sealed,
+            crate::VaultUnsealAuth::ApprovedReidentification {
+                request_id: "",
+                requester_id: "req_1",
+            },
+        )
+        .is_err()
+    );
+    let opened = v1
+        .open_subject_token("prn_expected", &sealed, crate::VaultUnsealAuth::NamedMode)
+        .expect("open");
+    assert_eq!(opened.org_pseudonym, "prn_expected");
+    assert!(
+        v1.open_subject_token("prn_other", &sealed, crate::VaultUnsealAuth::NamedMode)
+            .is_err()
+    );
+}

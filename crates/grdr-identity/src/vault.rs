@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use grdr_crypto::{AeadKey, open_token, seal_token};
+use grdr_crypto::seal_token;
 use jiff::Timestamp;
 
 use crate::IdentityError;
@@ -16,14 +16,14 @@ use crate::vault_types::{
     VaultSubjectRecord, roles_satisfy_quorum,
 };
 
-const VAULT_DOMAIN: &str = "grdr.identity.vault.v1";
+pub(crate) const VAULT_DOMAIN: &str = "grdr.identity.vault.v1";
 const SECONDS_PER_DAY: i64 = 86_400;
 
 #[derive(Clone)]
 pub struct IdentityVault {
     org_id: String,
     org_pseudonym_key: [u8; 32],
-    vault_aead_key: AeadKey,
+    pub(crate) vault_aead_key: grdr_crypto::AeadKey,
     pseudonym_epoch: u32,
     policy: VaultPolicy,
     sealed_subjects: BTreeMap<String, String>,
@@ -50,7 +50,7 @@ impl IdentityVault {
     pub fn new(
         org_id: impl Into<String>,
         org_pseudonym_key: [u8; 32],
-        vault_aead_key: AeadKey,
+        vault_aead_key: grdr_crypto::AeadKey,
         pseudonym_epoch: u32,
         policy: VaultPolicy,
     ) -> Self {
@@ -329,11 +329,7 @@ impl IdentityVault {
                 "target pseudonym missing from vault".into(),
             ));
         };
-        let aad = self.vault_aad(target_org_pseudonym);
-        let bytes = open_token(&self.vault_aead_key, VAULT_DOMAIN, &aad, sealed)
-            .map_err(|e| IdentityError::VaultState(format!("vault unseal failed: {e}")))?;
-        serde_json::from_slice(&bytes)
-            .map_err(|e| IdentityError::VaultState(format!("vault deserialize failed: {e}")))
+        self.open_sealed_subject(target_org_pseudonym, sealed)
     }
 
     #[must_use]
@@ -461,8 +457,28 @@ impl IdentityVault {
         );
     }
 
-    fn vault_aad(&self, org_pseudonym: &str) -> Vec<u8> {
-        format!("{}|{}|{org_pseudonym}", self.org_id, self.pseudonym_epoch).into_bytes()
+    pub(crate) fn vault_aad(&self, org_pseudonym: &str) -> Vec<u8> {
+        let org_bytes = self.org_id.as_bytes();
+        let prn_bytes = org_pseudonym.as_bytes();
+        let cap = org_bytes
+            .len()
+            .saturating_add(prn_bytes.len())
+            .saturating_add(20);
+        let mut aad = Vec::with_capacity(cap);
+        aad.extend_from_slice(
+            &u64::try_from(org_bytes.len())
+                .unwrap_or(u64::MAX)
+                .to_be_bytes(),
+        );
+        aad.extend_from_slice(org_bytes);
+        aad.extend_from_slice(
+            &u64::try_from(prn_bytes.len())
+                .unwrap_or(u64::MAX)
+                .to_be_bytes(),
+        );
+        aad.extend_from_slice(prn_bytes);
+        aad.extend_from_slice(&self.pseudonym_epoch.to_be_bytes());
+        aad
     }
 
     fn quarter_entry_mut(&mut self, quarter: QuarterKey) -> &mut QuarterlyDisclosureEntry {

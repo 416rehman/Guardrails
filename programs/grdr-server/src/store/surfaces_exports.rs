@@ -112,8 +112,25 @@ pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) ->
         kill_switch: data.kill_switch_for(org).clone(),
         integrations: data.integrations_for(org).to_vec(),
         held_ceiling: data.held_ceiling,
+        identity_vault_root: data.identity_vault_root.clone(),
+        org_vault_keys: data
+            .org_vault_keys
+            .get(org)
+            .map(|k| std::collections::BTreeMap::from([(org.to_owned(), *k)]))
+            .unwrap_or_default(),
+        org_vault_epochs: data
+            .org_vault_epochs
+            .get(org)
+            .map(|e| std::collections::BTreeMap::from([(org.to_owned(), *e)]))
+            .unwrap_or_default(),
         ..StoreData::default()
     };
+    if let Some(comp) = data.surfaces.compliance_by_org.get(org) {
+        scoped
+            .surfaces
+            .compliance_by_org
+            .insert(org.to_owned(), comp.clone());
+    }
     scoped.devices.extend(
         data.devices
             .iter()
@@ -151,6 +168,19 @@ pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) ->
             .cloned(),
     );
     scoped.user_directory = super::export_download::scope_user_directory(data, org, local);
+    if let Some(org_subjects) = data.identity_vault_subjects.get(org) {
+        let mut scoped_subjects = std::collections::BTreeMap::new();
+        for user in &scoped.user_directory {
+            if let Some(sealed) = org_subjects.get(&user.id) {
+                scoped_subjects.insert(user.id.clone(), sealed.clone());
+            }
+        }
+        if !scoped_subjects.is_empty() {
+            scoped
+                .identity_vault_subjects
+                .insert(org.to_owned(), scoped_subjects);
+        }
+    }
     scoped
 }
 

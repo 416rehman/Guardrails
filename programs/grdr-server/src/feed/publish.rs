@@ -76,7 +76,7 @@ impl EventFeed {
     /// Takes the store as it is now as already known, so only records written from here on
     /// reach destinations.
     pub(crate) fn baseline(&self, data: &StoreData, local: bool) -> Result<(), CodedError> {
-        let (_, keys) = changes_since(data, DEFAULT_TENANT, local, &BTreeSet::new());
+        let (_, keys) = changes_since(data, DEFAULT_TENANT, local, &BTreeSet::new())?;
         *self.lock()? = FeedBaseline::Ready(keys);
         Ok(())
     }
@@ -98,7 +98,7 @@ impl EventFeed {
         let worker = OutboxWorker::for_app_state(state)?;
         let org = resolve_org_id(DEFAULT_TENANT)?;
         let local = state.outbox_mode() != OutboxMode::Shared;
-        let (fresh, keys) = changes_since(data, DEFAULT_TENANT, local, known);
+        let (fresh, keys) = changes_since(data, DEFAULT_TENANT, local, known)?;
         let dispatcher = self.dispatcher(&worker, &org)?;
         let destinations = dispatcher.subscribed_destinations()?;
         if fresh.is_empty() || destinations.is_empty() {

@@ -64,7 +64,7 @@ pub async fn list_sessions(State(state): State<AppState>, request: Request<Body>
                     sessions.retain(|s| counts.contains_key(&s.id));
                     (sessions, Some((counts, coverage)))
                 }
-                None => (state.org_sessions(&tenant).await, None),
+                None => (state.org_sessions(&tenant).await?, None),
             };
             // A Lens with a relative window answers differently as time passes with no new
             // session, so the ETag follows the answer, and page tokens stay with their Lens.

@@ -149,8 +149,11 @@ impl AppState {
         ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
         let ceiling = guard.operator_ceiling();
 
-        let directory_clone =
-            tenant_evidence_for_org(&guard, &auth.tenant_id, local).user_directory;
+        let scoped_evidence = tenant_evidence_for_org(&guard, &auth.tenant_id, local);
+        let directory_clone = scoped_evidence.user_directory.clone();
+        let vault_keys =
+            crate::store::identity_vault::org_vault_keys(&scoped_evidence, &auth.tenant_id)?;
+        let sealed_subjects = scoped_evidence.identity_vault_subjects;
         let comp = guard.compliance_mut(&auth.tenant_id).ok_or_else(|| {
             CodedError::new(
                 CODE_NOT_FOUND,
@@ -218,14 +221,33 @@ impl AppState {
                 .map_err(comply_to_coded)?;
             updated_rec.status = ReidLifecycle::Approved;
             updated_rec.resolved_at = Some(now.to_string());
-            let matched = directory_clone
-                .iter()
-                .find(|u| {
-                    u.pseudonym_id == updated_rec.pseudonym_id || u.id == updated_rec.pseudonym_id
-                })
-                .map(|u| format!("{} <{}>", u.display_name, u.email))
-                .unwrap_or_else(|| format!("Resolved Principal ({})", updated_rec.pseudonym_id));
-            updated_rec.resolved_identity = Some(matched);
+            let matched = directory_clone.iter().find(|u| {
+                let derived = vault_keys.pseudonym_for(&u.id);
+                derived == updated_rec.pseudonym_id
+            });
+            let resolved_identity = match matched {
+                Some(u) => {
+                    let derived = vault_keys.pseudonym_for(&u.id);
+                    let sealed = sealed_subjects
+                        .get(&auth.tenant_id)
+                        .and_then(|m| m.get(&u.id))
+                        .map(String::as_str);
+                    let (name, email) = crate::store::identity_vault::open_directory_user_identity(
+                        &vault_keys,
+                        &auth.tenant_id,
+                        &derived,
+                        sealed,
+                        Some(grdr_identity::VaultUnsealAuth::ApprovedReidentification {
+                            request_id: &updated_rec.request_id,
+                            requester_id: &updated_rec.requester,
+                        }),
+                    )?
+                    .unwrap_or_else(|| (u.display_name.clone(), u.email.clone()));
+                    format!("{name} <{email}>")
+                }
+                None => format!("Resolved Principal ({})", updated_rec.pseudonym_id),
+            };
+            updated_rec.resolved_identity = Some(resolved_identity);
             newly_resolved = true;
         }
 

@@ -151,8 +151,25 @@ pub(crate) fn changes_since(
     org_id: &str,
     local: bool,
     known: &BTreeSet<String>,
-) -> (Vec<FeedEvent>, BTreeSet<String>) {
+) -> Result<(Vec<FeedEvent>, BTreeSet<String>), CodedError> {
     let redaction = export_redaction(data, org_id);
+    let scoped_dir = StoreData {
+        privacy: data.org_privacy(org_id).clone(),
+        held_ceiling: data.held_ceiling,
+        user_directory: scope_user_directory(data, org_id, local),
+        identity_vault_root: data.identity_vault_root.clone(),
+        org_vault_keys: data
+            .org_vault_keys
+            .get(org_id)
+            .map(|k| BTreeMap::from([(org_id.to_owned(), *k)]))
+            .unwrap_or_default(),
+        org_vault_epochs: data
+            .org_vault_epochs
+            .get(org_id)
+            .map(|e| BTreeMap::from([(org_id.to_owned(), *e)]))
+            .unwrap_or_default(),
+        ..StoreData::default()
+    };
     let owns = |session: &str, device: &str| org_owns_record(data, org_id, session, device, local);
     let mut fresh = Vec::new();
     let mut keys = BTreeSet::new();
@@ -218,13 +235,7 @@ pub(crate) fn changes_since(
         .copied()
         .filter(|r| unseen(ExportStream::Decision, &r.receipt_id, 1).0)
         .collect();
-    let scoped_dir = StoreData {
-        privacy: data.org_privacy(org_id).clone(),
-        held_ceiling: data.held_ceiling,
-        user_directory: scope_user_directory(data, org_id, local),
-        ..StoreData::default()
-    };
-    let mut actions = actions_by_receipt(data, &scoped_dir, org_id, local, &unseen_decisions);
+    let mut actions = actions_by_receipt(data, &scoped_dir, org_id, local, &unseen_decisions)?;
     for r in decisions {
         let (is_new, key) = unseen(ExportStream::Decision, &r.receipt_id, 1);
         let event = is_new.then(|| {
@@ -248,19 +259,21 @@ pub(crate) fn changes_since(
         .filter(|e| audit_belongs_to_org(e, org_id))
     {
         let (is_new, key) = unseen(ExportStream::Audit, &e.id, 1);
-        let event = is_new.then(|| {
-            FeedEvent::new(
+        let event = if is_new {
+            Some(FeedEvent::new(
                 ExportStream::Audit,
                 &e.id,
                 1,
                 e.timestamp,
                 redaction,
-                FeedRecord::Audit(Box::new(exported_audit(&scoped_dir, org_id, e))),
-            )
-        });
+                FeedRecord::Audit(Box::new(exported_audit(&scoped_dir, org_id, e)?)),
+            ))
+        } else {
+            None
+        };
         visit(event, key);
     }
-    (fresh, keys)
+    Ok((fresh, keys))
 }
 
 /// The attempt each decision was made on, keyed by receipt id, scoped to `org_id`.
@@ -270,9 +283,9 @@ fn actions_by_receipt(
     org_id: &str,
     local: bool,
     receipts: &[&DecisionReceipt],
-) -> BTreeMap<String, ExportedAction> {
+) -> Result<BTreeMap<String, ExportedAction>, CodedError> {
     if receipts.is_empty() {
-        return BTreeMap::new();
+        return Ok(BTreeMap::new());
     }
     let attempts: BTreeMap<_, &ActionAttempt> = data
         .attempts
@@ -287,11 +300,11 @@ fn actions_by_receipt(
         .filter_map(|r| attempts.get(&receipt_key(r)).map(|a| (*r, *a)))
         .collect();
     let attempt_refs: Vec<&ActionAttempt> = matched.iter().map(|(_, a)| *a).collect();
-    exported_actions(scoped_dir, org_id, &attempt_refs)
+    Ok(exported_actions(scoped_dir, org_id, &attempt_refs)?
         .into_iter()
         .zip(matched)
         .map(|(action, (receipt, _))| (receipt.receipt_id.clone(), action))
-        .collect()
+        .collect())
 }
 
 /// The user a device belonging to `org_id` was admitted for, who is the author of what its agents

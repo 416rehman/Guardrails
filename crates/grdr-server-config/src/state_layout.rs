@@ -23,6 +23,8 @@ pub const DEPLOYMENT_ID_FILE: &str = "deployment.id";
 pub const OPERATOR_AUDIT_ANCHOR_FILE: &str = "operator-audit.anchor";
 /// The secret enrolment keys are stored as keyed digests under, apart from the fleet key.
 pub const ENROLMENT_DIGEST_KEY_FILE: &str = "enrolment-digest.key";
+/// The secret per-organisation identity vault and pseudonym keys derive from.
+pub const IDENTITY_VAULT_KEY_FILE: &str = "identity-vault.key";
 /// The online deployment keys, sealed under a KEK the Keys back end wraps.
 pub const DEPLOYMENT_KEYS_FILE: &str = "deployment-keys.json";
 /// Locked while placing or rewrapping [`DEPLOYMENT_KEYS_FILE`].
@@ -131,6 +133,11 @@ pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
     entry(
         ENROLMENT_DIGEST_KEY_FILE,
         EntryKind::File,
+        state(ClusterHome::StateDir),
+    ),
+    entry(
+        IDENTITY_VAULT_KEY_FILE,
+        EntryKind::KeyFile,
         state(ClusterHome::StateDir),
     ),
     entry(

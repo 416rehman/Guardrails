@@ -18,7 +18,18 @@ use crate::store::outbox::dispatch::OutboxDispatchPayload;
 use crate::store::outbox::sink_spec::{SinkSettings, SinkSpec};
 
 fn events_of(data: &StoreData) -> Vec<FeedEvent> {
-    changes_since(data, DEFAULT_TENANT, true, &Default::default()).0
+    changes_since(data, DEFAULT_TENANT, true, &Default::default())
+        .expect("changes")
+        .0
+}
+
+fn test_store() -> StoreData {
+    StoreData {
+        identity_vault_root: Some(std::sync::Arc::new(grdr_crypto::Zeroizing::new(
+            [0x42; grdr_crypto::SECRET_KEY_LEN],
+        ))),
+        ..StoreData::default()
+    }
 }
 
 #[test]
@@ -70,7 +81,7 @@ fn an_exported_record_keeps_its_ids_and_title_but_not_the_raw_target() {
 
 #[test]
 fn record_ids_from_devices_lose_control_characters_and_stay_bounded() {
-    let mut data = StoreData::default();
+    let mut data = test_store();
     let hostile = format!("rcpt\r\n<13>injected\u{202e}{}", "x".repeat(5_000));
     data.receipts.push(denied_receipt(&hostile));
     let events = events_of(&data);
@@ -82,7 +93,7 @@ fn record_ids_from_devices_lose_control_characters_and_stay_bounded() {
 
 #[test]
 fn observed_actions_a_policy_would_have_stopped_reach_the_decision_stream() {
-    let mut data = StoreData::default();
+    let mut data = test_store();
     let mut receipt = denied_receipt("rcpt_obs");
     receipt.verdict = grdr_model::Verdict::Allow;
     receipt.would_be = Some(grdr_model::Verdict::Deny);
@@ -96,7 +107,7 @@ fn observed_actions_a_policy_would_have_stopped_reach_the_decision_stream() {
 
 #[test]
 fn every_sink_kind_gets_the_payload_shape_it_takes() {
-    let mut data = StoreData::default();
+    let mut data = test_store();
     data.receipts.push(denied_receipt("rcpt_1"));
     let events = events_of(&data);
     let refs: Vec<&FeedEvent> = events.iter().collect();
