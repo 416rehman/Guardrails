@@ -5,7 +5,6 @@
 // each one at the commit the train tested; a red train is bisected until each failing member is
 // isolated (the bors and GitHub merge queue batching pattern for a repository without the queue).
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -14,24 +13,22 @@ import { parseArgs } from "node:util";
 
 import { checkBatchAuditDue, resolveAuditStateDir } from "./batch-audit.mjs";
 import { resolveBuildRoot } from "./build-pool.mjs";
-import { TRAIN_BRANCH_PREFIX, TRAIN_LABEL, buildDeleteBranchArgs, buildMergePrArgs, checkName, checkOutcome } from "./merge-queue.mjs";
-import { finishMergedPr, latestChecksByKey, runGh, shouldIncludeOpenPr, validatePositiveInt, writeFixQueueEntry } from "./merge-queue.mjs";
+import { TRAIN_BRANCH_PREFIX, TRAIN_LABEL, buildDeleteBranchArgs, buildMergePrArgs } from "./merge-queue.mjs";
+import { finishMergedPr, runGh, validatePositiveInt, writeFixQueueEntry } from "./merge-queue.mjs";
+import { BASE_BRANCH, exclusionReason, orderCandidates, parseTrainBody, planMembers, splitHalves } from "./merge-train-plan.mjs";
+import { trainBody, trainId, trainVerdict, treeMatch } from "./merge-train-plan.mjs";
+import { classifyConflicts, loadGeneratorTools, resolveGeneratedConflicts, resolvePr } from "./resolve-generated.mjs";
 import { fetchLatestMain } from "./worktree.mjs";
 
-// fetchLatestMain tracks main, so trains build on main and only take pull requests into it.
-const BASE_BRANCH = "main";
 const PR_FIELDS =
   "number,state,title,body,isDraft,isCrossRepository,baseRefName,mergeable,headRefName,headRefOid,labels,statusCheckRollup,createdAt";
 const OPEN_PR_LIST_LIMIT = "200";
 const RUN_LIST_LIMIT = "50";
-const PRIORITY_LABEL_RE = /^priority:p([0-2])$/;
-const UNLABELLED_PRIORITY = 3;
-const MEMBER_BLOCK_RE = /<!-- grdr-merge-train\n([\s\S]*?)\n-->/;
-const COMMIT_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const PR_URL_RE = /\/pull\/([1-9]\d*)\b/;
-const TRAIN_ID_LENGTH = 12;
 const ACTIVE_RUN_STATES = new Set(["queued", "in_progress", "waiting", "requested", "pending"]);
 const DETAIL_CHARS = 300;
+const HEAD_SYNC_ATTEMPTS = 10;
+const HEAD_SYNC_DELAY_MS = 3000;
 const USAGE =
   "Usage: merge-train.mjs (--once | --watch | --dry-run) [--size 6] [--poll 60] [--timeout 120] [--interval 60] [--keep-member-runs] [--repo-check <name>]... [--repo <root>]";
 const OPTIONS = {
@@ -47,113 +44,6 @@ const OPTIONS = {
   "repo-check": { type: "string", multiple: true, default: ["Branch hygiene"] },
   repo: { type: "string" },
 };
-
-export function priorityRank(labels) {
-  let rank = UNLABELLED_PRIORITY;
-  for (const label of Array.isArray(labels) ? labels : []) {
-    const match = PRIORITY_LABEL_RE.exec(String(label?.name ?? label).trim());
-    if (match) rank = Math.min(rank, Number(match[1]));
-  }
-  return rank;
-}
-
-// Null for a pull request the train may take, else why it may not. `dropped` maps a pull
-// request to the head a train already failed alone, so that head is not tested again.
-export function exclusionReason(pr, dropped = {}) {
-  if (pr?.state !== "OPEN") return "not-open";
-  if (pr.baseRefName !== BASE_BRANCH) return "other-base";
-  if (!shouldIncludeOpenPr(pr)) return "not-included";
-  if (pr.mergeable !== "MERGEABLE") return `mergeable-${String(pr.mergeable).toLowerCase()}`;
-  const checks = latestChecksByKey(Array.isArray(pr.statusCheckRollup) ? pr.statusCheckRollup : []);
-  if (checks.some((check) => checkOutcome(check) === "failed")) return "failed-check";
-  if (dropped[pr.number] === pr.headRefOid) return "failed-in-train";
-  return null;
-}
-
-// Every pull request the train may take, highest priority first and oldest first within one.
-export function orderCandidates(prs, dropped = {}) {
-  return prs
-    .filter((pr) => exclusionReason(pr, dropped) === null)
-    .map((pr) => ({ pr, rank: priorityRank(pr.labels), created: Date.parse(pr.createdAt) || 0 }))
-    .sort((a, b) => a.rank - b.rank || a.created - b.created || a.pr.number - b.pr.number)
-    .map(({ pr }) => ({ pr: pr.number, sha: pr.headRefOid }));
-}
-
-// tryMerge(member) returns "merged", or why the member stays out ("conflict", "commit-refused", ...).
-export function planMembers(ordered, size, tryMerge) {
-  const included = [];
-  const skipped = [];
-  for (const member of ordered) {
-    if (included.length >= size) break;
-    const outcome = tryMerge(member);
-    if (outcome === "merged") included.push(member);
-    else skipped.push({ ...member, reason: outcome });
-  }
-  return { included, skipped };
-}
-
-export function splitHalves(members) {
-  const mid = Math.ceil(members.length / 2);
-  return [members.slice(0, mid), members.slice(mid)].filter((half) => half.length > 0);
-}
-
-// "red" as soon as a check fails, "pending" while any runs, "cancelled" when a run was cancelled
-// under the train, and "green" once at least one check passed and none is left. Skipped and
-// neutral checks count for nothing.
-export function trainVerdict(rollup, repoChecks = []) {
-  const ignored = new Set(repoChecks);
-  const failing = [];
-  const pending = [];
-  const cancelled = [];
-  let passed = 0;
-  for (const check of latestChecksByKey(Array.isArray(rollup) ? rollup : [])) {
-    const name = checkName(check);
-    if (ignored.has(name)) continue;
-    const outcome = checkOutcome(check);
-    if (outcome === "failed") failing.push({ name, url: check.detailsUrl || check.targetUrl || "" });
-    else if (outcome === "pending") pending.push(name);
-    else if (outcome === "cancelled") cancelled.push(name);
-    else if (outcome === "passed") passed += 1;
-  }
-  if (failing.length > 0) return { state: "red", failing };
-  if (pending.length > 0) return { state: "pending", pending };
-  if (cancelled.length > 0) return { state: "cancelled", cancelled };
-  return passed > 0 ? { state: "green" } : { state: "pending", pending };
-}
-
-export function trainId(members) {
-  return createHash("sha256")
-    .update(members.map((member) => member.sha).join("\n"))
-    .digest("hex")
-    .slice(0, TRAIN_ID_LENGTH);
-}
-
-export function trainBody({ id, baseSha, members }) {
-  const block = JSON.stringify({ id, base: baseSha, members: members.map(({ pr, sha }) => ({ pr, sha })) });
-  return [
-    `Merge train ${id} tests these pull requests together on \`${baseSha}\`. When its checks pass, each one is squash-merged at the commit listed; this pull request itself is never merged.`,
-    "",
-    ...members.map((member) => `- #${member.pr} at \`${member.sha}\``),
-    "",
-    `<!-- grdr-merge-train\n${block}\n-->`,
-    "",
-  ].join("\n");
-}
-
-function isMemberRecord(member) {
-  return Number.isSafeInteger(member?.pr) && member.pr > 0 && COMMIT_SHA_RE.test(String(member.sha));
-}
-
-export function parseTrainBody(body) {
-  const match = MEMBER_BLOCK_RE.exec(String(body ?? "").replace(/\r\n/g, "\n"));
-  if (!match) throw new Error("GRDR-DEV-0053 merge train body has no member block");
-  const parsed = JSON.parse(match[1]);
-  const members = Array.isArray(parsed?.members) ? parsed.members : [];
-  if (typeof parsed?.id !== "string" || members.length === 0 || !members.every(isMemberRecord)) {
-    throw new Error("GRDR-DEV-0053 merge train member block needs an id and members with a pr and a full sha");
-  }
-  return { id: parsed.id, baseSha: parsed.base, members: members.map(({ pr, sha }) => ({ pr, sha })) };
-}
 
 function git(cwd, args) {
   return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true }).trim();
@@ -184,16 +74,19 @@ function createContext(opts, env) {
   const repoRoot = resolve(opts.repo ?? process.cwd());
   const ghRepo =
     env.GH_REPO?.trim() || execFileSync("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"], { cwd: repoRoot, encoding: "utf8" }).trim();
-  const stateDir = join(resolveAuditStateDir(env), "merge-train");
+  const queueStateDir = resolveAuditStateDir(env);
+  const buildRoot = resolveBuildRoot(env);
+  const stateDir = join(queueStateDir, "merge-train");
   mkdirSync(join(stateDir, "trains"), { recursive: true });
   const logFile = join(stateDir, "merge-train.jsonl");
   const gh = (args) => runGh(args, ghRepo, { env });
+  let tools;
   return {
-    repoRoot, ghRepo, env, opts, gh,
+    tools: () => (tools ??= loadGeneratorTools(repoRoot)),
+    repoRoot, ghRepo, env, opts, gh, buildRoot, queueStateDir,
     droppedFile: join(stateDir, "dropped.json"),
     trainFile: (id) => join(stateDir, "trains", `${id}.json`),
-    queueStateDir: resolveAuditStateDir(env),
-    workDir: join(resolveBuildRoot(env), "merge-train"),
+    workDir: join(buildRoot, "merge-train"),
     ghJson: async (args) => JSON.parse(await gh(args)),
     log(event, data = {}) {
       const line = JSON.stringify({ at: new Date().toISOString(), event, ...data });
@@ -238,21 +131,37 @@ function fetchMemberHeads(ctx, dir, members) {
   }
 }
 
-function mergeMember(dir, member) {
-  if (!tryGit(dir, ["cat-file", "-e", `${member.sha}^{commit}`]).ok) return "head-not-fetched";
-  if (tryGit(dir, ["merge-base", "--is-ancestor", member.sha, "HEAD"]).ok) return "already-in-base";
-  if (!tryGit(dir, ["merge", "--no-ff", "--no-commit", member.sha]).ok) {
-    tryGit(dir, ["merge", "--abort"]);
-    return "conflict";
+function skipMember(dir, reason) {
+  tryGit(dir, ["merge", "--abort"]);
+  return { kind: "skipped", reason };
+}
+
+function lines(text) {
+  return text.split("\n").map((line) => line.trim()).filter(Boolean);
+}
+
+// A member whose only conflicts are generated files is kept, with those files rebuilt in the train.
+function mergeMember(ctx, dir, member) {
+  if (!tryGit(dir, ["cat-file", "-e", `${member.sha}^{commit}`]).ok) return { kind: "skipped", reason: "head-not-fetched" };
+  if (tryGit(dir, ["merge-base", "--is-ancestor", member.sha, "HEAD"]).ok) return { kind: "skipped", reason: "already-in-base" };
+  const rebuilt = !tryGit(dir, ["merge", "--no-ff", "--no-commit", member.sha]).ok;
+  if (rebuilt) {
+    const conflicted = lines(git(dir, ["diff", "--name-only", "--diff-filter=U"]));
+    if (conflicted.length === 0) return skipMember(dir, "merge-failed");
+    if (classifyConflicts(conflicted).unowned.length > 0) return skipMember(dir, "conflict");
+    try {
+      if (resolveGeneratedConflicts(dir, conflicted, ctx.tools()).length > 0) return skipMember(dir, "generated-unresolved");
+    } catch (err) {
+      return skipMember(dir, `rebuild-failed: ${errorDetail(err)}`);
+    }
   }
   const commit = tryGit(dir, ["commit", "-m", `chore(dev): merge train member #${member.pr}`]);
-  if (commit.ok) return "merged";
-  tryGit(dir, ["merge", "--abort"]);
-  return `commit-refused: ${commit.output}`;
+  if (!commit.ok) return skipMember(dir, `commit-refused: ${commit.output}`);
+  return { kind: "merged", rebuilt, tree: git(dir, ["rev-parse", "HEAD^{tree}"]) };
 }
 
 // Merges the members in order onto freshly fetched main in a throwaway worktree, leaving out each
-// one that conflicts, and pushes the result unless this is a dry run.
+// one that conflicts outside generated files, and pushes the result unless this is a dry run.
 async function buildTrain(ctx, ordered, size) {
   fetchLatestMain(ctx.repoRoot, { force: true, env: ctx.env });
   const baseSha = git(ctx.repoRoot, ["rev-parse", "origin/latest-main"]);
@@ -261,7 +170,7 @@ async function buildTrain(ctx, ordered, size) {
   git(ctx.repoRoot, ["worktree", "add", "--detach", dir, baseSha]);
   try {
     fetchMemberHeads(ctx, dir, ordered);
-    const plan = planMembers(ordered, size, (member) => mergeMember(dir, member));
+    const plan = planMembers(ordered, size, (member) => mergeMember(ctx, dir, member));
     if (plan.included.length === 0 || ctx.opts.dryRun) return { baseSha, ...plan };
     const id = trainId(plan.included);
     const branch = `${TRAIN_BRANCH_PREFIX}${id}`;
@@ -347,6 +256,45 @@ async function closeTrain(ctx, train, summary) {
   if (snap.state === "OPEN") await ctx.gh(["pr", "close", String(train.number)]);
 }
 
+// Rebuilds a member's generated files on current main the way the train did, pushing the merge
+// only when the result keeps every source file of the tree the train tested for the member.
+function rebuildOnMain(ctx, member, snap) {
+  fetchLatestMain(ctx.repoRoot, { force: true, env: ctx.env });
+  const keepsTestedTree = (dir) => treeMatch(lines(git(dir, ["diff", "--name-only", member.tree, "HEAD"]))) !== "differs";
+  try {
+    return resolvePr(snap, { buildRoot: ctx.buildRoot, tools: ctx.tools(), repoRoot: ctx.repoRoot, beforePush: keepsTestedTree });
+  } catch (err) {
+    return { result: "error", detail: errorDetail(err) };
+  }
+}
+
+async function waitForHead(ctx, pr, sha) {
+  for (let attempt = 0; attempt < HEAD_SYNC_ATTEMPTS; attempt += 1) {
+    if ((await ctx.ghJson(["pr", "view", String(pr), "--json", "headRefOid"])).headRefOid === sha) return true;
+    await sleep(HEAD_SYNC_DELAY_MS);
+  }
+  return false;
+}
+
+// Squash-merges one member at the head the train vouches for. `rerun` says whether the runs the
+// train cancelled still belong to the member's head, so they run again when it does not merge.
+async function landMember(ctx, member, snap) {
+  let sha = member.sha;
+  if (member.rebuilt) {
+    const outcome = rebuildOnMain(ctx, member, snap);
+    if (outcome.result !== "resolved") return { result: `rebuild-${outcome.result}`, rerun: true, detail: outcome.detail };
+    sha = outcome.head;
+    if (!(await waitForHead(ctx, member.pr, sha))) return { result: "rebuilt-head-not-seen", rerun: false, sha };
+  }
+  try {
+    await ctx.gh(buildMergePrArgs(member.pr, sha));
+  } catch (err) {
+    return { result: "merge-failed", rerun: !member.rebuilt, sha, detail: errorDetail(err) };
+  }
+  if (member.rebuilt) await cancelActiveRuns(ctx, sha);
+  return { result: "merged", rerun: false, sha };
+}
+
 async function mergeMembers(ctx, train) {
   const results = [];
   for (const member of train.members) {
@@ -356,19 +304,16 @@ async function mergeMembers(ctx, train) {
       results.push({ pr: member.pr, result });
       continue;
     }
+    const landed = await landMember(ctx, member, snap);
+    results.push({ pr: member.pr, ...landed });
+    if (landed.result !== "merged") continue;
+    const how = member.rebuilt ? `; generated files rebuilt on main as ${landed.sha}, then merged.` : "; merged.";
     try {
-      await ctx.gh(buildMergePrArgs(member.pr, member.sha));
-    } catch (err) {
-      results.push({ pr: member.pr, result: "merge-failed", detail: errorDetail(err) });
-      continue;
-    }
-    try {
-      await ctx.gh(["pr", "comment", String(member.pr), "--body", `Verified in merge train [#${train.number}](${train.url}) at ${member.sha}; merged.`]);
+      await ctx.gh(["pr", "comment", String(member.pr), "--body", `Verified in merge train [#${train.number}](${train.url}) at ${member.sha}${how}`]);
     } catch (err) {
       ctx.log("comment-failed", { pr: member.pr, detail: errorDetail(err) });
     }
-    await finishMergedPr({ pr: member.pr }, snap, member.sha, { stateDir: ctx.queueStateDir, repoRoot: ctx.repoRoot, ghRepo: ctx.ghRepo, env: ctx.env });
-    results.push({ pr: member.pr, result: "merged" });
+    await finishMergedPr({ pr: member.pr }, snap, landed.sha, { stateDir: ctx.queueStateDir, repoRoot: ctx.repoRoot, ghRepo: ctx.ghRepo, env: ctx.env });
   }
   if (results.some((r) => r.result === "merged")) {
     fetchLatestMain(ctx.repoRoot, { force: true, syncMain: true, env: ctx.env });
@@ -399,7 +344,7 @@ async function driveTrain(ctx, train) {
     const results = await mergeMembers(ctx, train);
     const lines = results.map((r) => `- #${r.pr}: ${r.result}`).join("\n");
     await closeTrain(ctx, train, `Merge train passed. Members:\n\n${lines}`);
-    await releaseMembers(ctx, train.members.filter((m) => results.some((r) => r.pr === m.pr && r.result === "merge-failed")), train.cancelledRuns);
+    await releaseMembers(ctx, train.members.filter((m) => results.some((r) => r.pr === m.pr && r.rerun)), train.cancelledRuns);
     ctx.log("train-done", { train: train.number, results });
     return;
   }
@@ -430,8 +375,10 @@ async function runTrain(ctx, ordered, size, inheritedRuns = {}) {
   await driveTrain(ctx, await openTrain(ctx, built, pickRuns(inheritedRuns, built.included)));
 }
 
-// A train left open by an earlier run is driven to the end before a new one starts.
+// A train left open by an earlier run is driven to the end before a new one starts. A dry run
+// drives none and returns their members, so it plans the next train without them.
 async function resumeOpenTrains(ctx) {
+  const riding = new Set();
   const open = await ctx.ghJson(["pr", "list", "--state", "open", "--label", TRAIN_LABEL, "--json", "number,url,body,headRefName,headRefOid"]);
   for (const pr of open) {
     let parsed;
@@ -444,14 +391,16 @@ async function resumeOpenTrains(ctx) {
     const saved = readJson(ctx.trainFile(parsed.id), {});
     const train = { ...parsed, number: pr.number, url: pr.url, branch: pr.headRefName, headSha: pr.headRefOid, cancelledRuns: saved.cancelledRuns ?? {}, openedAt: saved.openedAt ?? Date.now() };
     ctx.log("train-resumed", { train: pr.number, id: parsed.id });
-    if (!ctx.opts.dryRun) await driveTrain(ctx, train);
+    if (ctx.opts.dryRun) for (const member of train.members) riding.add(member.pr);
+    else await driveTrain(ctx, train);
   }
-  return open.length;
+  return riding;
 }
 
 async function runCycle(ctx) {
-  if ((await resumeOpenTrains(ctx)) > 0 && ctx.opts.dryRun) return;
-  const prs = await ctx.ghJson(["pr", "list", "--state", "open", "--base", BASE_BRANCH, "--limit", OPEN_PR_LIST_LIMIT, "--json", PR_FIELDS]);
+  const riding = await resumeOpenTrains(ctx);
+  const listed = await ctx.ghJson(["pr", "list", "--state", "open", "--base", BASE_BRANCH, "--limit", OPEN_PR_LIST_LIMIT, "--json", PR_FIELDS]);
+  const prs = listed.filter((pr) => !riding.has(pr.number));
   const dropped = readJson(ctx.droppedFile, {});
   const ordered = orderCandidates(prs, dropped);
   const excluded = prs.map((pr) => ({ pr: pr.number, reason: exclusionReason(pr, dropped) })).filter((e) => e.reason);
@@ -459,7 +408,7 @@ async function runCycle(ctx) {
   await runTrain(ctx, ordered, ctx.opts.size);
 }
 
-function readOptions(argv) {
+export function readOptions(argv) {
   let values;
   try {
     ({ values } = parseArgs({ args: argv, options: OPTIONS, strict: true, allowPositionals: false }));
