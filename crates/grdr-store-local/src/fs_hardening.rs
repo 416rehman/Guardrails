@@ -5,21 +5,42 @@
 //! Symlink-safe filesystem helpers, `0o700`/`0o600` permissions, atomic temp writes,
 //! directory fsync, and P8 path redaction shared across `grdr-store-local`.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+#[path = "fs_hardening_io.rs"]
+mod io_ops;
+
+use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use grdr_crypto::fill_random;
-
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 #[cfg(windows)]
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::fs::MetadataExt;
+
+pub(crate) use io_ops::{OpenReadError, open_nofollow_read_checked, read_bounded_nofollow_checked};
+pub use io_ops::{
+    atomic_write_private, atomic_write_private_in_verified_dir,
+    atomic_write_private_in_verified_dir_with_sync, open_nofollow_append_create,
+    open_nofollow_read, read_bounded_nofollow, sync_parent_dir,
+};
 
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+pub(crate) enum FsCheckError {
+    UnsafePath(String),
+    Io(String),
+}
+
+impl FsCheckError {
+    fn into_message(self) -> String {
+        match self {
+            Self::UnsafePath(msg) | Self::Io(msg) => msg,
+        }
+    }
+}
 
 /// Redact ancestor user-profile directories from errors (P8).
 #[must_use]
@@ -106,7 +127,11 @@ fn is_os_root_alias(_acc: &Path, _meta: &fs::Metadata) -> bool {
 }
 
 pub fn ensure_ancestors_safe(path: &Path) -> Result<(), String> {
-    reject_traversal(path)?;
+    ensure_ancestors_safe_checked(path).map_err(FsCheckError::into_message)
+}
+
+pub(crate) fn ensure_ancestors_safe_checked(path: &Path) -> Result<(), FsCheckError> {
+    reject_traversal(path).map_err(FsCheckError::UnsafePath)?;
     let Some(parent) = path.parent() else {
         return Ok(());
     };
@@ -126,24 +151,24 @@ pub fn ensure_ancestors_safe(path: &Path) -> Result<(), String> {
                     if comps.peek().is_some() && is_os_root_alias(&acc, &meta) {
                         continue;
                     }
-                    return Err(format!(
+                    return Err(FsCheckError::UnsafePath(format!(
                         "refusing symlink ancestor near {}",
                         redact_path_label(&acc)
-                    ));
+                    )));
                 }
                 if !meta.is_dir() {
-                    return Err(format!(
+                    return Err(FsCheckError::UnsafePath(format!(
                         "non-directory ancestor at {}",
                         redact_path_label(&acc)
-                    ));
+                    )));
                 }
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
             Err(err) => {
-                return Err(format!(
+                return Err(FsCheckError::Io(format!(
                     "failed to stat ancestor {}: {err}",
                     redact_path_label(&acc)
-                ));
+                )));
             }
         }
     }
@@ -151,18 +176,25 @@ pub fn ensure_ancestors_safe(path: &Path) -> Result<(), String> {
 }
 
 pub fn ensure_private_dir_all(dir: &Path) -> Result<(), String> {
-    ensure_dir_all_with_policy(dir, true)
+    ensure_dir_all_with_policy_checked(dir, true).map_err(FsCheckError::into_message)
+}
+
+pub(crate) fn ensure_private_dir_all_checked(dir: &Path) -> Result<(), FsCheckError> {
+    ensure_dir_all_with_policy_checked(dir, true)
 }
 
 /// Ensures `dir` exists as a safe, non-symlink directory whose existing permissions do not expose
 /// group/world read or write bits. Unlike [`ensure_private_dir_all`], this preserves owner-private
 /// traverse-only modes such as `0o711` when `dir` holds a shared-traversal subdirectory.
 pub fn ensure_verified_parent_dir(dir: &Path) -> Result<(), String> {
-    ensure_dir_all_with_policy(dir, false)
+    ensure_dir_all_with_policy_checked(dir, false).map_err(FsCheckError::into_message)
 }
 
-fn ensure_dir_all_with_policy(dir: &Path, tighten_to_0700: bool) -> Result<(), String> {
-    reject_traversal(dir)?;
+fn ensure_dir_all_with_policy_checked(
+    dir: &Path,
+    tighten_to_0700: bool,
+) -> Result<(), FsCheckError> {
+    reject_traversal(dir).map_err(FsCheckError::UnsafePath)?;
     let mut acc = PathBuf::new();
     let mut comps = dir.components().peekable();
     while let Some(comp) = comps.next() {
@@ -180,31 +212,36 @@ fn ensure_dir_all_with_policy(dir: &Path, tighten_to_0700: bool) -> Result<(), S
                     if !is_target && is_os_root_alias(&acc, &meta) {
                         continue;
                     }
-                    return Err(format!(
+                    return Err(FsCheckError::UnsafePath(format!(
                         "refusing symlink directory at {}",
                         redact_path_label(&acc)
-                    ));
+                    )));
                 }
                 if !meta.is_dir() {
-                    return Err(format!("expected directory at {}", redact_path_label(&acc)));
+                    return Err(FsCheckError::UnsafePath(format!(
+                        "expected directory at {}",
+                        redact_path_label(&acc)
+                    )));
                 }
                 if is_target {
-                    enforce_private_dir_perms(&acc, &meta, tighten_to_0700)?;
+                    enforce_private_dir_perms(&acc, &meta, tighten_to_0700)
+                        .map_err(FsCheckError::Io)?;
                 } else {
-                    enforce_intermediate_dir_safety(&acc, &meta)?;
+                    enforce_intermediate_dir_safety(&acc, &meta).map_err(FsCheckError::Io)?;
                 }
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                create_private_dir(&acc)?;
+                create_private_dir(&acc).map_err(FsCheckError::Io)?;
                 let meta = fs::symlink_metadata(&acc)
-                    .map_err(|e| format!("stat created dir {}: {e}", redact_path_label(&acc)))?;
-                enforce_private_dir_perms(&acc, &meta, true)?;
+                    .map_err(|e| format!("stat created dir {}: {e}", redact_path_label(&acc)))
+                    .map_err(FsCheckError::Io)?;
+                enforce_private_dir_perms(&acc, &meta, true).map_err(FsCheckError::Io)?;
             }
             Err(err) => {
-                return Err(format!(
+                return Err(FsCheckError::Io(format!(
                     "inspect directory {}: {err}",
                     redact_path_label(&acc)
-                ));
+                )));
             }
         }
     }
@@ -322,209 +359,4 @@ pub fn ensure_regular_non_symlink_if_exists(path: &Path) -> Result<(), String> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(format!("inspect path {}: {err}", redact_path_label(path))),
     }
-}
-
-pub fn open_nofollow_read(path: &Path) -> Result<File, io::Error> {
-    if let Err(reason) = ensure_ancestors_safe(path) {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
-    }
-    let lstat = fs::symlink_metadata(path)?;
-    if is_symlink_or_reparse(&lstat) || !lstat.file_type().is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("refusing symlink at {}", redact_path_label(path)),
-        ));
-    }
-
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    opts.custom_flags(libc::O_NOFOLLOW);
-    #[cfg(windows)]
-    opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    let file = opts.open(path)?;
-    let fd_meta = file.metadata()?;
-    if !fd_meta.file_type().is_file() || is_symlink_or_reparse(&fd_meta) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("opened descriptor mismatch at {}", redact_path_label(path)),
-        ));
-    }
-    #[cfg(unix)]
-    if lstat.dev() != fd_meta.dev() || lstat.ino() != fd_meta.ino() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("file swapped during open at {}", redact_path_label(path)),
-        ));
-    }
-    #[cfg(windows)]
-    if lstat.creation_time() != fd_meta.creation_time() || lstat.file_size() != fd_meta.file_size()
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("file swapped during open at {}", redact_path_label(path)),
-        ));
-    }
-    Ok(file)
-}
-
-pub fn read_bounded_nofollow(path: &Path, max_bytes: usize) -> Result<Vec<u8>, io::Error> {
-    let file = open_nofollow_read(path)?;
-    let cap = u64::try_from(max_bytes)
-        .unwrap_or(u64::MAX)
-        .saturating_add(1);
-    let mut buf = Vec::new();
-    file.take(cap).read_to_end(&mut buf)?;
-    if buf.len() > max_bytes {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "file {} exceeds maximum {max_bytes} bytes",
-                redact_path_label(path)
-            ),
-        ));
-    }
-    Ok(buf)
-}
-
-pub fn open_nofollow_append_create(path: &Path) -> Result<File, io::Error> {
-    if let Err(reason) = ensure_regular_non_symlink_if_exists(path) {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
-    }
-    let mut opts = OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    {
-        opts.mode(0o600);
-        opts.custom_flags(libc::O_NOFOLLOW);
-    }
-    #[cfg(windows)]
-    opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    let file = opts.open(path)?;
-    let fd_meta = file.metadata()?;
-    if !fd_meta.file_type().is_file() || is_symlink_or_reparse(&fd_meta) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("non-regular file opened at {}", redact_path_label(path)),
-        ));
-    }
-    if let Err(reason) = set_private_file_perms(path) {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
-    }
-    Ok(file)
-}
-
-pub fn sync_parent_dir(path: &Path) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            let dir = File::open(parent)
-                .map_err(|e| format!("open parent dir {}: {e}", redact_path_label(parent)))?;
-            dir.sync_all()
-                .map_err(|e| format!("fsync parent dir {}: {e}", redact_path_label(parent)))?;
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-    }
-    Ok(())
-}
-
-pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    atomic_write_private_inner(path, bytes, true, true)
-}
-
-pub fn atomic_write_private_in_verified_dir(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    atomic_write_private_inner(path, bytes, false, true)
-}
-
-pub fn atomic_write_private_in_verified_dir_with_sync(
-    path: &Path,
-    bytes: &[u8],
-    fsync: bool,
-) -> Result<(), String> {
-    atomic_write_private_inner(path, bytes, false, fsync)
-}
-
-fn atomic_write_private_inner(
-    path: &Path,
-    bytes: &[u8],
-    force_private_parent: bool,
-    fsync: bool,
-) -> Result<(), String> {
-    reject_traversal(path)?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    if force_private_parent || !parent.exists() {
-        ensure_private_dir_all(parent)?;
-    } else {
-        ensure_ancestors_safe(path)?;
-        #[cfg(unix)]
-        {
-            let meta = fs::symlink_metadata(parent)
-                .map_err(|e| format!("inspect directory {}: {e}", redact_path_label(parent)))?;
-            if is_symlink_or_reparse(&meta) || !meta.is_dir() {
-                return Err(format!(
-                    "refusing symlink or non-directory at {}",
-                    redact_path_label(parent)
-                ));
-            }
-            enforce_intermediate_dir_safety(parent, &meta)?;
-        }
-    }
-    ensure_regular_non_symlink_if_exists(path)?;
-
-    let leaf = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| "invalid UTF-8 target filename".to_string())?;
-    let mut nonce = [0u8; 8];
-    fill_random(&mut nonce).map_err(|e| format!("temp nonce entropy failed: {e}"))?;
-    let tmp_path = parent.join(format!(
-        ".{leaf}.{}.{}.tmp",
-        std::process::id(),
-        u64::from_le_bytes(nonce)
-    ));
-
-    let mut opts = OpenOptions::new();
-    opts.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        opts.mode(0o600);
-        opts.custom_flags(libc::O_NOFOLLOW);
-    }
-    let mut tmp = opts
-        .open(&tmp_path)
-        .map_err(|e| format!("create tmp {}: {e}", redact_path_label(&tmp_path)))?;
-
-    let write_res = (|| -> Result<(), String> {
-        tmp.write_all(bytes)
-            .map_err(|e| format!("write tmp {}: {e}", redact_path_label(&tmp_path)))?;
-        if fsync {
-            tmp.sync_all()
-                .map_err(|e| format!("fsync tmp {}: {e}", redact_path_label(&tmp_path)))?;
-        }
-        Ok(())
-    })();
-    drop(tmp);
-
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("rename to {}: {err}", redact_path_label(path)));
-    }
-    set_private_file_perms(path)?;
-    if fsync {
-        sync_parent_dir(path)?;
-    }
-    Ok(())
 }

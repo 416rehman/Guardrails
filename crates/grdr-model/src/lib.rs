@@ -37,6 +37,8 @@ pub mod decode_limits;
 #[cfg(feature = "runtime")]
 pub mod deflate;
 #[cfg(feature = "runtime")]
+pub mod discovery_probe;
+#[cfg(feature = "runtime")]
 pub mod domain;
 #[cfg(feature = "runtime")]
 pub mod enrolment;
@@ -55,6 +57,8 @@ mod huffman;
 pub mod identity;
 #[cfg(feature = "runtime")]
 pub mod install_profile;
+#[cfg(feature = "runtime")]
+pub mod inventory_delta;
 #[cfg(feature = "runtime")]
 pub mod inventory_summary;
 #[cfg(feature = "runtime")]
@@ -132,6 +136,10 @@ pub use error::*;
 pub use identity::*;
 #[cfg(feature = "runtime")]
 pub use install_profile::UnknownInstallProfile;
+#[cfg(feature = "runtime")]
+pub use inventory_delta::{
+    DigestMismatch, Inventory, InventoryDelta, InventoryIndex, is_valid_sha256_hex,
+};
 #[cfg(feature = "runtime")]
 pub use inventory_summary::{AgentKindCount, AgentProtection, InventorySummary};
 #[cfg(feature = "runtime")]

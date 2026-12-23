@@ -14,6 +14,7 @@ use crate::domain::{
 };
 use crate::error::{CODE_INVALID_INPUT, CodedError};
 use crate::identity::UserProfile;
+use crate::inventory_delta::InventoryDelta;
 use crate::key_purpose::KeyPurpose;
 use crate::policy::{ActionAttempt, CompiledFloorTable, DecisionReceipt, PolicyPack, RuleMatch};
 
@@ -238,6 +239,10 @@ pub struct DeviceCheckinRequest {
     /// The machine is leaving: the server records it and its reply releases the machine.
     #[serde(default)]
     pub leaving: bool,
+    /// Present when `agents`, `mcp_servers` and `artifacts` hold only what changed since the
+    /// inventory the server last held for this device. Absent: they are the whole inventory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory_delta: Option<InventoryDelta>,
     /// Containment records this device enforces, sent until the server lists the device as
     /// having confirmed them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

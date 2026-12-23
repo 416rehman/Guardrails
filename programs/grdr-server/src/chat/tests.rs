@@ -436,6 +436,7 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
                 last_refusal: None,
                 server_tls: None,
                 leaving: false,
+                inventory_delta: None,
                 containment_acks: Vec::new(),
             },
             Timestamp::now(),

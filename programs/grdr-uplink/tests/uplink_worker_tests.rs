@@ -589,6 +589,7 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         last_refusal: None,
         server_tls: None,
         leaving: false,
+        inventory_delta: None,
         containment_acks: Vec::new(),
     };
     let wrap_checkin_directive = |req: &DeviceCheckinRequest,
@@ -958,6 +959,7 @@ fn run_daemon_schema_and_live_dialer_test() -> Result<(), Box<dyn Error>> {
         last_refusal: None,
         server_tls: None,
         leaving: false,
+        inventory_delta: None,
         containment_acks: Vec::new(),
     })?;
 

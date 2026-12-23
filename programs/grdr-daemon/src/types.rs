@@ -139,6 +139,7 @@ pub struct DaemonData {
     pub org_intel_finding_keys: BTreeSet<String>,
     pub org_intel_active_on_engine: bool,
     pub discovery: DiscoveryReport,
+    pub(crate) inventory: crate::inventory::InventoryState,
     pub packs: Vec<PolicyPack>,
     pub grants: Vec<Grant>,
     pub approvals: Vec<grdr_store_local::StoredLocalApproval>,

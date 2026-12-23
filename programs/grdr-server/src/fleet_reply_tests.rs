@@ -237,6 +237,7 @@ impl Device {
             last_refusal,
             server_tls: None,
             leaving: false,
+            inventory_delta: None,
             containment_acks: Vec::new(),
         })
         .expect("request json");

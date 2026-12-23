@@ -101,6 +101,7 @@ pub(crate) fn handle_local_status(
                 "packs_count": g.packs.len(),
                 "grants_count": g.grants.len(),
                 "discovery": discovery,
+                "inventory": g.inventory.status_json(privileged_caller),
                 "epoch": g.epoch,
                 "lifecycle": g.lifecycle.as_str(),
                 "recovery_code": g.lifecycle.recovery_code(),

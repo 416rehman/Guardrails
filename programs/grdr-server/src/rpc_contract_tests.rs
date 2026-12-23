@@ -1805,6 +1805,7 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
                 }),
                 server_tls: None,
                 leaving: false,
+                inventory_delta: None,
                 containment_acks: Vec::new(),
             },
             jiff::Timestamp::now(),
