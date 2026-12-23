@@ -56,6 +56,16 @@ pub struct LimitsConfig {
 pub struct CliLimits {
     /// How long the helper that reads ancestor command lines may run, in milliseconds.
     pub lineage_query_timeout_ms: u64,
+    /// Slowest allowed p99 evaluation of an event that matches a rule, in nanoseconds (`grdr content lint --benchmark`).
+    pub content_bench_match_p99_ns: u64,
+    /// Slowest allowed p99 evaluation of an event that matches no rule, in nanoseconds.
+    pub content_bench_miss_p99_ns: u64,
+    /// Fewest timed evaluations behind one benchmark percentile.
+    pub content_bench_min_iterations: usize,
+    /// Largest benign corpus file `grdr content lint --corpus` reads, in MiB.
+    pub content_corpus_max_mb: u32,
+    /// Largest signing key file `grdr content sign` reads, in bytes.
+    pub content_sign_key_max_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

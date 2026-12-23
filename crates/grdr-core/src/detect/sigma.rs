@@ -12,7 +12,7 @@ use grdr_crypto::sha256_hex;
 use grdr_model::{FindingClass, FindingSeverity, MAX_OTHER_LABEL_CHARS};
 
 use crate::detect::eval::parse_condition_ast;
-use crate::detect::pack_sig::shipped_core_verified_rule_digests;
+use crate::detect::pack_sig::{is_reserved_official_pack_id, shipped_core_verified_rule_digests};
 use crate::detect::response::validate_response_binding_with_legacy;
 use crate::detect::sigma_fields::{
     opt_str_field, parse_ceiling, parse_correlation, parse_finding_class, parse_mode_default,
@@ -48,10 +48,7 @@ pub fn parse_sigma_rule_for_pack(
     pack_id: &str,
     verified_rule_digests: Option<&BTreeSet<String>>,
 ) -> Result<SigmaRule, DetectError> {
-    let allow_official_origin = matches!(
-        pack_id,
-        "grdr.det.core" | "grdr.det.experimental" | "grdr.det.tripwires"
-    );
+    let allow_official_origin = is_reserved_official_pack_id(pack_id);
     let verify_shipped_core = verified_rule_digests.is_none() && pack_id == "grdr.det.core";
     parse_sigma_rule_for_verified_pack(
         raw_yaml,
