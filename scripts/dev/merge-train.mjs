@@ -211,12 +211,18 @@ function viewPr(ctx, pr) {
   return ctx.ghJson(["pr", "view", String(pr), "--json", PR_FIELDS]);
 }
 
-// Each member that is still open at the head the train is about to test.
+// A member stays in the train only while it is open, ready for review and at the tested head:
+// a pull request turned back into a draft is waiting on a review and must not merge.
+function memberStillEligible(snap, member) {
+  return snap.state === "OPEN" && !snap.isDraft && snap.headRefOid === member.sha;
+}
+
+// Each member that is still eligible at the head the train is about to test.
 async function currentMembers(ctx, members) {
   const current = [];
   for (const member of members) {
     const snap = await viewPr(ctx, member.pr);
-    if (snap.state === "OPEN" && snap.headRefOid === member.sha) current.push(member);
+    if (memberStillEligible(snap, member)) current.push(member);
     else ctx.log("member-left", { pr: member.pr, state: snap.state, sha: member.sha, head: snap.headRefOid });
   }
   return current;
@@ -345,8 +351,9 @@ async function mergeMembers(ctx, train) {
   const results = [];
   for (const member of train.members) {
     const snap = await viewPr(ctx, member.pr);
-    if (snap.state !== "OPEN" || snap.headRefOid !== member.sha) {
-      results.push({ pr: member.pr, result: snap.state === "OPEN" ? "head-changed" : snap.state.toLowerCase() });
+    if (!memberStillEligible(snap, member)) {
+      const result = snap.state !== "OPEN" ? snap.state.toLowerCase() : snap.isDraft ? "draft" : "head-changed";
+      results.push({ pr: member.pr, result });
       continue;
     }
     try {
