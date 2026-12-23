@@ -282,6 +282,20 @@ pub struct DeviceCheckinRequest {
     pub server_tls: Option<ServerTlsReport>,
     #[prost(bool, tag = "16")]
     pub leaving: bool,
+    #[prost(message, optional, tag = "17")]
+    #[serde(alias = "inventory_delta")]
+    pub inventory_delta: Option<InventoryDelta>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InventoryDelta {
+    #[prost(string, repeated, tag = "1")]
+    #[serde(alias = "removed_item_keys")]
+    pub removed_item_keys: Vec<String>,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "inventory_digest")]
+    pub inventory_digest: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -529,6 +543,7 @@ impl From<EnrolDeviceRequest> for DeviceCheckinRequest {
             last_refusal: req.last_refusal,
             server_tls: req.server_tls,
             leaving: false,
+            inventory_delta: None,
         }
     }
 }

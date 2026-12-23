@@ -208,9 +208,46 @@ pub(crate) fn finalize_merged_decision<E: DecisionEnginePort>(
     brand: &BrokerBrand,
     mut diagnostics: Vec<String>,
 ) -> FanoutDecision {
-    let core_verdict = core_receipt
-        .map(|r| ProviderVerdictKind::from_model_verdict(r.verdict))
-        .unwrap_or(ProviderVerdictKind::Allow);
+    let Some(core_receipt) = core_receipt else {
+        let mut best_deny: Option<&ProviderVerdictResponse> = None;
+        for (_, resp) in responses {
+            if resp.verdict == ProviderVerdictKind::Deny && best_deny.is_none() {
+                best_deny = Some(resp);
+            }
+        }
+        let (winner_id, reason_code, reason) = match best_deny {
+            Some(deny) => (
+                deny.provider_id.clone(),
+                deny.reason_code.clone(),
+                deny.reason.clone(),
+            ),
+            None => (
+                "grdr.broker".into(),
+                "GRDR-BRK-0001".into(),
+                "core policy receipt unavailable; failing closed".into(),
+            ),
+        };
+        diagnostics.push("core-receipt-missing-fail-closed".into());
+        let message = format_broker_notice(
+            brand,
+            attempt,
+            action_class,
+            ProviderVerdictKind::Deny,
+            &reason_code,
+            &reason,
+        );
+        return FanoutDecision {
+            verdict: ProviderVerdictKind::Deny,
+            winning_provider_id: Some(winner_id),
+            reason_code,
+            message,
+            rewritten_target: None,
+            reevaluated_after_modify: false,
+            diagnostics,
+        };
+    };
+
+    let core_verdict = ProviderVerdictKind::from_model_verdict(core_receipt.verdict);
     let mut best: Option<&ProviderVerdictResponse> = None;
     for (_, resp) in responses {
         if best.is_none_or(|cur| resp.verdict.severity_rank() > cur.verdict.severity_rank()) {
@@ -236,15 +273,19 @@ pub(crate) fn finalize_merged_decision<E: DecisionEnginePort>(
                 None
             },
         ),
-        _ => match core_receipt {
-            Some(r) if core_verdict != ProviderVerdictKind::Allow => (
-                core_verdict,
-                r.rule_id.clone().unwrap_or_else(|| "policy.core".into()),
-                r.reason.clone(),
-                Some("grdr.core".into()),
-                None,
-            ),
-            _ => {
+        _ => {
+            if core_verdict != ProviderVerdictKind::Allow {
+                (
+                    core_verdict,
+                    core_receipt
+                        .rule_id
+                        .clone()
+                        .unwrap_or_else(|| "policy.core".into()),
+                    core_receipt.reason.clone(),
+                    Some("grdr.core".into()),
+                    None,
+                )
+            } else {
                 return FanoutDecision {
                     verdict: ProviderVerdictKind::Allow,
                     winning_provider_id: None,
@@ -255,7 +296,7 @@ pub(crate) fn finalize_merged_decision<E: DecisionEnginePort>(
                     diagnostics,
                 };
             }
-        },
+        }
     };
 
     let mut reevaluated_after_modify = false;
@@ -266,10 +307,11 @@ pub(crate) fn finalize_merged_decision<E: DecisionEnginePort>(
         if core_verdict != ProviderVerdictKind::Allow {
             final_verdict = ProviderVerdictKind::StepUp;
             winner_id = Some("grdr.core".into());
-            if let Some(r) = core_receipt {
-                final_reason_code = r.rule_id.clone().unwrap_or_else(|| "policy.core".into());
-                final_reason = r.reason.clone();
-            }
+            final_reason_code = core_receipt
+                .rule_id
+                .clone()
+                .unwrap_or_else(|| "policy.core".into());
+            final_reason = core_receipt.reason.clone();
             diagnostics.push("modify-rejected-non-allow-core".into());
         } else if let (Some(rewritten), Some(eng)) = (valid_rewrite, engine) {
             let mut updated_attempt = attempt.clone();

@@ -9,6 +9,8 @@ use crate::limits_airgap::parse_airgap;
 pub use crate::limits_attribution::EndpointAttributionLimits;
 use crate::limits_attribution::parse_attribution;
 pub use crate::limits_connector_wasm::WasmComponentLimits;
+pub use crate::limits_discovery::EndpointDiscoveryLimits;
+use crate::limits_discovery::parse_discovery;
 pub use crate::limits_docs::DocsLimits;
 use crate::limits_egress::parse_egress;
 pub use crate::limits_egress::{EgressDeliveryLimits, EgressLimits};
@@ -182,6 +184,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
         session_join: parse_session_join(sections)?,
         attribution: parse_attribution(sections)?,
         hook: crate::limits_hook::parse_hook(sections)?,
+        discovery: parse_discovery(sections)?,
         proxy_mitm: parse_proxy_mitm(sections)?,
         mcp: parse_mcp(sections)?,
         session: crate::limits_session::parse_session(sections)?,
@@ -437,6 +440,16 @@ mod tests {
                 validate_limits(&rev_cfg),
                 Err(LimitsError::InvalidBound { key, .. })
                     if key == "server.operator.max_config_revisions"
+            ));
+        }
+        let mut note_cfg =
+            load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        for bad in [0, 31, 513] {
+            note_cfg.server.operator.max_operator_note_chars = bad;
+            assert!(matches!(
+                validate_limits(&note_cfg),
+                Err(LimitsError::InvalidBound { key, .. })
+                    if key == "server.operator.max_operator_note_chars"
             ));
         }
     }
