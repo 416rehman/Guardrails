@@ -529,9 +529,10 @@ mod tests {
                     hook.get("onFailure").is_none(),
                     "onFailure must be omitted by default under D-14/R5"
                 );
-                assert!(
+                assert_eq!(
                     hook["command"].as_str().unwrap().starts_with('"'),
-                    "Claude Code command must be quoted"
+                    os == ManagedHookOs::Windows,
+                    "only a Windows executable path needs quoting"
                 );
             }
             if report.agent == "codex" {
