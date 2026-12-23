@@ -14,8 +14,8 @@ use crate::store::kv::Expect;
 use crate::store::{AppState, StorageBackend};
 
 use super::{
-    SignIn, check_credentials, console_origin, follow_bound_console, has_credential,
-    prepare_integrations, prepare_runtime_services,
+    IntegrationScope, SignIn, check_credentials, console_origin, follow_bound_console,
+    has_credential, prepare_integrations, prepare_integrations_for, prepare_runtime_services,
 };
 
 const LOOPBACK: &str = "127.0.0.1:8443";
@@ -490,7 +490,16 @@ async fn start_with_a_poller(bootstrap_readable: bool) -> (AppState, bool, usize
         prepare_runtime_services(&state, browser.operator.as_deref(), None, integrations).await;
     let started = prepared.is_ok();
     if let Ok(services) = prepared {
-        services.start(&state);
+        services.start(
+            &state,
+            &crate::targets::TaskStarter::new(
+                std::sync::Arc::new(
+                    crate::targets::Selection::resolve(&crate::targets::TargetChoice::All, &[])
+                        .unwrap(),
+                ),
+                None,
+            ),
+        );
     }
     std::fs::remove_dir_all(&dir).unwrap();
     (state, started, running_tasks().saturating_sub(idle))
@@ -513,6 +522,34 @@ async fn a_start_refused_at_the_bootstrap_token_starts_no_worker() {
     let (_, started, spawned) = start_with_a_poller(true).await;
     assert!(started);
     assert_eq!(spawned, 8);
+}
+
+fn scope_loading_only_the_intel_mirror(load_intel_mirror: bool) -> IntegrationScope {
+    IntegrationScope {
+        check_operator_bootstrap: false,
+        check_device_credentials: false,
+        load_pollers: false,
+        load_hooks_and_callbacks: false,
+        load_intel_mirror,
+        open_outbox: false,
+    }
+}
+
+#[test]
+fn the_intel_mirror_loads_only_where_its_target_runs() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let load = |scope| prepare_integrations_for(&state, None, None, scope).unwrap();
+
+    assert!(
+        load(scope_loading_only_the_intel_mirror(true))
+            .intel_mirror
+            .is_some()
+    );
+    assert!(
+        load(scope_loading_only_the_intel_mirror(false))
+            .intel_mirror
+            .is_none()
+    );
 }
 
 struct FakeSeedStore {
