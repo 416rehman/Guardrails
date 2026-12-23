@@ -7,19 +7,27 @@
 use std::fs::File;
 #[cfg(not(unix))]
 use std::fs::{self, File, OpenOptions};
-#[cfg(not(unix))]
-use std::io::Write;
 use std::io::{self, Read};
 #[cfg(not(unix))]
 use std::path::Component;
 use std::path::{Path, PathBuf};
 
+#[cfg(not(unix))]
+use crate::local_fs_stream::is_symlink_or_reparse_path;
+use crate::local_fs_stream::{
+    canonicalize_dir_impl, is_symlink_nofollow_impl, resolve_symlink_target_impl,
+    stream_regular_file_chunks_impl,
+};
+use crate::local_fs_write::atomic_write_nofollow_impl;
+pub use crate::local_fs_write::atomic_write_private_in_verified_dir;
 #[cfg(unix)]
 use crate::unix_local_fs::{self, DirPrivacy, FilePrivacy, WriteParentPolicy};
 #[cfg(windows)]
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 
-use grdr_ports::{LocalFsPort, RegularEntryKind};
+#[cfg(not(unix))]
+use grdr_ports::is_local_non_network_path;
+use grdr_ports::{LocalFsPort, RegularEntryKind, StreamReadOutcome};
 
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
@@ -41,10 +49,13 @@ impl LocalFsPort for OsLocalFs {
         }
         #[cfg(not(unix))]
         {
+            if !is_local_non_network_path(path) {
+                return Err(format!("non-local path refused: {}", path.display()));
+            }
             check_no_ancestor_symlinks_impl(path)?;
             match fs::symlink_metadata(path) {
                 Ok(meta) => {
-                    if is_symlink_or_reparse(&meta) {
+                    if is_symlink_or_reparse_path(path, &meta) {
                         Ok(RegularEntryKind::UnsafeOrOther)
                     } else if meta.file_type().is_file() {
                         Ok(RegularEntryKind::File)
@@ -58,6 +69,28 @@ impl LocalFsPort for OsLocalFs {
                 Err(err) => Err(format!("failed inspecting {}: {err}", path.display())),
             }
         }
+    }
+
+    fn is_symlink_nofollow(&self, path: &Path) -> Result<bool, String> {
+        is_symlink_nofollow_impl(path)
+    }
+
+    fn resolve_symlink_target(&self, path: &Path) -> Result<PathBuf, String> {
+        resolve_symlink_target_impl(path)
+    }
+
+    fn canonicalize_dir(&self, path: &Path) -> Result<PathBuf, String> {
+        canonicalize_dir_impl(path)
+    }
+
+    fn stream_regular_file_chunks(
+        &self,
+        path: &Path,
+        max_bytes: u64,
+        chunk_size: usize,
+        on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<StreamReadOutcome, String> {
+        stream_regular_file_chunks_impl(path, max_bytes, chunk_size, on_chunk)
     }
 
     fn read_bounded_regular_bytes(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
@@ -152,7 +185,7 @@ impl LocalFsPort for OsLocalFs {
 }
 
 #[cfg(not(unix))]
-fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+pub(super) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }
@@ -166,7 +199,7 @@ fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
 }
 
 #[cfg(not(unix))]
-fn reject_path_traversal(path: &Path) -> Result<(), String> {
+pub(super) fn reject_path_traversal(path: &Path) -> Result<(), String> {
     if path.as_os_str().is_empty() {
         return Err("empty filesystem path".to_string());
     }
@@ -180,7 +213,7 @@ fn reject_path_traversal(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn check_no_ancestor_symlinks_impl(path: &Path) -> Result<(), String> {
+pub(super) fn check_no_ancestor_symlinks_impl(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         unix_local_fs::check_no_ancestor_symlinks(path)
@@ -217,7 +250,7 @@ fn check_no_ancestor_symlinks_impl(path: &Path) -> Result<(), String> {
     }
 }
 
-fn ensure_dir_nofollow_impl(dir: &Path, private_dir: bool) -> Result<(), String> {
+pub(super) fn ensure_dir_nofollow_impl(dir: &Path, private_dir: bool) -> Result<(), String> {
     #[cfg(unix)]
     {
         let privacy = if private_dir {
@@ -288,7 +321,7 @@ fn create_dir_step(dir: &Path, private_dir: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn open_nofollow_read(path: &Path) -> io::Result<File> {
+pub(super) fn open_nofollow_read(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     {
         unix_local_fs::open_nofollow_read(path)
@@ -368,7 +401,7 @@ fn remove_regular_file_nofollow_impl(path: &Path) -> Result<(), String> {
         check_no_ancestor_symlinks_impl(path)?;
         match fs::symlink_metadata(path) {
             Ok(meta) => {
-                if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
+                if is_symlink_or_reparse_path(path, &meta) || !meta.file_type().is_file() {
                     return Err(format!(
                         "refusing to delete symlink or non-regular file at {}",
                         path.display()
@@ -380,109 +413,5 @@ fn remove_regular_file_nofollow_impl(path: &Path) -> Result<(), String> {
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(format!("failed inspecting {}: {err}", path.display())),
         }
-    }
-}
-
-pub fn atomic_write_private_in_verified_dir(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    atomic_write_nofollow_inner(path, bytes, true, false)
-}
-
-fn atomic_write_nofollow_impl(path: &Path, bytes: &[u8], private_file: bool) -> Result<(), String> {
-    atomic_write_nofollow_inner(path, bytes, private_file, true)
-}
-
-fn atomic_write_nofollow_inner(
-    path: &Path,
-    bytes: &[u8],
-    private_file: bool,
-    harden_parent_dir: bool,
-) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        let privacy = if private_file {
-            FilePrivacy::Private
-        } else {
-            FilePrivacy::Shared
-        };
-        let parent_policy = if harden_parent_dir {
-            WriteParentPolicy::Harden
-        } else {
-            WriteParentPolicy::VerifiedOnly
-        };
-        unix_local_fs::atomic_write_nofollow(path, bytes, privacy, parent_policy)
-    }
-    #[cfg(not(unix))]
-    {
-        reject_path_traversal(path)?;
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        if harden_parent_dir {
-            ensure_dir_nofollow_impl(parent, private_file)?;
-        } else {
-            check_no_ancestor_symlinks_impl(path)?;
-            ensure_dir_nofollow_impl(parent, false)?;
-        }
-
-        if let Ok(meta) = fs::symlink_metadata(path)
-            && (is_symlink_or_reparse(&meta) || !meta.file_type().is_file())
-        {
-            return Err(format!(
-                "refusing symlink or non-regular target at {}",
-                path.display()
-            ));
-        }
-
-        let leaf = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| format!("invalid UTF-8 target filename at {}", path.display()))?;
-        let tmp_path = parent.join(format!(
-            ".{leaf}.{}.{}.tmp",
-            std::process::id(),
-            uuid::Uuid::now_v7().simple()
-        ));
-
-        let mut opts = OpenOptions::new();
-        opts.create_new(true).write(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt as _;
-            if private_file {
-                // GENERIC_WRITE (0x4000_0000) | READ_CONTROL (0x0002_0000) | WRITE_DAC (0x0004_0000)
-                opts.access_mode(0x4006_0000);
-            }
-            opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-        }
-
-        let mut tmp = opts
-            .open(&tmp_path)
-            .map_err(|e| format!("failed creating {}: {e}", tmp_path.display()))?;
-        let write_res = (|| -> Result<(), String> {
-            tmp.write_all(bytes)
-                .map_err(|e| format!("failed writing {}: {e}", tmp_path.display()))?;
-            tmp.sync_all()
-                .map_err(|e| format!("failed syncing {}: {e}", tmp_path.display()))?;
-            #[cfg(windows)]
-            if private_file {
-                crate::fs_open::set_private_file_mode(&tmp).map_err(|e| {
-                    format!("failed setting permissions on {}: {e}", tmp_path.display())
-                })?;
-            }
-            Ok(())
-        })();
-        drop(tmp);
-
-        if let Err(err) = write_res {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(err);
-        }
-
-        if let Err(err) = fs::rename(&tmp_path, path) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(format!("failed committing {}: {err}", path.display()));
-        }
-        Ok(())
     }
 }

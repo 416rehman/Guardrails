@@ -158,6 +158,22 @@ pub struct ArtifactEntry {
     #[prost(message, repeated, tag = "19")]
     #[serde(alias = "risk_signals")]
     pub risk_signals: Vec<ArtifactRiskSignal>,
+    #[prost(string, optional, tag = "20")]
+    #[serde(alias = "parent_id")]
+    pub parent_id: Option<String>,
+    #[prost(string, optional, tag = "21")]
+    pub version: Option<String>,
+    #[prost(string, optional, tag = "22")]
+    #[serde(alias = "source_marketplace")]
+    pub source_marketplace: Option<String>,
+    #[prost(bool, optional, tag = "23")]
+    pub enabled: Option<bool>,
+    #[prost(string, optional, tag = "24")]
+    #[serde(alias = "link_target")]
+    pub link_target: Option<String>,
+    #[prost(bool, tag = "25")]
+    #[serde(alias = "scan_incomplete")]
+    pub scan_incomplete: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
