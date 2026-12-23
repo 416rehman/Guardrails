@@ -83,6 +83,11 @@ impl Contract {
         self.commands.iter().any(|c| c.name == command)
     }
 
+    #[cfg(test)]
+    pub fn command_names(&self) -> impl Iterator<Item = &str> {
+        self.commands.iter().map(|c| c.name.as_str())
+    }
+
     pub fn refused_exit(&self) -> ExitCode {
         self.exit(EXIT_REFUSED)
     }

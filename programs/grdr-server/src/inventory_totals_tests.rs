@@ -169,7 +169,7 @@ fn device(index: usize) -> Device {
             .collect(),
         user_id: None,
         user_display: None,
-        last_seen: Timestamp::UNIX_EPOCH,
+        last_seen: Timestamp::now(),
         public_key: None,
         last_refusal: None,
     }

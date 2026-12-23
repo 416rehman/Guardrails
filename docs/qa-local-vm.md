@@ -47,7 +47,7 @@ For encrypted VMs (`Win11`), pass `-vp` interactively or from `$env:GRDR_QA_VM_P
 When targeting `win11`, `deploy/qa/vm/win-guest-e2e.ps1` validates `S-04` coexistence automatically:
 
 1. Queries `Get-MpComputerStatus` (recording `RealTimeProtectionEnabled`) and snapshots baseline `Get-MpThreatDetection` entries before touching any Guardrails files.
-2. Runs the Slice 0 lifecycle: `grdr-server` health -> isolated `.claude\settings.json` seed -> `grdr scan --json` -> `grdr install-hook --apply` + idempotent rerun -> `grdr-daemon` check-in -> `grdr-hook` allow and deterministic `Block` verdicts -> `grdr doctor --json` -> server session and `/api/v1/exports/audit.jsonl` verification -> `grdr uninstall-hook` byte-for-byte restoration.
+2. Runs the Slice 0 lifecycle: `grdr-server` health -> isolated `.claude\settings.json` seed -> `grdr scan --json` -> `grdr hook install --agent claude-code --apply` + idempotent rerun -> `grdr-daemon` check-in -> `grdr-hook` allow and deterministic `Block` verdicts -> `grdr doctor --json` -> server session and `/api/v1/exports/audit.jsonl` verification -> `grdr hook uninstall --agent claude-code` byte-for-byte restoration.
 3. Re-queries `Get-MpThreatDetection` after uninstall and fails if any new threat detections reference `grdr` or `guardrails`.
 
 ## Single-Command Invocations

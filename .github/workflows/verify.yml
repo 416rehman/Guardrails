@@ -540,15 +540,9 @@ jobs:
         uses: $/.github/actions/tree-paths
         with:
           install: "false"
-      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
-        shell: bash
-        env:
-          CHANNEL: ${{ steps.toolchain.outputs.channel }}
-        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        env:
-          RUSTUP_TOOLCHAIN: ${{ env.RUSTUP_TOOLCHAIN }}
         with:
+          rust-version: ${{ steps.toolchain.outputs.channel }}
           command: check
           arguments: --all-features --config security/deny.toml
       - id: embedded-deny
@@ -558,9 +552,8 @@ jobs:
           excludes=$(python3 -I -c 'import tomllib; layers = tomllib.load(open("contracts/architecture.toml", "rb"))["layers"]; print(" ".join(f"--exclude {c}" for k in ("3", "4", "tool") for c in layers.get(k, [])))')
           echo "args=--all-features ${excludes} --config security/deny.embedded.toml" >> "$GITHUB_OUTPUT"
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        env:
-          RUSTUP_TOOLCHAIN: ${{ env.RUSTUP_TOOLCHAIN }}
         with:
+          rust-version: ${{ steps.toolchain.outputs.channel }}
           command: check
           arguments: ${{ steps.embedded-deny.outputs.args }}
       - name: Check grdr-kit embedded licence closure
@@ -572,72 +565,100 @@ jobs:
           manifest-path: crates/grdr-kit/Cargo.toml
           arguments: --all-features --config security/deny.embedded.toml
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        env:
-          RUSTUP_TOOLCHAIN: ${{ env.RUSTUP_TOOLCHAIN }}
         with:
+          rust-version: ${{ steps.toolchain.outputs.channel }}
           command: check
           manifest-path: fuzz/Cargo.toml
           arguments: --all-features --config fuzz/deny.toml
       - name: Check GPL control fixture
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        env:
-          RUSTUP_TOOLCHAIN: ${{ env.RUSTUP_TOOLCHAIN }}
         with:
+          rust-version: ${{ steps.toolchain.outputs.channel }}
           command: check
           manifest-path: security/supply-chain/fixtures/deny/gpl-crate-control/Cargo.toml
           arguments: --all-features --config security/deny.toml
           command-arguments: bans licenses sources
       - name: Check banned-crate control fixture
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        env:
-          RUSTUP_TOOLCHAIN: ${{ env.RUSTUP_TOOLCHAIN }}
         with:
+          rust-version: ${{ steps.toolchain.outputs.channel }}
           command: check
           manifest-path: security/supply-chain/fixtures/deny/banned-crate-control/Cargo.toml
           arguments: --all-features --config security/deny.toml
           command-arguments: bans licenses sources
       - name: Check git-source control fixture
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        env:
-          RUSTUP_TOOLCHAIN: ${{ env.RUSTUP_TOOLCHAIN }}
         with:
+          rust-version: ${{ steps.toolchain.outputs.channel }}
           command: check
           manifest-path: security/supply-chain/fixtures/deny/git-source-control/Cargo.toml
           arguments: --all-features --config security/deny.toml
           command-arguments: bans licenses sources
+      - name: Check MPL-2.0 closure control fixture
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          rust-version: ${{ steps.toolchain.outputs.channel }}
+          command: check
+          manifest-path: security/supply-chain/fixtures/deny/mpl-closure-control/Cargo.toml
+          arguments: --all-features --config security/deny.embedded.toml
+          command-arguments: bans licenses sources
+      # cargo-deny's diagnostics stay in the action's log, so each seeded fixture is judged by
+      # difference: it fails, it passes with only its expected code allowed, and its control,
+      # which differs only in the seeded crate, passes.
       - id: neg-gpl
         name: Reject seeded GPL crate fixture
         continue-on-error: true
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        env:
-          RUSTUP_TOOLCHAIN: ${{ env.RUSTUP_TOOLCHAIN }}
         with:
+          rust-version: ${{ steps.toolchain.outputs.channel }}
           command: check
           manifest-path: security/supply-chain/fixtures/deny/gpl-crate/Cargo.toml
           arguments: --all-features --config security/deny.toml
           command-arguments: licenses
+      - name: Check the seeded GPL crate fixture fails on rejected only
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          rust-version: ${{ steps.toolchain.outputs.channel }}
+          command: check
+          manifest-path: security/supply-chain/fixtures/deny/gpl-crate/Cargo.toml
+          arguments: --all-features --config security/deny.toml
+          command-arguments: --allow rejected licenses
       - id: neg-banned
         name: Reject seeded banned crate fixture
         continue-on-error: true
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        env:
-          RUSTUP_TOOLCHAIN: ${{ env.RUSTUP_TOOLCHAIN }}
         with:
+          rust-version: ${{ steps.toolchain.outputs.channel }}
           command: check
           manifest-path: security/supply-chain/fixtures/deny/banned-crate/Cargo.toml
           arguments: --all-features --config security/deny.toml
           command-arguments: bans
+      - name: Check the seeded banned crate fixture fails on banned only
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          rust-version: ${{ steps.toolchain.outputs.channel }}
+          command: check
+          manifest-path: security/supply-chain/fixtures/deny/banned-crate/Cargo.toml
+          arguments: --all-features --config security/deny.toml
+          command-arguments: --allow banned bans
       - id: neg-mpl
         name: Reject seeded MPL-2.0 embedded closure fixture
         continue-on-error: true
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        env:
-          RUSTUP_TOOLCHAIN: ${{ env.RUSTUP_TOOLCHAIN }}
         with:
+          rust-version: ${{ steps.toolchain.outputs.channel }}
           command: check
           manifest-path: security/supply-chain/fixtures/deny/mpl-closure/Cargo.toml
           arguments: --all-features --config security/deny.embedded.toml
           command-arguments: licenses
+      - name: Check the seeded MPL-2.0 closure fixture fails on rejected only
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          rust-version: ${{ steps.toolchain.outputs.channel }}
+          command: check
+          manifest-path: security/supply-chain/fixtures/deny/mpl-closure/Cargo.toml
+          arguments: --all-features --config security/deny.embedded.toml
+          command-arguments: --allow rejected licenses
       - name: Assert negative cargo-deny fixtures failed as required
         env:
           NEG_GPL: ${{ steps.neg-gpl.outcome }}

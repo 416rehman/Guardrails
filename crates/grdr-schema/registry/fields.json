@@ -6260,6 +6260,36 @@
       "repeated": false
     },
     {
+      "path": "grdr.api.inventory.v1alpha1.RetireDeviceRequest.device_ids",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "RetireDeviceRequest",
+      "field": "device_ids",
+      "number": 1,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false,
+      "type_name": null,
+      "scalar_type": "string",
+      "repeated": true
+    },
+    {
+      "path": "grdr.api.inventory.v1alpha1.RetireDeviceResponse.retired_device_ids",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "RetireDeviceResponse",
+      "field": "retired_device_ids",
+      "number": 1,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false,
+      "type_name": null,
+      "scalar_type": "string",
+      "repeated": true
+    },
+    {
       "path": "grdr.api.inventory.v1alpha1.RevokeDeploymentKeyRequest.id",
       "package": "grdr.api.inventory.v1alpha1",
       "message": "RevokeDeploymentKeyRequest",
@@ -18212,6 +18242,21 @@
       "sealable": false,
       "type_name": null,
       "scalar_type": "string",
+      "repeated": false
+    },
+    {
+      "path": "grdr.common.v1alpha1.Device.lifecycle",
+      "package": "grdr.common.v1alpha1",
+      "message": "Device",
+      "field": "lifecycle",
+      "number": 17,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false,
+      "type_name": null,
+      "scalar_type": "enum",
       "repeated": false
     },
     {

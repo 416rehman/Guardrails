@@ -67,6 +67,7 @@ pub(crate) const ALLOWED_SETTING_SECTIONS: &[(&str, &[&str])] = &[
             "max_ttl_days_limit",
         ],
     ),
+    ("fleet", &["stale_after_days", "retire_after_stale_days"]),
 ];
 
 pub(crate) fn is_known_section(section: &str) -> bool {

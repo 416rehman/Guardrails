@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (858 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (862 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -177,6 +177,9 @@ Generated automatically from `contracts/codes/registry.toml` (858 registered cod
 | `GRDR-CLI-0004` | `grdr` | `programs/grdr/src/hook.rs` |
 | `GRDR-CLI-0005` | `grdr` | `programs/grdr/src/server_preflight.rs` |
 | `GRDR-CLI-0006` | `grdr` | `programs/grdr/src/check.rs` |
+| `GRDR-CLI-0007` | `grdr` | `programs/grdr/src/hook_binary.rs` |
+| `GRDR-CLI-0008` | `grdr` | `programs/grdr/src/hook.rs` |
+| `GRDR-CLI-0009` | `grdr` | `programs/grdr/src/init_render.rs` |
 | `GRDR-CLOCK-0001` | `grdr-os-clock` | `crates/grdr-os-clock/src/lib.rs` |
 | `GRDR-CLOCK-0002` | `grdr-os-clock` | `crates/grdr-os-clock/src/lib.rs` |
 | `GRDR-CLOCK-0003` | `grdr-os-clock` | `crates/grdr-os-clock/src/lib.rs` |
@@ -339,6 +342,7 @@ Generated automatically from `contracts/codes/registry.toml` (858 registered cod
 | `GRDR-ENROL-0011` | `grdr-server` | `programs/grdr-server/src/federation/enrol_gate.rs` |
 | `GRDR-ENROL-0012` | `grdr-server` | `programs/grdr-server/src/federation/enrol_gate.rs` |
 | `GRDR-ENROL-0013` | `grdr-server` | `programs/grdr-server/src/federation/enrol_gate.rs` |
+| `GRDR-ENROL-0014` | `grdr-server` | `programs/grdr-server/src/store/device_credentials.rs` |
 | `GRDR-EXP-0001` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0002` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0003` | `grdr-export` | `crates/grdr-export/src/lib.rs` |

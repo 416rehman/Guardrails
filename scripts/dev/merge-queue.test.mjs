@@ -483,6 +483,30 @@ test("classifyPrAction waits on a cancelled latest run instead of queueing a fix
   assert.deepEqual(decision, { action: "wait", pending: ["tests"] });
 });
 
+test("classifyPrAction ignores cancelled jobs of a run a newer run of its workflow replaced", () => {
+  const run = (id) => `https://github.com/o/r/actions/runs/${id}/job/1`;
+  const rollup = (newer) => [
+    { workflowName: "verify", name: "tools (${{ matrix.os }})", status: "COMPLETED", conclusion: "CANCELLED", detailsUrl: run(100) },
+    { workflowName: "verify", name: "cargo-deny", status: "COMPLETED", conclusion: "CANCELLED", detailsUrl: run(100) },
+    ...newer,
+  ];
+  const base = { state: "OPEN", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN" };
+  const green = [
+    { workflowName: "verify", name: "tools (ubuntu)", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: run(200) },
+    { workflowName: "verify", name: "cargo-deny", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: run(200) },
+  ];
+  assert.deepEqual(classifyPrAction({ ...base, statusCheckRollup: rollup(green) }), { action: "merge", reason: "green" });
+  // Only a newer run of the same workflow replaces a cancel; another workflow's run does not.
+  const otherWorkflow = [{ workflowName: "scan", name: "semgrep", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: run(300) }];
+  assert.equal(classifyPrAction({ ...base, statusCheckRollup: rollup(otherWorkflow) }).action, "wait");
+  // A failure in the older run is never dropped.
+  const failedOld = [
+    { workflowName: "verify", name: "fmt", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: run(100) },
+    ...green,
+  ];
+  assert.equal(classifyPrAction({ ...base, statusCheckRollup: rollup(failedOld) }).action, "queue-fix");
+});
+
 test("merge train pull requests are never discovered or merged by the queue", () => {
   const train = { number: 2000, state: "OPEN", isDraft: false, headRefName: "chore/merge-train-0123456789ab", labels: [] };
   const labelled = { number: 2001, state: "OPEN", isDraft: false, headRefName: "chore/other", labels: [{ name: "merge-train" }] };
