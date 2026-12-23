@@ -12,7 +12,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::auth::{AuthPlane, SecretToken};
 use crate::boot_config::BootFlags;
-use crate::store::{AppState, BackendTrust, SeedMode, StorageBackend};
+use crate::store::{BackendTrust, SeedMode, StorageBackend};
 use crate::tls_listener::Transport;
 use crate::{
     CODE_STARTUP_AUTH, access, bff, console_launch, federation, listeners, shutdown, startup,
@@ -194,7 +194,8 @@ pub async fn run_server(args: ServerLaunchArgs, ready_banner: &str) -> ExitCode 
     };
     #[cfg(not(feature = "demo-seed"))]
     let seed_mode = SeedMode::Empty;
-    let mut state = match AppState::init_with_boot_trust(
+    let mut state = match startup_degraded::open_state(
+        &boot,
         profile,
         backend,
         seed_mode,
@@ -204,17 +205,12 @@ pub async fn run_server(args: ServerLaunchArgs, ready_banner: &str) -> ExitCode 
             object_store_endpoint: boot.object_store.endpoint.as_deref(),
             keys_config: keys_config.as_deref(),
         },
-    ) {
-        Ok(s) => s,
-        Err(err) => {
-            error!(
-                code = %err.code,
-                message = %err.message,
-                next_step = %err.next_step,
-                "Failed initializing server state"
-            );
-            return ExitCode::FAILURE;
-        }
+    )
+    .await
+    {
+        Ok(Some(state)) => state,
+        Ok(None) => return ExitCode::SUCCESS,
+        Err(err) => return startup_degraded::refuse(&err),
     };
     let _release_writer = state.release_store_writer_on_return();
     state.ephemeral_outbox = args.ephemeral_outbox;
@@ -439,6 +435,7 @@ pub async fn run_server(args: ServerLaunchArgs, ready_banner: &str) -> ExitCode 
         Err(code) => return code,
     };
     access::custom_roles::recover_pending_audit(&state).await;
+    state.recover_interrupted_apply().await;
     access::service_accounts::recover_pending_audit(&state).await;
     access::custom_roles::warn_unresolved(&state);
     let bootstrap_notice = services.start(&state);

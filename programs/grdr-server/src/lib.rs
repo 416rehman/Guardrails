@@ -69,6 +69,7 @@ mod server_args;
 pub mod server_run;
 mod shutdown;
 mod startup;
+mod startup_degraded;
 mod step_up;
 mod store;
 #[cfg(test)]

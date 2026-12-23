@@ -812,6 +812,32 @@ bridge_connections_max = 32
 # How long a launcher waits for the macOS Seatbelt helper to exec the contained program.
 helper_exec_wait_ms = 2000
 
+[endpoint.discovery]
+# Gap between agent inventory scans: the operator may set it in install.toml within min..max.
+scan_interval_min_s = 15
+scan_interval_default_s = 300
+scan_interval_max_s = 21600
+# Watched agent paths must stay unchanged this long before a change starts a scan.
+watch_debounce_s = 2
+# The endpoint resends its whole inventory at least this often (the daily digest).
+full_resync_interval_s = 86400
+max_watched_routes = 256
+max_probe_files = 512
+# One scan request must fit one IPC frame (endpoint.ipc.max_frame_bytes) after base64 and overhead.
+max_probe_total_bytes = 262144
+max_probe_depth = 8
+max_rel_path_len = 256
+max_dir_entries_per_walk = 1024
+# Largest grdr-agent.toml declaration the daemon or the command line reads, and total per scan.
+max_declaration_bytes = 32768
+max_declaration_total_bytes = 65536
+max_cmdline_bytes = 512
+max_process_rows = 64
+max_host_len = 253
+behavior_window_s = 600
+behavior_max_processes = 32
+behavior_max_events_per_process = 24
+
 [endpoint.proxy_mitm]
 body_read_deadline_s = 60
 body_read_idle_s = 15
