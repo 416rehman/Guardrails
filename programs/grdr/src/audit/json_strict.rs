@@ -194,6 +194,9 @@ pub(crate) fn read_bounded_audit_utf8(
 fn map_fs_err(err: FsSafeError) -> AuditVerifyError {
     match err {
         FsSafeError::SymlinkForbidden(_) => malformed(0, "symlink or unsafe audit path refused"),
+        FsSafeError::ParentDirForbidden(_) => {
+            malformed(0, "parent directory component '..' in audit path refused")
+        }
         FsSafeError::PolicyViolation { .. } => {
             malformed(0, "audit log exceeds maximum allowed byte size")
         }
