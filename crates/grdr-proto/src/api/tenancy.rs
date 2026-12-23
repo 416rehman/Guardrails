@@ -3,8 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::canonical::finding::Finding;
 use crate::common::{
-    ActionAttempt, ArtifactEntry, DecisionReceipt, Device, Finding, OrgPrivacyConfig, PageInfo,
+    ActionAttempt, ArtifactEntry, DecisionReceipt, Device, OrgPrivacyConfig, PageInfo,
     RevisionMeta, SessionSummary, UserProfile, identity_mode_serde,
 };
 

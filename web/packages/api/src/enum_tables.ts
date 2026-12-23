@@ -917,6 +917,10 @@ export const ENUM_VALUE_TABLES = {
 export const FILTERABLE_ENUM_FIELDS = [
   { message: "ActionAttempt", field: "action_class", enumName: "ActionClass" },
   { message: "ActionAttempt", field: "control_point", enumName: "ControlPoint" },
+  { message: "ActivityEvent", field: "action_class", enumName: "ActionClass" },
+  { message: "ActivityEvent", field: "control_point", enumName: "ControlPoint" },
+  { message: "ActivityEvent", field: "mode_applied", enumName: "Mode" },
+  { message: "ActivityEvent", field: "verdict", enumName: "Verdict" },
   { message: "ApprovalRequest", field: "action_class", enumName: "ActionClass" },
   { message: "ApprovalRequest", field: "required_grade", enumName: "ApprovalGrade" },
   { message: "ApprovalRequest", field: "status", enumName: "ApprovalStatus" },

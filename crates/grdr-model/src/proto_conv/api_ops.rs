@@ -283,6 +283,7 @@ pub fn mdm_render_to_proto(r: &MdmRenderResponse) -> api_pb::inventory::RenderMd
 }
 
 pub fn user_detail_to_proto(
+    org_id: &str,
     d: &UserDetailResponse,
     revision: Option<pb::RevisionMeta>,
 ) -> api_pb::tenancy::GetUserResponse {
@@ -292,7 +293,11 @@ pub fn user_detail_to_proto(
         sessions: d.sessions.iter().map(session_to_proto).collect(),
         recent_attempts: d.recent_attempts.iter().map(attempt_to_proto).collect(),
         receipts: d.receipts.iter().map(receipt_to_proto).collect(),
-        findings: d.findings.iter().map(finding_to_proto).collect(),
+        findings: d
+            .findings
+            .iter()
+            .map(|finding| finding_to_proto(org_id, finding))
+            .collect(),
         artifacts: d.artifacts.iter().map(artifact_to_proto).collect(),
         identity_mode: identity_mode_to_proto(d.identity_mode),
         revision,

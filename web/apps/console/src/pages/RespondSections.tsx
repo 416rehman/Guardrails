@@ -199,7 +199,7 @@ export function CorrelatedIncidentsSection({
   const incidentsPage = useServerPage<Incident>(
     api.listIncidentsPage,
     aipFilter,
-    "last_seen desc",
+    "last_seen_at desc",
     25,
     refreshKey,
     onUpdateSearch

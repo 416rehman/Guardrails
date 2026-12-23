@@ -1211,7 +1211,7 @@ components:
         findings:
           type: array
           items:
-            $ref: '#/components/schemas/grdr.common.v1alpha1.Finding'
+            $ref: '#/components/schemas/grdr.finding.v1alpha1.Finding'
           title: findings
           description: Current page of security findings.
         pageInfo:
@@ -1253,7 +1253,7 @@ components:
         incidents:
           type: array
           items:
-            $ref: '#/components/schemas/grdr.common.v1alpha1.Incident'
+            $ref: '#/components/schemas/grdr.finding.v1alpha1.Incident'
           title: incidents
           description: Current page of correlated security incidents.
         pageInfo:
@@ -1398,7 +1398,7 @@ components:
         finding:
           title: finding
           description: Updated finding record.
-          $ref: '#/components/schemas/grdr.common.v1alpha1.Finding'
+          $ref: '#/components/schemas/grdr.finding.v1alpha1.Finding'
       title: UpdateFindingResponse
       additionalProperties: false
       description: Response for UpdateFinding.
@@ -1569,72 +1569,17 @@ components:
       title: AuditEntry
       additionalProperties: false
       description: Tamper-evident control-plane audit log record.
-    grdr.common.v1alpha1.Finding:
-      type: object
-      properties:
-        id:
-          type: string
-          title: id
-          description: Unique finding identifier.
-        sessionId:
-          type: string
-          title: session_id
-          description: Linked session identifier.
-        deviceId:
-          type: string
-          title: device_id
-          description: Owning device identifier.
-        deviceName:
-          type: string
-          title: device_name
-          description: Owning device hostname.
-        agentName:
-          type: string
-          title: agent_name
-          description: Agent harness name.
-        findingClass:
-          title: finding_class
-          description: Finding category.
-          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingClass'
-        severity:
-          title: severity
-          description: Finding severity level.
-          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingSeverity'
-        lifecycle:
-          title: lifecycle
-          description: Current triage lifecycle state.
-          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingLifecycle'
-        ruleId:
-          type:
-            - string
-            - "null"
-          title: rule_id
-          description: Optional triggering rule identifier.
-        title:
-          type: string
-          title: title
-          description: Concise finding title.
-        summary:
-          type: string
-          title: summary
-          description: Human summary of the finding.
-        target:
-          type: string
-          title: target
-          description: Target path, URL, or resource.
-        detectedAt:
-          type: string
-          title: detected_at
-          description: RFC 3339 detection timestamp.
-        findingClassOther:
-          type:
-            - string
-            - "null"
-          title: finding_class_other
-          description: Optional custom finding class label when FINDING_CLASS_OTHER is used.
-      title: Finding
-      additionalProperties: false
-      description: Security finding detected from policy violations or endpoint telemetry.
+    grdr.common.v1alpha1.EvidenceKind:
+      type: string
+      title: EvidenceKind
+      enum:
+        - EVIDENCE_KIND_UNSPECIFIED
+        - EVIDENCE_KIND_SPAN_TEXT
+        - EVIDENCE_KIND_ARTIFACT_DIGEST
+        - EVIDENCE_KIND_RECEIPT_REF
+        - EVIDENCE_KIND_PROCESS_LINEAGE
+        - EVIDENCE_KIND_OTHER
+      description: Category of evidence carried inside Finding.EvidenceSpan (open enum).
     grdr.common.v1alpha1.FindingClass:
       type: string
       title: FindingClass
@@ -1676,73 +1621,6 @@ components:
         - GRANT_SCOPE_SESSION
         - GRANT_SCOPE_ONE_HOUR
       description: Lifetime scope for an approved temporary grant.
-    grdr.common.v1alpha1.Incident:
-      type: object
-      properties:
-        id:
-          type: string
-          title: id
-          description: Unique incident identifier.
-        sessionId:
-          type: string
-          title: session_id
-          description: Primary session identifier.
-        deviceId:
-          type: string
-          title: device_id
-          description: Primary device identifier.
-        deviceName:
-          type: string
-          title: device_name
-          description: Primary device hostname.
-        agentName:
-          type: string
-          title: agent_name
-          description: Agent harness name.
-        title:
-          type: string
-          title: title
-          description: Incident headline.
-        summary:
-          type: string
-          title: summary
-          description: Correlated narrative summary.
-        severity:
-          title: severity
-          description: Highest severity across correlated findings.
-          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingSeverity'
-        lifecycle:
-          title: lifecycle
-          description: Incident lifecycle status.
-          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingLifecycle'
-        findingIds:
-          type: array
-          items:
-            type: string
-          title: finding_ids
-          description: Correlated finding identifiers.
-        findingCount:
-          type: string
-          title: finding_count
-          format: int64
-          description: Number of correlated findings.
-        labels:
-          type: array
-          items:
-            $ref: '#/components/schemas/grdr.common.v1alpha1.SessionLabel'
-          title: labels
-          description: Behavioural labels associated with the incident.
-        firstSeen:
-          type: string
-          title: first_seen
-          description: RFC 3339 timestamp of the earliest finding.
-        lastSeen:
-          type: string
-          title: last_seen
-          description: RFC 3339 timestamp of the latest finding.
-      title: Incident
-      additionalProperties: false
-      description: Correlated security incident grouping one or more findings.
     grdr.common.v1alpha1.KillAction:
       type: string
       title: KillAction
@@ -2005,6 +1883,249 @@ components:
         - SESSION_LABEL_REPEATED_DENIALS
         - SESSION_LABEL_TAINTED_EXFIL_RISK
       description: Behavioural classification labels attached to a session or incident.
+    grdr.common.v1alpha1.TargetRef:
+      type: object
+      properties:
+        targetDigest:
+          type: string
+          title: target_digest
+          description: Domain-separated digest of the canonical target value.
+        classification:
+          type: string
+          title: classification
+          description: Structural host, scheme, or path class safe for metadata tier.
+        value:
+          type:
+            - string
+            - "null"
+          title: value
+          description: Raw or redacted target string gated by capture level and sealable under D-35.
+      title: TargetRef
+      additionalProperties: false
+      description: Policy-safe target locator shared across events, verdicts, and findings.
+    grdr.finding.v1alpha1.EvidenceSpan:
+      type: object
+      properties:
+        spanId:
+          type: string
+          title: span_id
+          description: Unique evidence span identifier.
+        kind:
+          title: kind
+          description: Evidence span kind.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.EvidenceKind'
+        kindOther:
+          type:
+            - string
+            - "null"
+          title: kind_other
+          description: Custom evidence kind when EVIDENCE_KIND_OTHER is selected.
+        sourceRef:
+          type: string
+          title: source_ref
+          description: Event or artifact identifier holding the evidence.
+        digest:
+          type: string
+          title: digest
+          description: Domain-separated digest of the exact substring or artifact.
+        text:
+          type:
+            - string
+            - "null"
+          title: text
+          description: Bounded verbatim evidence snippet permitted only under D-51 finding routes or grants.
+      title: EvidenceSpan
+      additionalProperties: false
+      description: Exact supporting evidence span pointing into an event, digest, or transcript fragment.
+    grdr.finding.v1alpha1.Finding:
+      type: object
+      properties:
+        findingId:
+          type: string
+          title: finding_id
+          description: Unique finding identifier (fnd_...).
+        orgId:
+          type: string
+          title: org_id
+          description: Owning organisation identifier.
+        sessionId:
+          type: string
+          title: session_id
+          description: Linked session identifier.
+        deviceId:
+          type: string
+          title: device_id
+          description: Owning endpoint device identifier.
+        findingClass:
+          title: finding_class
+          description: Canonical finding class.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingClass'
+        findingClassOther:
+          type:
+            - string
+            - "null"
+          title: finding_class_other
+          description: Custom finding class string when FINDING_CLASS_OTHER is used.
+        severity:
+          title: severity
+          description: Finding severity tier; the enum order is the severity order.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingSeverity'
+        lifecycle:
+          title: lifecycle
+          description: Current triage lifecycle state.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingLifecycle'
+        ruleId:
+          type:
+            - string
+            - "null"
+          title: rule_id
+          description: Detection or policy rule identifier.
+        title:
+          type: string
+          title: title
+          description: Deterministic finding headline.
+        summary:
+          type: string
+          title: summary
+          description: Concise triage summary.
+        target:
+          title: target
+          description: Canonical target reference.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.TargetRef'
+        evidenceSpans:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.finding.v1alpha1.EvidenceSpan'
+          title: evidence_spans
+          description: Supporting evidence spans.
+        observables:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.finding.v1alpha1.Observable'
+          title: observables
+          description: Associated hunt observables.
+        retro:
+          type: boolean
+          title: retro
+          description: True when generated by retrospective hunt rather than live detection (never pages).
+        detectedAt:
+          title: detected_at
+          description: Detection timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        deviceName:
+          type: string
+          title: device_name
+          description: Owning device hostname.
+        agentName:
+          type: string
+          title: agent_name
+          description: Agent harness name.
+      title: Finding
+      additionalProperties: false
+      description: 'Security, tamper, policy-violation, or coverage-gap finding: the one Finding message every surface (server, console, exports, integrations) reads.'
+    grdr.finding.v1alpha1.Incident:
+      type: object
+      properties:
+        incidentId:
+          type: string
+          title: incident_id
+          description: Unique incident identifier (inc_...).
+        orgId:
+          type: string
+          title: org_id
+          description: Owning organisation identifier.
+        sessionId:
+          type: string
+          title: session_id
+          description: Primary session identifier.
+        deviceId:
+          type: string
+          title: device_id
+          description: Primary device identifier.
+        title:
+          type: string
+          title: title
+          description: Incident headline.
+        summary:
+          type: string
+          title: summary
+          description: Incident narrative summary.
+        severity:
+          title: severity
+          description: Highest severity across correlated findings.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingSeverity'
+        lifecycle:
+          title: lifecycle
+          description: Incident lifecycle state.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingLifecycle'
+        findingIds:
+          type: array
+          items:
+            type: string
+          title: finding_ids
+          description: Correlated finding identifiers.
+        firstSeenAt:
+          title: first_seen_at
+          description: Earliest contributing finding timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        lastSeenAt:
+          title: last_seen_at
+          description: Latest contributing finding timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        deviceName:
+          type: string
+          title: device_name
+          description: Primary device hostname.
+        agentName:
+          type: string
+          title: agent_name
+          description: Agent harness name.
+        labels:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.SessionLabel'
+          title: labels
+          description: Behavioural labels associated with the incident.
+        findingCount:
+          type: string
+          title: finding_count
+          format: int64
+          description: Number of correlated findings.
+      title: Incident
+      additionalProperties: false
+      description: Correlated incident grouping one or more findings across a session or attack chain.
+    grdr.finding.v1alpha1.Observable:
+      type: object
+      properties:
+        observableId:
+          type: string
+          title: observable_id
+          description: Observable identifier.
+        kind:
+          type: string
+          title: kind
+          description: Indicator kind (executable_digest, destination_host, mcp_digest, skill_digest, package).
+        valueDigest:
+          type: string
+          title: value_digest
+          description: Keyed HMAC or SHA-256 digest of the observable value.
+        value:
+          type:
+            - string
+            - "null"
+          title: value
+          description: Optional readable observable value subject to capture policy.
+        firstSeenAt:
+          title: first_seen_at
+          description: Earliest observed timestamp in tenant retention.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        lastSeenAt:
+          title: last_seen_at
+          description: Latest observed timestamp in tenant retention.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: Observable
+      additionalProperties: false
+      description: Indexed indicator value enabling retro-hunt correlation across endpoints (D-54).
     grdr.finding.v1alpha1.Suppression:
       type: object
       properties:

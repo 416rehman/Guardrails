@@ -4,10 +4,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::canonical::common_types::ProtoTimestamp;
-use crate::canonical::finding::{Suppression, SuppressionScope};
+use crate::canonical::finding::{Finding, Incident, Suppression, SuppressionScope};
 use crate::common::{
-    ApprovalRequest, AuditEntry, Finding, Incident, KillSwitchState, PageInfo, RevisionMeta,
-    finding_lifecycle_serde, grant_scope_serde, kill_action_serde, kill_scope_serde,
+    ApprovalRequest, AuditEntry, KillSwitchState, PageInfo, RevisionMeta, finding_lifecycle_serde,
+    grant_scope_serde, kill_action_serde, kill_scope_serde,
 };
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

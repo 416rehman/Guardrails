@@ -128,7 +128,11 @@ pub async fn list_findings(State(state): State<AppState>, request: Request<Body>
             )?;
             Ok((
                 ListFindingsResponse {
-                    findings: paged.items.iter().map(finding_to_proto).collect(),
+                    findings: paged
+                        .items
+                        .iter()
+                        .map(|finding| finding_to_proto(&auth.tenant_id, finding))
+                        .collect(),
                     page_info: Some(paged.page_info),
                     revision: Some(rev.clone()),
                 },
@@ -169,7 +173,7 @@ pub async fn update_finding(State(state): State<AppState>, request: Request<Body
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 UpdateFindingResponse {
-                    finding: Some(finding_to_proto(&finding)),
+                    finding: Some(finding_to_proto(&auth.tenant_id, &finding)),
                 },
                 None,
             ))
@@ -205,7 +209,11 @@ pub async fn list_incidents(State(state): State<AppState>, request: Request<Body
             )?;
             Ok((
                 ListIncidentsResponse {
-                    incidents: paged.items.iter().map(incident_to_proto).collect(),
+                    incidents: paged
+                        .items
+                        .iter()
+                        .map(|incident| incident_to_proto(&auth.tenant_id, incident))
+                        .collect(),
                     page_info: Some(paged.page_info),
                     revision: Some(rev.clone()),
                 },

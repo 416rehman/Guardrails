@@ -76,7 +76,7 @@ message ListFindingsRequest {
 // Response for ListFindings.
 message ListFindingsResponse {
   // Current page of security findings.
-  repeated grdr.common.v1alpha1.Finding findings = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  repeated grdr.finding.v1alpha1.Finding findings = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // AIP-158 cursor pagination metadata.
   grdr.common.v1alpha1.PageInfo page_info = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Revision and ETag metadata.
@@ -98,7 +98,7 @@ message UpdateFindingRequest {
 // Response for UpdateFinding.
 message UpdateFindingResponse {
   // Updated finding record.
-  grdr.common.v1alpha1.Finding finding = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  grdr.finding.v1alpha1.Finding finding = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
@@ -118,7 +118,7 @@ message ListIncidentsRequest {
 // Response for ListIncidents.
 message ListIncidentsResponse {
   // Current page of correlated security incidents.
-  repeated grdr.common.v1alpha1.Incident incidents = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  repeated grdr.finding.v1alpha1.Incident incidents = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // AIP-158 cursor pagination metadata.
   grdr.common.v1alpha1.PageInfo page_info = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Revision and ETag metadata.

@@ -2142,6 +2142,26 @@ pub static FILTERABLE_ENUM_FIELDS: &[FilterableEnumField] = &[
         table: &CONTROL_POINT_VALUES,
     },
     FilterableEnumField {
+        message: "ActivityEvent",
+        field: "action_class",
+        table: &ACTION_CLASS_VALUES,
+    },
+    FilterableEnumField {
+        message: "ActivityEvent",
+        field: "control_point",
+        table: &CONTROL_POINT_VALUES,
+    },
+    FilterableEnumField {
+        message: "ActivityEvent",
+        field: "mode_applied",
+        table: &MODE_VALUES,
+    },
+    FilterableEnumField {
+        message: "ActivityEvent",
+        field: "verdict",
+        table: &VERDICT_VALUES,
+    },
+    FilterableEnumField {
         message: "ApprovalRequest",
         field: "action_class",
         table: &ACTION_CLASS_VALUES,

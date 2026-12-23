@@ -73,7 +73,10 @@ pub async fn get_user(State(state): State<AppState>, request: Request<Body>) -> 
                 &format!("user={}", req.id),
             );
             let detail = state.user_detail_for(&auth.tenant_id, &req.id).await?;
-            Ok((user_detail_to_proto(&detail, Some(rev.clone())), Some(rev)))
+            Ok((
+                user_detail_to_proto(&auth.tenant_id, &detail, Some(rev.clone())),
+                Some(rev),
+            ))
         },
     )
     .await
