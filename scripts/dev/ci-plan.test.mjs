@@ -27,7 +27,12 @@ const REPO_ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const HOOKS_URL = new URL("./import-closure-hooks.mjs", import.meta.url).href;
 // A trust-core file loads modules only through static imports, which the resolve hooks check.
 // These are refused wherever they appear, comments and strings included; `import.meta` is allowed.
-const DYNAMIC_LOAD_RE = /import\s*\(|\brequire\b|createRequire|getBuiltinModule|\beval\b|new Function|process\.binding/g;
+const DYNAMIC_LOAD_RE = /import\s*\(|\brequire\b|createRequire|getBuiltinModule|\beval\b|\bFunction\s*\(|\.constructor\s*\(|process\.binding/g;
+// The check itself must be trust core. The hooks run before any hook is registered and this test
+// imports node:module, so neither is imported under the hooks; this test holds the refused forms as
+// fixtures, so the lexical rule reads the other three.
+const CHECKER_FILES = ["scripts/dev/import-closure-hooks.mjs", "scripts/dev/trust-core-paths.mjs", "scripts/dev/ci-plan.test.mjs", ".claude/hooks/security-audit-glob.mjs"];
+const NOT_IMPORTED = new Set(["scripts/dev/import-closure-hooks.mjs", "scripts/dev/ci-plan.test.mjs"]);
 
 const JOBS = loadCiJobs(
   JSON.stringify({
@@ -487,8 +492,9 @@ test("every file a trust-core dev script loads, as Node resolves it, is trust co
   const isTrustCore = trustCoreMatcher(REPO_ROOT);
   const roots = readdirSync(join(REPO_ROOT, "scripts/dev"))
     .map((name) => `scripts/dev/${name}`)
-    .filter((rel) => rel.endsWith(".mjs") && isTrustCore(rel));
-  const reached = new Set(roots);
+    .filter((rel) => rel.endsWith(".mjs") && isTrustCore(rel) && !NOT_IMPORTED.has(rel));
+  assert.deepEqual(CHECKER_FILES.filter((rel) => !isTrustCore(rel)), []);
+  const reached = new Set([...roots, ...CHECKER_FILES.filter((rel) => rel !== "scripts/dev/ci-plan.test.mjs")]);
   for (const rel of roots) {
     const { status, stderr, loaded } = importWithHooks(t, REPO_ROOT, rel);
     assert.equal(status, 0, `${rel}: ${stderr}`);
@@ -539,7 +545,7 @@ test("the closure hooks refuse a fast-lane import however the import is written,
 });
 
 test("the dynamic-load rule refuses every form, in code, comments and strings, and allows import.meta", () => {
-  const refused = ["await import(name);", "await import ('./x.mjs');", "// require it", "createRequire(url)", 'const s = "getBuiltinModule";', "eval(code)", "new Function(body)", "process.binding('fs')"];
+  const refused = ["await import(name);", "await import ('./x.mjs');", "// require it", "createRequire(url)", 'const s = "getBuiltinModule";', "eval(code)", "new Function(body)", "Function ('return this')", "f.constructor(body)", "process.binding('fs')"];
   for (const text of refused) assert.equal(Array.from(text.matchAll(DYNAMIC_LOAD_RE)).length, 1, text);
   assert.deepEqual(Array.from("const url = import.meta.url; // requires nothing".matchAll(DYNAMIC_LOAD_RE)), []);
 });

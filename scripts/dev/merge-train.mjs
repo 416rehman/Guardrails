@@ -6,7 +6,8 @@
 // merger, accepts in place of the member's own cancelled runs; a red or timed-out train marks its
 // members' heads failed, revoking any earlier verification, and a red one is bisected until each
 // failing member is isolated (the bors and GitHub merge queue batching pattern). Each cycle re-runs,
-// from GitHub's own list, the runs trains cancelled on heads no train holds or verified.
+// from each pull request's check rollup, the cancelled runs its gate waits on, for heads no train
+// holds or verified.
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -20,7 +21,7 @@ import { fetchLatestMain } from "./git-ops.mjs";
 import { readIncident } from "./main-health.mjs";
 import { TRAIN_BRANCH_PREFIX, TRAIN_LABEL, TRAIN_STATUS_CONTEXT, buildDeleteBranchArgs } from "./merge-queue.mjs";
 import { closingIssueLabels, readMergerAccount, readTrainInputs, runGh, trainVerified, validatePositiveInt, writeFixQueueEntry } from "./merge-queue.mjs";
-import { BASE_BRANCH, exclusionReason, latestCancelledRuns, orderCandidates, parseTrainBody, planMembers, releasableHeads } from "./merge-train-plan.mjs";
+import { BASE_BRANCH, cancelledGateRuns, exclusionReason, orderCandidates, parseTrainBody, planMembers, releasablePrs } from "./merge-train-plan.mjs";
 import { splitHalves } from "./merge-train-plan.mjs";
 import { trainBody, trainId, trainVerdict, treeMatch } from "./merge-train-plan.mjs";
 import { classifyConflicts, loadGeneratorTools, resolveGeneratedConflicts, resolvePr } from "./resolve-generated.mjs";
@@ -29,8 +30,6 @@ const PR_FIELDS =
   "number,state,title,body,isDraft,isCrossRepository,baseRefName,mergeable,headRefName,headRefOid,labels,statusCheckRollup,createdAt,closingIssuesReferences";
 const OPEN_PR_LIST_LIMIT = "200";
 const RUN_LIST_LIMIT = "50";
-const RUN_PAGE_SIZE = 100;
-const CANCELLED_RUN_PAGES = 5;
 const PR_URL_RE = /\/pull\/([1-9]\d*)\b/;
 const OBJECT_ID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const ACTIVE_RUN_STATES = new Set(["queued", "in_progress", "waiting", "requested", "pending"]);
@@ -206,58 +205,50 @@ async function cancelActiveRuns(ctx, sha) {
   }
 }
 
-// Cancelled pull_request runs from the Actions API, up to CANCELLED_RUN_PAGES pages; `filter` adds query terms.
-async function listCancelledRuns(ctx, filter = "") {
-  const runs = [];
-  for (let page = 1; page <= CANCELLED_RUN_PAGES; page += 1) {
-    const query = `status=cancelled&event=pull_request&per_page=${RUN_PAGE_SIZE}&page=${page}${filter}`;
-    const { workflow_runs: batch } = await ctx.ghJson(["api", `repos/${ctx.ghRepo}/actions/runs?${query}`]);
-    if (!Array.isArray(batch)) break;
-    runs.push(...batch);
-    if (batch.length < RUN_PAGE_SIZE) break;
-  }
-  return runs;
-}
-
 // A rerun that fails leaves the run cancelled, and the next cycle finds it again.
 async function rerunRuns(ctx, picked) {
   for (const { pr, run } of picked) {
     try {
-      await ctx.gh(["run", "rerun", String(run), "--failed"]);
+      await ctx.gh(["run", "rerun", run, "--failed"]);
     } catch (err) {
       ctx.log("rerun-failed", { pr, run, detail: errorDetail(err) });
     }
   }
 }
 
-// Re-runs at once the runs a train cancelled on members it neither verified nor dropped. Only a
-// shortcut: releaseCancelledRuns finds the same runs on the next cycle.
+// Re-runs at once the runs a train cancelled on members it neither verified nor dropped, while
+// they are still at the head the train had. Only a shortcut: releaseCancelledRuns finds the same
+// runs on the next cycle.
 async function releaseMembers(ctx, members) {
   if (ctx.opts.dryRun) return;
   for (const member of members) {
-    const heads = new Map([[member.sha, member.pr]]);
-    await rerunRuns(ctx, latestCancelledRuns(await listCancelledRuns(ctx, `&head_sha=${member.sha}`), heads));
+    const snap = await ctx.ghJson(["pr", "view", String(member.pr), "--json", "headRefOid,statusCheckRollup"]);
+    if (snap.headRefOid !== member.sha) continue;
+    await rerunRuns(ctx, cancelledGateRuns(snap).map((run) => ({ pr: member.pr, run })));
   }
 }
 
-// Re-runs the newest cancelled run of each workflow on the current head of each open, ready pull
-// request that rides in no open train, read from GitHub rather than from a record, so a train
+// Re-runs the runs behind the cancelled checks the merge gate waits on, for each open, ready pull
+// request that rides in no open train, read from its rollup rather than from a record, so a train
 // stopped at any point strands nothing. A head the merge queue would accept as train-verified
-// keeps its runs cancelled. A dry run only logs them.
+// keeps its runs cancelled, and so, for this cycle, does one whose verification cannot be read.
+// A dry run only logs them.
 export async function releaseCancelledRuns(ctx, prs, riding) {
-  const heads = releasableHeads(prs, riding);
-  if (heads.size === 0) return;
-  const picked = latestCancelledRuns(await listCancelledRuns(ctx), heads);
   let merger;
   const readMerger = () => (merger ??= readMergerAccount(ctx.gh));
   const released = [];
-  for (const pr of new Set(picked.map((entry) => entry.pr))) {
-    const snap = prs.find((candidate) => candidate.number === pr);
+  for (const snap of releasablePrs(prs, riding)) {
+    const runs = cancelledGateRuns(snap);
+    if (runs.length === 0) continue;
     try {
       const inputs = await readTrainInputs(snap, ctx.ghRepo, ctx.gh, readMerger);
-      if (!trainVerified(snap, inputs.trainStatus, inputs.merger)) released.push(...picked.filter((entry) => entry.pr === pr));
+      if (inputs.trainStatus && !inputs.merger) {
+        ctx.log("verification-unread", { pr: snap.number, detail: "the merge queue's account could not be read" });
+        continue;
+      }
+      if (!trainVerified(snap, inputs.trainStatus, inputs.merger)) released.push(...runs.map((run) => ({ pr: snap.number, run })));
     } catch (err) {
-      ctx.log("verification-unread", { pr, detail: errorDetail(err) });
+      ctx.log("verification-unread", { pr: snap.number, detail: errorDetail(err) });
     }
   }
   if (released.length === 0) return;

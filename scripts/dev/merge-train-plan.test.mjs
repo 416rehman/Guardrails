@@ -4,13 +4,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  cancelledGateRuns,
   exclusionReason,
-  latestCancelledRuns,
   orderCandidates,
   parseTrainBody,
   planMembers,
   priorityRank,
-  releasableHeads,
+  releasablePrs,
   splitHalves,
   trainBody,
   trainId,
@@ -75,17 +75,23 @@ test("exclusionReason judges only the latest run of each check", () => {
   assert.equal(exclusionReason(pr(1, { statusCheckRollup: rerunPassed })), null);
 });
 
-test("releasableHeads maps the head of each open, ready pull request outside an open train", () => {
-  const prs = [pr(1), pr(2, { isDraft: true }), pr(3, { state: "CLOSED" }), pr(4, { labels: [{ name: "merge-train" }] }), pr(5), pr(6, { headRefOid: "short" })];
-  assert.deepEqual([...releasableHeads(prs, new Set([5]))], [[pr(1).headRefOid, 1]]);
+test("releasablePrs keeps each open, ready pull request outside an open train", () => {
+  const prs = [pr(1), pr(2, { isDraft: true }), pr(3, { state: "CLOSED" }), pr(4, { labels: [{ name: "merge-train" }] }), pr(5)];
+  assert.deepEqual(releasablePrs(prs, new Set([5])).map((p) => p.number), [1]);
 });
 
-test("latestCancelledRuns takes only the newest cancelled run of each workflow on a current head", () => {
-  const heads = new Map([[SHA_A, 1], [SHA_B, 2]]);
-  const run = (id, sha, workflow, conclusion = "cancelled") => ({ id, head_sha: sha, workflow_id: workflow, conclusion });
-  const runs = [run(10, SHA_A, 1), run(12, SHA_A, 1), run(11, SHA_A, 2), run(13, SHA_B, 1), run(20, SHA_C, 1), run(30, SHA_B, 2, "failure"), { id: "x", head_sha: SHA_B, workflow_id: 3, conclusion: "cancelled" }];
-  assert.deepEqual(latestCancelledRuns(runs, heads), [{ pr: 1, run: 12 }, { pr: 1, run: 11 }, { pr: 2, run: 13 }]);
-  assert.deepEqual(latestCancelledRuns(undefined, heads), []);
+test("cancelledGateRuns re-runs only the cancels the merge gate still waits on", () => {
+  const job = (run, name, status, conclusion, workflowName = "verify") => check(name, status, conclusion, { workflowName, detailsUrl: `https://github.com/o/r/actions/runs/${run}/job/1` });
+  const cancelled = (run, name, workflowName) => job(run, name, "COMPLETED", "CANCELLED", workflowName);
+  assert.deepEqual(cancelledGateRuns(pr(1, { statusCheckRollup: [cancelled(10, "tests"), cancelled(10, "lint"), cancelled(11, "hygiene", "branch-check")] })), ["10", "11"]);
+  const newerRunning = [cancelled(10, "tests"), job(12, "tests", "IN_PROGRESS", "")];
+  assert.deepEqual(cancelledGateRuns(pr(2, { statusCheckRollup: newerRunning })), [], "a newer run in progress replaces the cancel");
+  const newerPassed = [cancelled(51391365210, "hygiene", "branch-check"), job(51391484158, "hygiene", "COMPLETED", "SUCCESS", "branch-check")];
+  assert.deepEqual(cancelledGateRuns(pr(3, { statusCheckRollup: newerPassed })), [], "a newer run that passed replaces the cancel");
+  const unexpandedMatrix = [cancelled(10, "tools (${{ matrix.os }})"), job(12, "tools (ubuntu)", "COMPLETED", "SUCCESS")];
+  assert.deepEqual(cancelledGateRuns(pr(4, { statusCheckRollup: unexpandedMatrix })), []);
+  const trainStatus = { context: "merge-train", state: "CANCELLED" };
+  assert.deepEqual(cancelledGateRuns(pr(5, { statusCheckRollup: [trainStatus, check("tests", "COMPLETED", "CANCELLED")] })), [], "no run to re-run");
 });
 
 test("a head a train verified or failed never rides again", () => {

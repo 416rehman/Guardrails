@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 
 import { TRAIN_STATUS_CONTEXT, shouldIncludeOpenPr } from "./merge-queue.mjs";
-import { checkName, checkOutcome, latestChecksByKey } from "./pr-checks.mjs";
+import { checkName, checkOutcome, latestChecksByKey, parseActionsRunUrl } from "./pr-checks.mjs";
 import { classifyConflicts } from "./resolve-generated.mjs";
 
 // fetchLatestMain tracks main, so trains build on main and only take pull requests into it.
@@ -49,23 +49,22 @@ export function orderCandidates(prs, dropped = {}) {
     .map(({ pr }) => ({ pr: pr.number, sha: pr.headRefOid }));
 }
 
-// The heads a cycle may re-run cancelled runs on, mapped to their pull request: the current head of
-// each open, ready pull request that rides in no open train.
-export function releasableHeads(prs, riding = new Set()) {
-  const free = (Array.isArray(prs) ? prs : []).filter((pr) => pr?.state === "OPEN" && shouldIncludeOpenPr(pr) && !riding.has(pr.number));
-  return new Map(free.filter((pr) => OBJECT_ID_RE.test(String(pr.headRefOid))).map((pr) => [pr.headRefOid, pr.number]));
+// The pull requests a cycle may re-run cancelled runs for: each open, ready one that rides in no
+// open train.
+export function releasablePrs(prs, riding = new Set()) {
+  return (Array.isArray(prs) ? prs : []).filter((pr) => pr?.state === "OPEN" && shouldIncludeOpenPr(pr) && !riding.has(pr.number));
 }
 
-// `runs` are workflow runs as the Actions API lists them. For each workflow on each head of `heads`,
-// the newest of its cancelled runs.
-export function latestCancelledRuns(runs, heads) {
-  const latest = new Map();
-  for (const run of Array.isArray(runs) ? runs : []) {
-    if (run?.conclusion !== "cancelled" || !heads.has(run.head_sha) || !Number.isSafeInteger(run.id)) continue;
-    const key = JSON.stringify([run.head_sha, run.workflow_id]);
-    if ((latest.get(key)?.id ?? 0) < run.id) latest.set(key, run);
+// The Actions runs, as run id strings, behind the cancelled checks the merge gate waits on: the
+// latest check of each name, so a cancel a newer run of its workflow replaced is not among them.
+export function cancelledGateRuns(pr) {
+  const runs = new Set();
+  for (const check of latestChecksByKey(Array.isArray(pr?.statusCheckRollup) ? pr.statusCheckRollup : [])) {
+    if (check.context === TRAIN_STATUS_CONTEXT || checkOutcome(check) !== "cancelled") continue;
+    const run = parseActionsRunUrl(check.detailsUrl);
+    if (run) runs.add(String(run.runId));
   }
-  return Array.from(latest.values(), (run) => ({ pr: heads.get(run.head_sha), run: run.id }));
+  return [...runs];
 }
 
 // tryMerge(member) returns { kind: "merged", rebuilt, tree } with the tree the train holds after

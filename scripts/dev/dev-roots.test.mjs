@@ -44,3 +44,21 @@ test("takePidLock holds one owner, takes over only a dead owner's lock and relea
   staleRelease();
   assert.equal(readFileSync(lockFile, "utf8"), "4242\n", "a release leaves a lock another owner holds now");
 });
+
+test("two takeovers of one dead owner's lock never both hold it", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "grdr-pid-lock-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockFile = join(dir, "train.lock");
+  writeFileSync(lockFile, `${spawnSync(process.execPath, ["-e", ""]).pid}\n`);
+  let releaseRival = () => {};
+  const takeAfterRival = () =>
+    takePidLock(lockFile, process.pid + 1, {
+      beforeTakeover: () => {
+        releaseRival = takePidLock(lockFile, process.pid);
+      },
+    });
+  assert.throws(takeAfterRival, new RegExp(`GRDR-DEV-0054 .*held by pid ${process.pid}`));
+  assert.equal(readFileSync(lockFile, "utf8"), `${process.pid}\n`, "the rival that took over first keeps the lock");
+  releaseRival();
+  assert.equal(existsSync(lockFile), false);
+});

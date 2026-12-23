@@ -27,7 +27,9 @@ function postedStatus(args, creator) {
   return { context: field("context"), state: field("state"), creator };
 }
 
-const cancelledRun = (id, sha, workflow = 1) => ({ id, workflow_id: workflow, head_sha: sha, conclusion: "cancelled", event: "pull_request" });
+const job = (run, name, status, conclusion = "") => ({ workflowName: "verify", name, status, conclusion, detailsUrl: `https://github.example/o/r/actions/runs/${run}/job/1` });
+const cancelledJob = (run, name = "tests") => job(run, name, "COMPLETED", "CANCELLED");
+const runOf = (check) => /\/runs\/(\d+)\//.exec(check.detailsUrl ?? "")?.[1];
 
 // An open pull request at `sha`. Its mergeable state is unknown, so runCycle builds no train from it.
 const openPr = (number, sha, rollup = []) => ({
@@ -35,51 +37,49 @@ const openPr = (number, sha, rollup = []) => ({
   headRefOid: sha, labels: [], statusCheckRollup: rollup, createdAt: "2026-12-01T00:00:00Z",
 });
 
-// A merge-train context on a fake GitHub that keeps its own list of cancelled runs: `gh run cancel`
-// adds an active run to it, a rerun removes one, and `failReruns` lists run ids whose next rerun
-// fails. `train` is the train pull request's view, `members` each member's view by number (an
-// Error is thrown), `prs` the open pull requests and `statuses` each head's commit statuses.
-function fakeGitHub(t, { train = RED_TRAIN, members = {}, prs = [], active = {}, cancelled = [], statuses = {}, failReruns = [], timeoutMs = 60_000, dryRun = false } = {}) {
+// A merge-train context on a fake GitHub whose pull requests' rollups follow the runs: `gh run
+// cancel` marks a run's checks cancelled and a rerun marks them in progress, except for the run ids
+// in `failReruns`, whose next rerun fails. `train` is the train pull request's view, `members`
+// overrides a member's view by number (an Error is thrown), `active` lists each head's active
+// runs and `statuses` each head's commit statuses; `mergerFails` makes `gh api user` fail.
+function fakeGitHub(t, { train = RED_TRAIN, members = {}, prs = [], active = {}, statuses = {}, failReruns = [], mergerFails = false, timeoutMs = 60_000, dryRun = false } = {}) {
   const stateDir = mkdtempSync(join(tmpdir(), "grdr-merge-train-"));
   t.after(() => rmSync(stateDir, { recursive: true, force: true }));
-  const runs = [...cancelled];
   const failing = [...failReruns];
   const calls = [];
   const events = [];
+  const setRun = (run, status, conclusion) => {
+    for (const check of prs.flatMap((pr) => pr.statusCheckRollup)) {
+      if (runOf(check) === run) Object.assign(check, { status, conclusion });
+    }
+  };
   const gh = async (args) => {
     calls.push(args);
     const [command, sub, id] = args;
     if (command === "pr" && sub === "create") return `${train.url}\n`;
-    if (command === "run" && sub === "cancel") {
-      for (const [sha, list] of Object.entries(active)) {
-        for (const run of list.filter((r) => String(r.databaseId) === id)) runs.push(cancelledRun(run.databaseId, sha));
-      }
-    }
+    if (command === "run" && sub === "cancel") setRun(id, "COMPLETED", "CANCELLED");
     if (command === "run" && sub === "rerun") {
       const refused = failing.indexOf(Number(id));
       if (refused >= 0) {
         failing.splice(refused, 1);
         throw new Error("rerun refused");
       }
-      const at = runs.findIndex((run) => String(run.id) === id);
-      if (at >= 0) runs.splice(at, 1);
+      setRun(id, "IN_PROGRESS", "");
     }
-    if (command === "api" && sub === "user") return JSON.stringify(MERGER);
+    if (command === "api" && sub === "user") {
+      if (mergerFails) throw new Error("gh api user failed");
+      return JSON.stringify(MERGER);
+    }
     if (command === "api" && sub.includes("/statuses?")) return JSON.stringify(statuses[sub.split("/")[4]] ?? []);
     return "";
   };
   const ghJson = async (args) => {
-    const [command, sub] = args;
+    const [command, sub, number] = args;
     if (command === "run" && sub === "list") return active[args[3]] ?? [];
-    if (command === "api") {
-      const query = new URLSearchParams(sub.split("?")[1]);
-      const head = query.get("head_sha");
-      return { workflow_runs: query.get("page") === "1" ? runs.filter((run) => !head || run.head_sha === head) : [] };
-    }
     if (command === "pr" && sub === "list") return args.includes("--label") ? [] : prs;
-    if (args[2] === String(train.number)) return args[4] === "state" ? { state: "CLOSED" } : train;
-    if (members[args[2]] instanceof Error) throw members[args[2]];
-    return members[args[2]];
+    if (number === String(train.number)) return args[4] === "state" ? { state: "CLOSED" } : train;
+    if (members[number] instanceof Error) throw members[number];
+    return members[number] ?? prs.find((pr) => String(pr.number) === number);
   };
   const ctx = {
     ghRepo: "o/r",
@@ -170,7 +170,7 @@ test("a head one train verified and a later train failed is not merged", () => {
 
 test("a red single-member train drops the member and marks its tested head failed", async (t) => {
   const memberView = { state: "OPEN", isDraft: false, headRefOid: HEAD, headRefName: "feat/x" };
-  const { ctx, calls } = fakeGitHub(t, { members: { 5: memberView }, cancelled: [cancelledRun(77, HEAD)] });
+  const { ctx, calls } = fakeGitHub(t, { members: { 5: memberView } });
   await driveTrain(ctx, { ...T2, branch: "chore/merge-train-abc", headSha: TRAIN_HEAD, members: [{ pr: 5, sha: HEAD }], openedAt: Date.now() });
   assert.deepEqual(statusPosts(calls), [[`repos/o/r/statuses/${HEAD}`, "state=failure"]]);
   assert.deepEqual(JSON.parse(readFileSync(ctx.droppedFile, "utf8")), { 5: HEAD });
@@ -179,7 +179,8 @@ test("a red single-member train drops the member and marks its tested head faile
 
 test("a timed-out train marks every member's tested head failed and re-runs their cancelled runs", async (t) => {
   const pending = { ...T2, state: "OPEN", headRefOid: TRAIN_HEAD, statusCheckRollup: [{ workflowName: "verify", name: "tests", status: "IN_PROGRESS", conclusion: "" }] };
-  const { ctx, calls } = fakeGitHub(t, { train: pending, cancelled: [cancelledRun(77, OTHER)], timeoutMs: 1 });
+  const prs = [openPr(5, HEAD, [job(70, "tests", "COMPLETED", "SUCCESS")]), openPr(6, OTHER, [cancelledJob(77)])];
+  const { ctx, calls } = fakeGitHub(t, { train: pending, prs, timeoutMs: 1 });
   await driveTrain(ctx, { ...T2, branch: "chore/merge-train-abc", headSha: TRAIN_HEAD, members: BUILT.included, openedAt: 0 });
   assert.deepEqual(statusPosts(calls), [[`repos/o/r/statuses/${HEAD}`, "state=failure"], [`repos/o/r/statuses/${OTHER}`, "state=failure"]]);
   assert.deepEqual(reruns(calls), ["77 --failed"]);
@@ -187,7 +188,7 @@ test("a timed-out train marks every member's tested head failed and re-runs thei
 
 test("a process stopped right after a train cancelled its members' runs strands nothing: the next cycle re-runs them", async (t) => {
   const active = { [HEAD]: [{ databaseId: 77, status: "in_progress" }] };
-  const { ctx, calls } = fakeGitHub(t, { active, prs: [openPr(5, HEAD), openPr(6, OTHER)] });
+  const { ctx, calls } = fakeGitHub(t, { active, prs: [openPr(5, HEAD, [job(77, "tests", "IN_PROGRESS")]), openPr(6, OTHER)] });
   await openTrain(ctx, BUILT);
   assert.deepEqual(readdirSync(ctx.queueStateDir), ["abc.json"], "no record of the cancelled runs is kept");
   await runCycle(ctx);
@@ -196,7 +197,8 @@ test("a process stopped right after a train cancelled its members' runs strands 
 
 test("a train cut short after it closed leaves nothing cancelled once the next cycle runs", async (t) => {
   const active = { [HEAD]: [{ databaseId: 77, status: "in_progress" }] };
-  const { ctx, calls } = fakeGitHub(t, { members: { 5: new Error("interrupted") }, active, prs: [openPr(5, HEAD), openPr(6, OTHER)] });
+  const prs = [openPr(5, HEAD, [job(77, "tests", "IN_PROGRESS")]), openPr(6, OTHER)];
+  const { ctx, calls } = fakeGitHub(t, { members: { 5: new Error("interrupted") }, active, prs });
   await assert.rejects(driveTrain(ctx, await openTrain(ctx, BUILT)), /interrupted/);
   assert.ok(calls.some((args) => args.slice(0, 3).join(" ") === "pr comment 8"), "the train closed before the bisect stopped");
   assert.deepEqual(reruns(calls), []);
@@ -204,40 +206,56 @@ test("a train cut short after it closed leaves nothing cancelled once the next c
   assert.deepEqual(reruns(calls), ["77 --failed"]);
 });
 
+test("a cancel a newer run of its workflow replaced, running or passed, is never re-run", async (t) => {
+  const prs = [
+    openPr(5, HEAD, [cancelledJob(77), job(79, "tests", "IN_PROGRESS")]),
+    openPr(6, OTHER, [cancelledJob(80, "hygiene"), job(81, "hygiene", "COMPLETED", "SUCCESS")]),
+  ];
+  const { ctx, calls } = fakeGitHub(t, { prs });
+  await runCycle(ctx);
+  assert.deepEqual(reruns(calls), []);
+});
+
 test("a head the merge queue accepts as train-verified keeps its runs cancelled", async (t) => {
-  const prs = [openPr(5, HEAD, [{ context: "merge-train", state: "SUCCESS" }]), openPr(6, OTHER)];
-  const cancelled = [cancelledRun(77, HEAD), cancelledRun(78, OTHER)];
-  const verified = fakeGitHub(t, { prs, cancelled, statuses: { [HEAD]: [{ context: "merge-train", state: "success", creator: MERGER }] } });
+  const prs = () => [openPr(5, HEAD, [cancelledJob(77), { context: "merge-train", state: "SUCCESS" }]), openPr(6, OTHER, [cancelledJob(78)])];
+  const verified = fakeGitHub(t, { prs: prs(), statuses: { [HEAD]: [{ context: "merge-train", state: "success", creator: MERGER }] } });
   await runCycle(verified.ctx);
   assert.deepEqual(reruns(verified.calls), ["78 --failed"]);
-  const forged = fakeGitHub(t, { prs, cancelled, statuses: { [HEAD]: [{ context: "merge-train", state: "success", creator: { login: "github-actions[bot]", type: "Bot" } }] } });
+  const forged = fakeGitHub(t, { prs: prs(), statuses: { [HEAD]: [{ context: "merge-train", state: "success", creator: { login: "github-actions[bot]", type: "Bot" } }] } });
   await runCycle(forged.ctx);
-  assert.deepEqual(reruns(forged.calls).sort(), ["77 --failed", "78 --failed"], "a status the merge queue would not accept verifies nothing");
+  assert.deepEqual(reruns(forged.calls), ["77 --failed", "78 --failed"], "a status the merge queue would not accept verifies nothing");
+});
+
+test("a head whose train verification cannot be read keeps its runs cancelled for the cycle", async (t) => {
+  const prs = [openPr(5, HEAD, [cancelledJob(77), { context: "merge-train", state: "SUCCESS" }]), openPr(6, OTHER, [cancelledJob(78)])];
+  const { ctx, calls, events } = fakeGitHub(t, { prs, statuses: { [HEAD]: [{ context: "merge-train", state: "success", creator: MERGER }] }, mergerFails: true });
+  await runCycle(ctx);
+  assert.deepEqual(reruns(calls), ["78 --failed"]);
+  assert.ok(events.some((e) => e.event === "verification-unread" && e.pr === 5));
 });
 
 test("a member of an open train keeps its runs cancelled, and a dry run re-runs nothing", async (t) => {
-  const prs = [openPr(5, HEAD), openPr(6, OTHER)];
-  const cancelled = [cancelledRun(77, HEAD), cancelledRun(78, OTHER)];
-  const live = fakeGitHub(t, { prs, cancelled });
-  await releaseCancelledRuns(live.ctx, prs, new Set([5]));
+  const prs = () => [openPr(5, HEAD, [cancelledJob(77)]), openPr(6, OTHER, [cancelledJob(78)])];
+  const live = fakeGitHub(t, { prs: prs() });
+  await releaseCancelledRuns(live.ctx, prs(), new Set([5]));
   assert.deepEqual(reruns(live.calls), ["78 --failed"]);
-  const dry = fakeGitHub(t, { prs, cancelled, dryRun: true });
-  await releaseCancelledRuns(dry.ctx, prs, new Set([5]));
+  const dry = fakeGitHub(t, { prs: prs(), dryRun: true });
+  await releaseCancelledRuns(dry.ctx, prs(), new Set([5]));
   assert.deepEqual(reruns(dry.calls), []);
-  assert.deepEqual(dry.events, [{ event: "runs-released", runs: [{ pr: 6, run: 78 }], dryRun: true }]);
+  assert.deepEqual(dry.events, [{ event: "runs-released", runs: [{ pr: 6, run: "78" }], dryRun: true }]);
 });
 
 test("a rerun that fails leaves the run cancelled and the next cycle tries again", async (t) => {
-  const { ctx, calls, events } = fakeGitHub(t, { prs: [openPr(5, HEAD)], cancelled: [cancelledRun(77, HEAD)], failReruns: [77] });
+  const { ctx, calls, events } = fakeGitHub(t, { prs: [openPr(5, HEAD, [cancelledJob(77)])], failReruns: [77] });
   await runCycle(ctx);
-  assert.ok(events.some((e) => e.event === "rerun-failed" && e.run === 77));
+  assert.ok(events.some((e) => e.event === "rerun-failed" && e.run === "77"));
   await runCycle(ctx);
   await runCycle(ctx);
   assert.deepEqual(reruns(calls), ["77 --failed", "77 --failed"], "retried once, then nothing is left cancelled");
 });
 
 test("runTrain builds no train while the merge queue records main as red, and releases the members", async (t) => {
-  const { ctx, calls, events } = fakeGitHub(t, { cancelled: [cancelledRun(77, HEAD)] });
+  const { ctx, calls, events } = fakeGitHub(t, { prs: [openPr(5, HEAD, [cancelledJob(77)]), openPr(6, OTHER)] });
   writeFileSync(join(ctx.queueStateDir, "main-red.json"), INCIDENT);
   await runTrain(ctx, [{ pr: 5, sha: HEAD }, { pr: 6, sha: OTHER }], 6);
   assert.deepEqual(calls, [["run", "rerun", "77", "--failed"]]);
