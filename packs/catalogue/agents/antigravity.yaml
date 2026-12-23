@@ -42,6 +42,9 @@ routes:
     commands: []
     subagents: []
     transcripts: [.gemini/antigravity/brain]
+    managed_artifacts:
+      skills: [skills]
+      rules: [GEMINI.md, rules]
   autonomy_flags: [--yolo]
 hook:
   supported: true

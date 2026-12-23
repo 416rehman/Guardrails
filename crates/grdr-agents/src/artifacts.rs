@@ -4,7 +4,8 @@
 //! Dynamic P14 agent artifact route compilation and scan orchestration (`docs/design/05`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::env;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use jiff::Timestamp;
@@ -13,14 +14,32 @@ use grdr_model::{ArtifactEntry, ArtifactKind, ArtifactScope, CodedError};
 use grdr_ports::{LocalFsPort, validate_safe_rel_path};
 
 use crate::artifact_tables::{kind_row, scope_row};
-use crate::artifacts_scan::{ArtifactRouteSpec, ScanContext, scan_route_set};
-use crate::catalogue::{AgentCatalogue, ArtifactRoute, ArtifactRouteMode};
+pub use crate::artifacts_scan::ArtifactScanLimits;
+use crate::artifacts_scan::{ArtifactRouteSpec, PluginLayoutEntry, ScanContext, scan_route_set};
+use crate::catalogue::{AgentCatalogue, AgentManifest, ArtifactRoute, ArtifactRouteMode};
 use crate::inspection_pack::InspectionPack;
 use crate::resolved_set::ResolvedSet;
 
 const WORKSPACE_PREFIX: &str = "$WORKSPACE/";
 
 static EMBEDDED_ARTIFACT_CATALOGUE: OnceLock<Result<AgentCatalogue, CodedError>> = OnceLock::new();
+
+#[derive(Debug, Clone, Default)]
+pub struct ArtifactScanRoots<'a> {
+    pub home: Option<&'a Path>,
+    pub workspace: Option<&'a Path>,
+    /// Explicit managed-directory overrides keyed by agent id (used by tests and custom layouts).
+    pub managed_dirs_by_agent: BTreeMap<String, PathBuf>,
+    /// When true, derives OS managed directories from each agent's `admin_config_paths`.
+    pub discover_os_managed_dirs: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct CompiledRoutes {
+    pub(crate) home: Vec<ArtifactRouteSpec>,
+    workspace: Vec<ArtifactRouteSpec>,
+    managed_by_agent: Vec<(PathBuf, Vec<ArtifactRouteSpec>)>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum ModeKey {
@@ -47,12 +66,15 @@ fn push_route(
     specs: &mut BTreeMap<RouteKey, ArtifactRouteSpec>,
     route: &ArtifactRoute,
     kind: ArtifactKind,
-    agent_name: &str,
+    scope_override: Option<ArtifactScope>,
+    agent: &AgentManifest,
 ) {
     if validate_safe_rel_path(&route.path, true, false, false).is_err() {
         return;
     }
-    let (scope, rel) = if let Some(rest) = route.path.strip_prefix(WORKSPACE_PREFIX) {
+    let (scope, rel) = if let Some(forced) = scope_override {
+        (forced, route.path.trim_end_matches('/'))
+    } else if let Some(rest) = route.path.strip_prefix(WORKSPACE_PREFIX) {
         (ArtifactScope::Workspace, rest.trim_end_matches('/'))
     } else {
         (ArtifactScope::User, route.path.trim_end_matches('/'))
@@ -69,23 +91,50 @@ fn push_route(
         kind_rank,
         ModeKey::from_mode(&route.mode),
     );
-    specs
-        .entry(key)
-        .or_insert_with(|| ArtifactRouteSpec {
-            relative_path: rel.to_owned(),
-            kind,
-            scope,
-            source_agents: BTreeSet::new(),
-            mode: route.mode.clone(),
-        })
-        .source_agents
-        .insert(agent_name.to_owned());
+    let entry = specs.entry(key).or_insert_with(|| ArtifactRouteSpec {
+        relative_path: rel.to_owned(),
+        kind,
+        scope,
+        source_agents: BTreeSet::new(),
+        mode: route.mode.clone(),
+        plugin_layouts: Vec::new(),
+    });
+    entry.source_agents.insert(agent.name.clone());
+    if kind == ArtifactKind::Plugin
+        && let Some(layout) = agent.routes.artifacts.plugin_layout.as_ref()
+        && !entry
+            .plugin_layouts
+            .iter()
+            .any(|existing| existing.agent_name == agent.name)
+    {
+        entry.plugin_layouts.push(PluginLayoutEntry {
+            agent_name: agent.name.clone(),
+            layout: layout.clone(),
+        });
+    }
+}
+
+fn managed_route_mode(template: &str, default_mode: ArtifactRouteMode) -> ArtifactRouteMode {
+    let path = Path::new(template);
+    let is_dotfile = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with('.') && n.len() > 1);
+    if matches!(default_mode, ArtifactRouteMode::Files { .. })
+        && (path.extension().is_some() || is_dotfile)
+    {
+        ArtifactRouteMode::File
+    } else {
+        default_mode
+    }
 }
 
 pub(crate) fn build_routes_from_catalogue(
     catalogue: &AgentCatalogue,
-) -> (Vec<ArtifactRouteSpec>, Vec<ArtifactRouteSpec>) {
+    roots: &ArtifactScanRoots<'_>,
+) -> CompiledRoutes {
     let mut specs = BTreeMap::new();
+    let mut managed_by_agent = Vec::new();
     for agent in catalogue.agents() {
         let art = &agent.routes.artifacts;
         let sections = [
@@ -97,13 +146,102 @@ pub(crate) fn build_routes_from_catalogue(
         ];
         for (kind, routes) in sections {
             for route in routes {
-                push_route(&mut specs, route, kind, &agent.name);
+                push_route(&mut specs, route, kind, None, agent);
+            }
+        }
+        if let Some(managed_root) = resolve_managed_root(agent, roots) {
+            let mut m_specs = BTreeMap::new();
+            let ma = &art.managed_artifacts;
+            let md_mode = || ArtifactRouteMode::Files {
+                extension: "md".to_owned(),
+            };
+            let managed_sections = [
+                (
+                    ArtifactKind::Skill,
+                    &ma.skills,
+                    ArtifactRouteMode::SkillDirs,
+                ),
+                (
+                    ArtifactKind::Plugin,
+                    &ma.plugins,
+                    ArtifactRouteMode::PluginDirs,
+                ),
+                (ArtifactKind::Rule, &ma.rules, md_mode()),
+                (ArtifactKind::Command, &ma.commands, md_mode()),
+                (ArtifactKind::Subagent, &ma.subagents, md_mode()),
+            ];
+            for (kind, templates, default_mode) in managed_sections {
+                for tmpl in templates {
+                    let route = ArtifactRoute {
+                        path: tmpl.clone(),
+                        mode: managed_route_mode(tmpl, default_mode.clone()),
+                    };
+                    push_route(
+                        &mut m_specs,
+                        &route,
+                        kind,
+                        Some(ArtifactScope::Managed),
+                        agent,
+                    );
+                }
+            }
+            if !m_specs.is_empty() {
+                managed_by_agent.push((managed_root, m_specs.into_values().collect()));
             }
         }
     }
-    specs
-        .into_values()
-        .partition(|spec| spec.scope == ArtifactScope::User)
+    let mut compiled = CompiledRoutes {
+        managed_by_agent,
+        ..CompiledRoutes::default()
+    };
+    for spec in specs.into_values() {
+        if spec.scope == ArtifactScope::User {
+            compiled.home.push(spec);
+        } else {
+            compiled.workspace.push(spec);
+        }
+    }
+    compiled
+}
+
+fn resolve_managed_root(agent: &AgentManifest, roots: &ArtifactScanRoots<'_>) -> Option<PathBuf> {
+    if let Some(override_dir) = roots.managed_dirs_by_agent.get(&agent.id) {
+        return Some(override_dir.clone());
+    }
+    if !roots.discover_os_managed_dirs {
+        return None;
+    }
+    let raw = match env::consts::OS {
+        "macos" => agent.routes.admin_config_paths.macos.as_deref(),
+        "windows" => agent.routes.admin_config_paths.windows.as_deref(),
+        _ => agent.routes.admin_config_paths.linux.as_deref(),
+    }?;
+    let expanded = expand_managed_env_prefix(raw)?;
+    let path = PathBuf::from(&expanded);
+    if !grdr_ports::is_local_non_network_path(&path) || expanded.contains("..") {
+        return None;
+    }
+    path.parent().map(Path::to_path_buf)
+}
+
+fn expand_managed_env_prefix(raw: &str) -> Option<String> {
+    if let Some(rest) = raw
+        .strip_prefix("%ProgramData%\\")
+        .or_else(|| raw.strip_prefix("%ProgramData%/"))
+    {
+        if !cfg!(windows) {
+            return None;
+        }
+        // Use OS-authoritative HKLM/SystemWindowsDirectory lookup, never mutable env vars.
+        let base = grdr_peer_os::win_registry::os_program_data_dir()?;
+        let base_str = base.to_string_lossy();
+        let trimmed = base_str.trim_end_matches(['\\', '/']);
+        return Some(format!("{trimmed}\\{rest}"));
+    }
+    if raw.contains('%') {
+        return None;
+    }
+    Some(raw.to_owned())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -157,18 +295,85 @@ pub fn scan_artifacts_for_roots_with_catalogue(
     scanned_paths: &mut Vec<String>,
     warnings: &mut Vec<String>,
 ) -> Vec<ArtifactEntry> {
-    let (home_routes, ws_routes) = build_routes_from_catalogue(catalogue);
+    let limits = match ArtifactScanLimits::from_embedded_limits() {
+        Ok(l) => l,
+        Err(err) => {
+            warnings.push(format!("Discovery limits unavailable: {err}"));
+            return Vec::new();
+        }
+    };
+    let roots = ArtifactScanRoots {
+        home,
+        workspace,
+        managed_dirs_by_agent: BTreeMap::new(),
+        discover_os_managed_dirs: false,
+    };
+    scan_artifacts_with_options(
+        catalogue,
+        inspection,
+        device_name,
+        &roots,
+        limits,
+        now,
+        fs,
+        scanned_paths,
+        warnings,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn scan_artifacts_with_options(
+    catalogue: &AgentCatalogue,
+    inspection: &InspectionPack,
+    device_name: &str,
+    roots: &ArtifactScanRoots<'_>,
+    limits: ArtifactScanLimits,
+    now: Timestamp,
+    fs: &dyn LocalFsPort,
+    scanned_paths: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) -> Vec<ArtifactEntry> {
+    let compiled = build_routes_from_catalogue(catalogue, roots);
     let ctx = ScanContext {
         inspection,
         device_name,
         now,
+        limits,
         fs,
     };
     let mut found = ResolvedSet::default();
-    for (root, routes) in [(home, &home_routes), (workspace, &ws_routes)] {
-        if let Some(root) = root {
-            scan_route_set(root, routes, &ctx, scanned_paths, warnings, &mut found);
-        }
+    if let Some(root) = roots.home {
+        scan_route_set(
+            root,
+            roots.home,
+            &compiled.home,
+            &ctx,
+            scanned_paths,
+            warnings,
+            &mut found,
+        );
+    }
+    if let Some(ws) = roots.workspace {
+        scan_route_set(
+            ws,
+            None,
+            &compiled.workspace,
+            &ctx,
+            scanned_paths,
+            warnings,
+            &mut found,
+        );
+    }
+    for (managed_root, routes) in &compiled.managed_by_agent {
+        scan_route_set(
+            managed_root,
+            None,
+            routes,
+            &ctx,
+            scanned_paths,
+            warnings,
+            &mut found,
+        );
     }
     let mut entries = found.into_entries();
     entries

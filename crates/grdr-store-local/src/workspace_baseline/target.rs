@@ -10,13 +10,15 @@ use std::path::Path;
 use super::blobs::{hash_file, io_error};
 use super::error::BaselineError;
 use super::fs_safety::FileIdentity;
-use super::records::{Manifest, Prior};
+use super::records::{FileRecord, Manifest, Prior};
 use crate::fs_hardening::{is_symlink_or_reparse, redact_path_label};
 
 /// Where a file's restore state comes from.
 pub(crate) enum WantedState<'a> {
     /// Copied before the session's first announced write.
     Captured(&'a Prior),
+    /// Cloned or eagerly copied into the blob store when the session started.
+    BaselineCopied(&'a FileRecord),
     /// Unchanged since the snapshot started, or changed without being captured: only its
     /// digest is known.
     BaselineOnly(&'a str),
@@ -29,6 +31,7 @@ impl WantedState<'_> {
     pub(crate) fn digest(&self) -> Option<&str> {
         match self {
             Self::Captured(Prior::Content { sha256, .. }) => Some(sha256),
+            Self::BaselineCopied(record) => Some(&record.sha256),
             Self::BaselineOnly(sha256) => Some(sha256),
             Self::Captured(Prior::Absent) | Self::NeverExisted => None,
             Self::Captured(Prior::Diverged) | Self::Diverged => None,
@@ -52,6 +55,7 @@ pub(crate) fn wanted_state<'a>(
         };
     }
     match manifest.files.get(path) {
+        Some(record) if record.baseline_copy.is_some() => WantedState::BaselineCopied(record),
         Some(record) => WantedState::BaselineOnly(&record.sha256),
         None => WantedState::NeverExisted,
     }
