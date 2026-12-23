@@ -517,11 +517,11 @@ async fn a_start_refused_at_the_bootstrap_token_starts_no_worker() {
             .load(std::sync::atomic::Ordering::SeqCst)
     );
 
-    // The outbox loop, the certificate pin gate, the ceiling sync, the GitOps sweep,
-    // support retention and the poller.
+    // The outbox loop, the certificate pin gate, the ceiling sync, the expired apply reaper,
+    // the GitOps sweep, support retention and the poller.
     let (_, started, spawned) = start_with_a_poller(true).await;
     assert!(started);
-    assert_eq!(spawned, 6);
+    assert_eq!(spawned, 7);
 }
 
 struct FakeSeedStore {

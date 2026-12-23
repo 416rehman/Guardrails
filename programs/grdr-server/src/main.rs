@@ -68,6 +68,7 @@ mod rpc;
 mod rpc_contract_tests;
 mod shutdown;
 mod startup;
+mod startup_degraded;
 mod step_up;
 mod store;
 #[cfg(test)]

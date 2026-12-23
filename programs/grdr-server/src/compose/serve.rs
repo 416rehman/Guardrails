@@ -293,6 +293,9 @@ pub(super) async fn serve(prepared: Prepared) -> ExitCode {
         Ok(services) => services,
         Err(code) => return code,
     };
+    if serves_operator {
+        state.recover_interrupted_apply().await;
+    }
     if serves_console {
         access::custom_roles::recover_pending_audit(&state).await;
         access::service_accounts::recover_pending_audit(&state).await;

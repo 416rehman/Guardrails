@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Enforces 5-layer workspace architecture, ARCH-006 sole crypto crate, error code registry,
 // unsafe register consistency, trust-core privileged boundary, P11 plans-lint, the D-72
-// Rust-only rule for native sources, and ARCH-009 brand literals.
+// Rust-only rule for native sources, ARCH-009 brand literals and ARCH-026 operator-no-content.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 
 import { BRAND_ALLOW_FILE, BRAND_LITERALS_FILE, isScannedSource, loadBrandScan, validateBrandLiterals } from "./brand-literals.mjs";
 import { validateTier0NoPort } from "./arch-tier0.mjs";
+import { loadOperatorNoContentInputs, validateOperatorNoContent } from "./check-operator-no-content.mjs";
 import { stripTestItems } from "./rust-scan.mjs";
 import { parseSimpleToml } from "./toml-parse.mjs";
 import { planUnsafeRegister, rewriteUnsafeRanges } from "./unsafe-register.mjs";
@@ -423,8 +424,10 @@ function main() {
     .split(/\r?\n/)
     .filter(Boolean);
 
+  const operatorInputs = loadOperatorNoContentInputs(ROOT, trackedFiles);
   const errors = [
     ...validateArchitectureGraph(wsPackages, archCfg, trustCoreText),
+    ...validateOperatorNoContent(operatorInputs.protoFiles, operatorInputs.sourceFiles, archCfg.operator_no_content),
     ...validatePlansConfig(plansCfg),
     ...validateErrorCodes([...sources, ...loadExtensionSources()], registryCfg),
     ...validateSurfacesAndUnsafe(wsPackages, surfacesCfg, unsafeCfg, sources),

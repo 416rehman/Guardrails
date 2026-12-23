@@ -19,7 +19,7 @@ use crate::cli_args::Args;
 use crate::router::{self, RouterFlags};
 use crate::store::{AppState, BackendTrust, SeedMode, StorageBackend, StoreWriterRelease};
 use crate::targets::{ListenerRole, Selection, TargetChoice, Task};
-use crate::{bff, startup};
+use crate::{bff, startup, startup_degraded};
 
 /// Everything the serving half needs once the boot configuration, the storage backend and the
 /// server state have been checked and opened.
@@ -225,7 +225,8 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
     };
     #[cfg(not(feature = "demo-seed"))]
     let seed_mode = SeedMode::Empty;
-    let mut state = AppState::init_with_boot_trust(
+    let mut state = match startup_degraded::open_state(
+        &boot,
         profile,
         backend,
         seed_mode,
@@ -236,15 +237,12 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
             keys_config: keys_config.as_deref(),
         },
     )
-    .map_err(|err| {
-        error!(
-            code = %err.code,
-            message = %err.message,
-            next_step = %err.next_step,
-            "Failed initializing server state"
-        );
-        ExitCode::FAILURE
-    })?;
+    .await
+    {
+        Ok(Some(state)) => state,
+        Ok(None) => return Err(ExitCode::SUCCESS),
+        Err(err) => return Err(startup_degraded::refuse(&err)),
+    };
     let release_writer = state.release_store_writer_on_return();
     state.ephemeral_outbox = args.ephemeral_outbox;
     state.outbox_key_file = boot.outbox_key_file.clone();

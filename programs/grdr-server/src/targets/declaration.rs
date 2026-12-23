@@ -41,6 +41,7 @@ pub(crate) enum Task {
     OperatorBootstrap,
     OperatorSessionExpiry,
     OperatorCeilingSync,
+    OperatorApplyReaper,
     SupportRetention,
     ServerCertificateGate,
     ConsoleSessionExpiry,
@@ -72,7 +73,7 @@ pub(crate) struct TargetTable {
 }
 
 impl Task {
-    pub(crate) const ALL: [Task; 11] = [
+    pub(crate) const ALL: [Task; 12] = [
         Task::Pollers,
         Task::GitopsSweep,
         Task::StorageSchemaMonitor,
@@ -80,6 +81,7 @@ impl Task {
         Task::OperatorBootstrap,
         Task::OperatorSessionExpiry,
         Task::OperatorCeilingSync,
+        Task::OperatorApplyReaper,
         Task::SupportRetention,
         Task::ServerCertificateGate,
         Task::ConsoleSessionExpiry,
