@@ -214,5 +214,7 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
             identifier_max_chars: req_usize(sections, ig, "identifier_max_chars")?,
         },
         judge: crate::limits_judge::parse_judge(sections)?,
+        metrics: crate::limits_observability::parse_metrics(sections)?,
+        watchdog: crate::limits_observability::parse_watchdog(sections)?,
     })
 }

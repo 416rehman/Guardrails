@@ -84,6 +84,9 @@ web_dir = "/usr/share/grdr/operator-web"  # GRDR_OPERATOR_WEB_DIR, --operator-we
 [server.management]
 listen = "0.0.0.0:9091"               # GRDR_MANAGEMENT_BIND, --management-bind; serves /livez and /readyz
 
+[server.metrics]
+listen = "0.0.0.0:9090"               # GRDR_METRICS_BIND, --metrics-bind; serves /metrics, unset: no metrics listener
+
 [keys]
 config_file = "/etc/grdr/keys.json"  # GRDR_KEYS_CONFIG_FILE; Keys back end settings, unset: a local root key in the state directory
 
@@ -91,7 +94,7 @@ config_file = "/etc/grdr/keys.json"  # GRDR_KEYS_CONFIG_FILE; Keys back end sett
 ca_file = "/etc/grdr/certs/ca.crt"    # GRDR_TLS_CA_FILE; private CA bundle for server storage and preflight
 ```
 
-Use a distinct value for each of `GRDR_API_TOKEN`, `GRDR_OPERATOR_TOKEN` and `GRDR_ENROLL_TOKEN`. Keep these values, `GRDR_POSTGRES_DSN` and `GRDR_OPERATOR_POSTGRES_DSN` in the environment, or reference secret files with `server.api.token_file`, `server.operator.token_file`, `server.enroll_token_file`, `storage.database.dsn_file`, `storage.database.operator_dsn_file` and `storage.outbox.key_file`. See the full list of keys, defaults and environment overrides in [the boot settings contract](../../contracts/server-boot.toml).
+Use a distinct value for each of `GRDR_API_TOKEN`, `GRDR_OPERATOR_TOKEN` and `GRDR_ENROLL_TOKEN`. Keep these values, `GRDR_POSTGRES_DSN` and `GRDR_OPERATOR_POSTGRES_DSN` in the environment, or reference secret files with `server.api.token_file`, `server.operator.token_file`, `server.enroll_token_file`, `storage.database.dsn_file`, `storage.database.operator_dsn_file` and `storage.outbox.key_file`. Scrape `/metrics` from the metrics listener and run the synthetic sensor alerts from [Server metrics](src/metrics/README.md). See the full list of keys, defaults and environment overrides in [the boot settings contract](../../contracts/server-boot.toml).
 
 On Unix, make secret files readable only by the owner or the server's service group, for example with mode `0600` or `0440`. Keep boot settings and CA files writable only by their owners. On Windows, restrict access to the same accounts using file ACLs.
 

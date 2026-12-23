@@ -12,11 +12,12 @@ use rustls_pki_types::ServerName;
 use crate::allowed_origin::{API_ALLOWED_ORIGINS_KEY, parse_allowed_origins};
 use crate::invalid;
 use crate::schema::{
-    ApiKeys, BootConfig, BootFile, ListenerConfig, ObjectStoreConfig, OperatorConfig, OperatorKeys,
-    ServerTlsConfig, TlsConfig, TlsKeys,
+    ApiKeys, BootConfig, BootFile, ListenerConfig, MetricsConfig, MetricsKeys, ObjectStoreConfig,
+    OperatorConfig, OperatorKeys, ServerTlsConfig, TlsConfig, TlsKeys,
 };
 use crate::validate_fields::{
-    check_listeners_distinct, clean_optional_path, clean_optional_text, clean_text, missing,
+    check_all_listeners_distinct, clean_optional_path, clean_optional_text, clean_otlp_endpoint,
+    clean_text, missing,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,7 +217,13 @@ pub(crate) fn resolve_file(
     )?;
     let management_listen =
         clean_optional_text("server.management.listen", server.management.listen)?;
-    check_listeners_distinct(&api.listen, &operator.listen, management_listen.as_deref())?;
+    let metrics = resolve_metrics(server.metrics)?;
+    check_all_listeners_distinct(
+        &api.listen,
+        &operator.listen,
+        management_listen.as_deref(),
+        metrics.listen.as_deref(),
+    )?;
     let profile = server.profile.ok_or_else(|| missing("server.profile"))?;
 
     Ok(BootConfig {
@@ -249,6 +256,7 @@ pub(crate) fn resolve_file(
         api,
         operator,
         management_listen,
+        metrics,
         database_dsn_file: clean_optional_path(
             "storage.database.dsn_file",
             storage.database.dsn_file,
@@ -312,6 +320,30 @@ pub(crate) fn resolve_file(
             base_for("keys.config_file"),
         )?,
         tls: resolve_tls(tls, config_dir, file_paths)?,
+    })
+}
+
+fn resolve_metrics(keys: MetricsKeys) -> Result<MetricsConfig, CodedError> {
+    let otlp_endpoint = keys
+        .otlp_endpoint
+        .map(|raw| clean_otlp_endpoint("server.metrics.otlp_endpoint", &raw))
+        .transpose()?;
+    let ranges = keys
+        .otlp_allowed_internal_ranges
+        .iter()
+        .filter(|raw| !raw.trim().is_empty())
+        .map(|raw| clean_text("server.metrics.otlp_allowed_internal_ranges", raw))
+        .collect::<Result<Vec<_>, _>>()?;
+    if otlp_endpoint.is_none() && !ranges.is_empty() {
+        return Err(invalid(
+            "`server.metrics.otlp_allowed_internal_ranges` needs `server.metrics.otlp_endpoint`"
+                .to_owned(),
+        ));
+    }
+    Ok(MetricsConfig {
+        listen: clean_optional_text("server.metrics.listen", keys.listen)?,
+        otlp_endpoint,
+        otlp_allowed_internal_ranges: ranges,
     })
 }
 

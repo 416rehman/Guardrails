@@ -907,7 +907,7 @@ amsi_display_name = "Acme AMSI Provider"
             "COPY --from=web-builder /src/web/dist-operator /rootfs/usr/share/grdr/operator-web",
             cf_srv,
         )
-        self.assertIn("EXPOSE 8443 44444", cf_srv)
+        self.assertIn("EXPOSE 8443 44444 9090", cf_srv)
         self.assertIn("ENV GRDR_CONFIG=/etc/grdr/server.toml", cf_srv)
         self.assertIn("deploy/docker/server.toml /etc/grdr/server.toml", cf_srv)
         self.assertNotIn("CMD [", cf_srv)
@@ -916,6 +916,7 @@ amsi_display_name = "Acme AMSI Provider"
         self.assertEqual(image_boot["server"]["api"]["listen"], "0.0.0.0:8443")
         self.assertEqual(image_boot["server"]["operator"]["listen"], "0.0.0.0:44444")
         self.assertEqual(image_boot["server"]["operator"]["web_dir"], "/usr/share/grdr/operator-web")
+        self.assertEqual(image_boot["server"]["metrics"]["listen"], "0.0.0.0:9090")
         self.assertLessEqual(flatten(image_boot), boot_keys())
         self.assertIn("/var/lib/grdr-objects", cf_srv)
 
@@ -1035,6 +1036,7 @@ amsi_display_name = "Acme AMSI Provider"
         self.assertNotIn("mountPath: /etc/grdr/tls/operator\n", srv_rendered)
         self.assertEqual(boot["server"]["operator"]["host"], "w5-grdr-server-operator")
         self.assertIn("appProtocol: https", srv_rendered)
+        self.assertNotIn("metrics", boot["server"])
         self.assertNotIn("name: w5-grdr-server-metrics", srv_rendered)
         self.assertNotIn("containerPort: 9090", srv_rendered)
         self.assertNotIn("--object-store-path-style", srv_rendered)
@@ -1056,6 +1058,7 @@ amsi_display_name = "Acme AMSI Provider"
             cwd=ROOT,
             text=True,
         )
+        self.assertEqual(rendered_boot_file(srv_metrics_rendered)["server"]["metrics"]["listen"], "0.0.0.0:9090")
         self.assertIn("name: w5-grdr-server-metrics", srv_metrics_rendered)
         self.assertIn("containerPort: 9090", srv_metrics_rendered)
         self.assertIn("port: 9090", srv_metrics_rendered)

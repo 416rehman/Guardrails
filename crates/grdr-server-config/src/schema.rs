@@ -42,6 +42,8 @@ pub(crate) struct ServerKeys {
     pub(crate) operator: OperatorKeys,
     #[serde(default)]
     pub(crate) management: ManagementKeys,
+    #[serde(default)]
+    pub(crate) metrics: MetricsKeys,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -67,6 +69,15 @@ pub(crate) struct OperatorKeys {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ManagementKeys {
     pub(crate) listen: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MetricsKeys {
+    pub(crate) listen: Option<String>,
+    pub(crate) otlp_endpoint: Option<String>,
+    #[serde(default)]
+    pub(crate) otlp_allowed_internal_ranges: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -146,6 +157,7 @@ pub struct BootConfig {
     pub api: ListenerConfig,
     pub operator: OperatorConfig,
     pub management_listen: Option<String>,
+    pub metrics: MetricsConfig,
     pub database_dsn_file: Option<PathBuf>,
     pub operator_database_dsn_file: Option<PathBuf>,
     pub bus_url: Option<String>,
@@ -172,6 +184,17 @@ pub struct OperatorConfig {
     pub listen: String,
     pub web_dir: Option<PathBuf>,
     pub token_file: Option<PathBuf>,
+}
+
+/// Where the server's own metrics are pulled and pushed (`docs/design/20` section 13).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MetricsConfig {
+    /// The listener serving `/metrics`; unset means the server serves none.
+    pub listen: Option<String>,
+    /// The OTLP/HTTP endpoint the metrics are also pushed to; unset means no push.
+    pub otlp_endpoint: Option<String>,
+    /// Internal ranges (CIDR) the OTLP endpoint may live in; every other internal address stays refused.
+    pub otlp_allowed_internal_ranges: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,6 +312,25 @@ pub(crate) const BOOT_KEYS: &[BootKey] = &[
         key: "server.management.listen",
         env: "GRDR_MANAGEMENT_BIND",
         apply: |f, v| set_text(&mut f.server.management.listen, v),
+    },
+    BootKey {
+        key: "server.metrics.listen",
+        env: "GRDR_METRICS_BIND",
+        apply: |f, v| set_text(&mut f.server.metrics.listen, v),
+    },
+    BootKey {
+        key: "server.metrics.otlp_endpoint",
+        env: "GRDR_METRICS_OTLP_ENDPOINT",
+        apply: |f, v| set_text(&mut f.server.metrics.otlp_endpoint, v),
+    },
+    BootKey {
+        key: "server.metrics.otlp_allowed_internal_ranges",
+        env: "GRDR_METRICS_OTLP_ALLOWED_RANGES",
+        apply: |f, v| {
+            f.server.metrics.otlp_allowed_internal_ranges =
+                v.split(',').map(|entry| entry.trim().to_owned()).collect();
+            Ok(())
+        },
     },
     BootKey {
         key: "storage.database.dsn_file",

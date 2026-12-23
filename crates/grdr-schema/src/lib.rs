@@ -38,6 +38,7 @@ mod limits_linux_sensor;
 mod limits_local_identity;
 mod limits_mcp;
 mod limits_model;
+mod limits_observability;
 mod limits_parse;
 mod limits_proxy_mitm;
 mod limits_release_tuf;

@@ -108,7 +108,8 @@ operator:
   tlsExistingSecret: ""
 
 metrics:
-  # Keep disabled until grdr-server exposes the --metrics-bind :9090 listener.
+  # Serves Prometheus /metrics on its own port, apart from the API and operator listeners. Scrapers
+  # reach it through the metrics Service and the NetworkPolicy rule below.
   enabled: false
   port: 9090
   service:

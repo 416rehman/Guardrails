@@ -33,6 +33,11 @@ data:
 
     [server.management]
     listen = "0.0.0.0:{{ .Values.probes.port }}"
+    {{- if .Values.metrics.enabled }}
+
+    [server.metrics]
+    listen = "0.0.0.0:{{ .Values.metrics.port }}"
+    {{- end }}
     {{- if eq .Values.profile "distributed" }}
 
     [storage.bus]

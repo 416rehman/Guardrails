@@ -249,7 +249,7 @@ fn build_operator_router(state: &AppState, bff: Option<Arc<Bff>>) -> Router {
 #[test]
 fn boot_table_validates_against_all_owning_module_handlers() {
     let manifest = validate_boot_routes().expect("route table must validate");
-    assert_eq!(manifest.routes().len(), 53);
+    assert_eq!(manifest.routes().len(), 54);
 
     let mut owners_seen = BTreeSet::new();
     for entry in manifest.routes() {
@@ -280,6 +280,7 @@ fn boot_table_validates_against_all_owning_module_handlers() {
                 crate::console_launch::binding_for(&entry.handler).is_some()
             }
             OwnerModule::Listeners => crate::listeners::binding_for(&entry.handler).is_some(),
+            OwnerModule::Metrics => crate::metrics::binding_for(&entry.handler).is_some(),
         };
         assert!(has_handler, "binding_for failed for `{}`", entry.id);
     }
@@ -430,6 +431,7 @@ async fn all_conditions_enabled_coverage_and_realm_isolation() {
     let operator_router = build_operator_router(&state, Some(Arc::new(operator_bff)));
 
     let mgmt_router = crate::listeners::management_router(state.clone());
+    let metrics_router = crate::metrics::metrics_router(state.clone());
 
     let manifest = validate_boot_routes().unwrap();
     for entry in manifest.routes() {
@@ -458,6 +460,28 @@ async fn all_conditions_enabled_coverage_and_realm_isolation() {
                         "management route {} reached operator router",
                         entry.path
                     );
+                }
+                ListenerKind::Metrics => {
+                    assert_eq!(entry.reason, RouteReason::Probe);
+                    let scrape = send_probe(&metrics_router, method, &path).await;
+                    assert!(
+                        scrape != StatusCode::NOT_FOUND && scrape != StatusCode::METHOD_NOT_ALLOWED,
+                        "metrics route {} {} returned {scrape}",
+                        method.as_str(),
+                        entry.path
+                    );
+                    for (name, other) in [
+                        ("console", &console_router),
+                        ("operator", &operator_router),
+                        ("management", &mgmt_router),
+                    ] {
+                        assert_eq!(
+                            send_probe(other, method, &path).await,
+                            StatusCode::NOT_FOUND,
+                            "metrics route {} reached the {name} router",
+                            entry.path
+                        );
+                    }
                 }
                 ListenerKind::Operator => {
                     assert_eq!(entry.plane, RoutePlane::Operator);

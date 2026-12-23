@@ -16,6 +16,7 @@ pub use crate::limits_keys::ServerKeysLimits;
 pub use crate::limits_latency::EndpointLatencyMs;
 pub use crate::limits_local_identity::{EndpointLocalIdentityLimits, TcbRevocationOffline};
 use crate::limits_model::ModelLimits;
+pub use crate::limits_observability::{ServerMetricsLimits, ServerWatchdogLimits};
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 pub use crate::limits_rpc::ServerRpcLimits;
 pub use crate::limits_session_join::EndpointSessionJoinLimits;
@@ -397,6 +398,8 @@ pub struct ServerLimits {
     pub outbox: ServerOutboxLimits,
     pub integrations: ServerIntegrationsLimits,
     pub judge: crate::limits_judge::ServerJudgeLimits,
+    pub metrics: ServerMetricsLimits,
+    pub watchdog: ServerWatchdogLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

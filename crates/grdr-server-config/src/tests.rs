@@ -58,6 +58,7 @@ fn defaults_come_from_the_contract_file() {
     assert_eq!(cfg.operator.listen, "127.0.0.1:44444");
     assert_eq!(cfg.data_dir, None);
     assert_eq!(cfg.management_listen, None);
+    assert_eq!(cfg.metrics, MetricsConfig::default());
     assert_eq!(cfg.object_store.region, None);
     assert!(!cfg.object_store.path_style);
     assert_eq!(cfg.keys_config_file, None);
@@ -766,6 +767,8 @@ fn shipped_install_files_load_with_the_schema() {
         assert_eq!(cfg.data_dir, Some(PathBuf::from(data_dir)), "{name}");
         assert!(cfg.api.web_dir.is_some(), "{name}");
         assert!(cfg.operator.web_dir.is_some(), "{name}");
+        let metrics = (name == "image").then_some("0.0.0.0:9090");
+        assert_eq!(cfg.metrics.listen.as_deref(), metrics, "{name}");
     }
 }
 
@@ -925,4 +928,93 @@ fn operator_dsn_value_wins_over_the_referenced_file() {
     );
     let empty = cfg.resolve_operator_database(Some(Zeroizing::new(String::new())), &no_trust);
     assert!(empty.is_err());
+}
+
+#[test]
+fn metrics_keys_come_from_the_file_and_the_environment() {
+    let path = write_file(
+        "metrics-keys",
+        "[server.metrics]\nlisten = \"127.0.0.1:9090\"\notlp_endpoint = \"https://otel.example.com:4318\"\notlp_allowed_internal_ranges = [\"10.0.0.0/8\"]\n",
+    );
+    let cfg = load(Some(&path), &BTreeMap::new())
+        .unwrap()
+        .resolve()
+        .unwrap();
+    assert_eq!(cfg.metrics.listen.as_deref(), Some("127.0.0.1:9090"));
+    assert_eq!(
+        cfg.metrics.otlp_endpoint.as_deref(),
+        Some("https://otel.example.com:4318")
+    );
+    assert_eq!(cfg.metrics.otlp_allowed_internal_ranges, ["10.0.0.0/8"]);
+
+    let env = BTreeMap::from([
+        ("GRDR_METRICS_BIND", "0.0.0.0:9191"),
+        (
+            "GRDR_METRICS_OTLP_ENDPOINT",
+            "http://collector.example.com:4318",
+        ),
+        (
+            "GRDR_METRICS_OTLP_ALLOWED_RANGES",
+            "10.0.0.0/8, 192.168.0.0/16",
+        ),
+    ]);
+    let cfg = load(None, &env).unwrap().resolve().unwrap();
+    assert_eq!(cfg.metrics.listen.as_deref(), Some("0.0.0.0:9191"));
+    assert_eq!(
+        cfg.metrics.otlp_allowed_internal_ranges,
+        ["10.0.0.0/8", "192.168.0.0/16"]
+    );
+}
+
+#[test]
+fn the_metrics_listener_cannot_share_an_address_with_another_plane() {
+    for (api, operator, management, metrics) in [
+        ("127.0.0.1:8787", "127.0.0.1:44444", None, "127.0.0.1:8787"),
+        ("127.0.0.1:8787", "127.0.0.1:44444", None, "0.0.0.0:44444"),
+        (
+            "127.0.0.1:8787",
+            "127.0.0.1:44444",
+            Some("127.0.0.1:9191"),
+            "127.0.0.1:9191",
+        ),
+    ] {
+        let mut env = BTreeMap::from([
+            ("GRDR_SERVER_BIND", api),
+            ("GRDR_OPERATOR_BIND", operator),
+            ("GRDR_METRICS_BIND", metrics),
+        ]);
+        if let Some(management) = management {
+            env.insert("GRDR_MANAGEMENT_BIND", management);
+        }
+        let err = load(None, &env).unwrap().resolve().unwrap_err();
+        assert_eq!(err.code, CODE_BOOT_CONFIG_INVALID, "{metrics}");
+        assert!(
+            err.message.contains("server.metrics.listen"),
+            "{}",
+            err.message
+        );
+    }
+}
+
+#[test]
+fn an_otlp_endpoint_must_be_a_plain_http_or_https_url() {
+    for endpoint in [
+        "ftp://otel.example.com",
+        "otel.example.com:4318",
+        "https://user:pass@otel.example.com",
+        "https://otel.example.com/#frag",
+        "https://",
+    ] {
+        let env = BTreeMap::from([("GRDR_METRICS_OTLP_ENDPOINT", endpoint)]);
+        let err = load(None, &env).unwrap().resolve().unwrap_err();
+        assert_eq!(err.code, CODE_BOOT_CONFIG_INVALID, "{endpoint}");
+    }
+}
+
+#[test]
+fn allowed_otlp_ranges_without_an_endpoint_are_refused() {
+    let env = BTreeMap::from([("GRDR_METRICS_OTLP_ALLOWED_RANGES", "10.0.0.0/8")]);
+    let err = load(None, &env).unwrap().resolve().unwrap_err();
+    assert_eq!(err.code, CODE_BOOT_CONFIG_INVALID);
+    assert!(err.message.contains("otlp_endpoint"), "{}", err.message);
 }

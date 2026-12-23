@@ -403,6 +403,24 @@ rotation_check_interval_ms = 30000
 # so the rotation progress shows when each waiting device last reported.
 rotation_report_refresh_ms = 3600000
 
+[server.metrics]
+# Upper bound of the first latency bucket; each next bound is the previous one times the factor.
+latency_bucket_first_ms = 5
+latency_bucket_factor = 2
+latency_bucket_count = 12
+# Most classes the request-class table may declare, so label sets stay bounded.
+max_request_classes = 16
+# Seconds between pushes of the metrics to the OTLP endpoint, when one is set.
+otlp_export_interval_s = 60
+
+[server.watchdog]
+# The synthetic sensor runs its probes this often (docs/design/20 section 13).
+probe_interval_s = 300
+# One probe that takes longer counts as a failed probe.
+probe_timeout_ms = 10000
+# A path with no passing probe for this long raises its alarm; ten minutes is the O-1 deadline.
+alarm_after_s = 600
+
 [server.keys]
 # KEK cache lifetimes: operator_* for the operator's Keys back end, customer_* for a customer-managed key.
 # Each soft lifetime is spread between its min and max by a hash of organisation and version.

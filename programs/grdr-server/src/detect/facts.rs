@@ -78,7 +78,7 @@ pub(super) struct EventFacts {
 
 impl ObservedAction {
     /// An action seen as an attempt, with the verdict of its receipt when one came with it.
-    pub(super) fn from_attempt(attempt: ActionAttempt, verdict: Option<Verdict>) -> Self {
+    pub(crate) fn from_attempt(attempt: ActionAttempt, verdict: Option<Verdict>) -> Self {
         Self {
             root_session_id: attempt.session_id.clone(),
             attempt,

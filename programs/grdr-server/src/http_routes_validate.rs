@@ -26,6 +26,7 @@ enum TargetRouter {
     Console,
     Operator,
     Management,
+    Metrics,
 }
 
 pub(super) fn collect_methods<S, F>(
@@ -95,6 +96,9 @@ pub(super) fn live_catalog(owner: OwnerModule) -> Result<RegisteredCatalog, Rout
             crate::listeners::handler_ids(),
             crate::listeners::binding_for,
         ),
+        OwnerModule::Metrics => {
+            collect_methods(crate::metrics::handler_ids(), crate::metrics::binding_for)
+        }
     }
 }
 
@@ -256,6 +260,7 @@ fn validate_entry_fields(
 fn target_routers(entry: &HttpRouteSpec) -> &'static [TargetRouter] {
     match (entry.listener, entry.plane) {
         (ListenerKind::Management, _) => &[TargetRouter::Management],
+        (ListenerKind::Metrics, _) => &[TargetRouter::Metrics],
         (ListenerKind::Operator, _) => &[TargetRouter::Operator],
         (ListenerKind::Api, RoutePlane::Console) => &[TargetRouter::Console],
         (ListenerKind::Api, RoutePlane::Both) => &[TargetRouter::Console, TargetRouter::Operator],
@@ -285,6 +290,17 @@ fn validate_listener_and_plane(entry: &HttpRouteSpec) -> Result<(), RouteTableEr
             {
                 return Err(RouteTableError::new(format!(
                     "management listener route `{}` must have plane = \"both\", reason = \"probe\", and auth = \"public\"",
+                    entry.id
+                )));
+            }
+        }
+        ListenerKind::Metrics => {
+            if entry.reason != RouteReason::Probe
+                || entry.auth != RouteAuth::Public
+                || entry.plane != RoutePlane::Both
+            {
+                return Err(RouteTableError::new(format!(
+                    "metrics listener route `{}` must have plane = \"both\", reason = \"probe\", and auth = \"public\"",
                     entry.id
                 )));
             }

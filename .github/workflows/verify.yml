@@ -681,6 +681,7 @@ jobs:
           helm lint deploy/helm/grdr-node-sensor
           node scripts/verify-helm-kubeconform.mjs
           python3 -I -B deploy/qa/test_helm_server_chart.py -v
+          python3 -I -B deploy/observability/test_rules.py -v
 
   cargo-vet-and-unsafe:
     needs: plan

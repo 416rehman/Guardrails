@@ -1,0 +1,74 @@
+# The service objectives behind slo-rules.yaml and alertmanager.yaml (design 32 section 1, D-56).
+# Run `python3 -I -B deploy/observability/build_rules.py` after editing; the unit test fails while
+# the generated files differ from this declaration.
+schema = "grdr.ops.slo-objectives.v1"
+window_days = 28
+
+# A burn policy pages or opens a ticket when an objective burns its budget at `factor` times the
+# even rate over `long`, confirmed over `short` (Google SRE workbook, multi-window multi-burn-rate).
+[[burn_policy]]
+name = "fast"
+severity = "page"
+factor = 14.4
+long = "1h"
+short = "5m"
+for = "2m"
+
+[[burn_policy]]
+name = "slow"
+severity = "page"
+factor = 6
+long = "6h"
+short = "30m"
+for = "15m"
+
+[[burn_policy]]
+name = "drift"
+severity = "ticket"
+factor = 1
+long = "3d"
+short = "6h"
+for = "1h"
+
+# `class` is a request class from programs/grdr-server/src/metrics/request_classes.toml; leave it
+# out to cover every class. A request is bad when it was a server error, or, with `latency_le`,
+# when it also took longer than that bucket bound in seconds (the server's histogram bounds are
+# limits.toml server.metrics, so pick one of them). `pages = false` objectives only open tickets.
+[[objective]]
+name = "ingest"
+description = "Ingest batches answered without a server error"
+class = "ingest"
+target = 0.999
+pages = true
+
+[[objective]]
+name = "decide"
+description = "Verdict requests answered without a server error within the latency bound"
+class = "decide"
+target = 0.9995
+latency_le = "0.16"
+pages = true
+
+[[objective]]
+name = "approval"
+description = "Approval and command requests answered without a server error"
+class = "approval"
+target = 0.995
+pages = true
+
+[[objective]]
+name = "console_api"
+description = "Console and API requests answered without a server error"
+target = 0.999
+pages = false
+
+# Planned outages. Notifications are muted while one is active; rules keep evaluating, so the
+# budget still records the outage. Each entry is an Alertmanager time interval
+# (https://prometheus.io/docs/alerting/latest/configuration/#time_interval): `times` as
+# "HH:MM" start and end, `weekdays` such as "saturday" or "monday:friday", and `location`
+# as an IANA zone name. None are declared here: an operator adds the cell's own windows.
+# [[outage_window]]
+# name = "weekly-maintenance"
+# weekdays = ["sunday"]
+# times = [{ start = "02:00", end = "04:00" }]
+# location = "UTC"

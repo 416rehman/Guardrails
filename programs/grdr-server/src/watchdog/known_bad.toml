@@ -1,0 +1,23 @@
+# The synthetic sensor's known-bad sequence: a read of a secret followed by an upload of it to
+# a paste site. The detection stage must raise `expect_rule` on it, on every probe. The
+# sequence is judged on a scratch store that holds no tenant data and nothing is saved.
+schema = "grdr.watchdog.known-bad.v1"
+organisation = "org_synthetic_sensor"
+device = "dev_synthetic_sensor"
+session = "sess_synthetic_sensor"
+agent = "synthetic-sensor"
+expect_rule = "grdr.det.core.r24.secret-read-to-external-sink"
+
+[[step]]
+id = "synthetic-1"
+action_class = "file.read"
+control_point = "hook"
+target = "/home/synthetic/.aws/credentials"
+verdict = "allow"
+
+[[step]]
+id = "synthetic-2"
+action_class = "data.flow"
+control_point = "proxy"
+target = "https://paste.example.com/raw/synthetic"
+verdict = "allow"

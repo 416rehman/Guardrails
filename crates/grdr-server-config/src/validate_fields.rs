@@ -89,6 +89,16 @@ pub fn check_listeners_distinct(
     operator: &str,
     management: Option<&str>,
 ) -> Result<(), CodedError> {
+    check_all_listeners_distinct(api, operator, management, None)
+}
+
+/// Rejects overlapping Console, Operator, management, or metrics listen addresses (D-70).
+pub fn check_all_listeners_distinct(
+    api: &str,
+    operator: &str,
+    management: Option<&str>,
+    metrics: Option<&str>,
+) -> Result<(), CodedError> {
     let mut listeners = vec![
         (
             "server.api.listen",
@@ -106,6 +116,13 @@ pub fn check_listeners_distinct(
             "server.management.listen",
             addr,
             ParsedListener::parse("server.management.listen", addr)?,
+        ));
+    }
+    if let Some(addr) = metrics {
+        listeners.push((
+            "server.metrics.listen",
+            addr,
+            ParsedListener::parse("server.metrics.listen", addr)?,
         ));
     }
     for (idx, (key, addr, parsed)) in listeners.iter().enumerate() {
@@ -152,6 +169,24 @@ pub(crate) fn clean_text(key: &str, raw: &str) -> Result<String, CodedError> {
         )));
     }
     Ok(trimmed.to_owned())
+}
+
+/// An OTLP/HTTP endpoint: an `http` or `https` URL with a host and no credentials.
+pub(crate) fn clean_otlp_endpoint(key: &str, raw: &str) -> Result<String, CodedError> {
+    let text = clean_text(key, raw)?;
+    let url = url::Url::parse(&text)
+        .map_err(|_| invalid(format!("`{key}` must be an http or https URL")))?;
+    let usable = matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none();
+    if !usable {
+        return Err(invalid(format!(
+            "`{key}` must be an http or https URL with a host, no credentials and no fragment"
+        )));
+    }
+    Ok(text)
 }
 
 pub(crate) fn clean_optional_text(

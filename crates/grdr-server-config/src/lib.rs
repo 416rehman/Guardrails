@@ -36,10 +36,11 @@ pub use io::{
 pub use judge::{JudgePayer, JudgeSecretRef, parse_org_judge_setting_toml, save_org_judge_setting};
 pub use object_store::{ClusterLake, ObjectStoreCredentials, S3Lake};
 pub use schema::{
-    BootConfig, ListenerConfig, ObjectStoreConfig, OperatorConfig, ServerTlsConfig, TlsConfig,
+    BootConfig, ListenerConfig, MetricsConfig, ObjectStoreConfig, OperatorConfig, ServerTlsConfig,
+    TlsConfig,
 };
 pub use validate::{DatabaseReferences, check_distinct_tls_hosts, tls_server_name};
-pub use validate_fields::check_listeners_distinct;
+pub use validate_fields::{check_all_listeners_distinct, check_listeners_distinct};
 
 use schema::{BOOT_KEYS, BootFile};
 
