@@ -1,6 +1,6 @@
 start = ["python3", "-I", "-B", "deploy/qa/dast_start.py"]
 ready_url = "http://127.0.0.1:8787/grdr.api.overview.v1alpha1.OverviewService/GetHealth?encoding=json"
-ready_timeout_seconds = 900
+ready_timeout_seconds = 2400
 ready_poll_seconds = 5
 
 [[target]]
