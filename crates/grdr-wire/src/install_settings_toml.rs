@@ -46,6 +46,8 @@ struct RawInstallDoc {
     endpoints: Option<RawEndpointsSection>,
     #[serde(default)]
     trust: Option<RawTrustSection>,
+    #[serde(default)]
+    discovery: Option<RawDiscoverySection>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -139,6 +141,13 @@ struct RawTrustSection {
     trusted_root_path: Option<String>,
     #[serde(default)]
     linux_pgp_keyring_path: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDiscoverySection {
+    #[serde(default)]
+    scan_interval_s: Option<u64>,
 }
 
 /// Parses `install.toml` strictly via the shared `toml` crate, failing closed to
@@ -257,6 +266,10 @@ pub fn parse_install_toml_strict(raw: &str) -> Result<InstallSettings, String> {
             cfg.network_allow = validate_string_list("network.allow", allow)?;
             cfg.network_allow_presence = NetworkAllowPresence::Explicit;
         }
+    }
+
+    if let Some(discovery) = doc.discovery {
+        cfg.discovery_scan_interval_s = discovery.scan_interval_s;
     }
 
     Ok(cfg)

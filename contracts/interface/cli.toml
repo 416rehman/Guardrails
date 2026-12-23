@@ -401,3 +401,11 @@ flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = false
 effect = "mutate"
 read_verbs = ["status", "lookup", "export"]
+
+[[command]]
+name = "restore"
+kind = "top-level"
+desc = "Restore workspace files from a session snapshot"
+flags = ["--session", "--path", "--state-dir", "--json", "--plain", "--lang", "--context"]
+agent_callable = false
+effect = "mutate"

@@ -12,11 +12,11 @@ use grdr_crypto::{AeadKey, SigningKeypair, load_or_create_keypair};
 use grdr_jobs::SqliteJobJournal;
 use grdr_model::{CodedError, error::CODE_STORE_IO};
 use grdr_ports::transport::BackendTransportPolicy;
-use grdr_ports::{JobPort, SchemaApply};
+use grdr_ports::{JobPort, KeyPort, SchemaApply};
 use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
 
-use super::keys::{self, ClusterSecrets};
+use super::keys::{self, ClusterSecrets, SnapshotKey};
 use super::{
     EmbeddedStorage, LAKE_KEK_DOMAIN, LakeBlobs, LeaseConfig, ServerBus, ServerOperatorKv,
     ServerRelational, StoreAdapters,
@@ -25,10 +25,18 @@ use crate::store::{BackendTrust, StorageBackend};
 use grdr_server_config::ClusterLake;
 use grdr_server_config::dir_lock::DirLock;
 
-/// A cluster replica's store with the secrets every replica shares.
+/// A cluster replica's store with the secrets every replica shares and the opened Keys port.
 pub(crate) struct ClusterStore {
     pub(crate) storage: EmbeddedStorage,
     pub(crate) signing_key: SigningKeypair,
+    pub(crate) key_port: Arc<dyn KeyPort>,
+}
+
+/// What `open_signing_key_and_storage` returns for one backend.
+pub(crate) struct OpenedStore {
+    pub(crate) signing_key: SigningKeypair,
+    pub(crate) storage: Option<Arc<EmbeddedStorage>>,
+    pub(in crate::store) snapshot_key: Option<SnapshotKey>,
 }
 
 impl StorageBackend {
@@ -123,7 +131,7 @@ impl EmbeddedStorage {
         let dir_lock = lock_state_dir(state_dir)?;
         let (relational, operator_kv, jobs) =
             connect_cluster_database(postgres_dsn, operator_postgres_dsn, policy, trust.ca_pem)?;
-        let secrets = cluster_secrets(&relational, state_dir, trust)?;
+        let (secrets, key_port) = cluster_secrets(&relational, state_dir, trust)?;
         let bus = ServerBus::Log(SqliteLogBus::open(
             &state_dir.join(grdr_server_config::state_layout::BUS_FILE),
         )?);
@@ -139,6 +147,7 @@ impl EmbeddedStorage {
             },
             LeaseConfig::shared(&limits()?),
             secrets,
+            key_port,
         )
     }
 
@@ -154,7 +163,7 @@ impl EmbeddedStorage {
         let dir_lock = lock_state_dir(state_dir)?;
         let (relational, operator_kv, jobs) =
             connect_cluster_database(postgres_dsn, operator_postgres_dsn, policy, trust.ca_pem)?;
-        let secrets = cluster_secrets(&relational, state_dir, trust)?;
+        let (secrets, key_port) = cluster_secrets(&relational, state_dir, trust)?;
         let nats_cfg =
             NatsConfig::for_policy(nats_url, trust.ca_pem, trust.bus_credentials, policy)?;
         let bus = ServerBus::Nats(NatsJetStreamBus::connect(nats_cfg)?);
@@ -170,6 +179,7 @@ impl EmbeddedStorage {
             },
             LeaseConfig::shared(&limits()?),
             secrets,
+            key_port,
         )
     }
 
@@ -180,6 +190,7 @@ impl EmbeddedStorage {
         adapters: StoreAdapters,
         lease: LeaseConfig,
         secrets: ClusterSecrets,
+        key_port: Arc<dyn KeyPort>,
     ) -> Result<ClusterStore, CodedError> {
         let storage = Self::open_with_adapters(
             dir_lock,
@@ -192,6 +203,7 @@ impl EmbeddedStorage {
         Ok(ClusterStore {
             storage,
             signing_key: secrets.signing_key,
+            key_port,
         })
     }
 
@@ -242,7 +254,7 @@ impl EmbeddedStorage {
         let sqlite = Arc::new(SqliteRelationalStore::open(database)?);
         let relational = ServerRelational::Sqlite(sqlite.clone());
         let operator_kv = ServerOperatorKv::Sqlite(sqlite);
-        let secrets = cluster_secrets(&relational, state_dir, trust)?;
+        let (secrets, key_port) = cluster_secrets(&relational, state_dir, trust)?;
         let bus = ServerBus::Log(SqliteLogBus::open(
             &state_dir.join(grdr_server_config::state_layout::BUS_FILE),
         )?);
@@ -260,19 +272,25 @@ impl EmbeddedStorage {
             },
             lease,
             secrets,
+            key_port,
         )
     }
 }
 
-/// The signing key and the store for `backend`. The embedded profile keeps its key in a file
-/// beside the data; the cluster profiles open it, with the lake KEK, through the Keys port.
+/// The signing key, store, and (for cluster profiles) Keys port for `backend`. The embedded
+/// profile keeps its key in a file beside the data; the cluster profiles open it, with the lake
+/// KEK, through the Keys port.
 pub(crate) fn open_signing_key_and_storage(
     backend: &StorageBackend,
     policy: BackendTransportPolicy,
     trust: BackendTrust<'_>,
-) -> Result<(SigningKeypair, Option<Arc<EmbeddedStorage>>), CodedError> {
+) -> Result<OpenedStore, CodedError> {
     match backend {
-        StorageBackend::Memory => Ok((ephemeral_signing_key()?, None)),
+        StorageBackend::Memory => Ok(OpenedStore {
+            signing_key: ephemeral_signing_key()?,
+            storage: None,
+            snapshot_key: None,
+        }),
         StorageBackend::Disk(dir) => {
             let signing_key = load_or_create_keypair(
                 &dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE),
@@ -284,7 +302,11 @@ pub(crate) fn open_signing_key_and_storage(
                     "Verify write permissions in --data-dir.",
                 )
             })?;
-            Ok((signing_key, Some(Arc::new(EmbeddedStorage::open(dir)?))))
+            Ok(OpenedStore {
+                signing_key,
+                storage: Some(Arc::new(EmbeddedStorage::open(dir)?)),
+                snapshot_key: None,
+            })
         }
         StorageBackend::Ha {
             postgres_dsn,
@@ -300,7 +322,15 @@ pub(crate) fn open_signing_key_and_storage(
                 policy,
                 trust,
             )?;
-            Ok((cluster.signing_key, Some(Arc::new(cluster.storage))))
+            Ok(OpenedStore {
+                signing_key: cluster.signing_key,
+                storage: Some(Arc::new(cluster.storage)),
+                snapshot_key: Some(SnapshotKey::with_port(
+                    state_dir,
+                    trust.keys_config,
+                    cluster.key_port,
+                )),
+            })
         }
         StorageBackend::Distributed {
             postgres_dsn,
@@ -318,12 +348,20 @@ pub(crate) fn open_signing_key_and_storage(
                 policy,
                 trust,
             )?;
-            Ok((cluster.signing_key, Some(Arc::new(cluster.storage))))
+            Ok(OpenedStore {
+                signing_key: cluster.signing_key,
+                storage: Some(Arc::new(cluster.storage)),
+                snapshot_key: Some(SnapshotKey::with_port(
+                    state_dir,
+                    trust.keys_config,
+                    cluster.key_port,
+                )),
+            })
         }
     }
 }
 
-fn ephemeral_signing_key() -> Result<SigningKeypair, CodedError> {
+pub(crate) fn ephemeral_signing_key() -> Result<SigningKeypair, CodedError> {
     SigningKeypair::generate().map_err(|e| {
         CodedError::new(
             CODE_STORE_IO,
@@ -351,9 +389,10 @@ fn cluster_secrets(
     relational: &ServerRelational,
     state_dir: &Path,
     trust: BackendTrust<'_>,
-) -> Result<ClusterSecrets, CodedError> {
+) -> Result<(ClusterSecrets, Arc<dyn KeyPort>), CodedError> {
     let port = keys::open_back_end(state_dir, trust.keys_config)?;
-    keys::open_secrets(relational, port.as_ref(), LAKE_KEK_DOMAIN)
+    let secrets = keys::open_secrets(relational, port.as_ref(), LAKE_KEK_DOMAIN)?;
+    Ok((secrets, port))
 }
 
 /// The cluster profiles keep jobs and leases in the shared database, so every replica sees
