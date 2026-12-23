@@ -19,7 +19,7 @@ A code is a stable name. `health.<code>.meaning`, `health.<code>.cause` and `hea
 1. Add the entry to `health.toml`.
 2. Regenerate the Rust definitions: `cargo test -p grdr-schema --locked -- --ignored regenerate_health_registry`.
 3. Add its three tokens, and their translations, under `contracts/interface/strings/`, then run `cargo run -p grdr-interface-gen`. It refuses a code with a missing token or translation.
-4. For a condition of severity `degraded` or `critical`, add or extend a runbook under `docs/runbooks/`.
+4. For a condition of severity `degraded` or `critical`, add or extend a runbook under `resources/docs/content/runbooks/`.
 
 ## Related
 

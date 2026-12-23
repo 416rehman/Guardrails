@@ -1,7 +1,8 @@
 {
   "title": "Reference",
-  "description": "Generated lists of error codes, crate layers and supported surfaces.",
+  "description": "Command reference and generated lists of error codes, crate layers and supported surfaces.",
   "pages": [
+    "restore",
     "..._generated"
   ]
 }

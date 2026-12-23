@@ -19,6 +19,7 @@ pub const CODE_PG_CODEC: &str = "GRDR-PG-0003";
 pub const CODE_PG_CONFIG: &str = "GRDR-PG-0004";
 pub const CODE_PG_WIRE: &str = "GRDR-PG-0005";
 pub const CODE_PG_RLS: &str = "GRDR-PG-0006";
+pub const CODE_PG_UNREACHABLE: &str = "GRDR-PG-0007";
 const DEFAULT_POOL_SIZE: u16 = 8;
 pub(crate) const MAX_CA_PEM_BYTES: usize = 1024 * 1024;
 

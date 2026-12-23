@@ -121,7 +121,6 @@ IGNORE_PREFIXES = (
     "docs/",
     "resources/docs/",
     "dev-docs/",
-    "website/",
     "rfcs/",
     "spec/",
     "sdk/",
