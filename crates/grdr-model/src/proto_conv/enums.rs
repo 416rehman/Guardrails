@@ -6,10 +6,10 @@ use grdr_proto::common as pb;
 use crate::error::CodedError;
 use crate::{
     ActionClass, ApprovalGrade, AssuranceLevel, BrowserDlpClass, ControlPoint, ControlStrength,
-    DeploymentKeyStatus, GrantScope, IdentityMode, InstallProfile, IntegrationCategory,
-    IntegrationHealthState, KillAction, KillScope, MdmFormat, Mode, OnFailure, OrgIntelSignerRole,
-    ProvenanceSource, RiskTier, SchemaDataClass, ServerHealth, SessionLabel, SpanKind, TamperGrade,
-    Verdict, Visibility,
+    DeploymentKeyStatus, DeviceLifecycle, GrantScope, IdentityMode, InstallProfile,
+    IntegrationCategory, IntegrationHealthState, KillAction, KillScope, MdmFormat, Mode, OnFailure,
+    OrgIntelSignerRole, ProvenanceSource, RiskTier, SchemaDataClass, ServerHealth, SessionLabel,
+    SpanKind, TamperGrade, Verdict, Visibility,
 };
 
 pub use super::enums_ops::*;
@@ -219,6 +219,15 @@ pub fn proto_to_install_profile(val: i32) -> InstallProfile {
     match pb::InstallProfile::try_from(val).ok() {
         Some(pb::InstallProfile::Protected) => InstallProfile::Protected,
         _ => InstallProfile::User,
+    }
+}
+
+pub fn device_lifecycle_to_proto(val: DeviceLifecycle) -> i32 {
+    match val {
+        DeviceLifecycle::Pending => pb::DeviceLifecycle::Pending as i32,
+        DeviceLifecycle::Active => pb::DeviceLifecycle::Active as i32,
+        DeviceLifecycle::Stale => pb::DeviceLifecycle::Stale as i32,
+        DeviceLifecycle::Retired => pb::DeviceLifecycle::Retired as i32,
     }
 }
 

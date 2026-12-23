@@ -1,0 +1,7 @@
+# expect: which is not an id of the action registry
+# target: shortcuts
+[[shortcut]]
+action = "nope.missing"
+scope = "global"
+keys = "Alt+Z"
+desc = "actions.theme.toggle.title"

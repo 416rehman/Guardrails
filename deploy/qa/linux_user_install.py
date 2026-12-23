@@ -880,13 +880,13 @@ def _verify_distro(
         _container_exec(
             runtime,
             cid,
-            [f"{TEST_USER_HOME}/.local/bin/{ns}", "install-hook", "--agent", "claude-code", "--apply"],
+            [f"{TEST_USER_HOME}/.local/bin/{ns}", "hook", "install", "--agent", "claude-code", "--apply"],
         )
         mid_sha = _container_exec(
             runtime, cid, ["sha256sum", f"{TEST_USER_HOME}/.claude/settings.json"]
         ).stdout.split()[0]
         if mid_sha == pre_settings_sha:
-            raise AssertionError(f"[{distro}] install-hook --apply did not modify Claude settings")
+            raise AssertionError(f"[{distro}] hook install --apply did not modify Claude settings")
 
         _container_exec(runtime, cid, ["sh", f"/var/tmp/grdr-qa/valid/{tag}/install.sh"])
         active_after_upgrade = _container_exec(

@@ -523,11 +523,13 @@ impl Harness {
 
     async fn enrolled(&self, device_id: &str) -> bool {
         self.fed
-            .runtime
+            .app
+            .inner
             .read()
             .await
-            .tenant("org-default")
-            .is_some_and(|tenant| tenant.enrolled_devices.contains_key(device_id))
+            .devices
+            .iter()
+            .any(|device| device.id == device_id)
     }
 
     async fn instance_lifecycle(&self) -> AgentLifecycle {
@@ -941,6 +943,97 @@ async fn hardware_enrolment_refuses_a_root_unpinned_after_its_challenge_is_consu
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(!h.enrolled(&race_device_id).await);
+}
+
+#[tokio::test]
+async fn hardware_enrolment_fails_closed_when_tenant_disappears_during_ledger_wait() {
+    let h = Harness::start().await;
+    let ca = Ca::new("TPM root");
+    pin_hardware_root_with_rule(&h.app, &ca).await;
+    let path = "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware";
+    let race_body = hardware_enrol_body(&h.app, &ca, "dev_hw_vanished_tenant").await;
+    let race_device_id = race_body["device_id"]
+        .as_str()
+        .expect("device_id")
+        .to_owned();
+    let status = h
+        .race(
+            HookedCall::Consume(TokenUseKind::HardwareNonce),
+            path,
+            None,
+            None,
+            race_body,
+            || async {
+                h.fed.runtime.write().await.tenants.remove("org-default");
+            },
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(!h.enrolled(&race_device_id).await);
+}
+
+#[tokio::test]
+async fn hardware_enrolment_writes_shared_credential_checks_proof_first_and_is_retirable() {
+    let h = Harness::start().await;
+    let ca = Ca::new("TPM root");
+    pin_hardware_root_with_rule(&h.app, &ca).await;
+    let path = "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware";
+    let enrol_body = hardware_enrol_body(&h.app, &ca, "dev_hw_unified").await;
+    let dev_id = enrol_body["device_id"]
+        .as_str()
+        .expect("device_id")
+        .to_owned();
+    let (status, body) = send_json(&h.app, "POST", path, None, &[], Some(enrol_body.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        h.state
+            .is_device_enrolled_in("org-default", &dev_id)
+            .expect("enrolled")
+    );
+
+    // Invalid attestation against an existing device fails proof check (403), not conflict (412).
+    let wrong_ca = Ca::new("Wrong TPM root");
+    let mut bad_body = hardware_enrol_body(&h.app, &wrong_ca, "dev_hw_unified").await;
+    bad_body["device_id"] = enrol_body["device_id"].clone();
+    bad_body["public_key_b64"] = enrol_body["public_key_b64"].clone();
+    let (bad_status, _) = send_json(&h.app, "POST", path, None, &[], Some(bad_body)).await;
+    assert_eq!(bad_status, StatusCode::FORBIDDEN);
+
+    // Assurance stays Protected from CredentialIssuer even if Device.install_profile is mutated.
+    {
+        let mut guard = h.state.inner.write().await;
+        guard
+            .devices
+            .iter_mut()
+            .find(|d| d.id == dev_id)
+            .expect("device")
+            .install_profile = grdr_model::InstallProfile::User;
+        let assurance = h
+            .state
+            .measured_device_assurance(&guard, "org-default")
+            .expect("assurance");
+        assert_eq!(
+            assurance[&dev_id].profile,
+            grdr_model::InstallProfile::Protected
+        );
+    }
+
+    // Rule-enrolled devices are retirable through the shared path and then fail binding checks.
+    let retired = h
+        .state
+        .retire_devices(
+            "org-default",
+            std::slice::from_ref(&dev_id),
+            &crate::store::device_retirement::Retirer::SilenceSweep,
+        )
+        .await
+        .expect("retire");
+    assert_eq!(retired, vec![dev_id.clone()]);
+    assert!(
+        !h.state
+            .is_device_enrolled_in("org-default", &dev_id)
+            .expect("enrolled")
+    );
 }
 
 #[tokio::test]

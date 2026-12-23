@@ -490,7 +490,16 @@ async fn start_with_a_poller(bootstrap_readable: bool) -> (AppState, bool, usize
         prepare_runtime_services(&state, browser.operator.as_deref(), None, integrations).await;
     let started = prepared.is_ok();
     if let Ok(services) = prepared {
-        services.start(&state);
+        services.start(
+            &state,
+            &crate::targets::TaskStarter::new(
+                std::sync::Arc::new(
+                    crate::targets::Selection::resolve(&crate::targets::TargetChoice::All, &[])
+                        .unwrap(),
+                ),
+                None,
+            ),
+        );
     }
     std::fs::remove_dir_all(&dir).unwrap();
     (state, started, running_tasks().saturating_sub(idle))
@@ -509,10 +518,10 @@ async fn a_start_refused_at_the_bootstrap_token_starts_no_worker() {
     );
 
     // The outbox loop, the certificate pin gate, the ceiling sync, the expired apply reaper,
-    // the GitOps sweep, support retention and the poller.
+    // the GitOps sweep, support retention, the silent device sweep and the poller.
     let (_, started, spawned) = start_with_a_poller(true).await;
     assert!(started);
-    assert_eq!(spawned, 7);
+    assert_eq!(spawned, 8);
 }
 
 struct FakeSeedStore {

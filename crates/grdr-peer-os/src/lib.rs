@@ -21,6 +21,8 @@ pub mod install_profile;
 pub mod lineage;
 pub mod lineage_probe;
 pub mod local_fs;
+mod local_fs_stream;
+mod local_fs_write;
 #[cfg(target_os = "macos")]
 mod macos_proc;
 #[cfg(target_os = "macos")]
@@ -97,6 +99,7 @@ pub use decision::{
     ProcessHold, ProcessKey, ServiceProcessCheck, TrustBasis, UnixPeerCreds, VerifiedPeer,
     WindowsPipePeer, evaluate_peer_auth,
 };
+pub use hook_spool_claim::verify_open_lock_file_linked;
 pub use local_fs::OsLocalFs;
 pub use parent_chain::{ChainEnd, MAX_PARENT_CHAIN_DEPTH, ParentChain, collect_parent_chain};
 pub use path_check::{

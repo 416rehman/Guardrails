@@ -31,6 +31,10 @@ pub(crate) const SERVER_ENROLMENT_KEYS: &[&str] = &[
     "token_ttl_hours",
     "verify_rate_per_min_per_ip",
     "device_request_nonces",
+    "retire_batch_max",
+    "stale_after_days_max",
+    "retire_after_stale_days_max",
+    "silent_sweep_interval_secs",
     "deployment_id_max_chars",
 ];
 
@@ -72,6 +76,10 @@ pub(crate) fn parse_server_enrolment(
         token_ttl_hours: req_u32(sections, e, "token_ttl_hours")?,
         verify_rate_per_min_per_ip: req_u32(sections, e, "verify_rate_per_min_per_ip")?,
         device_request_nonces: req_u32(sections, e, "device_request_nonces")?,
+        retire_batch_max: req_usize(sections, e, "retire_batch_max")?,
+        stale_after_days_max: req_u32(sections, e, "stale_after_days_max")?,
+        retire_after_stale_days_max: req_u32(sections, e, "retire_after_stale_days_max")?,
+        silent_sweep_interval_secs: req_u64(sections, e, "silent_sweep_interval_secs")?,
         deployment_id_max_chars: req_usize(sections, e, "deployment_id_max_chars")?,
     })
 }
@@ -213,6 +221,30 @@ pub(crate) fn validate_server_enrolment(e: &ServerEnrolmentLimits) -> Result<(),
             as_u64(e.deployment_id_max_chars),
             16,
             1_024,
+        ),
+        (
+            "server.enrolment.retire_batch_max",
+            as_u64(e.retire_batch_max),
+            1,
+            10_000,
+        ),
+        (
+            "server.enrolment.stale_after_days_max",
+            u64::from(e.stale_after_days_max),
+            1,
+            3_650,
+        ),
+        (
+            "server.enrolment.retire_after_stale_days_max",
+            u64::from(e.retire_after_stale_days_max),
+            1,
+            3_650,
+        ),
+        (
+            "server.enrolment.silent_sweep_interval_secs",
+            e.silent_sweep_interval_secs,
+            60,
+            86_400,
         ),
     ] {
         if !(min..=max).contains(&value) {

@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::enums::{
     action_class_serde, assurance_level_serde, control_point_serde, control_strength_serde,
-    install_profile_serde, mode_serde, on_failure_serde, tamper_grade_serde, verdict_serde,
-    visibility_serde,
+    device_lifecycle_serde, install_profile_serde, mode_serde, on_failure_serde,
+    tamper_grade_serde, verdict_serde, visibility_serde,
 };
 use super::enums_ext::{
     artifact_kind_serde, artifact_scope_serde, finding_severity_serde, provenance_source_serde,
@@ -158,6 +158,22 @@ pub struct ArtifactEntry {
     #[prost(message, repeated, tag = "19")]
     #[serde(alias = "risk_signals")]
     pub risk_signals: Vec<ArtifactRiskSignal>,
+    #[prost(string, optional, tag = "20")]
+    #[serde(alias = "parent_id")]
+    pub parent_id: Option<String>,
+    #[prost(string, optional, tag = "21")]
+    pub version: Option<String>,
+    #[prost(string, optional, tag = "22")]
+    #[serde(alias = "source_marketplace")]
+    pub source_marketplace: Option<String>,
+    #[prost(bool, optional, tag = "23")]
+    pub enabled: Option<bool>,
+    #[prost(string, optional, tag = "24")]
+    #[serde(alias = "link_target")]
+    pub link_target: Option<String>,
+    #[prost(bool, tag = "25")]
+    #[serde(alias = "scan_incomplete")]
+    pub scan_incomplete: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -217,6 +233,9 @@ pub struct Device {
     #[prost(message, optional, tag = "16")]
     #[serde(alias = "last_refusal")]
     pub last_refusal: Option<CheckinRefusal>,
+    #[prost(enumeration = "super::enums::DeviceLifecycle", tag = "17")]
+    #[serde(with = "device_lifecycle_serde")]
+    pub lifecycle: i32,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

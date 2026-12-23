@@ -3,8 +3,7 @@
 
 use std::process::ExitCode;
 
-use clap::{Args, Subcommand, ValueEnum};
-use grdr_agents::discover_local_agents;
+use clap::{Subcommand, ValueEnum};
 use grdr_core::policy::{
     CompileOptions, CompiledPolicyBundle, compile_packs_with_options, essentials_pack,
 };
@@ -20,6 +19,9 @@ use crate::cli_ops::{
 };
 use crate::cli_term::{ExitStatusCode, TermKit};
 
+pub(crate) const PRIVACY_CAPTURE_SCOPE: &str = "Command names and redacted hashes stay local";
+pub(crate) const PRIVACY_RETENTION_DAYS: u16 = 30;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CliModeArg {
@@ -33,12 +35,6 @@ pub enum CliModeArg {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ProposalState {
     AwaitingApproval,
-}
-
-#[derive(Debug, Args)]
-pub struct InitArgs {
-    #[command(flatten)]
-    pub output: OutputFlags,
 }
 
 #[derive(Debug, Subcommand)]
@@ -200,27 +196,6 @@ fn compile_essentials_bundle() -> Result<CompiledPolicyBundle, String> {
         jiff::Timestamp::now(),
     )
     .map_err(|e| e.to_string())
-}
-
-pub fn handle_init(args: InitArgs) -> ExitCode {
-    let install_profile = crate::cli_term::detect_install_profile();
-    let report = discover_local_agents(install_profile, "grdr-hook", &grdr_peer_os::OsLocalFs);
-    if args.output.json {
-        return emit_json_success("init.scan", report, None, ExitStatusCode::Success);
-    }
-    let term = TermKit::new(args.output.plain);
-    println!(
-        "{}",
-        term.kv("Agents found", &report.agents.len().to_string())
-    );
-    println!(
-        "{}",
-        term.kv(
-            "Next",
-            "Run `grdr doctor` then `grdr protect` to lock hooks."
-        )
-    );
-    ExitStatusCode::Success.into_exit_code()
 }
 
 pub fn handle_policy(cmd: PolicyCommand) -> ExitCode {
@@ -517,8 +492,8 @@ pub fn handle_privacy(cmd: PrivacyCommand) -> ExitCode {
     match cmd {
         PrivacyCommand::Show { output } => {
             let data = PrivacySummary {
-                capture_scope: "Command names and redacted hashes stay local",
-                retention_days: 30,
+                capture_scope: PRIVACY_CAPTURE_SCOPE,
+                retention_days: PRIVACY_RETENTION_DAYS,
                 telemetry_destination: "Local device only",
                 agent_caller: crate::lineage::caller_in_agent_lineage(),
             };
@@ -527,7 +502,10 @@ pub fn handle_privacy(cmd: PrivacyCommand) -> ExitCode {
             }
             let term = TermKit::new(output.plain);
             println!("{}", term.kv("Capture", data.capture_scope));
-            println!("{}", term.kv("Retention", "30 days"));
+            println!(
+                "{}",
+                term.kv("Retention", &format!("{PRIVACY_RETENTION_DAYS} days"))
+            );
             println!("{}", term.kv("Destination", data.telemetry_destination));
             ExitStatusCode::Success.into_exit_code()
         }

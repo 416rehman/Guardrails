@@ -176,6 +176,47 @@ The defaults for device authorisation, signing-key cache lifetime, workload issu
 - Operator changes return the new ETag, so a client can chain `If-Match` without reading the state again. `If-Match` is optional: every Operator change is written under compare-and-swap against the stored version, so two concurrent changes never overwrite each other, and a client that sends `If-Match` is also refused when the state moved since it read it.
 - GitOps: the Console's policy bundle export carries the enforced policy packs and their hash, but leaves `repoUrl`, `commit` and `sourceRef` empty, because the repository belongs to the Operator's binding. The pipeline that signs the bundle for reconcile sets `repoUrl` to the bound repository and `commit` to the commit it built from, then signs it with a key listed on the binding. A bundle without them is refused with `BUNDLE_SOURCE_MISSING`.
 
+## Running one target, tiers and cells
+
+`grdr-server` is one program that runs as the whole server or as one part of it. The parts, their tier and the requests each one owns are declared in [`contracts/architecture.toml`](../../contracts/architecture.toml) (`server_target`).
+
+| Target | Tier | Owns |
+| --- | --- | --- |
+| `decide` | 0 | `VerdictService/Evaluate` and `EvaluateBrowser` |
+| `approve` | 0 | Approvals and the kill switch |
+| `ingest` | 1 | `VerdictService/IngestBatch`, and the pollers |
+| `control` | 1 | Device enrolment and check-in, policy, connect and the other response methods |
+| `store`, `notify` | 1 | The storage schema monitor; outbox delivery |
+| `operator` | 1 | The Operator listener and its workers |
+| `query` | 2 | Activity and surface reads |
+| `api` | 2 | Everything else on the Console listener, and the Console workers |
+| `router` | 1 | Organisation route lookups (below) |
+
+`--target=all` (the default, or `GRDR_TARGET`) runs every target in one process. Each tier then runs its requests and background tasks on its own Tokio runtime, so a slow console search cannot take a worker thread from a decision. Worker counts, the number of requests in flight, the request bytes held at once and the wait before a busy tier answers 503 with `Retry-After` are the `[server.tier0]`, `[server.tier1]` and `[server.tier2]` bounds in [`contracts/limits.toml`](../../contracts/limits.toml).
+
+`--target=<name>` runs only that target: it binds only the listener the target serves and starts only its tasks. A request for a method another target owns is answered `404` with `GRDR-TARGET-0001`, so put a load balancer in front that routes by path. A deployment that runs targets in separate processes shares one PostgreSQL, bus and object store, as the `distributed` profile describes.
+
+Until the Tier 0 handlers answer from memory and write through the tier outbox (#1225), `decide` and `approve` still read the shared store. `node scripts/check-architecture.mjs` (ARCH-014) lists them and fails when one is cleaned but still listed.
+
+### Several cells and the router
+
+A site with more than one cell runs a `router` that says which cell hosts an organisation. It never carries traffic.
+
+```sh
+# Declare the cells and organisations once, then import them (replaces the directory).
+grdr-server --target=router --router-directory ./eu.db --router-directory-import ./directory.toml
+# Serve routes, signed with the key in ./router.key (created on first start).
+grdr-server --target=router --router-bind 127.0.0.1:9443 --router-directory ./eu.db --router-key-file ./router.key
+```
+
+A `directory.toml` lists `[[cell]]` entries (`id`, `origin`, `region`) and `[[organisation]]` entries with their `providers` and one or more `[[organisation.shard]]` (`cell`, `buckets`, `state`). Give `--router-directory` once per region's directory file; a provider lookup reads every file at once and merges the answers on `organisation_id`, and names any file that did not answer in time instead of leaving its organisations out silently.
+
+Clients call `RouterService/LookupOrganisationRoute` (POST, or GET for a cache) and get a signed route with `Cache-Control: public, max-age=300, stale-if-error=604800`. The router logs the public key at start. Set the cell up behind it with `--cell-id`, `--cell-router-url` and `--cell-router-key`: a request carrying `grdr-organisation: <id>` for an organisation another cell hosts is answered `421` (`GRDR-ROUTER-0004`) with the authoritative route, which the client caches for its `ttl_s`. A cell that cannot reach the router lets the request through, and its own tenancy checks decide access.
+
+### Measuring capacity
+
+`cargo run --locked -p grdr-bench -- all --profile smoke --check` runs the lake (S-02), bus (S-03) and one-cell (S-24) benchmarks and prints a JSON report. See [`grdr-bench`](../../crates/grdr-bench/).
+
 ## Calling the API
 
 Every API method declares its rate class, idempotency, etag and audit class, and the server applies them the same way to every call:
@@ -189,7 +230,7 @@ Every API method declares its rate class, idempotency, etag and audit class, and
 
 ## Device enrollment and reporting
 
-Create a deployment key in the organisation's Console or through `CreateDeploymentKey`. The key belongs to that organisation, and every machine that joins with it lands there. Each key gets its own generated id, so two keys with one label are separate keys that revoke independently, and the key and its audit records name the administrator who acted. `install_profile` is `user` or `protected` and applies to every machine that joins with it; leave it out to take `deployment_key.default_profile` from the defaults file. Set `requires_approval` to hold new machines in the admission queue until an administrator approves them (`ListDeviceAdmissions`, `ApproveDeviceAdmission`); a held machine keeps its local protection but receives no organisation packs or grants. `ReleaseDevice` lets a joined machine leave. The server keeps only a digest of each key, keyed by its `enrolment-digest.key` secret, and shows the key once when it creates it. Rotating the fleet signing key (`signing.key` in the `embedded` profile; the Keys back end holds it in `ha` and `distributed`) keeps outstanding deployment keys valid, whereas `enrol.toml` files signed with the old fleet key end and must be re-issued; replacing `enrolment-digest.key` invalidates outstanding deployment keys. Each use is counted atomically, so a key's `max_uses` holds under concurrent joins. The optional server startup enrollment secret registers a single-use key with the configured enrollment lifetime.
+Create a deployment key in the organisation's Console or through `CreateDeploymentKey`. The key belongs to that organisation, and every machine that joins with it lands there. Each key gets its own generated id, so two keys with one label are separate keys that revoke independently, and the key and its audit records name the administrator who acted. `install_profile` is `user` or `protected` and applies to every machine that joins with it; leave it out to take `deployment_key.default_profile` from the defaults file. Set `requires_approval` to hold new machines in the admission queue until an administrator approves them (`ListDeviceAdmissions`, `ApproveDeviceAdmission`); a held machine keeps its local protection but receives no organisation packs or grants. `ReleaseDevice` lets a joined machine leave, and `RetireDevice` ends one for good. The server keeps only a digest of each key, keyed by its `enrolment-digest.key` secret, and shows the key once when it creates it. Rotating the fleet signing key (`signing.key` in the `embedded` profile; the Keys back end holds it in `ha` and `distributed`) keeps outstanding deployment keys valid, whereas `enrol.toml` files signed with the old fleet key end and must be re-issued; replacing `enrolment-digest.key` invalidates outstanding deployment keys. Each use is counted atomically, so a key's `max_uses` holds under concurrent joins. The optional server startup enrollment secret registers a single-use key with the configured enrollment lifetime.
 
 The fleet key is the `fleet` key of the online key set that `grdr server init` or `grdr server keys init --ceremony --phase place` puts in the data directory (`deployment-keys.json`). At start the server opens that set once through the Keys back end (`root.key` in the data directory, the only back end this build supports) and unseals the `fleet` key alone. That key certifies the short-lived response keys that sign check-in replies, signs `enrol.toml` and the enrolment offer, and is the first key a machine pins, with `checkin-reply` among its purposes. The server's own `signing.key` still signs packs, grants and receipts, and the offer lists it for those purposes only, so a machine opens replies under the fleet key alone. A set that is present but does not open (another root key, a different deployment id, no `fleet` key, a damaged file) stops the server with a `GRDR-KEYS` code and never falls back to `signing.key`. With no set placed, the server refuses device enrolment and check-in replies with `GRDR-KEYS-0004` (`signing.key` never stands in as the fleet key) until you place the set and restart. Placing a set changes the fleet key: reissue `enrol.toml` files and re-enrol machines that pinned an older key.
 
@@ -215,6 +256,14 @@ Build machines, cloud workloads and machines with a hardware security chip join 
 - A joined machine receives the same device credential as any machine, appears in the device list and authenticates its check-ins with its own key. Deleting a rule stops new joins; machines already enrolled stay until you revoke them. Calls are limited per client address by `server.enrolment.verify_rate_per_min_per_ip`; challenge lifetime, rule counts and evidence sizes are `server.federation` limits in `contracts/limits.toml`.
 
 Use `RotateDeviceKey` with signatures from the current and replacement device keys. To recover a device that lost its key, revoke it with `RevokeDevice`, then authorize a specific replacement key with `AllowDeviceReenrolment` before enrolling it again. Revoke a deployment key to stop further enrollments. Revoke an enrolled device to stop its reports. A Console administrator manages these operations on the tenant API origin.
+
+### Retire a machine
+
+A laptop that is replaced, wiped or stolen should stop counting and stop reporting. Retire it in the Console's device list (one machine, or several selected at once) or call `RetireDevice` with the device IDs. The call asks you to type the device ID, or the number of devices for a bulk retirement. It retires all of them or none, and writes a `device.retired` audit entry with the acting member for each.
+
+A retired machine's credentials stop working. Its next check-in is refused with `GRDR-ENROL-0014` and the message that it must enrol again, which it does with `grdr join` and a deployment key. Its history stays for the retention period. `grdr leave` on a machine that can reach the server retires it the same way, and the signed reply still returns the machine to standalone.
+
+Every device shows one of four states: waiting for approval (`pending`), `active`, `stale` or `retired`. A machine that has not checked in for `fleet.stale_after_days` (default 14, in `contracts/defaults.toml`, overridable in the organisation defaults file) turns stale. Stale and retired machines are left out of the active totals, the agent, MCP server and artifact lists and the overview, and the device list can filter on them with `lifecycle = stale` or `lifecycle = retired`. Set `fleet.retire_after_stale_days` above 0 and the server retires a machine that stays stale that many more days; 0 never retires one. `contracts/limits.toml` bounds both settings and the number of devices one call retires (`server.enrolment`).
 
 ### Change the key behind the Console certificate
 
@@ -243,6 +292,7 @@ Support access is always tied to a person signed in to the Operator app: no API 
 
 - [`web/`](../../web/): the Console and Operator apps it serves.
 - [`grdr-uplink`](../grdr-uplink/): how endpoints reach it.
+- [`grdr-bench`](../../crates/grdr-bench/): the capacity benchmarks that run against it.
 
 ## Delivery queue
 

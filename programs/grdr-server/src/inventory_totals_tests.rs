@@ -111,6 +111,12 @@ fn artifact(device: usize, slot: usize) -> ArtifactEntry {
         device_id: format!("dev-{device:04}"),
         device_name: format!("host-{device:04}"),
         user_id: None,
+        parent_id: None,
+        version: None,
+        source_marketplace: None,
+        enabled: None,
+        link_target: None,
+        scan_incomplete: false,
         detected_at: Timestamp::UNIX_EPOCH,
     }
 }
@@ -163,7 +169,7 @@ fn device(index: usize) -> Device {
             .collect(),
         user_id: None,
         user_display: None,
-        last_seen: Timestamp::UNIX_EPOCH,
+        last_seen: Timestamp::now(),
         public_key: None,
         last_refusal: None,
     }
