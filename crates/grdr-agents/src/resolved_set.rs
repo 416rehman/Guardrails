@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use grdr_model::{ArtifactEntry, McpServerEntry};
+use grdr_ports::LocalFsPort;
 
 pub(crate) trait AgentSourced {
     fn source_agents(&self) -> &[String];
@@ -74,10 +75,9 @@ impl<E: AgentSourced> ResolvedSet<E> {
     }
 }
 
-/// The real path of `path`. One that cannot be resolved stands for itself, so it only ever
-/// collapses with an identical path.
-pub(crate) fn resolved_path(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+/// The resolved path of `path` according to `fs`, so virtual filesystems never touch disk.
+pub(crate) fn resolved_path(fs: &dyn LocalFsPort, path: &Path) -> PathBuf {
+    fs.canonical_path(path)
 }
 
 fn sorted_unique(mut agents: Vec<String>) -> Vec<String> {

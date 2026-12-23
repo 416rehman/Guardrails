@@ -130,6 +130,7 @@ GRDR-BRK-0004 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.
 GRDR-BRK-0005 = { owner = "grdr-broker", file = "crates/grdr-broker/src/providers.rs" }
 GRDR-BRK-0006 = { owner = "grdr-broker", file = "crates/grdr-broker/src/providers.rs" }
 GRDR-BRK-0007 = { owner = "grdr-broker", file = "crates/grdr-broker/src/fanout.rs" }
+GRDR-BRK-0008 = { owner = "grdr-broker", file = "crates/grdr-broker/src/providers_sig.rs" }
 GRDR-BROWSER-0001 = { owner = "grdr-model", file = "crates/grdr-model/src/browser.rs" }
 GRDR-BUS-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/bus.rs" }
 GRDR-BUS-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/bus.rs" }
@@ -214,7 +215,9 @@ GRDR-DAEM-0020 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/main.
 GRDR-DAEM-0021 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/peer_transport.rs" }
 GRDR-DAEM-0022 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/decision.rs" }
 GRDR-DAEM-0023 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/browser_host.rs" }
+GRDR-DAEM-0024 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/inventory_scan.rs" }
 GRDR-DAEM-0025 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/cli_args.rs" }
+GRDR-DAEM-0026 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/catalogue_packs.rs" }
 GRDR-DAEM-0027 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/key_rotation.rs" }
 GRDR-DAEM-0028 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/fleet_root.rs" }
 GRDR-DEC-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
@@ -291,6 +294,7 @@ GRDR-ENGINE-0006 = { owner = "grdr-engine", file = "programs/grdr-engine/src/mai
 GRDR-ENGINE-0007 = { owner = "grdr-engine", file = "programs/grdr-engine/src/infer_client.rs" }
 GRDR-ENGINE-0008 = { owner = "grdr-engine", file = "programs/grdr-engine/src/reply_fit.rs" }
 GRDR-ENGINE-0009 = { owner = "grdr-engine", file = "programs/grdr-engine/src/types.rs" }
+GRDR-ENGINE-0010 = { owner = "grdr-engine", file = "programs/grdr-engine/src/types.rs" }
 GRDR-EXT-0001 = { owner = "browser-ext", file = "platform/browser-ext/src/wasm-host.ts" }
 GRDR-EXT-0002 = { owner = "browser-ext", file = "platform/browser-ext/src/wasm-host.ts" }
 GRDR-EXT-0003 = { owner = "browser-ext", file = "platform/browser-ext/src/wasm-host.ts" }
