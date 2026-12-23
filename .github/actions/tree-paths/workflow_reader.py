@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
 """The workflow test is WorkflowTest in test_pinned_toolchain.py, with its reader workflow_reader.py and its rules
 pin_rules.py. It reads the working-tree copies of the files in WORKFLOWS and ACTION_FILES, and PIN_ACTION_FILE, and
 each of its rules is a text match. For a workflow or action in a form GitHub runs, whose working-tree copy is the
