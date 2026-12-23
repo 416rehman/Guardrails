@@ -65,6 +65,7 @@ export {
 };
 
 export * from "./present";
+export * from "./registry.generated";
 export * from "./routes.generated";
 export * from "./routing";
 

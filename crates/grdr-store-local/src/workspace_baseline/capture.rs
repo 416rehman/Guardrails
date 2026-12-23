@@ -10,11 +10,11 @@ use std::path::Path;
 
 use grdr_crypto::sha256_hex;
 
-use super::blobs::{PutOutcome, hash_file, io_error};
-use super::error::BaselineError;
+use super::blobs::{BlobDir, PutOutcome, hash_file, io_error};
+use super::error::{BaselineError, redact_id};
 use super::fs_safety::verify_under_root_nofollow;
 use super::paths::{absolute_of, resolve_target};
-use super::records::{CaptureRecord, Lifecycle, Manifest, Prior};
+use super::records::{CaptureRecord, FileRecord, Lifecycle, Manifest, Prior};
 use super::scan::mode_of;
 use super::session_index::RecordingSnapshot;
 use super::store::{CAPTURES_DIR, WorkspaceBaselineStore, validate_session_id};
@@ -93,6 +93,14 @@ impl WorkspaceBaselineStore {
                 return Err(BaselineError::NotRegular(redact_path_label(&abs)));
             }
             Ok(meta) => {
+                if let Some(expected) = baseline_entry
+                    && expected.baseline_copy.is_some()
+                    && meta.len() != expected.size
+                {
+                    let blobs = self.blobs(snapshot_dir);
+                    verify_baseline_blob(&blobs, expected, self.limits.file_max_bytes)?;
+                    return Ok(());
+                }
                 if meta.len() > self.limits.file_max_bytes {
                     return Err(BaselineError::FileTooLarge {
                         path: redact_path_label(&abs),
@@ -107,6 +115,11 @@ impl WorkspaceBaselineStore {
                 }
                 let (current_sha, _, _) = hash_file(&abs, self.limits.file_max_bytes)?;
                 if current_sha != expected.sha256 {
+                    if expected.baseline_copy.is_some() {
+                        let blobs = self.blobs(snapshot_dir);
+                        verify_baseline_blob(&blobs, expected, self.limits.file_max_bytes)?;
+                        return Ok(());
+                    }
                     return self.record_diverged(recording, &record_path, rel);
                 }
                 let blobs = self.blobs(snapshot_dir);
@@ -132,6 +145,10 @@ impl WorkspaceBaselineStore {
                     let blob = match blobs.put_file(&abs, max_copy, Some(&expected.sha256)) {
                         Ok(PutOutcome::Stored(blob)) => blob,
                         Ok(PutOutcome::DigestMismatch) => {
+                            if expected.baseline_copy.is_some() {
+                                verify_baseline_blob(&blobs, expected, self.limits.file_max_bytes)?;
+                                return Ok(());
+                            }
                             return self.record_diverged(recording, &record_path, rel);
                         }
                         Err(BaselineError::FileTooLarge { .. })
@@ -155,7 +172,12 @@ impl WorkspaceBaselineStore {
                 }
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                if baseline_entry.is_some() {
+                if let Some(expected) = baseline_entry {
+                    if expected.baseline_copy.is_some() {
+                        let blobs = self.blobs(snapshot_dir);
+                        verify_baseline_blob(&blobs, expected, self.limits.file_max_bytes)?;
+                        return Ok(());
+                    }
                     return self.record_diverged(recording, &record_path, rel);
                 }
                 Prior::Absent
@@ -223,4 +245,18 @@ impl WorkspaceBaselineStore {
         }
         Ok(captures)
     }
+}
+
+fn verify_baseline_blob(
+    blobs: &BlobDir,
+    expected: &FileRecord,
+    max_bytes: u64,
+) -> Result<(), BaselineError> {
+    if !blobs.has_verified_blob(&expected.sha256, max_bytes)? {
+        return Err(BaselineError::Record(format!(
+            "baseline blob {} is missing or corrupt",
+            redact_id(&expected.sha256)
+        )));
+    }
+    Ok(())
 }
