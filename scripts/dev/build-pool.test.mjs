@@ -14,12 +14,13 @@ import {
   classifyCommandKind,
   isTurnInQueue,
   normalizeSubprocessStatus,
-  prepareBatchesForSlot,
+  recordSlotWorktree,
   releaseSlot,
   resolveBuildRoot,
   resolveKachePath,
   resolveRustSlotCount,
   resolveSlotOrder,
+  slotNeedsClean,
   withNoKacheCargoArgs,
 } from "./build-pool.mjs";
 import { buildRustVerifyBatches } from "./verify-plan.mjs";
@@ -69,9 +70,8 @@ test("buildSlotEnv configures pool target dir and job limits", () => {
   }
 });
 
-test("buildRustVerifyBatches cleans workspace crates before clippy and test and rejects unsafe inputs", () => {
+test("buildRustVerifyBatches runs clippy and test without a clean and rejects unsafe inputs", () => {
   assert.deepEqual(buildRustVerifyBatches(["grdr-schema", "grdr-server"]), [
-    ["cargo", "clean", "--locked", "--workspace"],
     ["cargo", "clippy", "--locked", "-p", "grdr-schema", "-p", "grdr-server", "--all-targets", "--", "-D", "warnings"],
     ["cargo", "test", "--locked", "-p", "grdr-schema", "-p", "grdr-server"],
   ]);
@@ -160,7 +160,7 @@ test("FIFO waiter queue gates younger tickets, reclaims stale dead-PID tickets, 
   }
 });
 
-test("resolveSlotOrder prefers matching worktree slot and prepareBatchesForSlot skips workspace clean on reuse", () => {
+test("resolveSlotOrder prefers matching worktree slot and a slot is wiped only past its worktree limit", () => {
   const root = mkdtempSync(join(tmpdir(), "grdr-affinity-"));
   try {
     const wtA = join(root, "wt-a");
@@ -174,17 +174,15 @@ test("resolveSlotOrder prefers matching worktree slot and prepareBatchesForSlot 
     assert.deepEqual(resolveSlotOrder(root, "slot", 2, wtB), [1, 0]);
     assert.deepEqual(resolveSlotOrder(root, "slot", 2, wtA), [0, 1]);
 
-    const batches = [
-      ["cargo", "clean", "--locked", "--workspace"],
-      ["cargo", "clippy", "--locked", "-p", "grdr-core"],
-    ];
-    const reused = prepareBatchesForSlot(batches, slot1, wtB);
-    assert.equal(reused.sameWorktree, true);
-    assert.deepEqual(reused.batches, [["cargo", "clippy", "--locked", "-p", "grdr-core"]]);
-
-    const switched = prepareBatchesForSlot(batches, slot1, wtA);
-    assert.equal(switched.sameWorktree, false);
-    assert.deepEqual(switched.batches, batches);
+    const limit = 2;
+    assert.equal(slotNeedsClean(slot0, wtA, limit), false);
+    recordSlotWorktree(slot0, wtA);
+    recordSlotWorktree(slot0, wtA);
+    recordSlotWorktree(slot0, wtB);
+    assert.equal(slotNeedsClean(slot0, wtA, limit), false);
+    assert.equal(slotNeedsClean(slot0, wtB, limit), false);
+    assert.equal(slotNeedsClean(slot0, join(root, "wt-c"), limit), true);
+    assert.deepEqual(resolveSlotOrder(root, "slot", 2, wtB), [0, 1]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
