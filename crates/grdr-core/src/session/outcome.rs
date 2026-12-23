@@ -9,7 +9,7 @@ use grdr_model::{ActionAttempt, ActionClass, SessionLabel};
 
 use super::SessionRuleState;
 use crate::analyze::TargetAnalysis;
-use crate::session::baseline::{MASS_CHANGE_THRESHOLD_DEFAULT, MassChangeBreakerState};
+use crate::session::baseline::MassChangeBreakerState;
 use crate::session::file_labels::{
     WrittenFileLabels, apply_labels_to_session, normalize_mutation_target,
     normalize_tracked_file_path, propagatable_file_labels,
@@ -18,7 +18,6 @@ use crate::session::taint::{ConfidentialityAxis, IntegrityTaintAxis};
 
 const MAX_ACTION_HISTORY_PER_CLASS: usize = 2_048;
 const MAX_ACTION_HISTORY_SECS: i64 = 3_600;
-const MASS_CHANGE_WINDOW_SECS: i64 = 60;
 const MAX_OVERWRITES_IN_WINDOW: usize = 2_000;
 
 enum RiskAxisMapping {
@@ -44,6 +43,10 @@ fn map_risk_tag(tag: &str) -> Option<RiskAxisMapping> {
         "honeytoken-touched" | "honeytoken" => Some(RiskAxisMapping::Conf(
             ConfidentialityAxis::HoneytokenTouched,
             "honeytoken-touched",
+        )),
+        "untrusted-web" => Some(RiskAxisMapping::Int(
+            IntegrityTaintAxis::UntrustedWeb,
+            "untrusted-web",
         )),
         "untrusted-mcp" => Some(RiskAxisMapping::Int(
             IntegrityTaintAxis::UntrustedMcp,
@@ -74,7 +77,7 @@ pub(super) fn advance_action_clock_and_history(
         had_prior_events && raw_sec.saturating_sub(prev_latest) > MAX_ACTION_HISTORY_SECS;
     if is_future_outlier {
         if let Some(pending) = state.pending_future_ts
-            && raw_sec >= pending.saturating_sub(MASS_CHANGE_WINDOW_SECS)
+            && raw_sec >= pending.saturating_sub(state.mass_change_limits().window_secs)
             && raw_sec.saturating_sub(pending) <= MAX_ACTION_HISTORY_SECS
         {
             state.latest_ts_sec = prev_latest.max(pending.max(raw_sec));
@@ -147,11 +150,21 @@ pub(super) fn apply_executed_read_and_tag_labels(
                 state.taint.record_confidentiality(axis);
             }
             Some(RiskAxisMapping::Int(axis, lbl)) => {
+                if axis == IntegrityTaintAxis::UntrustedWeb {
+                    state.labels.insert(SessionLabel::UntrustedWebFetched);
+                }
                 state.extra_labels.insert(lbl.to_owned());
                 state.extra_labels.insert("untrusted-input".into());
                 state.taint.record_integrity_taint(axis);
             }
-            None => {}
+            None => {
+                let norm = tag.trim().to_ascii_lowercase().replace('_', "-");
+                if norm.starts_with("untrusted-") && norm.len() > "untrusted-".len() {
+                    state.extra_labels.insert(norm);
+                    state.extra_labels.insert("untrusted-input".into());
+                    state.extra_labels.insert("untrusted".into());
+                }
+            }
         }
     }
 
@@ -178,6 +191,7 @@ pub(super) fn apply_executed_file_mutation(
     anchor_sec: i64,
     is_future_outlier: bool,
 ) -> Option<(String, Option<String>, BTreeSet<String>)> {
+    let limits = state.mass_change_limits();
     let norm_target = normalize_mutation_target(
         &attempt.target,
         &analysis.normalized_target,
@@ -185,14 +199,14 @@ pub(super) fn apply_executed_file_mutation(
     );
     state.bulk_mutations.push_back((recorded_ts, norm_target));
     if !is_future_outlier {
-        let mut_cutoff = anchor_sec.saturating_sub(MASS_CHANGE_WINDOW_SECS);
+        let mut_cutoff = anchor_sec.saturating_sub(limits.window_secs);
         state.bulk_mutations.retain(|(ts, _)| *ts >= mut_cutoff);
     }
     while state.bulk_mutations.len() > MAX_ACTION_HISTORY_PER_CLASS {
         state.bulk_mutations.pop_front();
     }
     let eval_end = anchor_sec;
-    let eval_start = eval_end.saturating_sub(MASS_CHANGE_WINDOW_SECS);
+    let eval_start = eval_end.saturating_sub(limits.window_secs);
     let mut distinct_targets = BTreeSet::new();
     let mut total_in_win: usize = 0;
     for (ts, tgt) in &state.bulk_mutations {
@@ -201,14 +215,15 @@ pub(super) fn apply_executed_file_mutation(
             total_in_win = total_in_win.saturating_add(1);
         }
     }
-    if distinct_targets.len() >= MASS_CHANGE_THRESHOLD_DEFAULT
-        || total_in_win >= MAX_OVERWRITES_IN_WINDOW
+    if distinct_targets.len() >= limits.threshold
+        || total_in_win >= MAX_OVERWRITES_IN_WINDOW.max(limits.threshold.saturating_mul(2))
     {
         state.breaker_state = MassChangeBreakerState::TrippedPausedForRestore;
         state.extra_labels.insert("mass-change".into());
     }
     if let Some(tracker) = state.baseline.as_mut() {
         let ts_ms = attempt.timestamp.as_millisecond();
+        tracker.limits = limits;
         let bstate =
             tracker.record_mutation(&attempt.target, content_sha256.map(str::to_owned), ts_ms);
         if bstate == MassChangeBreakerState::TrippedPausedForRestore {

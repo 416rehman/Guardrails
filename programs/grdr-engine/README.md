@@ -12,8 +12,9 @@ Only the daemon. You do not start it yourself except to test.
 - Runs the policy engine ([`grdr-core`](../../crates/grdr-core/)) with the loaded packs, Grants and kill switch.
 - Resolves a relative file path against the working directory the daemon forwards, so path rules see where the file really is.
 - Answers an attempt sent under an older or newer policy without deciding it, so a policy change that crosses a decision on the pipe never stops the engine; the daemon then fails that one attempt closed.
-- Keeps session state, such as what a session already read, in a bounded least-recently-used table (`--max-sessions`).
+- Keeps session state, such as what a session already read, in a bounded least-recently-used table. The step counter table holds `endpoint.session.hot_engine_counters` entries (`contracts/limits.toml`) unless `--max-sessions` sets another size; the policy engine's session table is sized by `hot_tracked_sessions` and never evicts a session that carries a label.
 - Answers every request in one frame: a reply whose records would not fit is replaced by a Block for the same request (`system.request-too-large`, `GRDR-ENGINE-0008`), so one oversized action never costs the channel or a restart.
+- Discovers agents for the daemon. It receives the catalogue packs the daemon verified and layers them over the catalogue built into the release (`catalogue_packs_sync`), answers with the paths and model hosts to look at, then runs the four discovery passes over the files and process table the daemon captured (`discover`). It never reads the disk itself. Errors carry `GRDR-ENGINE-0010` and leave the engine running.
 - Holds no signing keys. It returns unsigned results and records, and the daemon signs and stores them.
 
 ## Use it
@@ -23,7 +24,7 @@ cargo run -p grdr-engine -- --self-test
 cargo test -p grdr-engine --locked
 ```
 
-Other options: `--max-sessions` and `--device-id` (default `local-endpoint`).
+Other options: `--max-sessions` (overrides the limits file) and `--device-id` (default `local-endpoint`).
 
 ## Related
 

@@ -4,30 +4,28 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use grdr_crypto::SigningKeypair;
 use grdr_egress::{DeliveryOutcome, EgressPolicy};
 use grdr_export::replay::deliver_syslog_rfc5425;
-use grdr_export::signatures::{AwsSigV4Credentials, WebhookSigningKey, WebhookSigningScheme};
+use grdr_export::signatures::AwsSigV4Credentials;
 use grdr_export::sinks::{
-    HttpExportConfig, OtlpWireFormat, SplunkSubmission, deliver_chronicle_udm,
-    deliver_elastic_bulk, deliver_otlp_http, deliver_s3_sigv4_put, deliver_splunk_hec,
-    deliver_webhook_ed25519, poll_splunk_hec_ack, submit_splunk_hec_ack,
+    HttpExportConfig, SplunkSubmission, deliver_s3_sigv4_put, poll_splunk_hec_ack,
+    submit_splunk_hec_ack,
 };
 use grdr_export::{ExportError, compress_ndjson_zstd_frame};
 use grdr_integrations::IntegrationError;
-use grdr_integrations::mailer::{AddressSuppressionLedger, SmtpAuthMode, SmtpSmartHostMailer};
-use grdr_integrations::manifest::SecretRef;
-use grdr_integrations::notifications::{
-    NotificationRoute, NotificationSigningKeyRef, NotificationSigningKeys, dispatch_notification,
-};
+use grdr_integrations::mailer::{SmtpAuthMode, SmtpSmartHostMailer};
+use grdr_integrations::notifications::{NotificationRoute, dispatch_notification};
+use grdr_integrations::suppression::SuppressionList;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
-use zeroize::Zeroizing;
 
-use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
+use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload};
+use super::sink_auth::{SinkAuth, require_secret};
+use super::sink_http::{HttpDelivery, deliver_http, mismatch};
+use super::sink_manifest::{Acknowledgement, SinkManifest, Transport};
+use super::sink_signing::{ResolvedSigningKey, resolve_signing_keys};
 use super::tuning::{seconds_to_ms, tuning};
 
 const S3_SERVICE: &str = "s3";
@@ -39,11 +37,6 @@ pub enum DispatchError {
     Transient(String),
     Permanent(String),
     SecretUnresolved(String),
-}
-
-enum NotificationSigningKey {
-    Ed25519(Box<SigningKeypair>),
-    HmacSha256(Zeroizing<Vec<u8>>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,36 +55,6 @@ pub enum OutboxSend {
     AwaitingAck(PendingAck),
 }
 
-impl NotificationSigningKey {
-    fn resolve(
-        key: &NotificationSigningKeyRef,
-        org_secrets: &BTreeMap<String, String>,
-    ) -> Result<Self, DispatchError> {
-        let value = require_secret(org_secrets, &key.secret_ref)?;
-        let invalid = || IntegrationError::WebhookSigning("signing key has an invalid format");
-        match key.scheme {
-            WebhookSigningScheme::V1aEd25519 => SigningKeypair::from_seed_b64(value)
-                .map(|key| Self::Ed25519(Box::new(key)))
-                .map_err(|_| invalid().into()),
-            WebhookSigningScheme::V1HmacSha256 => {
-                let secret = value
-                    .strip_prefix("whsec_")
-                    .and_then(|encoded| STANDARD.decode(encoded).ok())
-                    .filter(|bytes| !bytes.is_empty())
-                    .ok_or_else(invalid)?;
-                Ok(Self::HmacSha256(Zeroizing::new(secret)))
-            }
-        }
-    }
-
-    fn as_webhook_key(&self) -> WebhookSigningKey<'_> {
-        match self {
-            Self::Ed25519(key) => WebhookSigningKey::Ed25519(key),
-            Self::HmacSha256(secret) => WebhookSigningKey::HmacSha256(secret),
-        }
-    }
-}
-
 pub async fn splunk_indexer_ack(
     dispatch: &OutboxDispatchPayload,
     dest: &OutboxDestinationSpec,
@@ -100,14 +63,22 @@ pub async fn splunk_indexer_ack(
     ack: Option<&PendingAck>,
     now: Timestamp,
 ) -> Option<Result<OutboxSend, DispatchError>> {
+    let OutboxDispatchPayload::ExportEnvelopes { envelopes } = dispatch else {
+        return None;
+    };
+    let manifest = dest.sink_kind.manifest().ok()?;
+    let settings = &dest.sink_kind.settings;
     let (
-        OutboxDispatchPayload::ExportEnvelopes { envelopes },
-        OutboxSinkKind::SplunkHec {
-            secret_ref,
-            index,
-            use_ack: true,
-        },
-    ) = (dispatch, &dest.sink_kind)
+        Some(Acknowledgement::SplunkIndexer),
+        Some(true),
+        Some(index),
+        SinkAuth::Bearer { secret_ref },
+    ) = (
+        manifest.acknowledgement,
+        settings.use_ack,
+        settings.index.as_deref(),
+        &dest.sink_kind.auth,
+    )
     else {
         return None;
     };
@@ -212,38 +183,6 @@ impl From<serde_json::Error> for DispatchError {
     }
 }
 
-fn require_secret<'a>(
-    org_secrets: &'a BTreeMap<String, String>,
-    secret_ref: &SecretRef,
-) -> Result<&'a String, DispatchError> {
-    org_secrets.get(&secret_ref.key).ok_or_else(|| {
-        DispatchError::SecretUnresolved(format!(
-            "secret `{}` is not provisioned for this destination",
-            secret_ref.key
-        ))
-    })
-}
-
-fn resolve_notification_keys(
-    signing: Option<&NotificationSigningKeys>,
-    org_secrets: &BTreeMap<String, String>,
-    now: Timestamp,
-) -> Result<Vec<NotificationSigningKey>, DispatchError> {
-    let Some(signing) = signing else {
-        return Ok(Vec::new());
-    };
-    std::iter::once(&signing.primary)
-        .chain(
-            signing
-                .previous
-                .iter()
-                .filter(|prior| now <= prior.expires_at)
-                .map(|prior| &prior.key),
-        )
-        .map(|key| NotificationSigningKey::resolve(key, org_secrets))
-        .collect()
-}
-
 fn filter_smtp_secrets(
     auth: &SmtpAuthMode,
     org_secrets: &BTreeMap<String, String>,
@@ -260,7 +199,7 @@ fn filter_smtp_secrets(
 #[allow(clippy::too_many_arguments)]
 pub async fn dispatch_to_destination(
     signing_key: &SigningKeypair,
-    mail_ledger: &Arc<AddressSuppressionLedger>,
+    suppressions: &Arc<dyn SuppressionList>,
     org_secrets: &BTreeMap<String, String>,
     webhook_id: &str,
     dispatch: &OutboxDispatchPayload,
@@ -268,235 +207,179 @@ pub async fn dispatch_to_destination(
     egress: &EgressPolicy,
     now: Timestamp,
 ) -> Result<DeliveryOutcome, DispatchError> {
-    let cfg = HttpExportConfig {
-        endpoint_url: dest.endpoint_url.clone(),
-        egress: egress.clone(),
-        extra_headers: BTreeMap::new(),
-    };
-
-    match (dispatch, &dest.sink_kind) {
-        (OutboxDispatchPayload::GrcEnvelope(env), OutboxSinkKind::WebhookEd25519) => {
-            let body = serde_json::to_string(env).map_err(DispatchError::from)?;
-            deliver_webhook_ed25519(&cfg, &env.dedup_key, &body, signing_key, now.as_second())
-                .await
-                .map_err(DispatchError::from)
-        }
-        (
-            OutboxDispatchPayload::ExportEnvelopes { envelopes: envs },
-            OutboxSinkKind::WebhookEd25519,
-        ) => {
-            let body = serde_json::to_string(envs).map_err(DispatchError::from)?;
-            deliver_webhook_ed25519(&cfg, webhook_id, &body, signing_key, now.as_second())
-                .await
-                .map_err(DispatchError::from)
-        }
-        (
-            OutboxDispatchPayload::ExportEnvelopes { envelopes: envs },
-            OutboxSinkKind::SplunkHec {
-                secret_ref, index, ..
-            },
-        ) => {
-            let hec_token = require_secret(org_secrets, secret_ref)?;
-            deliver_splunk_hec(&cfg, hec_token, index, envs)
-                .await
-                .map_err(DispatchError::from)
-        }
-        (
-            OutboxDispatchPayload::ExportEnvelopes { envelopes: envs },
-            OutboxSinkKind::OtlpHttpJson,
-        ) => deliver_otlp_http(&cfg, OtlpWireFormat::Json, envs)
-            .await
-            .map_err(DispatchError::from),
-        (
-            OutboxDispatchPayload::ExportEnvelopes { envelopes: envs },
-            OutboxSinkKind::OtlpHttpProtobuf,
-        ) => deliver_otlp_http(&cfg, OtlpWireFormat::Protobuf, envs)
-            .await
-            .map_err(DispatchError::from),
-        (
-            OutboxDispatchPayload::ChronicleBatch { body_json },
-            OutboxSinkKind::ChronicleUdm { secret_ref },
-        ) => {
-            let bearer_token = require_secret(org_secrets, secret_ref)?;
-            deliver_chronicle_udm(&cfg, bearer_token, body_json)
-                .await
-                .map_err(DispatchError::from)
-        }
-        (
-            OutboxDispatchPayload::ElasticBulk { ndjson_body },
-            OutboxSinkKind::ElasticBulk { .. },
-        ) => deliver_elastic_bulk(&cfg, ndjson_body)
-            .await
-            .map_err(DispatchError::from),
-        (
-            OutboxDispatchPayload::SyslogLines { rfc5424_lines },
-            OutboxSinkKind::SyslogRfc5425 { port, use_tls },
-        ) => {
-            let sent = deliver_syslog_rfc5425(
-                &dest.endpoint_url,
-                *port,
-                &cfg.egress,
-                *use_tls,
-                rfc5424_lines,
-            )
-            .await
-            .map_err(DispatchError::from)?;
-            Ok(DeliveryOutcome::Delivered {
-                http_status: 200,
-                bytes_sent: sent,
-            })
-        }
-        (
-            OutboxDispatchPayload::Notification {
-                alert,
-                buttons,
-                quiet,
-                brand_name,
-            },
-            OutboxSinkKind::Notification {
-                channel,
-                routing_key_secret,
-                signing,
-            },
-        ) => {
-            let routing_key = routing_key_secret
-                .as_ref()
-                .map(|secret_ref| require_secret(org_secrets, secret_ref))
-                .transpose()?;
-            let keys = resolve_notification_keys(signing.as_ref(), org_secrets, Timestamp::now())?;
-            let webhook_signing_keys = keys
-                .iter()
-                .map(NotificationSigningKey::as_webhook_key)
-                .collect::<Vec<_>>();
-            let route = NotificationRoute {
-                channel: *channel,
-                endpoint_url: &dest.endpoint_url,
-                routing_key: routing_key.map(String::as_str),
-                webhook_signing_keys: &webhook_signing_keys,
-                quiet_hours_recheck_secs: tuning()?.outbox.quiet_hours_recheck_secs,
+    let manifest = dest.sink_kind.manifest()?;
+    match manifest.transport {
+        Transport::HttpPost => {
+            let codec = manifest.codec.ok_or_else(|| no_codec(&manifest))?;
+            let delivery = HttpDelivery {
+                manifest: &manifest,
+                codec,
+                dest,
+                signing_key,
+                org_secrets,
+                webhook_id,
+                egress,
+                now,
             };
-            dispatch_notification(route, alert, buttons, quiet, brand_name, egress)
-                .await
-                .map_err(DispatchError::from)
+            deliver_http(&delivery, dispatch).await
         }
-        (
-            OutboxDispatchPayload::EmailMessage { message },
-            OutboxSinkKind::SmtpSmartHost { config },
-        ) => {
-            let scoped_secrets = filter_smtp_secrets(&config.auth, org_secrets)?;
-            let mailer = SmtpSmartHostMailer {
-                config: config.clone(),
-                secrets: scoped_secrets,
-                ledger: Arc::clone(mail_ledger),
-                custom_tls_config: None,
-                egress: egress.clone(),
-            };
-            mailer
-                .send_mail(message)
-                .await
-                .map_err(DispatchError::from)?;
-            Ok(DeliveryOutcome::Delivered {
-                http_status: 250,
-                bytes_sent: 1,
-            })
+        Transport::S3Put => {
+            deliver_object(&manifest, dest, org_secrets, dispatch, egress, now).await
         }
-        (
-            OutboxDispatchPayload::ObjectBatch { object_key, ndjson },
-            OutboxSinkKind::ObjectStorage {
-                access_key_id,
-                secret_access_key,
-                region,
-            },
-        ) => {
-            let creds = AwsSigV4Credentials {
-                access_key_id: require_secret(org_secrets, access_key_id)?.clone(),
-                secret_access_key: require_secret(org_secrets, secret_access_key)?.clone(),
-                session_token: None,
-                region: region.clone(),
-                service: S3_SERVICE.to_owned(),
-            };
-            let url = format!("{}/{object_key}", dest.endpoint_url.trim_end_matches('/'));
-            let body = compress_ndjson_zstd_frame(ndjson.as_bytes())?;
-            deliver_s3_sigv4_put(
-                &url,
-                &cfg.egress,
-                &creds,
-                &now.strftime(AMZ_DATE_FORMAT).to_string(),
-                OBJECT_CONTENT_TYPE,
-                body,
-            )
-            .await
-            .map_err(DispatchError::from)
+        Transport::Syslog => deliver_syslog(&manifest, dest, dispatch, egress).await,
+        Transport::Notification => {
+            deliver_notification(&manifest, dest, org_secrets, dispatch, egress).await
         }
-        _ => Err(DispatchError::Permanent(
-            "mismatched outbox payload and sink kind".to_owned(),
-        )),
+        Transport::SmtpSmartHost => {
+            deliver_mail(&manifest, dest, suppressions, org_secrets, dispatch, egress).await
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use grdr_integrations::notifications::PreviousNotificationSigningKey;
+fn no_codec(manifest: &SinkManifest) -> DispatchError {
+    DispatchError::Permanent(format!("sink kind `{}` declares no codec", manifest.kind))
+}
 
-    use super::*;
+fn missing_setting(manifest: &SinkManifest, name: &str) -> DispatchError {
+    DispatchError::Permanent(format!(
+        "a `{}` destination needs the `{name}` setting",
+        manifest.kind
+    ))
+}
 
-    #[test]
-    fn rotation_uses_only_active_signing_references() {
-        let timestamp = Timestamp::UNIX_EPOCH;
-        let signing = NotificationSigningKeys {
-            primary: NotificationSigningKeyRef {
-                scheme: WebhookSigningScheme::V1HmacSha256,
-                secret_ref: SecretRef {
-                    key: "current".to_owned(),
-                    store: "keystore".to_owned(),
-                },
-            },
-            previous: Some(PreviousNotificationSigningKey {
-                key: NotificationSigningKeyRef {
-                    scheme: WebhookSigningScheme::V1aEd25519,
-                    secret_ref: SecretRef {
-                        key: "previous".to_owned(),
-                        store: "keystore".to_owned(),
-                    },
-                },
-                expires_at: timestamp,
-            }),
-        };
-        let mut secrets = BTreeMap::from([(
-            "current".to_owned(),
-            format!("whsec_{}", STANDARD.encode(b"current test key")),
-        )]);
-        assert!(matches!(
-            resolve_notification_keys(Some(&signing), &secrets, timestamp),
-            Err(DispatchError::SecretUnresolved(_))
-        ));
-        secrets.insert(
-            "previous".to_owned(),
-            SigningKeypair::from_seed([7; 32]).seed_b64(),
-        );
-        let resolved =
-            resolve_notification_keys(Some(&signing), &secrets, timestamp).expect("overlap");
-        assert!(matches!(
-            resolved.as_slice(),
-            [
-                NotificationSigningKey::HmacSha256(_),
-                NotificationSigningKey::Ed25519(_),
-            ]
-        ));
+async fn deliver_object(
+    manifest: &SinkManifest,
+    dest: &OutboxDestinationSpec,
+    org_secrets: &BTreeMap<String, String>,
+    dispatch: &OutboxDispatchPayload,
+    egress: &EgressPolicy,
+    now: Timestamp,
+) -> Result<DeliveryOutcome, DispatchError> {
+    let (
+        OutboxDispatchPayload::ObjectBatch { object_key, ndjson },
+        SinkAuth::AwsSigv4 {
+            access_key_id,
+            secret_access_key,
+            region,
+        },
+    ) = (dispatch, &dest.sink_kind.auth)
+    else {
+        return Err(mismatch(manifest));
+    };
+    let creds = AwsSigV4Credentials {
+        access_key_id: require_secret(org_secrets, access_key_id)?.clone(),
+        secret_access_key: require_secret(org_secrets, secret_access_key)?.clone(),
+        session_token: None,
+        region: region.clone(),
+        service: S3_SERVICE.to_owned(),
+    };
+    let url = format!("{}/{object_key}", dest.endpoint_url.trim_end_matches('/'));
+    let body = compress_ndjson_zstd_frame(ndjson.as_bytes())?;
+    deliver_s3_sigv4_put(
+        &url,
+        egress,
+        &creds,
+        &now.strftime(AMZ_DATE_FORMAT).to_string(),
+        OBJECT_CONTENT_TYPE,
+        body,
+    )
+    .await
+    .map_err(DispatchError::from)
+}
 
-        secrets.remove("previous");
-        let later = Timestamp::from_second(1).expect("past overlap");
-        let resolved = resolve_notification_keys(Some(&signing), &secrets, later)
-            .expect("no previous key needed");
-        assert!(matches!(
-            resolved.as_slice(),
-            [NotificationSigningKey::HmacSha256(_)]
-        ));
+async fn deliver_syslog(
+    manifest: &SinkManifest,
+    dest: &OutboxDestinationSpec,
+    dispatch: &OutboxDispatchPayload,
+    egress: &EgressPolicy,
+) -> Result<DeliveryOutcome, DispatchError> {
+    let OutboxDispatchPayload::SyslogLines { rfc5424_lines } = dispatch else {
+        return Err(mismatch(manifest));
+    };
+    let settings = &dest.sink_kind.settings;
+    let port = settings
+        .port
+        .ok_or_else(|| missing_setting(manifest, "port"))?;
+    let use_tls = settings
+        .use_tls
+        .ok_or_else(|| missing_setting(manifest, "use_tls"))?;
+    let sent =
+        deliver_syslog_rfc5425(&dest.endpoint_url, port, egress, use_tls, rfc5424_lines).await?;
+    Ok(DeliveryOutcome::Delivered {
+        http_status: 200,
+        bytes_sent: sent,
+    })
+}
 
-        secrets.insert("current".to_owned(), "invalid material".to_owned());
-        assert!(matches!(
-            resolve_notification_keys(Some(&signing), &secrets, later),
-            Err(DispatchError::Permanent(_))
-        ));
-    }
+async fn deliver_notification(
+    manifest: &SinkManifest,
+    dest: &OutboxDestinationSpec,
+    org_secrets: &BTreeMap<String, String>,
+    dispatch: &OutboxDispatchPayload,
+    egress: &EgressPolicy,
+) -> Result<DeliveryOutcome, DispatchError> {
+    let OutboxDispatchPayload::Notification {
+        alert,
+        buttons,
+        quiet,
+        brand_name,
+    } = dispatch
+    else {
+        return Err(mismatch(manifest));
+    };
+    let settings = &dest.sink_kind.settings;
+    let channel = settings
+        .channel
+        .ok_or_else(|| missing_setting(manifest, "channel"))?;
+    let routing_key = settings
+        .routing_key_secret
+        .as_ref()
+        .map(|secret_ref| require_secret(org_secrets, secret_ref))
+        .transpose()?;
+    let keys = resolve_signing_keys(settings.signing.as_ref(), org_secrets, Timestamp::now())?;
+    let webhook_signing_keys = keys
+        .iter()
+        .map(ResolvedSigningKey::as_webhook_key)
+        .collect::<Vec<_>>();
+    let route = NotificationRoute {
+        channel,
+        endpoint_url: &dest.endpoint_url,
+        routing_key: routing_key.map(String::as_str),
+        webhook_signing_keys: &webhook_signing_keys,
+        quiet_hours_recheck_secs: tuning()?.outbox.quiet_hours_recheck_secs,
+    };
+    dispatch_notification(route, alert, buttons, quiet, brand_name, egress)
+        .await
+        .map_err(DispatchError::from)
+}
+
+async fn deliver_mail(
+    manifest: &SinkManifest,
+    dest: &OutboxDestinationSpec,
+    suppressions: &Arc<dyn SuppressionList>,
+    org_secrets: &BTreeMap<String, String>,
+    dispatch: &OutboxDispatchPayload,
+    egress: &EgressPolicy,
+) -> Result<DeliveryOutcome, DispatchError> {
+    let OutboxDispatchPayload::EmailMessage { message } = dispatch else {
+        return Err(mismatch(manifest));
+    };
+    let config = dest
+        .sink_kind
+        .settings
+        .config
+        .as_ref()
+        .ok_or_else(|| missing_setting(manifest, "config"))?;
+    let mailer = SmtpSmartHostMailer {
+        config: config.clone(),
+        secrets: filter_smtp_secrets(&config.auth, org_secrets)?,
+        suppressions: Arc::clone(suppressions),
+        custom_tls_config: None,
+        egress: egress.clone(),
+    };
+    mailer.send_mail(message).await?;
+    Ok(DeliveryOutcome::Delivered {
+        http_status: 250,
+        bytes_sent: 1,
+    })
 }

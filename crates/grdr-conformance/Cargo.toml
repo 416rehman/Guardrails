@@ -28,6 +28,7 @@ grdr-ports = { workspace = true }
 grdr-sandbox-engine = { workspace = true }
 grdr-schema = { workspace = true }
 grdr-schema-lint = { workspace = true }
+grdr-session-join = { workspace = true }
 grdr-update = { workspace = true }
 jiff = { workspace = true }
 serde = { workspace = true }

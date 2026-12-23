@@ -6,6 +6,8 @@ use jiff::Timestamp;
 
 use super::{CompareOp, FilterError, FilterExpr, FilterFieldSpec, FilterFieldType, FilterValue};
 
+const PRESENCE_OPERAND: &str = "*";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
     Ident(String),
@@ -130,8 +132,9 @@ impl<'a> Parser<'a> {
         };
         self.advance();
 
-        let raw_val = match self.advance() {
-            Some(Token::Ident(s) | Token::Quoted(s)) => s.clone(),
+        let (raw_val, is_quoted) = match self.advance() {
+            Some(Token::Ident(s)) => (s.clone(), false),
+            Some(Token::Quoted(s)) => (s.clone(), true),
             _ => {
                 return Err(FilterError::Syntax(format!(
                     "expected comparison value after '{field}'"
@@ -150,7 +153,7 @@ impl<'a> Parser<'a> {
             return Err(FilterError::UnknownField(field));
         };
 
-        let typed = parse_typed_value(&field, spec.ty, op, &raw_val)?;
+        let typed = parse_typed_value(&field, spec.ty, op, &raw_val, is_quoted)?;
         Ok(FilterExpr::Compare {
             field,
             op,
@@ -202,6 +205,7 @@ fn parse_typed_value(
     ty: FilterFieldType,
     op: CompareOp,
     raw: &str,
+    is_quoted: bool,
 ) -> Result<FilterValue, FilterError> {
     match ty {
         FilterFieldType::Text => Ok(FilterValue::Text(raw.to_string())),
@@ -237,7 +241,23 @@ fn parse_typed_value(
                 field: field.into(),
                 expected: "RFC 3339 timestamp",
             }),
-        FilterFieldType::Enum(table) => {
+        FilterFieldType::EnumSet(_) | FilterFieldType::TextSet
+            if op == CompareOp::Has && !is_quoted && raw == PRESENCE_OPERAND =>
+        {
+            Ok(FilterValue::Present)
+        }
+        FilterFieldType::TextSet => {
+            if !matches!(op, CompareOp::Eq | CompareOp::Ne | CompareOp::Has)
+                || (op != CompareOp::Has && !is_quoted && raw == PRESENCE_OPERAND)
+            {
+                return Err(FilterError::TypeMismatch {
+                    field: field.into(),
+                    expected: "set membership or equality",
+                });
+            }
+            Ok(FilterValue::Text(raw.to_string()))
+        }
+        FilterFieldType::Enum(table) | FilterFieldType::EnumSet(table) => {
             if !matches!(op, CompareOp::Eq | CompareOp::Ne | CompareOp::Has) {
                 return Err(FilterError::TypeMismatch {
                     field: field.into(),

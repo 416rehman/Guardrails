@@ -9,6 +9,7 @@ name: kernel-object
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "bpf/**"
       - "crates/grdr-sensor-linux/**"
@@ -36,6 +37,7 @@ env:
 jobs:
   lint:
     name: Format and lint the kernel programs
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -81,6 +83,7 @@ jobs:
 
   kernel-object:
     name: Build and load on ${{ matrix.arch }}
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:

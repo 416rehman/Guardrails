@@ -3,146 +3,107 @@
 
 //! Dynamic P14 agent artifact route compilation and scan orchestration (`docs/design/05`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
 
 use jiff::Timestamp;
 
-use grdr_model::{ArtifactEntry, ArtifactKind, ArtifactScope, LocationRoots};
+use grdr_model::{ArtifactEntry, ArtifactKind, ArtifactScope, CodedError, LocationRoots};
 use grdr_ports::{LocalFsPort, validate_safe_rel_path};
 
-use crate::artifacts_scan::{ArtifactRouteSpec, RouteScanMode, scan_route_set};
-use crate::catalogue::AgentCatalogue;
+use crate::artifact_tables::{kind_row, scope_row};
+use crate::artifacts_scan::{ArtifactRouteSpec, ScanContext, scan_route_set};
+use crate::catalogue::{AgentCatalogue, ArtifactRoute, ArtifactRouteMode};
+use crate::inspection_pack::InspectionPack;
+use crate::resolved_set::ResolvedSet;
 
-static EMBEDDED_ARTIFACT_CATALOGUE: OnceLock<Option<AgentCatalogue>> = OnceLock::new();
+const WORKSPACE_PREFIX: &str = "$WORKSPACE/";
 
-fn push_template_route(
-    specs: &mut BTreeMap<(u8, String, u8), ArtifactRouteSpec>,
-    template: &str,
+static EMBEDDED_ARTIFACT_CATALOGUE: OnceLock<Result<AgentCatalogue, CodedError>> = OnceLock::new();
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum ModeKey {
+    SkillDirs,
+    PluginDirs,
+    Files(String),
+    File,
+}
+
+type RouteKey = (usize, String, usize, ModeKey);
+
+impl ModeKey {
+    fn from_mode(mode: &ArtifactRouteMode) -> Self {
+        match mode {
+            ArtifactRouteMode::SkillDirs => Self::SkillDirs,
+            ArtifactRouteMode::PluginDirs => Self::PluginDirs,
+            ArtifactRouteMode::Files { extension } => Self::Files(extension.to_ascii_lowercase()),
+            ArtifactRouteMode::File => Self::File,
+        }
+    }
+}
+
+fn push_route(
+    specs: &mut BTreeMap<RouteKey, ArtifactRouteSpec>,
+    route: &ArtifactRoute,
     kind: ArtifactKind,
     agent_name: &str,
-    dir_mode: RouteScanMode,
 ) {
-    if validate_safe_rel_path(template, true, false, false).is_err() {
+    if validate_safe_rel_path(&route.path, true, false, false).is_err() {
         return;
     }
-    let (scope, rel) = if let Some(rest) = template.strip_prefix("$WORKSPACE/") {
+    let (scope, rel) = if let Some(rest) = route.path.strip_prefix(WORKSPACE_PREFIX) {
         (ArtifactScope::Workspace, rest.trim_end_matches('/'))
     } else {
-        (ArtifactScope::User, template.trim_end_matches('/'))
+        (ArtifactScope::User, route.path.trim_end_matches('/'))
     };
     if rel.is_empty() {
         return;
     }
-    let scope_rank = match scope {
-        ArtifactScope::User => 0,
-        ArtifactScope::Workspace => 1,
-        ArtifactScope::Managed => 2,
+    let (Some((scope_rank, _)), Some((kind_rank, _))) = (scope_row(scope), kind_row(kind)) else {
+        return;
     };
-    let kind_rank = match kind {
-        ArtifactKind::Skill => 0,
-        ArtifactKind::Plugin => 1,
-        ArtifactKind::Rule => 2,
-        ArtifactKind::Command => 3,
-        ArtifactKind::Subagent => 4,
-        ArtifactKind::Other => 5,
-    };
-    let mode = if kind == ArtifactKind::Rule && rel.ends_with(".cursor/rules") {
-        RouteScanMode::CursorRuleFiles
-    } else if kind == ArtifactKind::Rule
-        && (rel.ends_with(".md")
-            || rel.ends_with(".yml")
-            || rel.ends_with(".yaml")
-            || rel.contains("rules") && rel.rsplit('/').next().is_some_and(|n| n.starts_with('.')))
-    {
-        RouteScanMode::SingleFile
-    } else {
-        dir_mode
-    };
-    let key = (scope_rank, rel.to_owned(), kind_rank);
-    match specs.get_mut(&key) {
-        Some(existing) if existing.source_agent != agent_name => {
-            existing.source_agent = "Shared".into();
-        }
-        None => {
-            specs.insert(
-                key,
-                ArtifactRouteSpec {
-                    relative_path: rel.to_owned(),
-                    kind,
-                    scope,
-                    source_agent: agent_name.to_owned(),
-                    mode,
-                },
-            );
-        }
-        _ => {}
-    }
+    let key = (
+        scope_rank,
+        rel.to_owned(),
+        kind_rank,
+        ModeKey::from_mode(&route.mode),
+    );
+    specs
+        .entry(key)
+        .or_insert_with(|| ArtifactRouteSpec {
+            relative_path: rel.to_owned(),
+            kind,
+            scope,
+            source_agents: BTreeSet::new(),
+            mode: route.mode.clone(),
+        })
+        .source_agents
+        .insert(agent_name.to_owned());
 }
 
-fn build_routes_from_catalogue(
+pub(crate) fn build_routes_from_catalogue(
     catalogue: &AgentCatalogue,
 ) -> (Vec<ArtifactRouteSpec>, Vec<ArtifactRouteSpec>) {
     let mut specs = BTreeMap::new();
     for agent in catalogue.agents() {
         let art = &agent.routes.artifacts;
-        for tmpl in &art.skills {
-            push_template_route(
-                &mut specs,
-                tmpl,
-                ArtifactKind::Skill,
-                &agent.name,
-                RouteScanMode::SkillDirs,
-            );
-        }
-        for tmpl in &art.plugins {
-            push_template_route(
-                &mut specs,
-                tmpl,
-                ArtifactKind::Plugin,
-                &agent.name,
-                RouteScanMode::PluginDirs,
-            );
-        }
-        for tmpl in &art.rules {
-            push_template_route(
-                &mut specs,
-                tmpl,
-                ArtifactKind::Rule,
-                &agent.name,
-                RouteScanMode::MarkdownFiles,
-            );
-        }
-        for tmpl in &art.commands {
-            push_template_route(
-                &mut specs,
-                tmpl,
-                ArtifactKind::Command,
-                &agent.name,
-                RouteScanMode::MarkdownFiles,
-            );
-        }
-        for tmpl in &art.subagents {
-            push_template_route(
-                &mut specs,
-                tmpl,
-                ArtifactKind::Subagent,
-                &agent.name,
-                RouteScanMode::MarkdownFiles,
-            );
+        let sections = [
+            (ArtifactKind::Skill, &art.skills),
+            (ArtifactKind::Plugin, &art.plugins),
+            (ArtifactKind::Rule, &art.rules),
+            (ArtifactKind::Command, &art.commands),
+            (ArtifactKind::Subagent, &art.subagents),
+        ];
+        for (kind, routes) in sections {
+            for route in routes {
+                push_route(&mut specs, route, kind, &agent.name);
+            }
         }
     }
-    let mut home_routes = Vec::new();
-    let mut ws_routes = Vec::new();
-    for spec in specs.into_values() {
-        if spec.scope == ArtifactScope::User {
-            home_routes.push(spec);
-        } else {
-            ws_routes.push(spec);
-        }
-    }
-    (home_routes, ws_routes)
+    specs
+        .into_values()
+        .partition(|spec| spec.scope == ArtifactScope::User)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -156,14 +117,25 @@ pub fn scan_artifacts_for_roots(
     scanned_paths: &mut Vec<String>,
     warnings: &mut Vec<String>,
 ) -> Vec<ArtifactEntry> {
-    let Some(catalogue) = EMBEDDED_ARTIFACT_CATALOGUE
-        .get_or_init(|| AgentCatalogue::embedded().ok())
-        .as_ref()
-    else {
-        return Vec::new();
+    let catalogue = match EMBEDDED_ARTIFACT_CATALOGUE.get_or_init(AgentCatalogue::embedded) {
+        Ok(catalogue) => catalogue,
+        Err(err) => {
+            warnings.push(format!("Embedded agent catalogue unavailable: {err}"));
+            return Vec::new();
+        }
+    };
+    let inspection = match InspectionPack::embedded() {
+        Ok(pack) => pack,
+        Err(err) => {
+            warnings.push(format!(
+                "Embedded artifact-inspection pack unavailable: {err}"
+            ));
+            return Vec::new();
+        }
     };
     scan_artifacts_for_roots_with_catalogue(
         catalogue,
+        inspection,
         device_name,
         home,
         workspace,
@@ -178,6 +150,7 @@ pub fn scan_artifacts_for_roots(
 #[allow(clippy::too_many_arguments)]
 pub fn scan_artifacts_for_roots_with_catalogue(
     catalogue: &AgentCatalogue,
+    inspection: &InspectionPack,
     device_name: &str,
     home: Option<&Path>,
     workspace: Option<&Path>,
@@ -188,35 +161,22 @@ pub fn scan_artifacts_for_roots_with_catalogue(
     warnings: &mut Vec<String>,
 ) -> Vec<ArtifactEntry> {
     let (home_routes, ws_routes) = build_routes_from_catalogue(catalogue);
-    let mut entries = Vec::new();
-    if let Some(root) = home {
-        scan_route_set(
-            root,
-            &home_routes,
-            roots,
-            device_name,
-            now,
-            fs,
-            scanned_paths,
-            warnings,
-            &mut entries,
-        );
+    let ctx = ScanContext {
+        inspection,
+        device_name,
+        now,
+        fs,
+        roots,
+    };
+    let mut found = ResolvedSet::default();
+    for (root, routes) in [(home, &home_routes), (workspace, &ws_routes)] {
+        if let Some(root) = root {
+            scan_route_set(root, routes, &ctx, scanned_paths, warnings, &mut found);
+        }
     }
-    if let Some(ws) = workspace {
-        scan_route_set(
-            ws,
-            &ws_routes,
-            roots,
-            device_name,
-            now,
-            fs,
-            scanned_paths,
-            warnings,
-            &mut entries,
-        );
-    }
-    entries.sort_by(|a, b| a.id.cmp(&b.id));
-    entries.dedup_by(|a, b| a.id == b.id);
+    let mut entries = found.into_entries();
+    entries
+        .sort_by(|a, b| (a.kind, a.scope, &a.name, &a.id).cmp(&(b.kind, b.scope, &b.name, &b.id)));
     entries
 }
 
@@ -224,10 +184,14 @@ pub fn scan_artifacts_for_roots_with_catalogue(
 mod tests {
     use super::*;
     use crate::test_fs::TestLocalFs;
-    use grdr_model::{ArtifactRiskFlag, default_inventory_privacy};
+    use grdr_model::default_inventory_privacy;
     use std::{env, fs};
 
     const TEST_KEY: &[u8] = b"artifact-scan-test-key-0123456789";
+
+    fn has_rule(entry: &ArtifactEntry, rule_id: &str) -> bool {
+        entry.risk_signals.iter().any(|s| s.rule_id == rule_id)
+    }
 
     #[test]
     fn scans_skills_rules_and_flags_risks_with_merkle_drift() {
@@ -277,12 +241,8 @@ mod tests {
             .iter()
             .find(|a| a.kind == ArtifactKind::Skill && a.name == "deploy-helper")
             .unwrap();
-        assert!(skill.risk_flags.contains(&ArtifactRiskFlag::HasScripts));
-        assert!(
-            skill
-                .risk_flags
-                .contains(&ArtifactRiskFlag::RequestsBroadTools)
-        );
+        assert!(has_rule(skill, "has-scripts"));
+        assert!(has_rule(skill, "requests-broad-tools"));
         assert_eq!(skill.file_count, 2);
         assert_eq!(skill.path, "$HOME/.claude/skills/deploy-helper");
 
@@ -290,22 +250,7 @@ mod tests {
             .iter()
             .find(|a| a.kind == ArtifactKind::Rule && a.name == "security")
             .unwrap();
-        assert!(
-            cursor_rule
-                .risk_flags
-                .contains(&ArtifactRiskFlag::BidiObfuscation)
-        );
-        assert!(
-            first
-                .iter()
-                .any(|a| a.kind == ArtifactKind::Command && a.name == "ship")
-        );
-        assert!(
-            first
-                .iter()
-                .any(|a| a.kind == ArtifactKind::Rule && a.name == "AGENTS.md")
-        );
-
+        assert!(has_rule(cursor_rule, "bidi-obfuscation"));
         let command = first
             .iter()
             .find(|a| a.kind == ArtifactKind::Command && a.name == "ship")
@@ -315,6 +260,11 @@ mod tests {
         for entry in &first {
             assert!(rules.parse(&entry.path).is_some(), "{}", entry.path);
         }
+        assert!(
+            first
+                .iter()
+                .any(|a| a.kind == ArtifactKind::Rule && a.name == "AGENTS.md")
+        );
 
         let initial_digest = skill.content_digest.clone();
         fs::write(skill_dir.join("run.sh"), "#!/bin/sh\necho changed\n").unwrap();

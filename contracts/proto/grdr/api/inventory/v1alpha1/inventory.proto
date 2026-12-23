@@ -33,7 +33,7 @@ message InstallerSpec {
 
 // Endpoint enrolment deployment key metadata (never carries plaintext secret after creation).
 message DeploymentKey {
-  reserved 900 to 999;
+  reserved 4, 900 to 999;
 
   // Unique deployment key identifier.
   string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
@@ -41,8 +41,6 @@ message DeploymentKey {
   string label = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Redacted token preview prefix.
   string token_preview = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Assigned daemon install profile.
-  string install_profile = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Rollout wave name.
   string wave = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Maximum permitted enrolments.
@@ -61,6 +59,8 @@ message DeploymentKey {
   bool requires_approval = 12 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Who can read the activity of machines that join with this key, shown to the person joining.
   repeated string readers = 13 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Install profile given to machines that join with this key.
+  grdr.common.v1alpha1.InstallProfile install_profile = 14 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
 }
 
 // Local OTLP telemetry fanout status and configuration.
@@ -235,6 +235,17 @@ message DeviceCheckinRequest {
   optional ServerTlsReport server_tls = 15 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // The machine is leaving; the server records it and its reply releases the machine.
   bool leaving = 16 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Set when the agents, MCP servers and artifacts hold only what changed since the inventory the server last held for this device. Unset: they are the whole inventory.
+  optional InventoryDelta inventory_delta = 17 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+}
+
+// What a check-in changed in a device's inventory, so an unchanged rescan sends no item bodies.
+message InventoryDelta {
+  // Keys of the items that no longer exist on the endpoint.
+  repeated string removed_item_keys = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // SHA-256 (hex) digest of the endpoint's whole inventory after this change; the server refuses the merge when its result hashes differently.
+  string inventory_digest = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
 }
 
 // The server certificate keys an endpoint accepts, reported in every check-in.
@@ -315,15 +326,17 @@ message DeviceCheckinResponse {
   repeated string tls_pins = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // The machine's enrolment as the server records it.
   DeviceEnrolment enrolment = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Signed organisation threat-intelligence packs delivered to this device.
+  repeated grdr.common.v1alpha1.SignedOrgIntelPack org_intel_packs = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
 // Discovered agent view paired with owning device metadata for flat fleet queries.
 message AgentInventoryItem {
   // Owning device identifier.
-  string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL, (grdr.common.v1alpha1.filterable) = true];
   // Owning device hostname.
-  string device_name = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
+  string device_name = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.filterable) = true, (grdr.common.v1alpha1.sealable) = true];
   // Discovered agent details.
   grdr.common.v1alpha1.DiscoveredAgent agent = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
@@ -356,9 +369,9 @@ message ListAgentsResponse {
 // Discovered MCP server paired with owning device metadata.
 message McpInventoryItem {
   // Owning device identifier.
-  string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL, (grdr.common.v1alpha1.filterable) = true];
   // Owning device hostname.
-  string device_name = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
+  string device_name = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.filterable) = true, (grdr.common.v1alpha1.sealable) = true];
   // Discovered MCP server details.
   grdr.common.v1alpha1.McpServerEntry server = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
@@ -412,6 +425,54 @@ message ListArtifactsResponse {
   reserved 900 to 999;
 }
 
+// Request for GetInventorySummary.
+message GetInventorySummaryRequest {
+  reserved 900 to 999;
+}
+
+// How many discovered agents belong to one agent harness kind.
+message AgentKindCount {
+  // Agent harness family kind, in the spelling first seen.
+  string kind = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Agents of this kind across all devices.
+  uint64 count = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Fleet-wide inventory totals for the caller's organisation, counted over every machine and
+// independent of any list filter or page.
+message GetInventorySummaryResponse {
+  // Enrolled devices.
+  uint64 device_count = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Devices that checked in recently.
+  uint64 online_device_count = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Discovered agents across all devices.
+  uint64 agent_count = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Agents with no hook installed and no containment boundary.
+  uint64 agent_discovery_only_count = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Agents with a hook installed and no containment boundary.
+  uint64 agent_hook_count = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Agents running inside a containment boundary (AL3 or AL4).
+  uint64 agent_sandboxed_count = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Discovered MCP servers across all devices.
+  uint64 mcp_server_count = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // MCP servers pinned to an approved digest or manifest.
+  uint64 mcp_pinned_count = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // MCP servers reached over the stdio transport.
+  uint64 mcp_stdio_count = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Discovered skills, rules, plugins, commands and subagents.
+  uint64 artifact_count = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Artifacts carrying at least one risk flag.
+  uint64 artifact_flagged_count = 11 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Artifacts pinned by policy or digest.
+  uint64 artifact_pinned_count = 12 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Agent harness kinds with their agent counts, most common first.
+  repeated AgentKindCount agent_kinds = 13 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Revision and ETag metadata.
+  grdr.common.v1alpha1.RevisionMeta revision = 14 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
 // Request for GetConnectConfig.
 message GetConnectConfigRequest {}
 
@@ -448,8 +509,6 @@ message CreateDeploymentKeyRequest {
   string label = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Target deployment wave name.
   string wave = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Assigned install profile.
-  string install_profile = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Maximum permitted uses.
   uint32 max_uses = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Validity duration in days.
@@ -458,7 +517,9 @@ message CreateDeploymentKeyRequest {
   bool requires_approval = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Who can read the activity of machines that join with this key.
   repeated string readers = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  reserved 900 to 999;
+  // Install profile for machines that join with this key; the server default applies when unspecified.
+  grdr.common.v1alpha1.InstallProfile install_profile = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 3, 900 to 999;
 }
 
 // Response for CreateDeploymentKey.
@@ -591,6 +652,38 @@ message CheckIntegrationReadinessResponse {
   reserved 900 to 999;
 }
 
+// An email address the organisation's alerts no longer reach after a bounce or complaint.
+message SuppressedAddress {
+  reserved 900 to 999;
+
+  // The email address, in lower case.
+  string address = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
+  // Why the address is listed: `bounced` or `complained`.
+  string reason = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 timestamp of when the address was listed.
+  string suppressed_at = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+}
+
+// Request for ListSuppressedAddresses.
+message ListSuppressedAddressesRequest {}
+
+// Response for ListSuppressedAddresses.
+message ListSuppressedAddressesResponse {
+  // Addresses the organisation's alerts no longer reach, in address order.
+  repeated SuppressedAddress addresses = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for DeleteSuppressedAddress.
+message DeleteSuppressedAddressRequest {
+  // The address to try again.
+  string address = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
+  reserved 900 to 999;
+}
+
+// Response for DeleteSuppressedAddress.
+message DeleteSuppressedAddressResponse {}
+
 // Fleet inventory, endpoint enrolment, deployment keys, MDM rendering, and integrations.
 service InventoryService {
   // Lists enrolled devices with keyset pagination and AIP-160 filters.
@@ -698,6 +791,15 @@ service InventoryService {
     option (grdr.common.v1alpha1.mcp_exposed) = true;
   }
 
+  // Returns fleet-wide device, agent, MCP server and artifact totals, with the agent protection breakdown.
+  rpc GetInventorySummary(GetInventorySummaryRequest) returns (GetInventorySummaryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.permission) = "inventory.read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
   // Returns endpoint onboarding installers, deployment keys, OTLP fanout, and integrations.
   rpc GetConnectConfig(GetConnectConfigRequest) returns (GetConnectConfigResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
@@ -713,6 +815,7 @@ service InventoryService {
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.no_store) = true;
   }
 
   // Revokes an active enrolment deployment key.
@@ -744,6 +847,23 @@ service InventoryService {
 
   // Runs live readiness probes for a configured integration.
   rpc CheckIntegrationReadiness(CheckIntegrationReadinessRequest) returns (CheckIntegrationReadinessResponse) {
+    option (grdr.common.v1alpha1.permission) = "integration.write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Lists the email addresses the organisation's alerts no longer reach after a bounce or complaint.
+  rpc ListSuppressedAddresses(ListSuppressedAddressesRequest) returns (ListSuppressedAddressesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.permission) = "integration.read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Takes an address off the suppression list so alerts are sent to it again.
+  rpc DeleteSuppressedAddress(DeleteSuppressedAddressRequest) returns (DeleteSuppressedAddressResponse) {
     option (grdr.common.v1alpha1.permission) = "integration.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;

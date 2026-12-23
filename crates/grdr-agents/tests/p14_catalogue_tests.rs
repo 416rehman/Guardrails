@@ -9,10 +9,10 @@ use jiff::Timestamp;
 
 use grdr_agents::{
     AgentCatalogue, AgentDeclaration, BuildingBlockCatalogue, CanaryStatus, DiffState, DriftKind,
-    FourPassDiscoveryInput, HookHealthState, HookInstallState, HookTargetKind, InstallOutcome,
-    MdmTemplateFormat, ObservedAgentState, PresenceState, WindowsProcessEntry, build_agent_bom,
-    classify_process_entry_with_catalogue, discover_four_pass, discover_from_roots,
-    dry_run_hook_diff, install_hook_in_state_dir, install_hook_with_catalogue,
+    FourPassDiscoveryInput, HookHealthState, HookInstallState, HookTargetKind, InspectionPack,
+    InstallOutcome, MdmTemplateFormat, ObservedAgentState, PresenceState, WindowsProcessEntry,
+    build_agent_bom, classify_process_entry_with_catalogue, discover_four_pass,
+    discover_from_roots, dry_run_hook_diff, install_hook_in_state_dir, install_hook_with_catalogue,
     parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect, reconcile_inventory_diff,
     recorded_hook_command, render_mdm_snippet, scan_artifacts_for_roots_with_catalogue,
     uninstall_hook_in_state_dir, uninstall_hook_with_catalogue, verify_hook_canary,
@@ -207,7 +207,8 @@ routes:
   artifacts:
     skills: [.novabot/skills]
     plugins: []
-    rules: [$WORKSPACE/NOVABOT.md]
+    rules:
+      - {path: $WORKSPACE/NOVABOT.md, mode: file}
     commands: []
     subagents: []
     transcripts: []
@@ -215,6 +216,9 @@ routes:
 hook:
   supported: true
   response_format: hook-specific-output
+  observe_response:
+    stdout: ""
+    exit_code: 0
   default_event: PreToolUse
   config_rel: .novabot/hooks.json
   config_format: json
@@ -349,9 +353,11 @@ hook:
         fs: &TestFs,
         catalogue: &custom_cat,
         blocks: &blocks,
+        inspection: InspectionPack::embedded().unwrap(),
         processes: &procs,
         observations: &obs,
         declarations: &decl,
+        process_facts: &Default::default(),
     });
     let agent = four_pass
         .report
@@ -399,6 +405,7 @@ hook:
     let mut warnings = Vec::new();
     let arts = scan_artifacts_for_roots_with_catalogue(
         &custom_cat,
+        InspectionPack::embedded().unwrap(),
         "dev-win",
         Some(&home),
         Some(&ws),
@@ -418,23 +425,35 @@ hook:
 fn hook_install_refuses_agents_with_no_hook_format_and_status_reports_it() {
     let root = std::env::temp_dir().join(format!("grdr-no-format-{}", uuid::Uuid::now_v7()));
     let state_dir = root.join(".local/state/grdr");
-    for agent_name in ["roo-code", "pi", "amazon-q"] {
-        let target = HookTargetKind::from_name(agent_name).unwrap();
-        let err = install_hook_in_state_dir(
-            target.clone(),
-            &root,
-            &state_dir,
-            "grdr-hook",
-            true,
-            &TestFs,
-        )
-        .unwrap_err();
-        assert!(err.starts_with("GRDR-AGENTS-0008:"), "{err}");
-        assert!(err.contains(agent_name), "{err}");
-        let st = grdr_agents::hook_status(target, &root, "grdr-hook", &TestFs).unwrap();
-        assert_eq!(st.state, HookInstallState::NoHookFormat);
-        assert_eq!(st.health, HookHealthState::NoHookFormat);
-    }
+    let catalogue = AgentCatalogue::from_agent_yamls([r#"schema: grdr.catalogue/v1alpha1
+id: formatless-agent
+name: FormatlessAgent
+routes:
+  state_dirs: [.formatless]
+hook:
+  supported: true
+  config_rel: .formatless/hooks.json
+  events: [PreToolUse]
+"#])
+    .unwrap();
+    let target = HookTargetKind::from_name_with_catalogue("formatless-agent", &catalogue).unwrap();
+    let err = install_hook_with_catalogue(
+        &target,
+        &root,
+        &state_dir,
+        "grdr-hook",
+        true,
+        &catalogue,
+        &TestFs,
+    )
+    .unwrap_err();
+    assert!(err.starts_with("GRDR-AGENTS-0008:"), "{err}");
+    assert!(err.contains("formatless-agent"), "{err}");
+    let st =
+        grdr_agents::hook_status_with_catalogue(&target, &root, "grdr-hook", &catalogue, &TestFs)
+            .unwrap();
+    assert_eq!(st.state, HookInstallState::NoHookFormat);
+    assert_eq!(st.health, HookHealthState::NoHookFormat);
     assert!(!root.exists(), "a refused install must write nothing");
 }
 
@@ -451,12 +470,21 @@ fn hook_install_reports_a_timeout_rounded_to_the_agents_unit() {
         &TestFs,
     )
     .unwrap();
-    let rounding = dry
-        .timeout_rounding
-        .expect("claude-code takes whole seconds");
+    assert!(dry.timeout_rounding.is_none());
+    assert!(dry.preview_json.contains("\"timeout\": 5"));
+    let auggie = install_hook_in_state_dir(
+        HookTargetKind::from_name("auggie").unwrap(),
+        &root,
+        &state_dir,
+        "grdr-hook",
+        true,
+        &TestFs,
+    )
+    .unwrap();
+    let rounding = auggie.timeout_rounding.expect("auggie takes whole seconds");
     assert_eq!(rounding.declared_ms, 250);
     assert_eq!(rounding.written_ms, 1000);
-    assert!(dry.preview_json.contains("\"timeout\": 1"));
+    assert!(auggie.preview_json.contains("\"timeout\": 1"));
     let cursor = install_hook_in_state_dir(
         HookTargetKind::Cursor,
         &root,
@@ -483,15 +511,7 @@ fn hook_install_reports_a_timeout_rounded_to_the_agents_unit() {
 fn multi_harness_hook_install_supports_codex_copilot_and_windsurf() {
     let root = std::env::temp_dir().join(format!("grdr-multi-hook-{}", uuid::Uuid::now_v7()));
     let state_dir = root.join(".local/state/grdr");
-    for agent_name in [
-        "codex",
-        "copilot",
-        "windsurf",
-        "cline",
-        "opencode",
-        "kiro",
-        "antigravity",
-    ] {
+    for agent_name in ["codex", "copilot", "windsurf", "antigravity"] {
         let target = HookTargetKind::from_name(agent_name).unwrap();
         let res = install_hook_in_state_dir(
             target.clone(),
@@ -705,6 +725,9 @@ routes:
 hook:
   supported: true
   response_format: hook-specific-output
+  observe_response:
+    stdout: ""
+    exit_code: 0
   default_event: PreToolUse
   config_rel: .customhook/config.json
   root_key: lifecycleHooks
@@ -752,6 +775,9 @@ routes:
 hook:
   supported: true
   response_format: hook-specific-output
+  observe_response:
+    stdout: ""
+    exit_code: 0
   default_event: PreToolUse
   config_rel: .eventbot/hooks.json
   root_key: hooks
@@ -1006,6 +1032,9 @@ routes:
 hook:
   supported: true
   response_format: hook-specific-output
+  observe_response:
+    stdout: ""
+    exit_code: 0
   default_event: PreToolUse
   config_rel: .keydriven/hooks.json
   events: [CustomPreTool]
@@ -1022,7 +1051,7 @@ hook:
     assert_eq!(dyn_attempt.agent_name, "key-driven-agent");
     assert_eq!(dyn_attempt.session_id, "tok-99");
 
-    // MDM snippet respects agent_flag/timeout_unit_secs/entry_name and rejects bad plist_domain.
+    // MDM snippet respects timeout_unit_secs/entry_name and rejects bad plist_domain.
     let mdm_cat = AgentCatalogue::from_agent_yamls([r#"schema: grdr.catalogue/v1alpha1
 id: mdm-flags-agent
 name: MdmFlagsAgent
@@ -1031,6 +1060,9 @@ routes:
 hook:
   supported: true
   response_format: hook-specific-output
+  observe_response:
+    stdout: ""
+    exit_code: 0
   default_event: PreToolUse
   config_rel: .mdmflags/hooks.json
   root_key: lifecycle
@@ -1039,7 +1071,6 @@ hook:
   events: [PreTool]
   timeout_ms: 1500
   timeout_unit_secs: true
-  append_agent_flag: false
   mdm_ids:
     plist_domain: com.example.mdmflags
 "#])
@@ -1061,8 +1092,10 @@ hook:
     }
     let mut mdm_manifest = mdm_cat.resolve("mdm-flags-agent").unwrap().clone();
     let mdm_json = render_mdm_snippet(&mdm_manifest, "/opt/grdr", MdmTemplateFormat::Json).unwrap();
-    assert!(!mdm_json.contains("--agent"));
-    assert!(mdm_json.contains("/opt/grdr --event "), "{mdm_json}");
+    assert!(
+        mdm_json.contains("/opt/grdr --agent mdm-flags-agent --event "),
+        "{mdm_json}"
+    );
     assert!(mdm_json.contains("\"timeout\": 2"));
     assert!(mdm_json.contains("\"name\": \"guardrails-check\""));
     mdm_manifest.hook.mdm_ids.plist_domain = Some("..evil.domain".into());

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeMap;
+
 use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{
     ArtifactEntry, AuditEntry, CheckinRefusal, CodedError, Device, DeviceCheckinRequest,
-    DeviceCheckinResponse, Grant, IdentityMode, KillSwitchState, SignatureStatus,
-    default_inventory_privacy, verify_grant, verify_pack,
+    DeviceCheckinResponse, Grant, IdentityMode, Inventory, InventorySummary, KillSwitchState,
+    SignatureStatus, default_inventory_privacy, verify_grant, verify_pack,
 };
 use jiff::Timestamp;
 use uuid::Uuid;
@@ -20,8 +22,9 @@ use crate::device_auth::EndpointRequest;
 use crate::rpc::check_filter_privacy;
 
 use super::device_admission::unaudited_change;
-use super::device_credentials::{DeviceCredentials, EnrolRollback, forbidden, invalid_proof};
-use super::users::{collect_sorted_artifacts, mask_devices};
+use super::device_credentials::{CredentialStatus, EnrolRollback, forbidden, invalid_proof};
+use super::inventory_merge::stored_inventory;
+use super::users::{collect_enrolled_devices, collect_sorted_artifacts};
 use super::{AppState, StoreData};
 
 const ERROR_CODE_PREFIX: &str = "GRDR-";
@@ -66,6 +69,7 @@ impl AppState {
         req: DeviceCheckinRequest,
         now: Timestamp,
     ) -> Result<DeviceCheckinResponse, CodedError> {
+        self.fleet_signer()?;
         if req.hostname.trim().is_empty() {
             return Err(CodedError::new(
                 CODE_INVALID_INPUT,
@@ -114,14 +118,14 @@ impl AppState {
                 .find(|device| device.id == device_id)
                 .cloned(),
         };
-        let (key, rollback) = if let Some(token) = &endpoint.enrol_token {
-            let (key, rollback) = self.enrol_endpoint(
+        let (key, authoritative_profile, rollback) = if let Some(token) = &endpoint.enrol_token {
+            let (key, profile, rollback) = self.enrol_endpoint(
                 &endpoint.proof,
                 req.device_public_key.as_ref().ok_or_else(invalid_proof)?,
                 token,
                 previous.is_some(),
             )?;
-            (key, Some(rollback))
+            (key, profile, Some(rollback))
         } else {
             let (enrolled_key, _) = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
             if req.device_public_key.as_ref().is_some_and(|reported| {
@@ -132,21 +136,46 @@ impl AppState {
                     "Reported key does not match the enrolled device key.",
                 ));
             }
-            (enrolled_key, None)
+            let profile = self
+                .enrolled_device_profile(&device_id)?
+                .or_else(|| previous.as_ref().map(|d| d.install_profile))
+                .unwrap_or(req.install_profile);
+            (enrolled_key, profile, None)
         };
+        let reported_profile = req.install_profile;
+        let profile_mismatch = reported_profile != authoritative_profile;
 
+        let delta = if endpoint.enrol_token.is_some() {
+            None
+        } else {
+            req.inventory_delta.as_ref()
+        };
+        let Inventory {
+            agents,
+            mcp_servers,
+            artifacts,
+        } = stored_inventory(
+            previous.as_ref(),
+            Inventory {
+                agents: req.agents,
+                mcp_servers: req.mcp_servers,
+                artifacts: req.artifacts,
+            },
+            delta,
+            &self.limits,
+        );
         let device = Device {
             id: device_id.clone(),
             hostname: req.hostname,
             os: req.os,
             arch: req.arch,
-            install_profile: req.install_profile,
+            install_profile: authoritative_profile,
             daemon_version: req.daemon_version,
             online: true,
             hook_effective: req.hook_effective,
-            agents: req.agents,
-            mcp_servers: req.mcp_servers,
-            artifacts: req.artifacts,
+            agents,
+            mcp_servers,
+            artifacts,
             user_id: req.user_id,
             user_display: req.user_display,
             last_seen: now,
@@ -240,6 +269,54 @@ impl AppState {
                     policy_change: None,
                 });
             }
+            let mismatch_summary = format!(
+                "Endpoint {} reported install_profile `{}` but server enforces `{}`; kept server value",
+                device.id,
+                reported_profile.as_str(),
+                authoritative_profile.as_str()
+            );
+            let prior_profile_event = guard.audit.iter().find(|entry| {
+                entry.target == device.id
+                    && matches!(
+                        entry.kind.as_str(),
+                        "device.install_profile_mismatch" | "device.install_profile_restored"
+                    )
+            });
+            if profile_mismatch {
+                let already_reported = prior_profile_event.is_some_and(|entry| {
+                    entry.kind == "device.install_profile_mismatch"
+                        && entry.summary == mismatch_summary
+                });
+                if !already_reported {
+                    audit.push(AuditEntry {
+                        id: format!("aud_{}", Uuid::now_v7().simple()),
+                        timestamp: now,
+                        kind: "device.install_profile_mismatch".into(),
+                        actor: device.id.clone(),
+                        summary: mismatch_summary,
+                        target: device.id.clone(),
+                        org_id: Some(device_org.clone()),
+                        policy_change: None,
+                    });
+                }
+            } else if prior_profile_event
+                .is_some_and(|entry| entry.kind == "device.install_profile_mismatch")
+            {
+                audit.push(AuditEntry {
+                    id: format!("aud_{}", Uuid::now_v7().simple()),
+                    timestamp: now,
+                    kind: "device.install_profile_restored".into(),
+                    actor: device.id.clone(),
+                    summary: format!(
+                        "Endpoint {} now reports install_profile `{}` matching server value",
+                        device.id,
+                        authoritative_profile.as_str()
+                    ),
+                    target: device.id.clone(),
+                    org_id: Some(device_org.clone()),
+                    policy_change: None,
+                });
+            }
             if let Err(err) = self.append_endpoint_audit(&mut guard, &audit) {
                 if let Some(storage) = &self.storage {
                     let _ = match &previous {
@@ -287,6 +364,9 @@ impl AppState {
         {
             tracing::warn!(code = %err.code, message = %err.message, "Could not store which inventory fields a device left out");
         }
+        let org_intel_packs = self
+            .checkin_org_intel_packs(admitted, &device_org, &device.id, now)
+            .await;
         if let Err(err) = self.record_device_tls_pins(&device.id, server_tls.as_ref()) {
             tracing::warn!(code = %err.code, message = %err.message, "Could not store the server certificate keys a device accepts");
         }
@@ -311,6 +391,7 @@ impl AppState {
             trusted_keys,
             tls_pins: self.tls_rotation.published_pins(),
             enrolment: Some(enrolment),
+            org_intel_packs,
         })
     }
 
@@ -376,6 +457,13 @@ impl AppState {
             .collect())
     }
 
+    pub(crate) async fn inventory_summary_in(
+        &self,
+        org_id: &str,
+    ) -> Result<InventorySummary, CodedError> {
+        Ok(InventorySummary::of(&self.devices_in(org_id).await?))
+    }
+
     pub(crate) async fn artifacts_in(
         &self,
         org_id: &str,
@@ -414,6 +502,7 @@ impl AppState {
         mut report: grdr_model::UpdateReport,
         now: Timestamp,
     ) -> Result<grdr_proto::canonical::fleet::ReportUpdateResponse, CodedError> {
+        self.fleet_signer()?;
         let device_id = endpoint.proof.device_id.clone();
         if report.device_id != device_id {
             return Err(forbidden(
@@ -430,8 +519,8 @@ impl AppState {
         let _ = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
         report.reported_at = report.reported_at.min(now);
 
+        let device_org = self.org_for_device_or_credential(&device_id).await?;
         let mut guard = self.inner.write().await;
-        let device_org = guard.org_for_device(&device_id).to_owned();
         let audit = AuditEntry {
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
@@ -506,25 +595,28 @@ impl AppState {
             commands: Vec::new(),
         })
     }
-}
 
-fn collect_enrolled_devices(
-    credentials: &DeviceCredentials,
-    data: &StoreData,
-    org_id: &str,
-) -> (Vec<Device>, IdentityMode) {
-    let identity_mode = data.effective_privacy_for(org_id).identity_mode;
-    let mut devices: Vec<Device> = data
-        .devices
-        .iter()
-        .filter(|device| {
-            credentials
-                .devices
-                .get(&device.id)
-                .is_some_and(|enrolled| enrolled.org_id == org_id)
-        })
-        .cloned()
-        .collect();
-    mask_devices(&mut devices, data, org_id);
-    (devices, identity_mode)
+    /// The measured hook state of every device `org_id` enrolled whose credential is still
+    /// trusted; a revoked or re-enrolling device attests nothing.
+    pub(crate) fn measured_hook_states(
+        &self,
+        store: &StoreData,
+        org_id: &str,
+    ) -> Result<BTreeMap<String, bool>, CodedError> {
+        let credentials = self.credentials()?;
+        Ok(store
+            .devices
+            .iter()
+            .filter(|device| {
+                credentials
+                    .devices
+                    .get(&device.id)
+                    .is_some_and(|credential| {
+                        credential.org_id == org_id
+                            && matches!(credential.status, CredentialStatus::Active)
+                    })
+            })
+            .map(|device| (device.id.clone(), device.hook_effective))
+            .collect())
+    }
 }

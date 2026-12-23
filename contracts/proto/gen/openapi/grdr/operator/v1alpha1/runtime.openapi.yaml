@@ -1334,6 +1334,10 @@ components:
           type: string
           title: detail
           description: Detailed guidance or completion summary.
+        action:
+          type: string
+          title: action
+          description: Route id the step's button opens; empty when the step has no console action.
       title: SetupStep
       additionalProperties: false
       description: Guided setup checklist item on the console overview.
@@ -1584,12 +1588,6 @@ components:
             $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
           title: residency_zones
           description: Data residency zone options.
-        deploymentKeyProfiles:
-          type: array
-          items:
-            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
-          title: deployment_key_profiles
-          description: Deployment key profile options.
       title: ConfigSchemaOptions
       additionalProperties: false
       description: Allowed configuration option catalogues served from defaults.toml.
@@ -1899,9 +1897,10 @@ components:
             type: string
           title: purposes
           description: |-
-            What the key may verify: policy-bundle, grant, receipt, org-intel, checkin-reply,
-             kernel-object, envelope, evidence or model-pack. A name a reader does not know
-             grants nothing, and a key with no purposes is trusted for nothing.
+            What the key may verify: policy-bundle, grant, receipt, org-intel,
+             org-intel-organisation, checkin-reply, kernel-object, envelope, evidence or
+             model-pack. A name a reader does not know grants nothing, and a key with no
+             purposes is trusted for nothing.
       title: TrustedKeyInfo
       additionalProperties: false
       description: Ed25519 trusted verification public key record.

@@ -46,6 +46,7 @@ fn live_hydration_projects_agents_receipts_grants_and_view_states() {
         kill_switch_active: false,
         daemon_degraded_reason: None,
         stale_bundle: Some(false),
+        active_pack_ids: vec!["grdr.essentials".to_owned()],
         spool_backlog: 0,
         receipts_total: 2,
         cluster_cap: 25,
@@ -157,6 +158,7 @@ fn live_hydration_projects_agents_receipts_grants_and_view_states() {
         retry_token: "local-retry-token".to_owned(),
         binding_code: "64c0de".to_owned(),
         click_approval: grdr_model::LocalClickApproval::RequiresHigherGrade,
+        requested_by: grdr_model::RequesterContainment::Contained,
     });
     let _ = reduce(&mut vm, Intent::ApplyLiveSnapshot(Box::new(snapshot)));
     let approval = vm.home.pending_approvals.first().unwrap();
@@ -164,6 +166,10 @@ fn live_hydration_projects_agents_receipts_grants_and_view_states() {
     assert_eq!(approval.receipt_id, "rcpt-1");
     assert_eq!(approval.required_grade, "User presence");
     assert_eq!(approval.expires_at, Some(Timestamp::MAX));
+    assert_eq!(
+        approval.requested_by,
+        grdr_model::RequesterContainment::Contained
+    );
     assert_eq!(vm.tray_vm().pending_count, 1);
 }
 
@@ -178,6 +184,7 @@ fn notifications_coalesce_and_suppress_prompt_duplicates_and_p8_content() {
             reference: "R-1".to_owned(),
             is_shown_in_prompt: false,
             rule_title: "Guard credentials".to_owned(),
+            requested_by: grdr_model::RequesterContainment::Standard,
         },
         NotificationCandidate {
             rule_id: "essentials.cred-store.read".to_owned(),
@@ -187,6 +194,17 @@ fn notifications_coalesce_and_suppress_prompt_duplicates_and_p8_content() {
             reference: "R-2".to_owned(),
             is_shown_in_prompt: false,
             rule_title: "Guard credentials".to_owned(),
+            requested_by: grdr_model::RequesterContainment::Standard,
+        },
+        NotificationCandidate {
+            rule_id: "essentials.cred-store.read".to_owned(),
+            target_digest: "sha256:deadbeef".to_owned(),
+            session_id: "sess-1".to_owned(),
+            kind: NotificationKind::ApprovalWaiting,
+            reference: "R-4".to_owned(),
+            is_shown_in_prompt: false,
+            rule_title: "Guard credentials".to_owned(),
+            requested_by: grdr_model::RequesterContainment::Contained,
         },
         NotificationCandidate {
             rule_id: "essentials.cred-store.read".to_owned(),
@@ -196,12 +214,26 @@ fn notifications_coalesce_and_suppress_prompt_duplicates_and_p8_content() {
             reference: "R-3".to_owned(),
             is_shown_in_prompt: true,
             rule_title: "Guard credentials".to_owned(),
+            requested_by: grdr_model::RequesterContainment::Standard,
         },
     ];
     let coalesced = coalesce_notifications(&items);
-    assert_eq!(coalesced.len(), 1);
-    assert_eq!(coalesced[0].count, 2);
-    assert_eq!(coalesced[0].deep_link, "grdr://approval/R-1");
+    assert_eq!(coalesced.len(), 2);
+    let standard = coalesced
+        .iter()
+        .find(|n| n.reference == "R-1")
+        .expect("standard notification");
+    assert_eq!(standard.count, 2);
+    assert_eq!(standard.deep_link, "grdr://approval/R-1");
+    assert!(!standard.title.starts_with("Sandboxed"));
+    let contained = coalesced
+        .iter()
+        .find(|n| n.reference == "R-4")
+        .expect("contained notification");
+    assert_eq!(contained.count, 1);
+    assert_eq!(contained.deep_link, "grdr://approval/R-4");
+    assert!(contained.title.starts_with("Sandboxed approval waiting"));
+    assert_ne!(standard.coalesce_key, contained.coalesce_key);
 }
 
 #[test]
@@ -335,7 +367,7 @@ fn rollback_failed_effect_restores_optimistic_rule_mode_and_grant() {
             .first_run
             .steps
             .iter()
-            .find(|s| s.id == "turn-on-protection")
+            .find(|s| s.id == "confirm-mode")
             .expect("step")
             .state,
         SetupStepState::Done
@@ -346,14 +378,14 @@ fn rollback_failed_effect_restores_optimistic_rule_mode_and_grant() {
             .first_run
             .steps
             .iter()
-            .find(|s| s.id == "turn-on-protection")
+            .find(|s| s.id == "confirm-mode")
             .expect("step")
             .state,
         prev_fr
             .first_run
             .steps
             .iter()
-            .find(|s| s.id == "turn-on-protection")
+            .find(|s| s.id == "confirm-mode")
             .expect("prev step")
             .state
     );

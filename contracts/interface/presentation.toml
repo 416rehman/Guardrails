@@ -368,24 +368,17 @@ tone = "block"
 
 [[entry]]
 enum = "InstallProfile"
-value = "standard"
-label = "install_profile.standard"
-icon = "security.shield"
-tone = "neutral"
-
-[[entry]]
-enum = "InstallProfile"
-value = "enforced"
-label = "install_profile.enforced"
+value = "protected"
+label = "install_profile.protected"
 icon = "assurance.al4"
 tone = "success"
 
 [[entry]]
 enum = "InstallProfile"
-value = "watch"
-label = "install_profile.watch"
-icon = "mode.watch"
-tone = "info"
+value = "user"
+label = "install_profile.user"
+icon = "security.shield"
+tone = "neutral"
 
 [[entry]]
 enum = "BrowserDlpClass"
@@ -470,34 +463,6 @@ value = "managed"
 label = "artifact.scope.managed"
 icon = "security.lock"
 tone = "success"
-
-[[entry]]
-enum = "ArtifactRiskFlag"
-value = "has-scripts"
-label = "artifact.risk.has_scripts"
-icon = "status.file_code"
-tone = "warning"
-
-[[entry]]
-enum = "ArtifactRiskFlag"
-value = "requests-broad-tools"
-label = "artifact.risk.requests_broad_tools"
-icon = "security.alert"
-tone = "warning"
-
-[[entry]]
-enum = "ArtifactRiskFlag"
-value = "bidi-obfuscation"
-label = "artifact.risk.bidi_obfuscation"
-icon = "security.alert"
-tone = "danger"
-
-[[entry]]
-enum = "ArtifactRiskFlag"
-value = "unpinned-digest"
-label = "artifact.risk.unpinned_digest"
-icon = "status.warning"
-tone = "warning"
 
 [[entry]]
 enum = "ApprovalGrade"

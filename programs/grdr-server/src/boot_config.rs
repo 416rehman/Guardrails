@@ -28,6 +28,10 @@ pub struct BootFlags {
     #[arg(long)]
     public_url: Option<String>,
 
+    /// `server.release_manifest`: the release-manifest.json the Connect page lists installers from.
+    #[arg(long)]
+    release_manifest: Option<String>,
+
     /// `server.api.allowed_origins`: a browser origin that may call the API; repeat for more.
     #[arg(long = "allowed-origin", value_name = "ORIGIN")]
     allowed_origins: Vec<String>,
@@ -105,6 +109,7 @@ impl BootFlags {
             ("server.profile", self.profile),
             ("server.api.listen", self.bind),
             ("server.public_url", self.public_url),
+            ("server.release_manifest", self.release_manifest),
             ("server.operator.host", self.operator_host),
             ("server.operator.listen", self.operator_bind),
             ("server.management.listen", self.management_bind),

@@ -42,7 +42,16 @@ impl Fleet {
     }
 
     fn with_backend(backend: StorageBackend) -> Self {
-        let state = AppState::init(backend, false).expect("state");
+        let state = match backend {
+            StorageBackend::Disk(ref dir) => {
+                crate::fleet_key::ensure_online_keys(dir);
+                AppState::init(backend, false).expect("state")
+            }
+            StorageBackend::Memory => AppState::init(backend, false)
+                .expect("state")
+                .with_placed_fleet_key(),
+            other => AppState::init(other, false).expect("state"),
+        };
         let app = crate::routes::build_router_with_security(
             state.clone(),
             None,
@@ -80,7 +89,7 @@ impl Fleet {
                 CreateDeploymentKeyRequest {
                     label: "Wave".into(),
                     wave: String::new(),
-                    install_profile: "protected".into(),
+                    install_profile: Some(grdr_model::InstallProfile::Protected),
                     max_uses,
                     ttl_days: 1,
                     requires_approval,
@@ -299,6 +308,72 @@ async fn a_key_issued_in_another_organisation_enrols_the_device_there() {
     assert_eq!(offer.offer.org_id, "org-b");
 }
 
+#[tokio::test]
+async fn enrolment_ignores_inventory_delta_and_never_merges_prior_inventory() {
+    let fleet = Fleet::new();
+    let org_a_token = fleet.key(DEFAULT_TENANT, false, 5).await;
+    let org_b_token = fleet.key_in("org-b", false).await;
+    let device = TestEndpoint::named(&fleet.state, "re-enrol-delta");
+
+    let mut initial = device_report(&device);
+    initial.agents.push(grdr_model::DiscoveredAgent {
+        id: "agent-secret-a".to_owned(),
+        name: "Secret Org A Agent".to_owned(),
+        kind: "claude-code".to_owned(),
+        config_path: "~/.claude".to_owned(),
+        hook_installed: false,
+        mcp_count: 0,
+        assurance: grdr_model::AssuranceRecord {
+            visibility: grdr_model::Visibility::Observed,
+            control: grdr_model::ControlStrength::None,
+            on_failure: grdr_model::OnFailure::Open,
+            tamper: grdr_model::TamperGrade::User,
+        },
+        assurance_level: grdr_model::AssuranceLevel::Al1Observed,
+        sponsor: None,
+        detected_at: jiff::Timestamp::UNIX_EPOCH,
+    });
+    let prior_inv = grdr_model::Inventory {
+        agents: initial.agents.clone(),
+        mcp_servers: Vec::new(),
+        artifacts: Vec::new(),
+    };
+    let prior_digest = prior_inv.index().expect("index").digest();
+
+    let enrolled_a = fleet
+        .state
+        .checkin_device(
+            &device.endpoint_request_with_token(&fleet.state, &org_a_token),
+            initial,
+            jiff::Timestamp::now(),
+        )
+        .await
+        .expect("enrolled in org-a");
+    assert_eq!(enrolled_a.device.agents.len(), 1);
+
+    let (_, left) = fleet.device_call(&device, None, true).await;
+    assert_eq!(admission(&left.expect("left")), DeviceAdmission::Released);
+
+    let mut rejoin = device_report(&device);
+    rejoin.inventory_delta = Some(grdr_model::InventoryDelta {
+        removed_item_keys: Vec::new(),
+        inventory_digest: prior_digest,
+    });
+    let enrolled_b = fleet
+        .state
+        .checkin_device(
+            &device.endpoint_request_with_token(&fleet.state, &org_b_token),
+            rejoin,
+            jiff::Timestamp::now(),
+        )
+        .await
+        .expect("enrolled in org-b");
+    assert!(
+        enrolled_b.device.agents.is_empty(),
+        "enrolment must not merge delta onto prior org inventory"
+    );
+}
+
 fn device_report(device: &TestEndpoint) -> grdr_model::DeviceCheckinRequest {
     grdr_model::DeviceCheckinRequest {
         device_id: Some(device.id.clone()),
@@ -320,6 +395,7 @@ fn device_report(device: &TestEndpoint) -> grdr_model::DeviceCheckinRequest {
         ),
         last_refusal: None,
         leaving: false,
+        inventory_delta: None,
         server_tls: None,
     }
 }
@@ -663,11 +739,18 @@ async fn replacing_the_fleet_key_keeps_every_outstanding_deployment_key() {
         kept.enrolment_offer(&token).await.is_ok(),
         "a restart keeps the key"
     );
+    let deployment_id = kept.fleet_replies.deployment_id().to_owned();
+    let old_fleet_id = kept.fleet_signer().expect("fleet key").key_id().to_owned();
     drop(kept);
 
-    std::fs::remove_file(dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE))
-        .expect("drop the fleet key");
+    std::fs::remove_file(dir.join(grdr_server_config::state_layout::DEPLOYMENT_KEYS_FILE))
+        .expect("drop the online key set");
+    crate::fleet_key::place_online_keys(&dir, &deployment_id);
     let replaced = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("new fleet key");
+    assert_ne!(
+        replaced.fleet_signer().expect("fleet key").key_id(),
+        old_fleet_id
+    );
     assert!(
         replaced.enrolment_offer(&token).await.is_ok(),
         "the enrolment key digest does not depend on the fleet key"
@@ -686,7 +769,7 @@ async fn a_key_is_issued_only_in_the_default_organisation_until_packs_are_per_or
                 CreateDeploymentKeyRequest {
                     label: "Wave".into(),
                     wave: String::new(),
-                    install_profile: "protected".into(),
+                    install_profile: Some(grdr_model::InstallProfile::Protected),
                     max_uses: 5,
                     ttl_days: 1,
                     requires_approval: false,
@@ -919,7 +1002,9 @@ async fn released_device_reenrols_with_key_quota_and_routine_checkin_skips_crede
 
 #[tokio::test]
 async fn cross_tenant_and_operator_realm_fail_on_keys_connect_mdm_and_device_credentials() {
-    let mut state = AppState::init(StorageBackend::Memory, false).expect("state");
+    let mut state = AppState::init(StorageBackend::Memory, false)
+        .expect("state")
+        .with_placed_fleet_key();
     state.device_endpoint.origin = Some("https://fleet.example.test".into());
     let app = crate::routes::build_router_with_security(
         state.clone(),
@@ -940,7 +1025,7 @@ async fn cross_tenant_and_operator_realm_fail_on_keys_connect_mdm_and_device_cre
             CreateDeploymentKeyRequest {
                 label: "Default Wave".into(),
                 wave: String::new(),
-                install_profile: "protected".into(),
+                install_profile: Some(grdr_model::InstallProfile::Protected),
                 max_uses: 5,
                 ttl_days: 1,
                 requires_approval: false,
@@ -1042,7 +1127,7 @@ async fn cross_tenant_and_operator_realm_fail_on_keys_connect_mdm_and_device_cre
                 &key_org_b_id,
                 "dev-cross-admit",
                 &admit_info,
-                |_| Ok(DeviceAdmission::Admitted)
+                |_| DeviceAdmission::Admitted
             )
             .is_err()
     );
@@ -1095,7 +1180,7 @@ async fn cross_tenant_and_operator_realm_fail_on_keys_connect_mdm_and_device_cre
                 &created_default.key.id,
                 "dev-op-admit",
                 &admit_info,
-                |_| Ok(DeviceAdmission::Admitted)
+                |_| DeviceAdmission::Admitted
             )
             .is_err()
     );
@@ -1254,6 +1339,7 @@ async fn pending_and_released_checkins_never_receive_org_kill_switch_packs_or_gr
             reason_template: "blocked by org".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };
@@ -1462,13 +1548,14 @@ fn private_artifact(name: &str, path: &str) -> grdr_model::ArtifactEntry {
         kind_other: None,
         scope: grdr_model::ArtifactScope::User,
         source_agent: "Claude Code".into(),
+        source_agents: Vec::new(),
         path: path.into(),
         content_digest: "0".repeat(64),
         file_count: 1,
         total_bytes: 10,
         usage_count: 0,
         pinned: false,
-        risk_flags: Vec::new(),
+        risk_signals: Vec::new(),
         device_id: "dev".into(),
         device_name: "laptop-7".into(),
         user_id: None,
@@ -1504,6 +1591,7 @@ async fn a_check_in_with_an_absolute_home_path_is_stored_without_that_field_and_
         transport: "stdio".into(),
         command: "npx".into(),
         source_agent: "Claude Code".into(),
+        source_agents: Vec::new(),
         config_path: "/home/canary-account/.claude.json".into(),
         pinned: false,
     }];
@@ -1564,4 +1652,206 @@ async fn a_check_in_with_an_absolute_home_path_is_stored_without_that_field_and_
         2,
         "the change back to a full report is audited"
     );
+}
+
+fn inventory_agent(id: &str) -> grdr_model::DiscoveredAgent {
+    grdr_model::DiscoveredAgent {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        kind: id.to_owned(),
+        config_path: format!("~/.{id}"),
+        hook_installed: false,
+        mcp_count: 0,
+        assurance: grdr_model::AssuranceRecord {
+            visibility: grdr_model::Visibility::Observed,
+            control: grdr_model::ControlStrength::None,
+            on_failure: grdr_model::OnFailure::Open,
+            tamper: grdr_model::TamperGrade::User,
+        },
+        assurance_level: grdr_model::AssuranceLevel::Al1Observed,
+        sponsor: None,
+        detected_at: jiff::Timestamp::from_second(1_700_000_000).expect("timestamp"),
+    }
+}
+
+fn agents_json(agents: &[grdr_model::DiscoveredAgent]) -> Vec<Value> {
+    agents
+        .iter()
+        .map(|agent| {
+            serde_json::to_value(grdr_model::proto_conv::agent_to_proto(agent)).expect("json")
+        })
+        .collect()
+}
+
+fn digest_of(agents: &[grdr_model::DiscoveredAgent]) -> String {
+    grdr_model::Inventory {
+        agents: agents.to_vec(),
+        ..grdr_model::Inventory::default()
+    }
+    .index()
+    .expect("index")
+    .digest()
+}
+
+async fn held_agent_ids(fleet: &Fleet, device: &TestEndpoint, report: Value) -> Vec<String> {
+    let (status, body) = post(&fleet.app, device.request(CHECKIN_PATH, &report, None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = decode_checkin_reply(&serde_json::to_vec(&body).expect("json")).expect("reply");
+    let mut ids: Vec<String> = reply.device.agents.into_iter().map(|a| a.id).collect();
+    ids.sort();
+    ids
+}
+
+#[tokio::test]
+async fn a_delta_check_in_changes_only_what_it_names_and_a_wrong_digest_changes_nothing() {
+    let fleet = Fleet::new();
+    let token = fleet.key(DEFAULT_TENANT, false, 5).await;
+    let device = TestEndpoint::named(&fleet.state, "delta-dev");
+    let (a, b, c) = (
+        inventory_agent("a"),
+        inventory_agent("b"),
+        inventory_agent("c"),
+    );
+
+    let mut join = device.report("delta-host");
+    join["agents"] = Value::Array(agents_json(&[a.clone(), b.clone()]));
+    let (status, _) = post(
+        &fleet.app,
+        device.request(ENROL_DEVICE_PATH, &join, Some(&token)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut unchanged = device.report("delta-host");
+    unchanged["inventoryDelta"] = json!({
+        "removedItemKeys": [],
+        "inventoryDigest": digest_of(&[a.clone(), b.clone()]),
+    });
+    assert_eq!(
+        held_agent_ids(&fleet, &device, unchanged).await,
+        ["a", "b"],
+        "an unchanged rescan carries no bodies and keeps the held inventory"
+    );
+
+    let (changed_items, delta) = grdr_model::Inventory {
+        agents: vec![a.clone(), c.clone()],
+        ..grdr_model::Inventory::default()
+    }
+    .delta_against(
+        &grdr_model::Inventory {
+            agents: vec![a.clone(), b.clone()],
+            ..grdr_model::Inventory::default()
+        }
+        .index()
+        .expect("index"),
+    )
+    .expect("delta");
+    assert_eq!(changed_items.agents.len(), 1);
+    assert_eq!(delta.removed_item_keys.len(), 1);
+    let mut as_the_daemon_sends_it = device_report(&device);
+    as_the_daemon_sends_it.agents = changed_items.agents;
+    as_the_daemon_sends_it.inventory_delta = Some(delta);
+    let changed = serde_json::to_value(&as_the_daemon_sends_it).expect("model json");
+    assert_eq!(held_agent_ids(&fleet, &device, changed).await, ["a", "c"]);
+
+    let mut forged = device.report("delta-host");
+    forged["agents"] = Value::Array(agents_json(&[b]));
+    forged["inventoryDelta"] = json!({
+        "removedItemKeys": [],
+        "inventoryDigest": digest_of(&[inventory_agent("zzz")]),
+    });
+    assert_eq!(
+        held_agent_ids(&fleet, &device, forged).await,
+        ["a", "c"],
+        "a merge that does not reach the reported digest is refused and the held inventory stays"
+    );
+
+    let mut full = device.report("delta-host");
+    full["agents"] = Value::Array(agents_json(&[a]));
+    assert_eq!(
+        held_agent_ids(&fleet, &device, full).await,
+        ["a"],
+        "a check-in without a delta replaces the inventory"
+    );
+}
+
+impl Fleet {
+    async fn publish_org_intel(&self, id: &str) {
+        let sample =
+            include_str!("../../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
+        let expires_at = jiff::Timestamp::now()
+            .checked_add(jiff::SignedDuration::from_secs(3600))
+            .expect("expiry");
+        self.state
+            .upsert_org_intel_pack(
+                DEFAULT_TENANT,
+                "acc-admin",
+                crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
+                    id: id.into(),
+                    version: 1,
+                    expires_at,
+                    mode: grdr_model::Mode::Ask,
+                    pack: sample.to_owned(),
+                },
+                jiff::Timestamp::now(),
+            )
+            .await
+            .expect("org intel pack");
+    }
+}
+
+#[tokio::test]
+async fn organisation_intel_follows_the_enrolment_lifecycle() {
+    let fleet = Fleet::new();
+    fleet.publish_org_intel("org.lifecycle").await;
+    let token = fleet.key(DEFAULT_TENANT, true, 5).await;
+    let device = TestEndpoint::named(&fleet.state, "intel-lifecycle");
+
+    let (_, waiting) = fleet.device_call(&device, Some(&token), false).await;
+    let waiting = waiting.expect("reply");
+    assert_eq!(admission(&waiting), DeviceAdmission::Pending);
+    assert!(waiting.org_intel_packs.is_empty());
+
+    let (status, _) = fleet
+        .console("ApproveDeviceAdmission", json!({ "deviceId": device.id }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, admitted) = fleet.device_call(&device, None, false).await;
+    let admitted = admitted.expect("reply");
+    assert_eq!(admission(&admitted), DeviceAdmission::Admitted);
+    assert_eq!(admitted.org_intel_packs.len(), 1);
+
+    let (_, left) = fleet.device_call(&device, None, true).await;
+    let left = left.expect("reply");
+    assert_eq!(admission(&left), DeviceAdmission::Released);
+    assert!(left.org_intel_packs.is_empty());
+}
+
+#[tokio::test]
+async fn an_organisation_intel_store_fault_does_not_block_the_check_in() {
+    let fleet = Fleet::new();
+    fleet.publish_org_intel("org.fault").await;
+    let org = grdr_ports::OrgId::new(DEFAULT_TENANT).expect("org");
+    {
+        let _gate = fleet.state.kv.lock().await;
+        fleet
+            .state
+            .kv
+            .for_org(&org)
+            .expect("view")
+            .put(
+                "org_intel",
+                &crate::store::org_intel_store::org_watermarks_key(&org),
+                crate::store::kv::Expect::Any,
+                &"corrupt-seal".to_owned(),
+            )
+            .expect("corrupt the watermark row");
+    }
+    let token = fleet.key(DEFAULT_TENANT, false, 5).await;
+    let device = TestEndpoint::named(&fleet.state, "intel-fault");
+    let (status, reply) = fleet.device_call(&device, Some(&token), false).await;
+    assert_eq!(status, StatusCode::OK);
+    let reply = reply.expect("reply");
+    assert_eq!(admission(&reply), DeviceAdmission::Admitted);
+    assert!(reply.org_intel_packs.is_empty());
 }

@@ -2,17 +2,21 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 import { admissionApi } from "./client-admissions";
+import { inventoryApi } from "./client-inventory";
 import {
   CONNECT_PATHS,
   connectConfirmedPost,
   connectGet,
   connectPasskeyPost,
   connectPost,
+  type StepUpMutationOptions,
   type StepUpProofHeaders,
 } from "./connect";
 import { roleApi } from "./client-roles";
+import { suppressionApi } from "./client-suppressions";
 import { surfaceApi } from "./client-surfaces";
 import { supportApi } from "./client-support";
+import { testerApi } from "./client-tester";
 import {
   normAgent,
   normApproval,
@@ -64,6 +68,7 @@ import type {
   HealthResponse,
   IdentityMode,
   Incident,
+  InstallProfile,
   KillAction,
   KillScope,
   KillSwitchState,
@@ -116,6 +121,15 @@ function triggerDownload(filename: string, contentType: string, payload: string)
   anchor.click();
   anchor.remove();
   URL.revokeObjectURL(objectUrl);
+}
+
+export function buildDecideApprovalRequest(
+  id: string,
+  approve: boolean,
+  scope: GrantScope,
+  note: string,
+): { id: string; approve: boolean; scope: GrantScope; note: string } {
+  return { id, approve, scope, note };
 }
 
 export const api = {
@@ -344,13 +358,15 @@ export const api = {
     approve: boolean,
     scope: GrantScope,
     note: string,
+    opts?: StepUpMutationOptions,
   ): Promise<ApprovalRequest> => {
-    const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.decideApproval, {
-      id,
-      approve,
-      scope,
-      note,
-    });
+    const request = buildDecideApprovalRequest(id, approve, scope, note);
+    const res =
+      approve && opts?.passkey
+        ? await connectPasskeyPost<Raw>(CONNECT_PATHS.decideApproval, request)
+        : await connectConfirmedPost<Raw>(CONNECT_PATHS.decideApproval, request, "confirmed", {
+            stepUpProof: approve ? opts?.step_up_proof : undefined,
+          });
     return normApproval(rec(res.approval ?? res));
   },
 
@@ -434,27 +450,6 @@ export const api = {
     return recArr(res.keys).map(normTrustedKey);
   },
 
-  decideAction: async (body: {
-    session_id: string;
-    device_id: string;
-    device_name: string;
-    agent_name: string;
-    action_class: ActionClass;
-    target: string;
-    summary: string;
-  }): Promise<DecisionReceipt> => {
-    const res = await connectPost<Raw>(CONNECT_PATHS.evaluate, {
-      sessionId: body.session_id,
-      deviceId: body.device_id,
-      deviceName: body.device_name,
-      agentName: body.agent_name,
-      actionClass: body.action_class,
-      target: body.target,
-      summary: body.summary,
-    });
-    return normReceipt(rec(res.receipt ?? res));
-  },
-
   exportOcsf: async (): Promise<void> => {
     const res = await connectGet<Raw>(CONNECT_PATHS.exportOcsf);
     triggerDownload(
@@ -479,7 +474,8 @@ export const api = {
   createDeploymentKey: async (body: {
     label: string;
     wave: string;
-    install_profile: string;
+    /** Omitted, the server applies its default profile. */
+    install_profile?: InstallProfile;
     max_uses: number;
     ttl_days: number;
     requires_approval: boolean;
@@ -576,7 +572,10 @@ export const api = {
       }),
     ),
   ...surfaceApi,
+  ...suppressionApi,
   ...admissionApi,
+  ...inventoryApi,
+  ...testerApi,
   ...roleApi,
   ...supportApi,
 };

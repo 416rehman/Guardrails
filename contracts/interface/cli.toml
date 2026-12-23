@@ -73,6 +73,15 @@ agent_callable = false
 effect = "mutate"
 
 [[command]]
+name = "install"
+kind = "noun"
+verbs = ["apply"]
+desc = "Apply the install settings file a silent install carries and enrol the machine it names"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = false
+effect = "mutate"
+
+[[command]]
 name = "leave"
 kind = "top-level"
 desc = "Disconnect endpoint from remote organisation back to local mode"
@@ -307,6 +316,14 @@ agent_callable = false
 effect = "mutate"
 
 [[command]]
+name = "release"
+kind = "top-level"
+desc = "Build, sign, check and publish the project TUF metadata of a release"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = false
+effect = "mutate"
+
+[[command]]
 name = "verify-artefact"
 kind = "top-level"
 desc = "Verify one release artefact offline against a Sigstore bundle and pinned trusted root"
@@ -374,3 +391,13 @@ flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = false
 effect = "mutate"
 read_verbs = ["status"]
+
+[[command]]
+name = "intel"
+kind = "noun"
+verbs = ["status", "lookup", "import", "export", "off"]
+desc = "Inspect, look up, import, export, or disable local threat intelligence packs"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = false
+effect = "mutate"
+read_verbs = ["status", "lookup", "export"]

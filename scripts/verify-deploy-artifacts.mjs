@@ -55,6 +55,7 @@ const REQUIRED_FILES = [
   "deploy/helm/grdr-node-sensor/Chart.yaml",
   "deploy/helm/grdr-node-sensor/values.yaml",
   "deploy/helm/grdr-node-sensor/values.schema.json",
+  "deploy/packaging/install.toml",
   "deploy/packaging/systemd/sysusers.d/grdr.conf",
   "deploy/packaging/systemd/sysusers.d/grdr-server.conf",
   "deploy/packaging/systemd/grdr-daemon.service",
@@ -230,10 +231,33 @@ for sec in ["endpoint", "packs", "uplink", "retry", "server"]:
 dist = tomls["deploy/release/dist.toml"]
 assert dist["phone_home"] is False
 assert len(dist["updates"]["sources"]) >= 2
+sys.path.insert(0, str(Path("deploy/release").resolve()))
+from dist_tools import FORBIDDEN_ENDPOINT_UPDATE_KEYS
+dup_endpoint_keys = set(FORBIDDEN_ENDPOINT_UPDATE_KEYS) & set(dist.get("endpoints", {}))
+assert not dup_endpoint_keys, f"dist.toml [endpoints] duplicates update origins: {sorted(dup_endpoint_keys)}"
 for trust_key in ("initial_root_path", "trusted_root_path"):
     trust_file = Path(dist["trust"][trust_key])
     assert trust_file.is_file(), f"dist.toml trust.{trust_key} names {trust_file}, which does not exist"
     json.loads(trust_file.read_text("utf-8"))
+from template_tools import render_default_install_config
+expected_install = render_default_install_config(Path("deploy/release/dist.toml"))
+actual_install = Path("deploy/packaging/install.toml").read_text("utf-8").replace("\\r\\n", "\\n")
+assert actual_install == expected_install, "deploy/packaging/install.toml is stale; run release_tools.py render-default-install-config --out deploy/packaging/install.toml"
+install_schema = json.loads(Path("contracts/install.schema.json").read_text("utf-8"))
+install_doc = tomllib.loads(actual_install)
+assert install_doc.get("schema") == install_schema["properties"]["schema"]["const"]
+allowed_top = set(install_schema["properties"].keys())
+assert set(install_doc.keys()) <= allowed_top, f"unexpected install.toml top-level keys: {sorted(set(install_doc.keys()) - allowed_top)}"
+for k, v in install_doc.items():
+    if isinstance(v, dict):
+        sec_props = install_schema["properties"][k]["properties"]
+        assert set(v.keys()) <= set(sec_props.keys()), f"unexpected install.toml [{k}] keys: {sorted(set(v.keys()) - set(sec_props.keys()))}"
+        for sk, sv in v.items():
+            expected_t = sec_props[sk].get("type")
+            if expected_t == "string":
+                assert isinstance(sv, str), f"install.toml {k}.{sk} must be string"
+            elif expected_t == "array":
+                assert isinstance(sv, list) and all(isinstance(x, str) for x in sv), f"install.toml {k}.{sk} must be string array"
 
 support = tomls["contracts/support.toml"]
 assert support["platform"]["databases"]["postgresql_major"] == 18
@@ -280,7 +304,7 @@ for ne_ent in [
 wxs_root = ET.parse("deploy/packaging/wix/Package.wxs").getroot()
 features = {f.attrib.get("Id"): f for f in wxs_root.iter() if f.tag.endswith("}Feature") or f.tag == "Feature"}
 assert "Core" in features and features["Core"].attrib.get("Level") == "1" and features["Core"].attrib.get("AllowAbsent") == "no"
-for opt_id in ["Proxy", "Tray", "Desktop"]:
+for opt_id in ["Proxy", "Tray", "Desktop", "Wsl", "Amsi"]:
     assert opt_id in features, f"missing WiX Feature {opt_id}"
     lvl = int(features[opt_id].attrib.get("Level", "0"))
     assert lvl > 1, f"Package.wxs: optional feature {opt_id} must be opt-in (Level > 1), got Level={lvl}"

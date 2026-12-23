@@ -1586,9 +1586,9 @@ fn kit_event_cannot_reach_decision_finding_assurance_or_non_allowlisted_types() 
             ".grdr.decide.v1alpha1.DecideRequest",
         ),
         (
-            "embed_msg",
+            "local_msg",
             FIELD_TYPE_MESSAGE,
-            ".grdr.embed.v1alpha1.LoadReport",
+            ".grdr.local.v1alpha1.GetStatusResponse",
         ),
         (
             "provider_msg",

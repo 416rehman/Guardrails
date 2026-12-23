@@ -188,6 +188,7 @@ fn review_pack() -> PolicyPack {
             reason_template: String::new(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     }
@@ -273,12 +274,62 @@ fn contained_callers_never_see_answer_or_spend_a_standard_owners_approval() {
         assert!(is_pending(&data, &standard_id));
         // A standard retry reuses its own request, never the contained one.
         assert_eq!(enqueue(&mut data, &req, standard, now), standard_id);
+        let dedup_contained =
+            queue(&mut data, &req, &verdict(), contained, requirement(), now).unwrap();
+        assert_eq!(dedup_contained.request.id, contained_id);
+        assert_eq!(
+            dedup_contained.requested_by,
+            grdr_model::RequesterContainment::Contained
+        );
         assert!(is_pending(&data, &contained_id));
         (standard_id, contained_id)
     };
 
     assert_eq!(fx.waiting(contained), vec![contained_id.clone()]);
     assert_eq!(fx.waiting(standard).len(), 2);
+    let listed_standard: Vec<LocalApproval> = serde_json::from_slice(
+        &fx.call(LocalCommandKind::ListApprovals, vec![], standard)
+            .payload,
+    )
+    .unwrap();
+    let find_origin = |id: &str| {
+        listed_standard
+            .iter()
+            .find(|approval| approval.request.id == id)
+            .map(|approval| approval.requested_by)
+    };
+    assert_eq!(
+        find_origin(&standard_id),
+        Some(grdr_model::RequesterContainment::Standard)
+    );
+    assert_eq!(
+        find_origin(&contained_id),
+        Some(grdr_model::RequesterContainment::Contained)
+    );
+    let get_contained: LocalApproval = serde_json::from_slice(
+        &fx.call(
+            LocalCommandKind::GetApproval,
+            GetApprovalFrame::request_payload(contained_id.clone()),
+            standard,
+        )
+        .payload,
+    )
+    .unwrap();
+    assert_eq!(
+        get_contained.requested_by,
+        grdr_model::RequesterContainment::Contained
+    );
+    let stored_json = {
+        let data = fx.state.inner.lock().unwrap();
+        let stored = data
+            .approvals
+            .iter()
+            .find(|entry| entry.approval.request.id == contained_id)
+            .unwrap();
+        serde_json::to_value(stored).unwrap()
+    };
+    assert!(stored_json["approval"].get("requested_by").is_none());
+    assert_eq!(stored_json["owner"]["containment"], "contained");
     for kind in [
         LocalCommandKind::GetApproval,
         LocalCommandKind::PrepareQueuedApproval,

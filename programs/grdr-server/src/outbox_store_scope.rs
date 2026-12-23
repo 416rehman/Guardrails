@@ -17,6 +17,7 @@ pub(super) fn existing_organisation(conn: &Connection) -> Result<Option<OrgId>, 
          UNION SELECT organisation_id FROM outbox_org_egress
          UNION SELECT organisation_id FROM outbox_dlq
          UNION SELECT organisation_id FROM outbox_delivery_stats
+         UNION SELECT organisation_id FROM outbox_suppressed_address
          UNION SELECT organisation_id FROM feed_log
          UNION SELECT organisation_id FROM feed_cursor
          UNION SELECT organisation_id FROM outbox_cursor

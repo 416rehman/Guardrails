@@ -107,11 +107,7 @@ pub fn build_os_containment_spec(
         PlatformContainmentPlan::Linux { plan: linux_plan } => (
             linux_plan.cgroup_memory_bytes,
             linux_plan.cgroup_pids_max,
-            linux_plan
-                .seccomp_denied_syscalls
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect(),
+            linux_plan.seccomp_denied_syscalls.clone(),
             if linux_plan.unshare_network_except_proxy
                 && plan.strategy == ContainmentStrategy::WrapAgent
             {
@@ -161,7 +157,11 @@ pub fn build_os_containment_spec(
         mode: plan.sandbox_mode,
         workdir: Some(PathBuf::from(&req.workspace_root)),
         writable_paths,
-        read_only_paths: Vec::new(),
+        read_only_paths: req
+            .trust_bundle
+            .iter()
+            .map(|grant| PathBuf::from(&grant.path))
+            .collect(),
         deny_paths,
         extra_allow_env: req.extra_allow_env.clone(),
         strip_secret_env: true,

@@ -11,6 +11,7 @@ use axum::routing::{get, post};
 use grdr_schema::limits::load_embedded_limits;
 
 use super::*;
+use crate::retry_after::{parse_retry_after, retry_after_from_headers};
 
 fn allowing(ranges: &[&str]) -> EgressPolicy {
     EgressPolicy::for_org(&OrgEgressSettings {
@@ -199,7 +200,7 @@ fn http_answers_map_to_one_delivery_outcome() {
         DeliveryOutcome::from_http(&resp(204), 3),
         DeliveryOutcome::Delivered { bytes_sent: 3, .. }
     ));
-    for status in [408, 429, 503] {
+    for status in [408, 425, 429, 503] {
         assert!(matches!(
             DeliveryOutcome::from_http(&resp(status), 3),
             DeliveryOutcome::RetryableFailure {
@@ -460,7 +461,7 @@ async fn verify_enrolment_through_proxy_skips_local_dns_and_rejects_empty_direct
     // Through an HTTP CONNECT tunnel, empty addrs succeeds without resolving the domain locally.
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let proxy_port = listener.local_addr().expect("addr").port();
-    let acceptor = TlsAcceptor::from(tls_cfg);
+    let acceptor = TlsAcceptor::from(Arc::clone(&tls_cfg));
     let srv = tokio::spawn(async move {
         let (mut tcp, _) = listener.accept().await.expect("accept");
         let mut connect_buf = vec![0u8; 2048];
@@ -501,6 +502,47 @@ async fn verify_enrolment_through_proxy_skips_local_dns_and_rejects_empty_direct
     .expect("proxied request completes");
     assert_eq!(verdict, EnrolmentVerdict::Refused(403));
     srv.await.expect("server join");
+
+    let unavailable_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let unavailable_port = unavailable_listener.local_addr().expect("addr").port();
+    let unavailable_acceptor = TlsAcceptor::from(tls_cfg);
+    let unavailable_srv = tokio::spawn(async move {
+        let (tcp, _) = unavailable_listener.accept().await.expect("accept");
+        let mut tls_stream = unavailable_acceptor.accept(tcp).await.expect("tls accept");
+        let mut req_buf = vec![0u8; 2048];
+        let m = tls_stream.read(&mut req_buf).await.expect("read req");
+        assert!(m > 0);
+        tls_stream
+            .write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            )
+            .await
+            .expect("write 503");
+        tls_stream.shutdown().await.expect("shutdown");
+    });
+    let direct_target = PinnedTarget {
+        host: "no-local-dns.invalid".to_owned(),
+        url: format!("https://no-local-dns.invalid:{unavailable_port}")
+            .parse()
+            .expect("url"),
+        port: unavailable_port,
+        addrs: vec![SocketAddr::from(([127, 0, 0, 1], unavailable_port))],
+    };
+    let unavailable = crate::enrol_verify::verify_enrolment_with_proxy(
+        direct_target,
+        "enrol-tok",
+        EnrolmentTlsTrust {
+            anchors: Some(&ca_pem),
+            spki_pins: &[],
+        },
+        Duration::from_secs(5),
+        64 * 1024,
+        None,
+    )
+    .await
+    .expect("503 request completes");
+    assert_eq!(unavailable, EnrolmentVerdict::Unavailable(503));
+    unavailable_srv.await.expect("503 server join");
 }
 
 #[test]
@@ -664,4 +706,97 @@ fn pem_cert(der: &[u8]) -> String {
         });
     }
     format!("-----BEGIN CERTIFICATE-----\n{out}\n-----END CERTIFICATE-----\n")
+}
+
+#[test]
+fn retry_after_accepts_seconds_and_http_dates() {
+    let now = httpdate::parse_http_date("Sun, 06 Nov 1994 08:49:07 GMT").expect("http date");
+    assert_eq!(parse_retry_after("2", now), Some(2));
+    assert_eq!(parse_retry_after(" \t120\t ", now), Some(120));
+    assert_eq!(
+        parse_retry_after("999999999999999999999999", now),
+        Some(u64::MAX)
+    );
+    assert_eq!(
+        parse_retry_after("Sun, 06 Nov 1994 08:49:37 GMT", now),
+        Some(30)
+    );
+    assert_eq!(
+        parse_retry_after("Sunday, 06-Nov-94 08:49:37 GMT", now),
+        Some(30)
+    );
+    assert_eq!(parse_retry_after("Sun Nov  6 08:49:37 1994", now), Some(30));
+    assert_eq!(
+        parse_retry_after("Sun, 06 Nov 1994 08:00:00 GMT", now),
+        Some(0),
+        "a date in the past means retry now"
+    );
+    assert_eq!(
+        parse_retry_after("Sun, 06 Nov 1994 08:49:37 +0000", now),
+        None
+    );
+    assert_eq!(
+        parse_retry_after("Sun, 06 Nov 1994 08:49:37 GMT (comment)", now),
+        None
+    );
+    assert_eq!(parse_retry_after(&"9".repeat(129), now), None);
+    assert_eq!(parse_retry_after("\u{00a0}2", now), None);
+    assert_eq!(parse_retry_after("soon", now), None);
+    assert_eq!(parse_retry_after("+5", now), None);
+    assert_eq!(parse_retry_after("-5", now), None);
+    assert_eq!(parse_retry_after("", now), None);
+}
+
+#[test]
+fn retry_after_rejects_duplicates_and_uses_date_header() {
+    let fallback = httpdate::parse_http_date("Sun, 06 Nov 1994 08:00:00 GMT").expect("fallback");
+    let mut dup = HeaderMap::new();
+    dup.append(header::RETRY_AFTER, "2".parse().expect("header"));
+    dup.append(header::RETRY_AFTER, "5".parse().expect("header"));
+    assert_eq!(retry_after_from_headers(&dup, fallback), None);
+
+    let mut dated = HeaderMap::new();
+    dated.insert(
+        header::DATE,
+        "Sun, 06 Nov 1994 08:49:07 GMT".parse().expect("date"),
+    );
+    dated.insert(
+        header::RETRY_AFTER,
+        "Sun, 06 Nov 1994 08:49:37 GMT".parse().expect("retry"),
+    );
+    assert_eq!(retry_after_from_headers(&dated, fallback), Some(30));
+
+    let mut dup_date = dated;
+    dup_date.append(
+        header::DATE,
+        "Sun, 06 Nov 1994 08:49:07 GMT".parse().expect("date"),
+    );
+    assert_eq!(
+        retry_after_from_headers(&dup_date, fallback),
+        Some(2977),
+        "duplicate Date falls back to local now"
+    );
+}
+
+#[tokio::test]
+async fn send_reads_retry_after_from_a_date_header() {
+    let at = httpdate::fmt_http_date(
+        std::time::SystemTime::now()
+            .checked_add(Duration::from_secs(90))
+            .expect("later"),
+    );
+    let app = Router::new().route(
+        "/busy",
+        post(move || {
+            let at = at.clone();
+            async move { (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, at)]) }
+        }),
+    );
+    let addr = serve(app).await;
+    let policy = allowing(&["127.0.0.0/8"]);
+    let resp = send(&request(format!("http://{addr}/busy")), &policy)
+        .await
+        .expect("sent");
+    let wait = resp.retry_after_secs.expect("a wait");
+    assert!((60..=90).contains(&wait), "waited {wait}");
 }

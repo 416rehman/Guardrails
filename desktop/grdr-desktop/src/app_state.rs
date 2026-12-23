@@ -373,7 +373,7 @@ mod tests {
                 .first_run
                 .steps
                 .iter()
-                .find(|s| s.id == "turn-on-protection")
+                .find(|s| s.id == "confirm-mode")
                 .expect("step")
                 .state,
             grdr_ui_model::SetupStepState::Done

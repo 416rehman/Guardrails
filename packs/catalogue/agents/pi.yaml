@@ -31,21 +31,32 @@ routes:
   artifacts:
     skills: [.pi/agent/skills, $WORKSPACE/.pi/skills]
     plugins: [.pi/agent/extensions]
-    rules: [AGENTS.md, $WORKSPACE/AGENTS.md]
+    rules:
+      - {path: AGENTS.md, mode: file}
+      - {path: $WORKSPACE/AGENTS.md, mode: file}
     commands: []
     subagents: []
     transcripts: [.pi/agent/sessions]
   autonomy_flags: []
 hook:
-  supported: true
-  config_rel: .pi/hooks.json
-  config_format: json
-  root_key: hooks
-  entry_style: matcher-hooks
-  events: [PreToolUse]
-  all_events: [PreToolUse, PostToolUse]
+  supported: false
+  config_rel: ""
+  config_format: none
+  root_key: ""
+  entry_style: none
+  events: []
+  all_events: []
   timeout_ms: 250
-  fail_mode: closed
-  mdm_ids:
-    plist_domain: dev.pi.coding-agent
-    registry_subkey: 'Software\Policies\PiAgent'
+  fail_mode: open
+  mdm_ids: {}
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child

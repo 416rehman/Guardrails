@@ -4,16 +4,25 @@
 pub(crate) mod access_audit;
 pub(crate) mod activity_reads;
 mod adapters;
+mod approval_decision;
+#[cfg(test)]
+mod approval_decision_tests;
+mod approval_policy;
 mod browser;
 #[cfg(any(test, feature = "demo-seed"))]
 pub(crate) mod browser_demo;
 mod connect;
 #[cfg(any(test, feature = "demo-seed"))]
 pub(crate) mod connect_demo;
+mod connect_installers;
+pub(crate) use connect_installers::InstallerCatalog;
 mod connect_mdm;
 pub(crate) mod connect_mdm_scripts;
 mod connector_ingest;
 mod decision_state;
+mod dry_run;
+#[cfg(test)]
+mod dry_run_tests;
 #[cfg(test)]
 pub(crate) use decision_state::record_attempt_and_receipt;
 pub(crate) mod defaults_source;
@@ -21,20 +30,31 @@ mod deployment_credentials;
 pub(crate) mod detection_packs;
 pub(crate) mod device_admission;
 pub(crate) mod device_audit;
+mod integration_suppression;
 pub(crate) use device_audit::AUDIT_ACCESS;
+#[cfg(test)]
+mod deployment_key_tests;
 mod device_credential_lifecycle;
 pub(crate) mod device_credentials;
 mod device_inventory;
+pub(crate) mod export_download;
+#[cfg(test)]
+mod export_download_tests;
 #[cfg(test)]
 mod ingest_hardening_tests;
 mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 mod inventory_withheld;
+mod inventory_merge;
 pub(crate) mod kv;
+mod lake_blobs;
 pub(crate) mod operations;
 pub(crate) mod operator_ceiling;
 mod operator_realm;
+pub(crate) mod org_intel_ops;
+mod org_intel_store;
+mod org_intel_verify;
 mod overview;
 mod persistence;
 mod policy_audit;
@@ -44,8 +64,11 @@ mod query_ir;
 mod receipt_audit;
 mod receipt_dedup;
 mod response_ops;
+pub(crate) mod rule_tunables;
 mod session_evidence;
+pub(crate) use session_evidence::receipt_matches_attempt;
 mod session_ops;
+pub(crate) mod setup_progress;
 mod state_types;
 pub(crate) mod support_access;
 pub(crate) mod support_access_audit;
@@ -63,6 +86,7 @@ mod surfaces_holds;
 mod surfaces_operator;
 mod surfaces_operator_helpers;
 mod surfaces_operator_ops;
+mod surfaces_operator_releases;
 mod surfaces_provider;
 #[cfg_attr(
     not(test),
@@ -132,17 +156,22 @@ mod surfaces_respond_triage;
 )]
 mod surfaces_respond_webauthn;
 mod surfaces_review;
+pub(crate) mod surfaces_suppressions;
+#[cfg(test)]
+mod surfaces_suppressions_tests;
 mod surfaces_types;
 mod surfaces_why;
 pub(crate) mod tls_pins;
 #[cfg(test)]
 mod transport_parity_tests;
 pub(crate) mod users;
-mod write_revision;
+pub(crate) mod write_revision;
 
 #[cfg(test)]
 pub(crate) use persistence::LeaseConfig;
-pub(crate) use persistence::{CODE_STORE_WRITER_STANDBY, EmbeddedStorage};
+pub(crate) use persistence::{
+    CODE_STORE_WRITER_STANDBY, EmbeddedStorage, open_signing_key_and_storage,
+};
 pub(crate) use surfaces_operator::OperatorView;
 
 use std::collections::BTreeMap;
@@ -153,7 +182,7 @@ use jiff::Timestamp;
 use tokio::sync::{RwLock, broadcast};
 use uuid::Uuid;
 
-use grdr_crypto::{AeadKey, SigningKeypair, load_or_create_keypair};
+use grdr_crypto::{AeadKey, SigningKeypair};
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{CodedError, LiveEvent, Verdict};
 use grdr_ports::ProfileKind;
@@ -164,7 +193,8 @@ use crate::chat::ChatCallbacks;
 #[cfg(any(test, feature = "demo-seed"))]
 use crate::demo;
 use crate::feed::EventFeed;
-use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
+use crate::fleet_key::FleetKey;
+use crate::fleet_reply::FleetReplySigner;
 use crate::vpa::VpaHooks;
 pub(crate) use connect::CODE_CONNECT_NOT_FOUND;
 pub(crate) use operator_realm::{
@@ -180,7 +210,11 @@ pub use profile::{
 pub use state_types::DeviceOwner;
 pub use state_types::StoreData;
 pub(crate) use state_types::{LiveStreamTicket, RuleAuthor, is_baseline_rule, resolve_rule_author};
-pub(crate) use surfaces_exports::{OutboxMode, org_owns_record, outbox};
+pub(crate) use surfaces_exports::{
+    OutboxMode, org_owns_device, org_owns_finding, org_owns_record, outbox,
+};
+#[cfg(test)]
+pub(crate) use surfaces_types::OperatorConfigSnapshot;
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
 
@@ -211,6 +245,7 @@ pub struct AppState {
     pub signing_key: SigningKeypair,
     /// Keys the digests enrolment keys are stored as; independent of the fleet signing key.
     pub(crate) enrolment_digest_key: Arc<grdr_crypto::Zeroizing<[u8; grdr_crypto::SECRET_KEY_LEN]>>,
+    pub(crate) fleet_key: Arc<FleetKey>,
     pub(crate) fleet_replies: Arc<FleetReplySigner>,
     pub page_key: AeadKey,
     pub revisions: Arc<RevisionTable>,
@@ -235,6 +270,7 @@ pub struct AppState {
     /// Serialises pending support audit flushes inside one process.
     pub(crate) support_flush_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    pub(crate) detect: Arc<crate::detect::DetectHost>,
     pub(crate) activity_reads: Arc<activity_reads::ActivityReadGate>,
     pub(crate) tail_polls: Arc<activity_reads::TailPollGate>,
     /// Makes store snapshots fail, to test what callers do when the store refuses a write.
@@ -244,17 +280,22 @@ pub struct AppState {
     #[cfg(test)]
     pub(crate) fail_support_audit: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) operation_waits: Arc<operations::WaitSlots>,
-    pub(crate) write_gate: Arc<write_revision::WriteGate>,
+    pub(crate) console_writes: write_revision::WriteRealm,
+    pub(crate) operator_writes: write_revision::WriteRealm,
     /// Where machines reach this server and the roots its certificate chains to, written into
     /// the enrolment files and MDM scripts the console renders.
     pub(crate) device_endpoint: DeviceEndpoint,
+    /// Keys whose signature makes an offline organisation policy bundle importable; set at boot.
+    pub(crate) org_policy_signers: Arc<[grdr_model::TrustedKeyInfo]>,
 }
 
-/// The origin joining machines use and the private roots that authenticate it, from boot.
+/// The origin joining machines use, the private roots that authenticate it and the installers
+/// the release publishes, from boot.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DeviceEndpoint {
     pub(crate) origin: Option<String>,
     pub(crate) tls_anchors: Option<String>,
+    pub(crate) installers: InstallerCatalog,
 }
 
 impl AppState {
@@ -297,65 +338,7 @@ impl AppState {
         let policy = backend.transport_policy()?;
 
         let now = Timestamp::now();
-        let signing_key = match &backend {
-            StorageBackend::Disk(dir) => load_or_create_keypair(
-                &dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE),
-            )
-            .map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed initializing server signing key: {e}"),
-                    "Verify write permissions in --data-dir.",
-                )
-            })?,
-            StorageBackend::Ha { state_dir, .. }
-            | StorageBackend::Distributed { state_dir, .. } => load_or_create_keypair(
-                &state_dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE),
-            )
-            .map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed initializing server signing key: {e}"),
-                    "Verify write permissions in state directory.",
-                )
-            })?,
-            StorageBackend::Memory => SigningKeypair::generate().map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed generating ephemeral signing key: {e}"),
-                    "Check OS entropy availability.",
-                )
-            })?,
-        };
-
-        let storage = match &backend {
-            StorageBackend::Disk(dir) => Some(Arc::new(EmbeddedStorage::open(dir)?)),
-            StorageBackend::Memory => None,
-            StorageBackend::Ha {
-                postgres_dsn,
-                object_store_dir,
-                state_dir,
-            } => Some(Arc::new(EmbeddedStorage::open_ha(
-                state_dir,
-                object_store_dir,
-                postgres_dsn,
-                policy,
-                trust,
-            )?)),
-            StorageBackend::Distributed {
-                postgres_dsn,
-                nats_url,
-                object_store_dir,
-                state_dir,
-            } => Some(Arc::new(EmbeddedStorage::open_distributed(
-                state_dir,
-                object_store_dir,
-                postgres_dsn,
-                nats_url,
-                policy,
-                trust,
-            )?)),
-        };
+        let (signing_key, storage) = open_signing_key_and_storage(&backend, policy, trust)?;
 
         let schema_version = storage
             .as_deref()
@@ -395,6 +378,12 @@ impl AppState {
             data.respond = respond;
         }
         data.respond.validate_on_restore()?;
+        if let Some(store) = &storage {
+            let org_ids = data.known_tuning_org_ids();
+            data.detections.detect = store.load_detect_states(&org_ids)?;
+            data.respond.suppressions = store.load_org_suppressions(&org_ids)?;
+            data.detections.tunable_overrides = store.load_org_tunables(&org_ids)?;
+        }
 
         match seed {
             SeedMode::Empty => {}
@@ -406,39 +395,49 @@ impl AppState {
         let (live_tx, _) = broadcast::channel(256);
         let kv = kv::DurableKv::new(storage.clone())?;
         let operator_kv = kv::DurableKv::new_operator(storage.clone())?;
-        let operator_realm = Arc::new(operator_realm::OperatorRealmStore::load_or_init(
-            &operator_kv,
-            &signing_key,
-            &limits.server.operator,
-            &defaults,
-        )?);
-        let (version, governance) = operator_realm.snapshot_governance(&operator_kv)?;
-        data.held_ceiling = operator_ceiling::HeldCeiling::current(version, &governance.current);
         let identity_dir = match &backend {
             StorageBackend::Disk(dir) => Some(dir.as_path()),
             StorageBackend::Ha { state_dir, .. }
             | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
             StorageBackend::Memory => None,
         };
-        let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
-            identity_dir,
-            limits.server.keys.max_deployment_id_bytes,
-        )?));
+        let operator_realm = Arc::new(operator_realm::OperatorRealmStore::load_or_init(
+            &operator_kv,
+            &signing_key,
+            &limits.server.operator,
+            &defaults,
+            operator_realm::anchor::AuditAnchor::in_state_dir(identity_dir),
+        )?);
+        let (version, governance) = operator_realm.snapshot_governance(&operator_kv)?;
+        data.held_ceiling = operator_ceiling::HeldCeiling::current(version, &governance.current);
+        #[cfg(feature = "demo-seed")]
+        if matches!(seed, SeedMode::Demo)
+            && let Some(dir) = identity_dir
+        {
+            crate::fleet_key::ensure_demo_online_keys(dir, &limits.server.keys)?;
+        }
+        let (fleet_key, deployment_id) =
+            FleetKey::load(identity_dir, &signing_key, &limits.server.keys)?;
+        let fleet_replies = Arc::new(FleetReplySigner::new(deployment_id));
         let enrolment_digest_key = Arc::new(deployment_credentials::load_enrolment_digest_key(
             identity_dir,
         )?);
         let role_cache = Arc::new(crate::access::RoleCache::from_limits(
             &limits.server.tenancy,
         ));
-        let write_gate = Arc::new(write_revision::WriteGate::new(
+        let console_writes =
+            write_revision::WriteRealm::new(kv.clone(), limits.server.rpc.write_lock_stripes);
+        let operator_writes = write_revision::WriteRealm::new(
+            operator_kv.clone(),
             limits.server.rpc.write_lock_stripes,
-        ));
+        );
         #[cfg(any(test, feature = "demo-seed"))]
         let demo_devices = if matches!(seed, SeedMode::Demo) {
             data.devices.clone()
         } else {
             Vec::new()
         };
+        let detect = Arc::new(crate::detect::DetectHost::load(&limits.server.detect)?);
         let state = Self {
             limits: Arc::new(limits),
             defaults,
@@ -451,6 +450,7 @@ impl AppState {
             support_request_gate: Arc::new(tokio::sync::Mutex::new(())),
             support_flush_gate: Arc::new(tokio::sync::Mutex::new(())),
             tls_rotation: Arc::default(),
+            detect,
             activity_reads: Arc::default(),
             tail_polls: Arc::default(),
             #[cfg(test)]
@@ -458,7 +458,8 @@ impl AppState {
             #[cfg(test)]
             fail_support_audit: Arc::default(),
             operation_waits: Arc::default(),
-            write_gate,
+            console_writes,
+            operator_writes,
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,
@@ -468,6 +469,7 @@ impl AppState {
             outbox_key_file: None,
             signing_key,
             enrolment_digest_key,
+            fleet_key: Arc::new(fleet_key),
             fleet_replies,
             page_key,
             revisions: Arc::new(RevisionTable::new()),
@@ -477,6 +479,7 @@ impl AppState {
             vpa: Arc::new(VpaHooks::new(signed_essentials)),
             chat: Arc::new(ChatCallbacks::default()),
             device_endpoint: DeviceEndpoint::default(),
+            org_policy_signers: Arc::from([]),
         };
         #[cfg(any(test, feature = "demo-seed"))]
         if matches!(seed, SeedMode::Demo) {

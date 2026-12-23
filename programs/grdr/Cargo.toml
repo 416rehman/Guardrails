@@ -30,10 +30,12 @@ grdr-core = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-egress = { workspace = true }
 grdr-identity = { workspace = true }
+grdr-intel = { workspace = true }
 grdr-ipc-os = { workspace = true }
 grdr-jobs = { workspace = true }
 grdr-keys = { workspace = true }
 grdr-integrations = { workspace = true }
+grdr-lake = { workspace = true }
 grdr-llm-proto = { workspace = true }
 grdr-model = { workspace = true }
 grdr-os-clock = { workspace = true }
@@ -74,7 +76,6 @@ zeroize = { workspace = true }
 # Release Please uses the dependency key to order packages.
 grdr-test-features = { package = "grdr", path = ".", features = ["test-caller-override"] }
 grdr-keys = { workspace = true, features = ["testkit"] }
-grdr-lake = { workspace = true }
 grdr-model = { workspace = true, features = ["testkit"] }
 grdr-ports-testkit = { workspace = true }
 

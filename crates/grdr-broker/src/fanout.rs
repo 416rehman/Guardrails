@@ -4,14 +4,14 @@
 //! Multi-vendor `VerdictProvider` fan-out engine, core pre-check, and circuit tracking (`docs/design/07`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
-use grdr_core::session::format_session_pseudonym_sp;
 use grdr_model::eval::SigningKeypair;
 use grdr_model::{ActionAttempt, CodedError, Verdict};
 use grdr_ports::DecisionEnginePort;
+use grdr_session_join::format_session_pseudonym_sp;
 use grdr_strings::sanitize_untrusted_text;
 
 use crate::brand::BrokerBrand;
@@ -79,9 +79,11 @@ pub trait VerdictProvider: Send + Sync + 'static {
     ) -> Result<ProviderVerdictResponse, ProviderEvalError>;
 }
 
+const MAX_PROVIDER_REASON_CODE_CHARS: usize = 128;
+
 pub struct HookBrokerEngine {
     providers: Vec<Arc<dyn VerdictProvider>>,
-    breakers: BTreeMap<String, BreakerTracker>,
+    breakers: Mutex<BTreeMap<String, BreakerTracker>>,
     brand: BrokerBrand,
     fanout_deadline_ms: u64,
     worker_pool: BrokerWorkerPool,
@@ -209,7 +211,7 @@ impl HookBrokerEngine {
         }
         Ok(Self {
             providers,
-            breakers: BTreeMap::new(),
+            breakers: Mutex::new(BTreeMap::new()),
             brand,
             fanout_deadline_ms,
             worker_pool: BrokerWorkerPool::from_limits(),
@@ -239,15 +241,20 @@ impl HookBrokerEngine {
     }
 
     #[must_use]
-    pub fn circuit_state(&mut self, provider_id: &str, now_ms: u64) -> CircuitBreakerState {
-        self.breakers
+    pub fn circuit_state(&self, provider_id: &str, now_ms: u64) -> CircuitBreakerState {
+        let Ok(mut breakers) = self.breakers.lock() else {
+            return CircuitBreakerState::Suspended {
+                until_ms: now_ms.saturating_add(1),
+            };
+        };
+        breakers
             .entry(provider_id.to_owned())
             .or_default()
             .current_state(now_ms)
     }
 
     pub fn evaluate_action<E: DecisionEnginePort>(
-        &mut self,
+        &self,
         attempt: &ActionAttempt,
         mut engine: Option<&mut E>,
         now_ms: u64,
@@ -317,11 +324,15 @@ impl HookBrokerEngine {
             {
                 continue;
             }
-            let state = self
-                .breakers
-                .entry(caps.provider_id.clone())
-                .or_default()
-                .current_state(now_ms);
+            let state = match self.breakers.lock() {
+                Ok(mut breakers) => breakers
+                    .entry(caps.provider_id.clone())
+                    .or_default()
+                    .current_state(now_ms),
+                Err(_) => CircuitBreakerState::Suspended {
+                    until_ms: now_ms.saturating_add(1),
+                },
+            };
             if matches!(state, CircuitBreakerState::Suspended { .. }) {
                 diagnostics.push(format!("provider-suspended:{}", caps.provider_id));
                 apply_failure_policy(&caps, "circuit suspended", &mut collected, &mut diagnostics);
@@ -377,9 +388,11 @@ impl HookBrokerEngine {
                 Ok(mut resp) => {
                     let observed_latency = resp.latency_ms.max(elapsed_ms);
                     if observed_latency > effective_budget {
-                        let tracker = self.breakers.entry(caps.provider_id.clone()).or_default();
-                        if let Some(evt) = tracker.record(now_ms, false) {
-                            diagnostics.push(format!("{}:{}", caps.provider_id, evt));
+                        if let Ok(mut breakers) = self.breakers.lock() {
+                            let tracker = breakers.entry(caps.provider_id.clone()).or_default();
+                            if let Some(evt) = tracker.record(now_ms, false) {
+                                diagnostics.push(format!("{}:{}", caps.provider_id, evt));
+                            }
                         }
                         diagnostics.push(format!(
                             "provider-timeout:{}:{observed_latency}ms",
@@ -394,9 +407,11 @@ impl HookBrokerEngine {
                     } else if let Err(malformed) =
                         normalize_provider_response(&caps, &mut resp, &mut diagnostics)
                     {
-                        let tracker = self.breakers.entry(caps.provider_id.clone()).or_default();
-                        if let Some(evt) = tracker.record(now_ms, false) {
-                            diagnostics.push(format!("{}:{}", caps.provider_id, evt));
+                        if let Ok(mut breakers) = self.breakers.lock() {
+                            let tracker = breakers.entry(caps.provider_id.clone()).or_default();
+                            if let Some(evt) = tracker.record(now_ms, false) {
+                                diagnostics.push(format!("{}:{}", caps.provider_id, evt));
+                            }
                         }
                         diagnostics
                             .push(format!("provider-error:{}:{malformed:?}", caps.provider_id));
@@ -407,17 +422,21 @@ impl HookBrokerEngine {
                             &mut diagnostics,
                         );
                     } else {
-                        self.breakers
-                            .entry(caps.provider_id.clone())
-                            .or_default()
-                            .record(now_ms, true);
+                        if let Ok(mut breakers) = self.breakers.lock() {
+                            breakers
+                                .entry(caps.provider_id.clone())
+                                .or_default()
+                                .record(now_ms, true);
+                        }
                         collected.push((caps, resp));
                     }
                 }
                 Err(err) => {
-                    let tracker = self.breakers.entry(caps.provider_id.clone()).or_default();
-                    if let Some(evt) = tracker.record(now_ms, false) {
-                        diagnostics.push(format!("{}:{}", caps.provider_id, evt));
+                    if let Ok(mut breakers) = self.breakers.lock() {
+                        let tracker = breakers.entry(caps.provider_id.clone()).or_default();
+                        if let Some(evt) = tracker.record(now_ms, false) {
+                            diagnostics.push(format!("{}:{}", caps.provider_id, evt));
+                        }
                     }
                     diagnostics.push(format!("provider-error:{}:{err:?}", caps.provider_id));
                     apply_failure_policy(
@@ -494,7 +513,10 @@ fn normalize_provider_response(
         )));
     }
     resp.provider_id = caps.provider_id.clone();
-    resp.reason_code = sanitize_untrusted_text(&resp.reason_code);
+    resp.reason_code = sanitize_untrusted_text(&resp.reason_code)
+        .chars()
+        .take(MAX_PROVIDER_REASON_CODE_CHARS)
+        .collect();
     if let Some(ref rewritten) = resp.rewritten_target
         && rewritten.chars().any(is_control_or_bidi)
     {

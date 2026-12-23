@@ -16,7 +16,7 @@ use crate::feed::dispatch::Dispatcher;
 use crate::feed::{EventFeed, FeedSubscription};
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::resolve_org_id;
-use crate::store::outbox::dispatch::OutboxSinkKind;
+use crate::store::outbox::sink_spec::SinkSpec;
 use crate::store::{AppState, StorageBackend};
 
 #[tokio::test]
@@ -96,7 +96,7 @@ async fn a_restarted_feed_neither_resends_nor_loses_records() {
 
     let restarted = EventFeed::new();
     let guard = state.inner.read().await;
-    restarted.baseline(&guard).expect("baseline");
+    restarted.baseline(&guard, true).expect("baseline");
     restarted.observe(&state, &guard);
     assert_eq!(
         worker.snapshot_destination(&org, "siem").queued_count,
@@ -114,7 +114,7 @@ async fn severity_floor_and_stream_choice_filter_what_a_destination_gets() {
     worker
         .register_destination(
             &org,
-            destination("siem", addr, OutboxSinkKind::WebhookEd25519, feed),
+            destination("siem", addr, SinkSpec::webhook_ed25519(), feed),
         )
         .expect("register");
     {
@@ -270,20 +270,14 @@ fn a_sink_that_cannot_carry_a_stream_is_rejected_at_registration() {
     let bulk = destination(
         "bulk",
         addr,
-        OutboxSinkKind::ElasticBulk {
-            index: "grdr".to_owned(),
-        },
+        SinkSpec::elastic_bulk("grdr"),
         subscription(&[ExportStream::Finding]),
     );
     assert!(worker.register_destination(&org, bulk).is_err());
     let chat_without_notify = destination(
         "chat",
         addr,
-        OutboxSinkKind::Notification {
-            channel: NotificationChannelKind::Slack,
-            routing_key_secret: None,
-            signing: None,
-        },
+        SinkSpec::notification(NotificationChannelKind::Slack, None, None),
         subscription(&[ExportStream::Finding]),
     );
     assert!(
@@ -294,14 +288,14 @@ fn a_sink_that_cannot_carry_a_stream_is_rejected_at_registration() {
     let hec_with_notify = destination(
         "hec",
         addr,
-        OutboxSinkKind::SplunkHec {
-            secret_ref: SecretRef {
+        SinkSpec::splunk_hec(
+            SecretRef {
                 key: "tok".to_owned(),
                 store: "env".to_owned(),
             },
-            index: "main".to_owned(),
-            use_ack: false,
-        },
+            "main",
+            false,
+        ),
         FeedSubscription {
             streams: BTreeSet::from([ExportStream::Decision]),
             min_severity: None,

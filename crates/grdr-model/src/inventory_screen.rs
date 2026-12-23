@@ -24,6 +24,8 @@ pub(crate) mod fields {
     pub(crate) const ARTIFACT_KIND_OTHER: &str = "grdr.common.v1alpha1.ArtifactEntry.kind_other";
     pub(crate) const ARTIFACT_SOURCE_AGENT: &str =
         "grdr.common.v1alpha1.ArtifactEntry.source_agent";
+    pub(crate) const ARTIFACT_SOURCE_AGENTS: &str =
+        "grdr.common.v1alpha1.ArtifactEntry.source_agents";
     pub(crate) const ARTIFACT_PATH: &str = "grdr.common.v1alpha1.ArtifactEntry.path";
     pub(crate) const ARTIFACT_DEVICE_ID: &str = "grdr.common.v1alpha1.ArtifactEntry.device_id";
     pub(crate) const ARTIFACT_DEVICE_NAME: &str = "grdr.common.v1alpha1.ArtifactEntry.device_name";
@@ -37,6 +39,7 @@ pub(crate) mod fields {
     pub(crate) const MCP_TRANSPORT: &str = "grdr.common.v1alpha1.McpServerEntry.transport";
     pub(crate) const MCP_COMMAND: &str = "grdr.common.v1alpha1.McpServerEntry.command";
     pub(crate) const MCP_SOURCE_AGENT: &str = "grdr.common.v1alpha1.McpServerEntry.source_agent";
+    pub(crate) const MCP_SOURCE_AGENTS: &str = "grdr.common.v1alpha1.McpServerEntry.source_agents";
     pub(crate) const MCP_CONFIG_PATH: &str = "grdr.common.v1alpha1.McpServerEntry.config_path";
 }
 
@@ -142,6 +145,7 @@ impl InventoryPrivacy<'_> {
         self.check(tally, fields::MCP_TRANSPORT, &mut server.transport);
         self.check(tally, fields::MCP_COMMAND, &mut server.command);
         self.check(tally, fields::MCP_SOURCE_AGENT, &mut server.source_agent);
+        self.check_list(tally, fields::MCP_SOURCE_AGENTS, &mut server.source_agents);
         self.check(tally, fields::MCP_CONFIG_PATH, &mut server.config_path);
     }
 
@@ -153,6 +157,11 @@ impl InventoryPrivacy<'_> {
             tally,
             fields::ARTIFACT_SOURCE_AGENT,
             &mut artifact.source_agent,
+        );
+        self.check_list(
+            tally,
+            fields::ARTIFACT_SOURCE_AGENTS,
+            &mut artifact.source_agents,
         );
         self.check(tally, fields::ARTIFACT_PATH, &mut artifact.path);
         self.check(tally, fields::ARTIFACT_DEVICE_ID, &mut artifact.device_id);
@@ -185,6 +194,16 @@ impl InventoryPrivacy<'_> {
             value.clear();
             tally.add(field, reason);
         }
+    }
+
+    fn check_list(&self, tally: &mut Tally, field: &'static str, values: &mut Vec<String>) {
+        values.retain(|value| match self.violation(field, value) {
+            Some(reason) => {
+                tally.add(field, reason);
+                false
+            }
+            None => true,
+        });
     }
 
     fn check_option(&self, tally: &mut Tally, field: &'static str, value: &mut Option<String>) {

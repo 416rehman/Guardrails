@@ -182,8 +182,8 @@ describe("support access client", () => {
       <OperatorSupportView snapshot={makeOperatorSnapshot("opr_bob", ["support-staff"])} />,
     );
     await screen.findByText(/SUP-PENDING/);
-    expect(screen.queryByRole("button", { name: "Approve emergency access" })).toBeNull();
-    const endButtons = screen.getAllByRole("button", { name: "End emergency access" });
+    expect(screen.queryByRole("button", { name: /^Approve emergency access/ })).toBeNull();
+    const endButtons = screen.getAllByRole("button", { name: /^End emergency access/ });
     fireEvent.click(endButtons[0]!);
     await waitFor(() =>
       expect(fetchMock.mock.calls.some(([url]) => String(url) === CONNECT_PATHS.endSupportAccess)).toBe(true),
@@ -198,7 +198,7 @@ describe("support access client", () => {
       />,
     );
     await screen.findByText(/SUP-PENDING/);
-    expect(screen.queryByRole("button", { name: "Approve emergency access" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Approve emergency access/ })).toBeNull();
     bootstrapView.unmount();
 
     fetchMock.mockResolvedValueOnce(listPayload("opr_bootstrap_owner"));
@@ -206,7 +206,7 @@ describe("support access client", () => {
       <OperatorSupportView snapshot={makeOperatorSnapshot("", ["platform-operator", "support-staff", "security-oncall"])} />,
     );
     await screen.findByText(/SUP-PENDING/);
-    expect(screen.queryByRole("button", { name: "Approve emergency access" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Approve emergency access/ })).toBeNull();
     bootstrapFromServer.unmount();
 
     fetchMock.mockResolvedValueOnce(listPayload(""));
@@ -214,7 +214,7 @@ describe("support access client", () => {
       <OperatorSupportView snapshot={makeOperatorSnapshot("", ["security-oncall"])} />,
     );
     await screen.findByText(/SUP-PENDING/);
-    expect(screen.queryByRole("button", { name: "Approve emergency access" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Approve emergency access/ })).toBeNull();
     unknownCallerView.unmount();
 
     fetchMock.mockResolvedValueOnce(listPayload("opr_Alice"));
@@ -222,14 +222,14 @@ describe("support access client", () => {
       <OperatorSupportView snapshot={makeOperatorSnapshot("opr_Alice", ["security-oncall"])} />,
     );
     await screen.findByText(/SUP-PENDING/);
-    expect(screen.queryByRole("button", { name: "Approve emergency access" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Approve emergency access/ })).toBeNull();
     requesterView.unmount();
 
     fetchMock.mockResolvedValueOnce(listPayload("opr_dave"));
     renderWithQuery(
       <OperatorSupportView snapshot={makeOperatorSnapshot("opr_dave", ["security-oncall"])} />,
     );
-    expect(await screen.findByRole("button", { name: "Approve emergency access" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /^Approve emergency access/ })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Ask for support access" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Send request" })).toBeNull();
   });
@@ -333,9 +333,9 @@ describe("support access client", () => {
 
     expect(await screen.findByText(/INC-901/)).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Ask for support access" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Approve emergency access" }));
-    expect(await screen.findByRole("button", { name: "End emergency access" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "End emergency access" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Approve emergency access/ }));
+    expect(await screen.findByRole("button", { name: /^End emergency access/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^End emergency access/ }));
     await waitFor(() =>
       expect(fetchMock.mock.calls.some(([url]) => String(url) === CONNECT_PATHS.revokeBreakGlass)).toBe(true),
     );

@@ -14,6 +14,8 @@ const KIB_USIZE: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EmbeddedLimits {
+    pub discovery: grdr_schema::limits::EndpointDiscoveryLimits,
+    pub process_snapshot_max: usize,
     pub max_frame_bytes: usize,
     pub connect_timeout_ms: u64,
     pub read_timeout_ms: u64,
@@ -51,12 +53,16 @@ pub struct EmbeddedLimits {
     pub engine_memory_mb: u32,
     pub uplink_memory_mb: u32,
     pub updater_memory_mb: u32,
+    pub proxy_memory_mb: u32,
     pub essentials_max_bytes: usize,
     pub detections_max_bytes: usize,
     pub max_pack_bundle_bytes: usize,
+    pub org_intel_max_bytes: usize,
+    pub org_intel_max_files: usize,
     pub max_batch_bytes: usize,
     pub max_batch_events: usize,
     pub tuf_timestamp_stale_s: u64,
+    pub max_root_metadata_bytes: u64,
     pub stale_after_days: u32,
     pub fleet_response_key_hours: u32,
     pub fleet_response_signature_ttl_s: u64,
@@ -121,6 +127,10 @@ pub struct EmbeddedLimits {
     pub hook_offline_write_max_attempts: usize,
     pub hook_offline_lock_timeout_ms: u64,
     pub hook_offline_lock_poll_ms: u64,
+    pub browser_field_max_bytes: usize,
+    pub browser_url_path_max_bytes: usize,
+    pub browser_list_max_items: usize,
+    pub browser_event_dedup_max: usize,
 }
 
 static CACHED_LIMITS: OnceLock<Result<EmbeddedLimits, String>> = OnceLock::new();
@@ -153,12 +163,27 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         .ok()
         .and_then(|v| v.checked_mul(MIB_USIZE))
         .ok_or_else(|| "packs.max_pack_bundle_mb overflow".to_string())?;
+    let org_intel_max_bytes = usize::try_from(cfg.packs.org_intel_max_kb)
+        .ok()
+        .and_then(|v| v.checked_mul(KIB_USIZE))
+        .ok_or_else(|| "packs.org_intel_max_kb overflow".to_string())?;
+    if org_intel_max_bytes > max_frame_bytes {
+        return Err(
+            "packs.org_intel_max_kb * 1024 exceeds endpoint.ipc.max_frame_bytes".to_string(),
+        );
+    }
+    let org_intel_max_files = usize::try_from(cfg.packs.org_intel_max_files)
+        .ok()
+        .filter(|&v| v > 0)
+        .ok_or_else(|| "packs.org_intel_max_files must fit usize and be > 0".to_string())?;
     let max_batch_bytes = cfg.uplink.schedule.max_batch_bytes;
     let max_batch_events = cfg.uplink.schedule.max_batch_events;
     let signature_ttl_s = cfg.uplink.schedule.fleet_response_signature_ttl_s;
     let signature_max_ttl_s = cfg.uplink.schedule.fleet_response_signature_max_ttl_s;
 
     Ok(EmbeddedLimits {
+        discovery: cfg.endpoint.discovery,
+        process_snapshot_max: cfg.endpoint.windows_sensor.process_snapshot_max,
         max_frame_bytes,
         connect_timeout_ms: cfg.endpoint.ipc.connect_timeout_ms,
         read_timeout_ms: cfg.endpoint.ipc.read_timeout_ms,
@@ -197,12 +222,16 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         engine_memory_mb: cfg.endpoint.memory_mb.engine,
         uplink_memory_mb: cfg.endpoint.memory_mb.uplink,
         updater_memory_mb: cfg.endpoint.memory_mb.updater,
+        proxy_memory_mb: cfg.endpoint.memory_mb.proxy,
         essentials_max_bytes,
         detections_max_bytes,
         max_pack_bundle_bytes,
+        org_intel_max_bytes,
+        org_intel_max_files,
         max_batch_bytes,
         max_batch_events,
         tuf_timestamp_stale_s: cfg.uplink.schedule.tuf_timestamp_stale_s,
+        max_root_metadata_bytes: cfg.airgap.max_root_metadata_bytes,
         stale_after_days: cfg.uplink.schedule.stale_after_days,
         fleet_response_key_hours: cfg.uplink.schedule.fleet_response_key_hours,
         fleet_response_signature_ttl_s: signature_ttl_s,
@@ -276,6 +305,10 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         hook_offline_write_max_attempts: cfg.endpoint.hook.offline_write_max_attempts,
         hook_offline_lock_timeout_ms: cfg.endpoint.hook.offline_lock_timeout_ms,
         hook_offline_lock_poll_ms: cfg.endpoint.hook.offline_lock_poll_ms,
+        browser_field_max_bytes: cfg.endpoint.hook.browser_field_max_bytes,
+        browser_url_path_max_bytes: cfg.endpoint.hook.browser_url_path_max_bytes,
+        browser_list_max_items: cfg.endpoint.hook.browser_list_max_items,
+        browser_event_dedup_max: cfg.endpoint.hook.browser_event_dedup_max,
     })
 }
 
@@ -335,6 +368,22 @@ mod tests {
         assert_eq!(
             limits.hook_offline_lock_poll_ms,
             contract.endpoint.hook.offline_lock_poll_ms
+        );
+        assert_eq!(
+            limits.browser_field_max_bytes,
+            contract.endpoint.hook.browser_field_max_bytes
+        );
+        assert_eq!(
+            limits.browser_url_path_max_bytes,
+            contract.endpoint.hook.browser_url_path_max_bytes
+        );
+        assert_eq!(
+            limits.browser_list_max_items,
+            contract.endpoint.hook.browser_list_max_items
+        );
+        assert_eq!(
+            limits.browser_event_dedup_max,
+            contract.endpoint.hook.browser_event_dedup_max
         );
     }
 }

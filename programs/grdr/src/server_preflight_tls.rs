@@ -8,7 +8,7 @@ use rustls::client::WebPkiServerVerifier;
 use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::{ClientConfig, RootCertStore};
 use rustls_pki_types::{CertificateDer, TrustAnchor};
-use rustls_platform_verifier::ConfigVerifierExt;
+use rustls_platform_verifier::BuilderVerifierExt;
 use webpki::EndEntityCert;
 
 use crate::server_preflight::ca_bundles::{
@@ -118,29 +118,39 @@ fn collect_root_certs_with_ssl(
     Ok(store)
 }
 
+pub(crate) fn build_rustls_client_config_for_trust(
+    trust: crate::server_preflight::probe_types::TlsTrust<'_>,
+    thresholds: &PreflightThresholds,
+) -> Result<ClientConfig, String> {
+    if let Some(pem) = trust.boot_ca_pem.filter(|pem| !pem.trim().is_empty()) {
+        return grdr_blob::build_s3_tls_config(Some(pem)).map_err(|err| err.message);
+    }
+    build_rustls_client_config_with_ssl(trust.cert_files, trust.ssl_cert_file, thresholds)
+}
+
 pub(crate) fn build_rustls_client_config_with_ssl(
     cert_files: &[PathBuf],
     ssl_cert_file: Option<&Path>,
     thresholds: &PreflightThresholds,
 ) -> Result<ClientConfig, String> {
-    let provider = Arc::new(default_provider());
+    let provider = grdr_blob::fips_rustls_provider().map_err(|err| err.message)?;
     let has_ssl = ssl_cert_file.is_some_and(|p| !p.to_string_lossy().trim().is_empty());
     let has_custom = !cert_files.is_empty() || has_ssl;
 
+    let builder = ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("Failed setting TLS protocol versions: {e}"))?;
     if !has_custom {
-        ClientConfig::with_platform_verifier()
+        builder
+            .with_platform_verifier()
+            .map(|b| b.with_no_client_auth())
             .map_err(|e| format!("Failed initializing platform TLS verifier: {e}"))
     } else {
         let store = collect_root_certs_with_ssl(cert_files, ssl_cert_file, thresholds)?;
-        let verifier =
-            WebPkiServerVerifier::builder_with_provider(Arc::new(store), provider.clone())
-                .build()
-                .map_err(|e| format!("Failed building webpki TLS verifier: {e}"))?;
-        Ok(ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(|e| format!("Failed setting TLS protocol versions: {e}"))?
-            .with_webpki_verifier(verifier)
-            .with_no_client_auth())
+        let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(store), provider)
+            .build()
+            .map_err(|e| format!("Failed building webpki TLS verifier: {e}"))?;
+        Ok(builder.with_webpki_verifier(verifier).with_no_client_auth())
     }
 }
 
@@ -155,11 +165,7 @@ pub(crate) fn connect_tls_on_tcp(
         .map_err(|e| format!("Failed setting TLS read timeout: {e}"))?;
     tcp.set_write_timeout(Some(read_timeout))
         .map_err(|e| format!("Failed setting TLS write timeout: {e}"))?;
-    let cfg = Arc::new(build_rustls_client_config_with_ssl(
-        trust.cert_files,
-        trust.ssl_cert_file,
-        thresholds,
-    )?);
+    let cfg = Arc::new(build_rustls_client_config_for_trust(trust, thresholds)?);
     let sni = rustls_pki_types::ServerName::try_from(host.to_owned())
         .map_err(|_| format!("Invalid TLS server name `{host}`."))?;
     let mut conn = rustls::ClientConnection::new(cfg, sni)

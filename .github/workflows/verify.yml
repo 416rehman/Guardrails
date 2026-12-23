@@ -13,6 +13,7 @@ name: verify
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   schedule:
@@ -28,6 +29,7 @@ concurrency:
 jobs:
   plan:
     name: Plan the run
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -36,6 +38,15 @@ jobs:
       systems: ${{ steps.plan.outputs.systems }}
       run: ${{ steps.plan.outputs.run }}
       rust: ${{ steps.plan.outputs.rust }}
+      pkcs11: ${{ steps.plan.outputs.pkcs11 }}
+      postgres: ${{ steps.plan.outputs.postgres }}
+      desktop: ${{ steps.plan.outputs.desktop }}
+      windows_driver: ${{ steps.plan.outputs.windows_driver }}
+      deny: ${{ steps.plan.outputs.deny }}
+      vet_unsafe: ${{ steps.plan.outputs.vet_unsafe }}
+      tools: ${{ steps.plan.outputs.tools }}
+      proto: ${{ steps.plan.outputs.proto }}
+      qa_e2e: ${{ steps.plan.outputs.qa_e2e }}
       check_release: ${{ steps.plan.outputs.check_release }}
     steps:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -67,23 +78,82 @@ jobs:
           python3 -I -B deploy/release/ceremony_tools.py check-workflows
           python3 -I -B security/advisories/generate_advisories.py --check-dir security/advisories/records
           python3 -I -B security/advisories/test_advisories.py -v
+          python3 -I -B -m unittest discover -s .github/actions/ci-scope -p "test_*.py" -v
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
+          EVENT_VISIBILITY: ${{ github.event.repository.visibility }}
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           LINUX: '["ubuntu-26.04"]'
           ALL_SYSTEMS: '["ubuntu-26.04", "macos-26", "windows-2025"]'
         run: |
-          visibility=$(gh api "repos/$REPOSITORY" --jq .visibility)
+          visibility="$EVENT_VISIBILITY"
+          if [ -z "$visibility" ]; then
+            visibility=$(gh api "repos/$REPOSITORY" --jq .visibility)
+          fi
           systems="$LINUX"
           if [ "$visibility" = public ]; then systems="$ALL_SYSTEMS"; fi
           run=true
           if [ "$EVENT" = schedule ] && [ "$visibility" != public ]; then run=false; fi
-          rust=false
-          if compgen -G "crates/*/Cargo.toml" > /dev/null || compgen -G "programs/*/Cargo.toml" > /dev/null; then rust=true; fi
+          rust=true
+          pkcs11=true
+          postgres=true
+          desktop=true
+          windows_driver=true
+          deny=true
+          vet_unsafe=true
+          tools=true
+          proto=true
+          qa_e2e=true
+          if [ "$EVENT" = pull_request ]; then
+            scope_out=""
+            status=0
+            scope_out=$(python3 -I -B .github/actions/ci-scope/ci_scope.py \
+              --mode verify \
+              --diff "$PR_BASE" "$PR_HEAD") || status=$?
+            if [ "$status" -eq 0 ]; then
+              parsed_ok=true
+              declare -A parsed=()
+              while IFS='=' read -r k v; do
+                if [ "$v" = true ] || [ "$v" = false ]; then
+                  parsed["$k"]="$v"
+                fi
+              done <<< "$scope_out"
+              for key in rust pkcs11 postgres desktop windows_driver deny vet_unsafe tools proto qa_e2e; do
+                if [ -z "${parsed[$key]:-}" ]; then
+                  parsed_ok=false
+                  break
+                fi
+              done
+              if [ "$parsed_ok" = true ]; then
+                rust="${parsed[rust]}"
+                pkcs11="${parsed[pkcs11]}"
+                postgres="${parsed[postgres]}"
+                desktop="${parsed[desktop]}"
+                windows_driver="${parsed[windows_driver]}"
+                deny="${parsed[deny]}"
+                vet_unsafe="${parsed[vet_unsafe]}"
+                tools="${parsed[tools]}"
+                proto="${parsed[proto]}"
+                qa_e2e="${parsed[qa_e2e]}"
+              else
+                echo "::warning::Incomplete ci_scope output; running all verify jobs"
+              fi
+            else
+              echo "::warning::Cannot evaluate PR paths for verify scope (exit $status); running all verify jobs"
+            fi
+          fi
+          if ! compgen -G "crates/*/Cargo.toml" > /dev/null && ! compgen -G "programs/*/Cargo.toml" > /dev/null; then
+            rust=false
+            pkcs11=false
+            postgres=false
+            deny=false
+            vet_unsafe=false
+            qa_e2e=false
+          fi
           check_release=true
           if [ "$EVENT" = pull_request ]; then
             status=0
@@ -100,11 +170,21 @@ jobs:
             echo "systems=$systems"
             echo "run=$run"
             echo "rust=$rust"
+            echo "pkcs11=$pkcs11"
+            echo "postgres=$postgres"
+            echo "desktop=$desktop"
+            echo "windows_driver=$windows_driver"
+            echo "deny=$deny"
+            echo "vet_unsafe=$vet_unsafe"
+            echo "tools=$tools"
+            echo "proto=$proto"
+            echo "qa_e2e=$qa_e2e"
             echo "check_release=$check_release"
           } >> "$GITHUB_OUTPUT"
 
   tree-paths:
     name: Tree, matcher and toolchain readers (seeded fixtures)
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -159,24 +239,94 @@ jobs:
         env:
           CHANNEL: ${{ steps.toolchain.outputs.channel }}
         run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - name: Free disk space (ubuntu-26.04)
+        if: matrix.os == 'ubuntu-26.04'
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost || true
+          df -h
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
-      - run: cargo test --workspace --locked
+      - env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      - env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: cargo test --workspace --locked
       - name: Verify grdr-kit-schema compiles for wasm32-unknown-unknown
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
         run: cargo check --locked --target wasm32-unknown-unknown -p grdr-kit-schema
       - name: Verify contracts/upgrade-path.json matches lifecycle.toml
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
         run: cargo run -p grdr-compat --bin upgrade-path-gen --locked -- --check
-      - run: cargo bench --locked -p grdr-hook --bench hook_lookup
+      - env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: cargo bench --locked -p grdr-hook --bench hook_lookup
+
+  rust-fips:
+    needs: plan
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    name: FIPS crypto self-tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.plan.outputs.systems) }}
+        exclude:
+          - os: macos-26
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - name: Free disk space (ubuntu-26.04)
+        if: matrix.os == 'ubuntu-26.04'
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost || true
+          df -h
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Verify FIPS crypto self-test across FIPS-enabled packages on Linux and Windows
-        if: matrix.os != 'macos-26'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
         run: cargo test -p grdr-crypto -p grdr -p grdr-daemon -p grdr-server -p grdr-updater --locked --features fips
 
   pkcs11-softhsm:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.pkcs11 == 'true'
     name: PKCS#11 helper against SoftHSM2 (ubuntu-26.04)
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -213,7 +363,7 @@ jobs:
 
   postgres-live:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.postgres == 'true'
     name: PostgreSQL live one-time token ledger tests (ubuntu-26.04)
     runs-on: ubuntu-26.04
     timeout-minutes: 45
@@ -267,7 +417,7 @@ jobs:
 
   postgres-outbox-live:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.postgres == 'true'
     name: Outbox tests against PostgreSQL 18 (ubuntu-26.04)
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -297,7 +447,7 @@ jobs:
 
   desktop:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.desktop == 'true'
     name: desktop console fmt, clippy and tests (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 45
@@ -330,7 +480,7 @@ jobs:
 
   windows-driver:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.windows_driver == 'true'
     name: Windows driver fmt, clippy, tests and WDK build (windows-2025)
     runs-on: windows-2025
     timeout-minutes: 45
@@ -372,7 +522,7 @@ jobs:
 
   deny:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.deny == 'true'
     name: cargo-deny
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -516,18 +666,25 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Fetch main for licence diff baseline
         run: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+      - id: kubeconform
+        uses: $/.github/actions/pins
+        with:
+          tool: kubeconform
+          keys: image
       - name: Run architecture, licence, and Helm checks
+        env:
+          KUBECONFORM: docker run --rm -i ${{ steps.kubeconform.outputs.image }}
         run: |
           node scripts/check-architecture.mjs
           node scripts/licence-lint.mjs
-          if command -v helm >/dev/null 2>&1; then
-            helm lint deploy/helm/grdr-server --set image.digest=sha256:1111111111111111111111111111111111111111111111111111111111111111
-            helm lint deploy/helm/grdr-node-sensor --set image.digest=sha256:1111111111111111111111111111111111111111111111111111111111111111
-          fi
+          helm lint deploy/helm/grdr-server
+          helm lint deploy/helm/grdr-node-sensor
+          node scripts/verify-helm-kubeconform.mjs
+          python3 -I -B deploy/qa/test_helm_server_chart.py -v
 
   cargo-vet-and-unsafe:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.vet_unsafe == 'true'
     name: Supply-chain vet store and trust-core unsafe checks
     runs-on: ubuntu-26.04
     timeout-minutes: 25
@@ -560,7 +717,7 @@ jobs:
 
   tools:
     needs: plan
-    if: needs.plan.outputs.run == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.tools == 'true'
     name: tools (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -619,7 +776,7 @@ jobs:
 
   proto:
     needs: plan
-    if: needs.plan.outputs.run == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.proto == 'true'
     name: proto lint, breaking and drift (ubuntu-26.04)
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -683,7 +840,7 @@ jobs:
 
   qa-e2e:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.qa_e2e == 'true'
     name: web console Playwright E2E (live grdr-server)
     runs-on: ubuntu-26.04
     timeout-minutes: 30

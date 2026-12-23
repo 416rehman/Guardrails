@@ -37,6 +37,16 @@ pub(super) struct ParsedBatch {
     pub(super) malformed: usize,
 }
 
+/// What a closed batch holds: the counts its closing record and coverage-gap Finding report.
+pub(super) struct BatchTally {
+    pub(super) sealed: usize,
+    pub(super) malformed: usize,
+    pub(super) dropped_by_shim: u64,
+    pub(super) truncated: bool,
+    /// First and last decision time of the batch, in milliseconds since the Unix epoch.
+    pub(super) window_ms: Option<(i64, i64)>,
+}
+
 /// What a Spine record says about an offline batch.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum SpineMark {
@@ -48,6 +58,7 @@ pub(super) enum SpineMark {
 #[derive(Serialize)]
 struct OpenRecord<'a> {
     record_type: &'static str,
+    account: &'a str,
     batch_sha: &'a str,
     bytes: usize,
     truncated: bool,
@@ -58,6 +69,7 @@ struct OpenRecord<'a> {
 struct DecisionRecord<'a> {
     record_type: &'static str,
     claim: &'static str,
+    account: &'a str,
     batch: u64,
     line: usize,
     ts_ms: i64,
@@ -69,18 +81,31 @@ struct DecisionRecord<'a> {
 }
 
 #[derive(Serialize)]
-struct SummaryRecord {
+struct SummaryRecord<'a> {
     record_type: &'static str,
+    account: &'a str,
     batch: u64,
     sealed: usize,
     malformed: usize,
+    dropped_by_shim: u64,
+    truncated: bool,
+    window_start_ms: Option<i64>,
+    window_end_ms: Option<i64>,
 }
 
 #[derive(Serialize)]
-struct RejectedRecord {
+struct RejectedRecord<'a> {
     record_type: &'static str,
+    account: &'a str,
     rejected: bool,
     reason: &'static str,
+}
+
+#[derive(Deserialize)]
+struct OpenAccountProbe {
+    record_type: String,
+    #[serde(default)]
+    account: String,
 }
 
 #[derive(Deserialize)]
@@ -111,9 +136,28 @@ pub(super) fn parse_batch(bytes: &[u8]) -> ParsedBatch {
     ParsedBatch { valid, malformed }
 }
 
-pub(super) fn open_record(batch_sha: &str, batch: &PendingBatch) -> Result<Vec<u8>, String> {
+impl ParsedBatch {
+    pub(super) fn tally(&self, dropped_by_shim: u64, truncated: bool) -> BatchTally {
+        let times = self.valid.iter().map(|(_, line)| line.ts_ms);
+        let window_ms = times.clone().min().zip(times.max());
+        BatchTally {
+            sealed: self.valid.len(),
+            malformed: self.malformed,
+            dropped_by_shim,
+            truncated,
+            window_ms,
+        }
+    }
+}
+
+pub(super) fn open_record(
+    account: &str,
+    batch_sha: &str,
+    batch: &PendingBatch,
+) -> Result<Vec<u8>, String> {
     encode(&OpenRecord {
         record_type: OPEN_TYPE,
+        account,
         batch_sha,
         bytes: batch.bytes.len(),
         truncated: batch.truncated,
@@ -122,6 +166,7 @@ pub(super) fn open_record(batch_sha: &str, batch: &PendingBatch) -> Result<Vec<u
 }
 
 pub(super) fn decision_record(
+    account: &str,
     batch: u64,
     line: usize,
     parsed: &OfflineHookLine,
@@ -129,6 +174,7 @@ pub(super) fn decision_record(
     encode(&DecisionRecord {
         record_type: RECORD_TYPE,
         claim: "unverified",
+        account,
         batch,
         line,
         ts_ms: parsed.ts_ms,
@@ -141,24 +187,35 @@ pub(super) fn decision_record(
 }
 
 pub(super) fn summary_record(
+    account: &str,
     batch: u64,
-    sealed: usize,
-    malformed: usize,
+    tally: &BatchTally,
 ) -> Result<Vec<u8>, String> {
     encode(&SummaryRecord {
         record_type: SUMMARY_TYPE,
+        account,
         batch,
-        sealed,
-        malformed,
+        sealed: tally.sealed,
+        malformed: tally.malformed,
+        dropped_by_shim: tally.dropped_by_shim,
+        truncated: tally.truncated,
+        window_start_ms: tally.window_ms.map(|(start, _)| start),
+        window_end_ms: tally.window_ms.map(|(_, end)| end),
     })
 }
 
-pub(super) fn rejected_record(rejection: Rejection) -> Result<Vec<u8>, String> {
+pub(super) fn rejected_record(account: &str, rejection: Rejection) -> Result<Vec<u8>, String> {
     encode(&RejectedRecord {
         record_type: SUMMARY_TYPE,
+        account,
         rejected: true,
         reason: rejection.as_str(),
     })
+}
+
+pub(super) fn open_account(payload: &[u8]) -> Option<String> {
+    let probe: OpenAccountProbe = serde_json::from_slice(payload).ok()?;
+    (probe.record_type == OPEN_TYPE).then_some(probe.account)
 }
 
 pub(super) fn spine_mark(payload: &[u8]) -> SpineMark {

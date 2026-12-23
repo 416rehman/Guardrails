@@ -92,6 +92,10 @@ impl LocalFsPort for OsLocalFs {
         }
     }
 
+    fn canonical_path(&self, path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+
     fn ensure_dir_nofollow(&self, dir: &Path, private_dir: bool) -> Result<(), String> {
         ensure_dir_nofollow_impl(dir, private_dir)
     }
@@ -103,6 +107,43 @@ impl LocalFsPort for OsLocalFs {
         private_file: bool,
     ) -> Result<(), String> {
         atomic_write_nofollow_impl(path, bytes, private_file)
+    }
+
+    fn atomic_write_executable_nofollow(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            unix_local_fs::atomic_write_nofollow(
+                path,
+                bytes,
+                FilePrivacy::Executable,
+                WriteParentPolicy::Harden,
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            atomic_write_nofollow_impl(path, bytes, false)
+        }
+    }
+
+    fn is_executable_nofollow(&self, path: &Path) -> Result<bool, String> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            match open_nofollow_read(path) {
+                Ok(file) => {
+                    let meta = file
+                        .metadata()
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                    Ok(meta.permissions().mode() & 0o111 != 0)
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(err) => Err(format!("{}: {err}", path.display())),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(self.inspect_nofollow(path)? == RegularEntryKind::File)
+        }
     }
 
     fn remove_regular_file_nofollow(&self, path: &Path) -> Result<(), String> {

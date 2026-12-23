@@ -86,7 +86,16 @@ pub(super) fn operator_app() -> axum::Router {
 
 #[tokio::test]
 async fn openapi_etag_conditional_get_guard_and_idempotency() {
-    let app = server_app();
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let app = routes::build_console_router_with_security(
+        state.clone(),
+        None,
+        ServerSecurityConfig {
+            api_token: Some("rest-tok".into()),
+            operator_token: Some("op-tok".into()),
+            ..Default::default()
+        },
+    );
 
     // Unauthenticated OpenAPI 3.1 document with cache-control and ETag 304 support
     let resp = app
@@ -139,6 +148,8 @@ async fn openapi_etag_conditional_get_guard_and_idempotency() {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     serde_json::to_vec(&json!({
+                        "session_id": "sess-rest-guard",
+                        "device_id": "dev-rest-guard",
                         "agent_name": "claude-code",
                         "action_class": "file.write",
                         "control_point": "gateway",
@@ -177,8 +188,8 @@ async fn openapi_etag_conditional_get_guard_and_idempotency() {
     assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
 
     // Same key + same payload replays; different payload -> 422 IDEMPOTENCY_KEY_REUSED
-    let payload_a = serde_json::to_vec(&json!({ "label": "eng-sec", "wave": "w1", "installProfile": "standard", "maxUses": 5, "ttlDays": 7 })).unwrap();
-    let payload_b = serde_json::to_vec(&json!({ "label": "other-team", "wave": "w1", "installProfile": "standard", "maxUses": 5, "ttlDays": 7 })).unwrap();
+    let payload_a = serde_json::to_vec(&json!({ "label": "eng-sec", "wave": "w1", "installProfile": "protected", "maxUses": 5, "ttlDays": 7 })).unwrap();
+    let payload_b = serde_json::to_vec(&json!({ "label": "other-team", "wave": "w1", "installProfile": "protected", "maxUses": 5, "ttlDays": 7 })).unwrap();
     let r1 = oneshot_confirmed(
         &app,
         axum::http::Method::POST,
@@ -192,6 +203,33 @@ async fn openapi_etag_conditional_get_guard_and_idempotency() {
     )
     .await;
     assert_eq!(r1.status(), StatusCode::OK);
+    assert_eq!(
+        r1.headers().get(header::CACHE_CONTROL),
+        Some(&axum::http::HeaderValue::from_static("no-store"))
+    );
+    let r1_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(r1.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let issued_token = r1_json["plaintext_token"]
+        .as_str()
+        .or_else(|| r1_json["plaintextToken"].as_str())
+        .expect("plaintext token")
+        .to_owned();
+    let idem_records = state
+        .kv
+        .list::<Value>(crate::routes::rest::idempotency::NAMESPACE, "")
+        .expect("idempotency records");
+    assert!(!idem_records.is_empty());
+    for (_, entry) in idem_records {
+        let serialized = serde_json::to_string(&entry.value).expect("serialize");
+        assert!(!serialized.contains(&issued_token));
+        assert!(!serialized.contains("plaintext_token"));
+        assert!(!serialized.contains("plaintextToken"));
+        assert!(!serialized.contains("body_b64"));
+    }
 
     let r2 = oneshot_confirmed(
         &app,
@@ -205,8 +243,18 @@ async fn openapi_etag_conditional_get_guard_and_idempotency() {
         &payload_a,
     )
     .await;
-    assert_eq!(r2.status(), StatusCode::OK);
-    assert_eq!(r2.headers().get("idempotent-replay").unwrap(), "true");
+    assert_eq!(r2.status(), StatusCode::PRECONDITION_FAILED);
+    assert_eq!(
+        r2.headers().get(header::CACHE_CONTROL),
+        Some(&axum::http::HeaderValue::from_static("no-store"))
+    );
+    let r2_bytes = axum::body::to_bytes(r2.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&r2_bytes).contains(&issued_token));
+    let r2_json: Value = serde_json::from_slice(&r2_bytes).unwrap();
+    assert_eq!(r2_json["code"], "failed_precondition");
+    assert_eq!(r2_json["reason"], "IDEMPOTENCY_REPLAY_REDACTED");
 
     let r_conflict = oneshot_confirmed(
         &app,
@@ -1475,13 +1523,18 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
             Vec::new(),
         ),
     ] {
+        let tok = if uri.starts_with("/v1/findings/") {
+            "responder"
+        } else {
+            "human-admin"
+        };
         let resp = app
             .clone()
             .oneshot(
                 Request::builder()
                     .method(method)
                     .uri(uri)
-                    .header(header::AUTHORIZATION, "Bearer human-admin")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
                     .header(PREVIEW_HEADER, "true")
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(body))

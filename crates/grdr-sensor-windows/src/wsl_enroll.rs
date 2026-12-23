@@ -5,6 +5,7 @@
 use std::io::Read;
 
 use grdr_windows_wire::wsl_frame::{WSL_FRAME_HEADER_BYTES, frame_body_len};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::WindowsSensorError;
 use crate::win_wsl_host::{WslGuestStreamRecord, decode_wsl_guest_vsock_frame};
@@ -39,13 +40,13 @@ pub fn accept_enrollment<R: Read>(
     store: &WslEnrollmentTokenStore,
     vm_id: &str,
 ) -> Result<WslGuestStreamRecord, WindowsSensorError> {
-    let frame = read_enrollment_frame(reader)?;
+    let frame = Zeroizing::new(read_enrollment_frame(reader)?);
     let mut record = decode_wsl_guest_vsock_frame(&frame, vm_id)?;
-    match store.redeem(&record.payload, record.session_id) {
-        TokenRedemption::Accepted => {
-            record.payload.clear();
-            Ok(record)
-        }
+    let verdict = store.redeem(&record.payload, record.session_id);
+    record.payload.zeroize();
+    record.payload.clear();
+    match verdict {
+        TokenRedemption::Accepted => Ok(record),
         TokenRedemption::Rejected => Err(WindowsSensorError::Enroll(
             "WSL guest presented an unknown, expired or already used token".to_string(),
         )),

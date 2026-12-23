@@ -197,124 +197,6 @@ max = 96
 risk = "normal"
 msg = "The protection service is unreachable"
 
-["ui.setup.scan_label"]
-rust_variant = "UiSetupScanLabel"
-desc = "Setup step: the local agent scan"
-max = 120
-risk = "normal"
-msg = "Read-only agent scan completed"
-
-["ui.setup.scan_one"]
-rust_variant = "UiSetupScanOne"
-desc = "Setup step detail: one agent found"
-max = 120
-risk = "normal"
-msg = "Detected 1 local agent"
-
-["ui.setup.scan_many"]
-rust_variant = "UiSetupScanMany"
-desc = "Setup step detail: several agents found"
-max = 120
-risk = "normal"
-msg = '''
-.input {$count :number}
-{{Detected {$count} local agents}}
-'''
-
-["ui.setup.pack_label"]
-rust_variant = "UiSetupPackLabel"
-desc = "Setup step: the Essentials pack is loaded"
-max = 120
-risk = "normal"
-msg = "Essentials policy pack staged"
-
-["ui.setup.pack_known"]
-rust_variant = "UiSetupPackKnown"
-desc = "Setup step detail when the service reported its rules"
-max = 120
-risk = "normal"
-msg = "Rules reported by the service"
-
-["ui.setup.pack_unknown"]
-rust_variant = "UiSetupPackUnknown"
-desc = "Setup step detail when the service has not reported its rules"
-max = 120
-risk = "normal"
-msg = "The service has not reported its rules"
-
-["ui.setup.keys_label"]
-rust_variant = "UiSetupKeysLabel"
-desc = "Setup step: receipt signing keys"
-max = 120
-risk = "normal"
-msg = "Local receipt signing keys ready"
-
-["ui.setup.keys_unknown"]
-rust_variant = "UiSetupKeysUnknown"
-desc = "Setup step detail: the key state is not read by this screen"
-max = 120
-risk = "normal"
-msg = "This screen cannot read the key state"
-
-["ui.setup.profile_label"]
-rust_variant = "UiSetupProfileLabel"
-desc = "Setup step: choose the install profile"
-max = 120
-risk = "normal"
-msg = "Protection profile"
-
-["ui.setup.profile_detail"]
-rust_variant = "UiSetupProfileDetail"
-desc = "Setup step detail: the current install profile"
-max = 120
-risk = "normal"
-msg = '''
-.input {$profile :string}
-{{Current: {$profile}}}
-'''
-
-["ui.setup.canary_label"]
-rust_variant = "UiSetupCanaryLabel"
-desc = "Setup step: prove the hook works"
-max = 120
-risk = "normal"
-msg = "Prove hook enforcement in the next session"
-
-["ui.setup.canary_detail"]
-rust_variant = "UiSetupCanaryDetail"
-desc = "Setup step detail: when the hook is proven"
-max = 120
-risk = "normal"
-msg = "Verified on the first recorded action"
-
-["ui.setup.stepup_label"]
-rust_variant = "UiSetupStepupLabel"
-desc = "Setup step: biometric approval"
-max = 120
-risk = "normal"
-msg = "Enable biometric approval"
-
-["ui.setup.stepup_windows"]
-rust_variant = "UiSetupStepupWindows"
-desc = "Setup step detail on Windows"
-max = 120
-risk = "normal"
-msg = "Windows Hello can confirm approvals once enabled"
-
-["ui.setup.stepup_macos"]
-rust_variant = "UiSetupStepupMacos"
-desc = "Setup step detail on macOS"
-max = 120
-risk = "normal"
-msg = "Touch ID can confirm approvals once enabled"
-
-["ui.setup.stepup_other"]
-rust_variant = "UiSetupStepupOther"
-desc = "Setup step detail on other systems"
-max = 120
-risk = "normal"
-msg = "The system prompt can confirm approvals once enabled"
-
 ["ui.tile.assurance_headline"]
 rust_variant = "UiTileAssuranceHeadline"
 desc = "Home tile title: how far agents are checked"
@@ -393,6 +275,16 @@ risk = "normal"
 msg = '''
 .input {$rule :string}
 {{Approval waiting for {$rule}}}
+'''
+
+["ui.notice.approval_waiting_sandboxed"]
+rust_variant = "UiNoticeApprovalWaitingSandboxed"
+desc = "Notification title: an approval queued by a sandboxed process is waiting; {rule} is the rule title"
+max = 140
+risk = "safety"
+msg = '''
+.input {$rule :string}
+{{Sandboxed approval waiting for {$rule}}}
 '''
 
 ["ui.notice.action_blocked"]
@@ -1137,3 +1029,153 @@ desc = "View-model text shared by the desktop console: refuse locked rule"
 max = 48
 risk = "safety"
 msg = "Locked rules cannot be changed locally."
+
+# Activity Lens: why a filter or a link value was refused, shown as you type (design/27 section 14.4).
+
+["ui.lens.issue.unknown_field"]
+rust_variant = "UiLensIssueUnknownField"
+desc = "The filter names a field that does not exist"
+max = 48
+risk = "normal"
+msg = '''
+.input {$field :string}
+{{Unknown field `{$field}`.}}
+'''
+
+["ui.lens.issue.unknown_field_suggest"]
+rust_variant = "UiLensIssueUnknownFieldSuggest"
+desc = "The filter names a field that does not exist, with the closest real field"
+max = 96
+risk = "normal"
+msg = '''
+.input {$field :string}
+.input {$suggestion :string}
+{{Unknown field `{$field}`. Did you mean `{$suggestion}`?}}
+'''
+
+["ui.lens.issue.content_field"]
+rust_variant = "UiLensIssueContentField"
+desc = "The filter names a field that holds captured content, which Activity never filters"
+max = 140
+risk = "normal"
+msg = '''
+.input {$field :string}
+{{`{$field}` holds captured content and cannot be filtered here. Search content in Hunt, under a content grant.}}
+'''
+
+["ui.lens.issue.syntax"]
+rust_variant = "UiLensIssueSyntax"
+desc = "The filter is incomplete or has a stray symbol"
+max = 112
+risk = "normal"
+msg = "This filter is not finished. Check the quotes, brackets and operators."
+
+["ui.lens.issue.bare_literal"]
+rust_variant = "UiLensIssueBareLiteral"
+desc = "The filter has a word with no field and no value"
+max = 112
+risk = "normal"
+msg = '''
+.input {$literal :string}
+{{`{$literal}` is not a filter. Write a field, an operator and a value.}}
+'''
+
+["ui.lens.issue.too_long"]
+rust_variant = "UiLensIssueTooLong"
+desc = "The filter is longer than the limit"
+max = 80
+risk = "normal"
+msg = '''
+.input {$max :string}
+{{A filter can hold at most {$max} characters.}}
+'''
+
+["ui.lens.issue.too_deep"]
+rust_variant = "UiLensIssueTooDeep"
+desc = "The filter nests brackets and NOT deeper than the limit"
+max = 80
+risk = "normal"
+msg = '''
+.input {$max :string}
+{{Brackets and NOT can nest at most {$max} levels.}}
+'''
+
+["ui.lens.issue.too_many_terms"]
+rust_variant = "UiLensIssueTooManyTerms"
+desc = "The filter has more comparisons than the limit"
+max = 80
+risk = "normal"
+msg = '''
+.input {$max :string}
+{{A filter can hold at most {$max} comparisons.}}
+'''
+
+["ui.lens.issue.expects_number"]
+rust_variant = "UiLensIssueExpectsNumber"
+desc = "The filter compares a number field with something else"
+max = 48
+risk = "normal"
+msg = '''
+.input {$field :string}
+{{`{$field}` takes a whole number.}}
+'''
+
+["ui.lens.issue.expects_bool"]
+rust_variant = "UiLensIssueExpectsBool"
+desc = "The filter compares a yes or no field with something else"
+max = 80
+risk = "normal"
+msg = '''
+.input {$field :string}
+{{`{$field}` takes true or false, with = or !=.}}
+'''
+
+["ui.lens.issue.expects_time"]
+rust_variant = "UiLensIssueExpectsTime"
+desc = "The filter compares a time field with something that is not a time"
+max = 96
+risk = "normal"
+msg = '''
+.input {$field :string}
+{{`{$field}` takes a UTC time such as 2026-12-05T09:00:00Z.}}
+'''
+
+["ui.lens.issue.expects_choice"]
+rust_variant = "UiLensIssueExpectsChoice"
+desc = "The filter compares a choice field with an operator other than equals"
+max = 96
+risk = "normal"
+msg = '''
+.input {$field :string}
+{{`{$field}` takes one of its listed values, with = or !=.}}
+'''
+
+["ui.lens.issue.invalid_choice"]
+rust_variant = "UiLensIssueInvalidChoice"
+desc = "The filter gives a value a choice field does not have"
+max = 200
+risk = "normal"
+msg = '''
+.input {$field :string}
+.input {$value :string}
+.input {$accepted :string}
+{{`{$value}` is not a value of `{$field}`. Use one of: {$accepted}.}}
+'''
+
+["ui.lens.issue.bad_link_value"]
+rust_variant = "UiLensIssueBadLinkValue"
+desc = "A link carries a value for the view that cannot be used"
+max = 80
+risk = "normal"
+msg = '''
+.input {$key :string}
+.input {$value :string}
+{{This link has an invalid `{$key}` value: `{$value}`.}}
+'''
+
+["ui.lens.issue.unavailable"]
+rust_variant = "UiLensIssueUnavailable"
+desc = "The filter checker could not start"
+max = 112
+risk = "normal"
+msg = "The filter checker could not start, so this filter was not checked."

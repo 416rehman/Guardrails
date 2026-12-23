@@ -9,15 +9,20 @@ use std::sync::Arc;
 use grdr_crypto::{
     KeyFileScope, SigningKeypair, write_private_key_bytes, write_private_key_bytes_no_clobber,
 };
-use grdr_keys::{OnlineKeyRecord, OnlineKeySet, OnlineSigners};
+#[cfg(test)]
+use grdr_keys::OnlineSigners;
+use grdr_keys::{OnlineKeyRecord, OnlineKeySet};
 use grdr_ports::{KeyError, KeyPort};
 use grdr_schema::limits::ServerKeysLimits;
 use grdr_server_config::identity::{
     adopt_or_create_deployment_id, new_deployment_id, read_deployment_id,
 };
-use grdr_server_config::state_layout::{DEPLOYMENT_KEYS_FILE, DEPLOYMENT_KEYS_LOCK_FILE};
+use grdr_server_config::state_layout::{
+    DEPLOYMENT_ID_FILE, DEPLOYMENT_KEYS_FILE, DEPLOYMENT_KEYS_LOCK_FILE,
+};
 use grdr_update::{
-    OnlineKeyContribution, SignatureAlgorithm, TufRole, tuf_role_name, validate_deployment_id,
+    KeyCustody, OnlineKeyContribution, SignatureAlgorithm, TufRole, tuf_role_name,
+    validate_deployment_id,
 };
 use jiff::Timestamp;
 
@@ -104,6 +109,17 @@ impl KeyStore {
         ceremony_id: &str,
         requested: Option<&str>,
     ) -> Result<PlacedKeys, AirgapCliError> {
+        Ok(self.place_tracking_created(ceremony_id, requested)?.0)
+    }
+
+    /// Same as [`Self::place`], also returning paths this call newly created under the placement
+    /// lock (never lock files) so callers can roll back without deleting a concurrent writer's
+    /// keys.
+    pub(crate) fn place_tracking_created(
+        &self,
+        ceremony_id: &str,
+        requested: Option<&str>,
+    ) -> Result<(PlacedKeys, Vec<PathBuf>), AirgapCliError> {
         check_ceremony_id(ceremony_id)?;
         if let Some(id) = requested {
             validate_deployment_id(id)?;
@@ -132,11 +148,16 @@ impl KeyStore {
                 let adopted = self.adopt_deployment_id(&set.deployment_id)?;
                 self.check_pinned(&set, Some(&adopted))?;
             }
-            return self.export(&set, &roles, ceremony_id);
+            return Ok((self.export(&set, &roles, ceremony_id)?, Vec::new()));
         }
         let candidate = self.candidate_deployment_id(requested)?;
         let set = OnlineKeySet::place(self.port.as_ref(), &candidate, &names, Timestamp::now())?;
         let bytes = serde_json::to_vec_pretty(&set).map_err(|e| refused(e.to_string()))?;
+        let id_path = self.dir.join(DEPLOYMENT_ID_FILE);
+        let id_absent = matches!(
+            std::fs::symlink_metadata(&id_path),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound
+        );
         let adopted = self.adopt_deployment_id(&candidate)?;
         if adopted != candidate {
             return Err(other_deployment(&adopted));
@@ -150,7 +171,11 @@ impl KeyStore {
                 path.display()
             )));
         }
-        self.export(&set, &roles, ceremony_id)
+        let mut created = vec![path];
+        if id_absent {
+            created.push(id_path);
+        }
+        Ok((self.export(&set, &roles, ceremony_id)?, created))
     }
 
     fn check_existing_set_metadata(
@@ -187,7 +212,7 @@ impl KeyStore {
     ) -> Result<PlacedKeys, AirgapCliError> {
         let names: Vec<&str> = roles.iter().map(|(_, name)| name.as_str()).collect();
         set.check_roles(&names)?;
-        let custody = self.port.backend().as_str();
+        let custody = KeyCustody::Keys(self.port.backend());
         let keys = set
             .keys
             .iter()
@@ -219,6 +244,7 @@ impl KeyStore {
 
     /// Opens the online keys this server holds, for signing; refuses keys bound to another
     /// deployment than the one the server pins.
+    #[cfg(test)]
     pub fn open_signers(&self) -> Result<(String, OnlineSigners), AirgapCliError> {
         if !has_key_set_or_lock(&self.dir)? {
             return Err(missing_online_keys(&self.dir));
@@ -236,14 +262,17 @@ impl KeyStore {
         check_pinned_in(&self.dir, set, pinned)
     }
 
-    /// The fleet key and the deployment id it signs for.
+    /// The fleet key and the deployment id it signs for, opening only the `fleet` role.
     pub fn fleet_signer(&self) -> Result<(String, SigningKeypair), AirgapCliError> {
-        let (deployment_id, signers) = self.open_signers()?;
-        let fleet = signers
-            .signer(&tuf_role_name(TufRole::Fleet)?)
-            .cloned()
-            .ok_or_else(|| refused("this server holds no fleet key".into()))?;
-        Ok((deployment_id, fleet))
+        if !has_key_set_or_lock(&self.dir)? {
+            return Err(missing_online_keys(&self.dir));
+        }
+        let _lock = self.lock_deployment_keys_shared()?;
+        let set = self.load()?.ok_or_else(|| missing_online_keys(&self.dir))?;
+        self.check_pinned(&set, self.stored_deployment_id()?.as_deref())?;
+        let fleet_role = tuf_role_name(TufRole::Fleet)?;
+        let fleet = set.open_role(self.port.as_ref(), &fleet_role)?;
+        Ok((set.deployment_id, fleet))
     }
 
     fn verify_loaded_set(&self, set: &OnlineKeySet, names: &[&str]) -> Result<(), AirgapCliError> {
@@ -327,14 +356,14 @@ fn contribution(
     ceremony_id: &str,
     deployment_id: &str,
     role: TufRole,
-    custody: &str,
+    custody: KeyCustody,
     record: &OnlineKeyRecord,
 ) -> OnlineKeyContribution {
     OnlineKeyContribution {
         ceremony_id: ceremony_id.trim().to_owned(),
         deployment_id: deployment_id.to_owned(),
         role,
-        custody: custody.to_owned(),
+        custody,
         key_id: record.key_id.clone(),
         public_key_b64: record.public_key_b64.clone(),
         algorithm: SignatureAlgorithm::Ed25519,

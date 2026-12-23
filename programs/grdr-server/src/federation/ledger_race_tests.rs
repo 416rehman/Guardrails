@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
+use base64::Engine as _;
 use grdr_crypto::SigningKeypair;
 use grdr_identity::jwt_keys::TokenKeyRing;
 use grdr_identity::spiffe::AgentLifecycle;
@@ -26,6 +27,7 @@ use grdr_ports::{
     JobStepRecord, LeaseAcquireOutcome, LeaseRecord, OrgId, SingleCtx, TenantCtx,
     TokenConsumeOutcome, TokenUseKind, TokenUseRepo,
 };
+use grdr_wire::device_request::device_id_for_key;
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -36,6 +38,8 @@ use crate::federation::types::FedError;
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
+use super::attestation::fixtures::{AkKey, Ca, sign_device_pop, tpm_evidence_json};
+use super::attestation::{attestation_binding, workload_pop_binding};
 use super::ledger_tests::{TempDirGuard, federation_replica, setup_tenant_fixtures};
 use super::runtime::test_limits;
 use super::tests::{dpop_header, send_json, test_security_config};
@@ -318,6 +322,7 @@ impl Harness {
         let dir = std::env::temp_dir().join(format!("grdr-fed-race-{}", Uuid::now_v7().simple()));
         fs::create_dir_all(&dir).expect("mkdir");
         let guard = TempDirGuard(dir.clone());
+        crate::fleet_key::ensure_online_keys(&dir);
         let state = AppState::init(StorageBackend::Disk(dir), false).expect("init disk");
         let repo = Arc::new(HookedRepo {
             inner: state.kv.token_use_repo(),
@@ -551,7 +556,7 @@ fn token_dpop(kp: &SigningKeypair, jti: &str) -> String {
     dpop_header(kp, "POST", &url, None, jti)
 }
 
-fn workload_enrol_body(ring: &TokenKeyRing, jti: &str, device_id: &str) -> serde_json::Value {
+fn workload_enrol_body(ring: &TokenKeyRing, jti: &str, _label: &str) -> serde_json::Value {
     let now_sec = Timestamp::now().as_second();
     let id_jwt = ring
         .sign_jwt(
@@ -562,11 +567,15 @@ fn workload_enrol_body(ring: &TokenKeyRing, jti: &str, device_id: &str) -> serde
                 "aud": FederationState::TEST_PUBLIC_URL,
                 "jti": jti,
                 "iat": now_sec,
-                "exp": now_sec.saturating_add(300)
+                "exp": now_sec.saturating_add(300),
+                "repository": "org/app"
             }),
         )
         .expect("id jwt");
     let device_key = SigningKeypair::generate().expect("device key");
+    let device_id = device_id_for_key(&device_key.public_key_b64());
+    let pop_binding = workload_pop_binding(&id_jwt, "org-default", &device_key.public_key_b64());
+    let pop_sig = sign_device_pop(&device_key, &pop_binding);
     serde_json::json!({
         "id_token_jwt": id_jwt,
         "claim": {
@@ -584,31 +593,99 @@ fn workload_enrol_body(ring: &TokenKeyRing, jti: &str, device_id: &str) -> serde
         "device_id": device_id,
         "hostname": "gha-runner",
         "boot_id": "boot_gha",
-        "public_key_b64": device_key.public_key_b64()
+        "public_key_b64": device_key.public_key_b64(),
+        "device_pop_signature_b64": pop_sig
     })
 }
 
-fn hardware_enrol_body(ca: &SigningKeypair, device_id: &str) -> serde_json::Value {
-    let now_sec = Timestamp::now().as_second();
+async fn create_workload_rule(app: &axum::Router) {
+    let (status, body) = send_json(
+        app,
+        "POST",
+        "/grdr.api.connect.v1alpha1.ConnectService/CreateEnrolmentRule",
+        CONSOLE,
+        &[],
+        Some(serde_json::json!({
+            "name": "CI",
+            "kind": "workload_oidc",
+            "source": "git_hub_actions_oidc",
+            "issuer": WORKLOAD_ISSUER,
+            "claim_matchers": [{"claim": "repository", "value": "org/app", "operator": "exact"}]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// Pins the CA as the organisation's TPM root and writes a rule that accepts it.
+async fn pin_hardware_root_with_rule(app: &axum::Router, ca: &Ca) {
+    let (status, body) = send_json(
+        app,
+        "POST",
+        "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
+        CONSOLE,
+        &[],
+        Some(serde_json::json!({
+            "kind": "hardware_ca",
+            "hardware_vendor": HARDWARE_VENDOR,
+            "certificate_pem": ca.issuer.pem()
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send_json(
+        app,
+        "POST",
+        "/grdr.api.connect.v1alpha1.ConnectService/CreateEnrolmentRule",
+        CONSOLE,
+        &[],
+        Some(serde_json::json!({
+            "name": "Laptops",
+            "kind": "attested_hardware",
+            "hardware_vendor": HARDWARE_VENDOR
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// A join request answering a challenge the server issues now.
+async fn hardware_enrol_body(app: &axum::Router, ca: &Ca, _label: &str) -> serde_json::Value {
+    let (status, issued) = send_json(
+        app,
+        "POST",
+        "/grdr.api.connect.v1alpha1.ConnectService/IssueEnrolmentChallenge",
+        None,
+        &[],
+        Some(serde_json::json!({ "trust_domain": "org-default", "hardware_vendor": HARDWARE_VENDOR })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{issued}");
+    let challenge = issued["challenge"].as_str().expect("challenge").to_owned();
+    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(&challenge)
+        .expect("challenge b64");
     let device_key = SigningKeypair::generate().expect("device key");
-    let nonce = grdr_crypto::encode_lower_hex(&grdr_crypto::random_bytes_16().expect("nonce"));
-    let payload = serde_json::json!({
-        "device_id": device_id,
-        "boot_id": "boot_hw",
-        "hardware_vendor": HARDWARE_VENDOR,
-        "device_pubkey_b64": device_key.public_key_b64(),
-        "nonce": nonce,
-        "iat": now_sec,
-        "exp": now_sec.saturating_add(300)
-    })
-    .to_string();
+    let device_id = device_id_for_key(&device_key.public_key_b64());
+    let ak = ca.tpm_ak(AkKey::Ecdsa, None);
+    let binding = attestation_binding(
+        raw.get(..16).expect("nonce"),
+        "org-default",
+        HARDWARE_VENDOR,
+        &device_key.public_key_b64(),
+    );
+    let evidence = tpm_evidence_json(&AkKey::Ecdsa, &ak, &binding);
+    let pop_sig = sign_device_pop(&device_key, &binding);
     serde_json::json!({
+        "trust_domain": "org-default",
         "device_id": device_id,
         "hostname": "hw-box",
         "boot_id": "boot_hw",
         "hardware_vendor": HARDWARE_VENDOR,
-        "attestation_signature_b64": ca.sign_bytes("grdr.enrol.hardware.v1", payload.as_bytes()),
-        "attestation_payload": payload
+        "public_key_b64": device_key.public_key_b64(),
+        "device_pop_signature_b64": pop_sig,
+        "challenge": challenge,
+        "attestation_evidence": evidence
     })
 }
 
@@ -774,12 +851,13 @@ async fn workload_enrolment_refuses_an_anchor_removed_after_its_token_is_consume
         }),
     )
     .await;
+    create_workload_rule(&h.app).await;
     let path = "/grdr.api.connect.v1alpha1.ConnectService/EnrolWorkloadOidc";
     let (status, body) = send_json(
         &h.app,
         "POST",
         path,
-        CONSOLE,
+        None,
         &[],
         Some(workload_enrol_body(
             &oidc_ring,
@@ -790,13 +868,18 @@ async fn workload_enrolment_refuses_an_anchor_removed_after_its_token_is_consume
     .await;
     assert_eq!(status, StatusCode::OK, "control enrolment: {body}");
 
+    let race_body = workload_enrol_body(&oidc_ring, "oidc-race", "dev_wl_race");
+    let race_device_id = race_body["device_id"]
+        .as_str()
+        .expect("device_id")
+        .to_owned();
     let status = h
         .race(
             HookedCall::Consume(TokenUseKind::WorkloadOidcEnrol),
             path,
-            CONSOLE,
             None,
-            workload_enrol_body(&oidc_ring, "oidc-race", "dev_wl_race"),
+            None,
+            race_body,
             || async {
                 let (status, _) = send_json(
                     &h.app,
@@ -812,56 +895,52 @@ async fn workload_enrolment_refuses_an_anchor_removed_after_its_token_is_consume
         )
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(!h.enrolled("dev_wl_race").await);
+    assert!(!h.enrolled(&race_device_id).await);
 }
 
 #[tokio::test]
-async fn hardware_enrolment_refuses_a_ca_key_unpinned_after_its_nonce_is_consumed() {
+async fn hardware_enrolment_refuses_a_root_unpinned_after_its_challenge_is_consumed() {
     let h = Harness::start().await;
-    let ca = SigningKeypair::generate().expect("hardware ca");
-    let ca_ring = TokenKeyRing::from_active(Arc::new(ca.clone()));
-    register_anchor(
-        &h,
-        serde_json::json!({
-            "kind": "hardware_ca",
-            "hardware_vendor": HARDWARE_VENDOR,
-            "jwk": ca_ring.active_jwk()
-        }),
-    )
-    .await;
+    let ca = Ca::new("TPM root");
+    pin_hardware_root_with_rule(&h.app, &ca).await;
     let path = "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware";
     let (status, body) = send_json(
         &h.app,
         "POST",
         path,
-        CONSOLE,
+        None,
         &[],
-        Some(hardware_enrol_body(&ca, "dev_hw_control")),
+        Some(hardware_enrol_body(&h.app, &ca, "dev_hw_control").await),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "control enrolment: {body}");
 
-    // No API unpins a hardware CA key, so the test edits the runtime directly.
+    // No API unpins a hardware root, so the test edits the runtime directly.
+    let race_body = hardware_enrol_body(&h.app, &ca, "dev_hw_race").await;
+    let race_device_id = race_body["device_id"]
+        .as_str()
+        .expect("device_id")
+        .to_owned();
     let status = h
         .race(
             HookedCall::Consume(TokenUseKind::HardwareNonce),
             path,
-            CONSOLE,
             None,
-            hardware_enrol_body(&ca, "dev_hw_race"),
+            None,
+            race_body,
             || async {
                 h.fed
                     .runtime
                     .write()
                     .await
                     .tenant_mut("org-default")
-                    .trusted_hardware_ca_keys
+                    .trusted_hardware_roots
                     .remove(HARDWARE_VENDOR);
             },
         )
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(!h.enrolled("dev_hw_race").await);
+    assert!(!h.enrolled(&race_device_id).await);
 }
 
 #[tokio::test]
@@ -1149,10 +1228,11 @@ async fn ssf_event_refuses_a_transmitter_key_removed_after_its_set_is_consumed()
 }
 
 #[tokio::test]
-async fn hardware_enrolment_rate_limit_keys_on_authenticated_principal_not_device_id() {
+async fn hardware_enrolment_rate_limit_keys_on_the_caller_not_the_device_id() {
     let dir = std::env::temp_dir().join(format!("grdr-fed-hw-rate-{}", Uuid::now_v7().simple()));
     fs::create_dir_all(&dir).expect("mkdir");
     let _guard = TempDirGuard(dir.clone());
+    crate::fleet_key::ensure_online_keys(&dir);
     let state = AppState::init(StorageBackend::Disk(dir), false).expect("init disk");
     let mut limits = (*state.limits).clone();
     limits.server.federation.token_uses_per_principal_per_min = 2;
@@ -1171,23 +1251,8 @@ async fn hardware_enrolment_rate_limit_keys_on_authenticated_principal_not_devic
         test_security_config(),
         fed.clone(),
     );
-
-    let ca = SigningKeypair::generate().expect("hardware ca");
-    let ca_ring = TokenKeyRing::from_active(Arc::new(ca.clone()));
-    let (reg_st, _) = send_json(
-        &app,
-        "POST",
-        "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
-        CONSOLE,
-        &[],
-        Some(serde_json::json!({
-            "kind": "hardware_ca",
-            "hardware_vendor": HARDWARE_VENDOR,
-            "jwk": ca_ring.active_jwk()
-        })),
-    )
-    .await;
-    assert_eq!(reg_st, StatusCode::OK);
+    let ca = Ca::new("TPM root");
+    pin_hardware_root_with_rule(&app, &ca).await;
 
     let path = "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware";
     for dev_id in ["dev-rot-1", "dev-rot-2"] {
@@ -1195,36 +1260,24 @@ async fn hardware_enrolment_rate_limit_keys_on_authenticated_principal_not_devic
             &app,
             "POST",
             path,
-            CONSOLE,
+            None,
             &[],
-            Some(hardware_enrol_body(&ca, dev_id)),
+            Some(hardware_enrol_body(&app, &ca, dev_id).await),
         )
         .await;
         assert_eq!(st, StatusCode::OK, "{body}");
     }
-    // Rotating device_id under the same console principal still hits the principal bound.
+    // Rotating device_id from the same address still hits that address's bound.
     let (limited_st, _) = send_json(
         &app,
         "POST",
         path,
-        CONSOLE,
+        None,
         &[],
-        Some(hardware_enrol_body(&ca, "dev-rot-3")),
+        Some(hardware_enrol_body(&app, &ca, "dev-rot-3").await),
     )
     .await;
     assert_eq!(limited_st, StatusCode::TOO_MANY_REQUESTS);
-
-    // Another authenticated console principal in the same org still has its own bucket.
-    let (other_st, other_body) = send_json(
-        &app,
-        "POST",
-        path,
-        Some("target-alice"),
-        &[],
-        Some(hardware_enrol_body(&ca, "dev-rot-4")),
-    )
-    .await;
-    assert_eq!(other_st, StatusCode::OK, "{other_body}");
 }
 
 #[tokio::test]
@@ -1302,7 +1355,7 @@ async fn token_exchange_validates_actor_token_instance_sponsor_and_spiffe() {
     register("agi_actor_ok", "usr_alice").await;
     register("agi_actor_retire", "usr_alice").await;
     register("agi_actor_race", "usr_alice").await;
-    let (scim_add, _) = send_json(
+    let (scim_add, actor_user) = send_json(
         &h.app,
         "POST",
         "/scim/v2/Users",
@@ -1315,7 +1368,11 @@ async fn token_exchange_validates_actor_token_instance_sponsor_and_spiffe() {
         })),
     )
     .await;
-    assert_eq!(scim_add, StatusCode::OK);
+    assert_eq!(scim_add, StatusCode::CREATED);
+    let actor_user_path = format!(
+        "/scim/v2/Users/{}",
+        actor_user["id"].as_str().expect("actor user id")
+    );
     register("agi_actor_scim", "usr_actor_scim").await;
 
     let mint_for = |jti: &str, agi_id: &str, sponsor_id: &str| {
@@ -1409,16 +1466,8 @@ async fn token_exchange_validates_actor_token_instance_sponsor_and_spiffe() {
     assert_eq!(ex_ret_st, StatusCode::FORBIDDEN);
 
     // Orphaned actor instance after SCIM sponsor deletion is refused.
-    let (scim_del_st, _) = send_json(
-        &h.app,
-        "DELETE",
-        "/scim/v2/Users/usr_actor_scim",
-        CONSOLE,
-        &[],
-        None,
-    )
-    .await;
-    assert_eq!(scim_del_st, StatusCode::OK);
+    let (scim_del_st, _) = send_json(&h.app, "DELETE", &actor_user_path, CONSOLE, &[], None).await;
+    assert_eq!(scim_del_st, StatusCode::NO_CONTENT);
     let (ex_scim_st, _) = send_json(
         &h.app,
         "POST",

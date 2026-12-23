@@ -75,12 +75,26 @@ pub struct TokenStatusList {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScimResourceMeta {
+    pub resource_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<String>,
+    pub location: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScimAgentExtension {
     pub agi_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aid_id: Option<String>,
     pub spiffe_id: String,
     pub sponsor_id: String,
     pub sponsor_active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
     pub lifecycle: AgentLifecycle,
     pub assurance_level: String,
     pub trust_domain: String,
@@ -90,13 +104,19 @@ pub struct ScimAgentExtension {
 pub struct ScimAgentResource {
     pub schemas: Vec<String>,
     pub id: String,
-    #[serde(rename = "externalId")]
+    #[serde(
+        rename = "externalId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub external_id: Option<String>,
     #[serde(rename = "userName")]
     pub user_name: String,
     pub active: bool,
     #[serde(rename = "urn:ietf:params:scim:schemas:extension:agent:2.0:Agent")]
     pub agent: ScimAgentExtension,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<ScimResourceMeta>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

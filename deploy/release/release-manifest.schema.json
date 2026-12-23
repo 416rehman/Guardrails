@@ -161,7 +161,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["name", "kind", "os", "arch", "uri", "sha256", "size_bytes", "platform_signature_present"],
+        "required": ["name", "kind", "os", "arch", "uri", "sha256", "size_bytes", "platform_signature_present", "binaries_target"],
         "properties": {
           "name": { "type": "string" },
           "kind": {
@@ -182,7 +182,10 @@
               "provenance",
               "checksums",
               "kernel-object",
-              "kernel-object-manifest"
+              "kernel-object-manifest",
+              "windows-msixbundle",
+              "app-installer",
+              "windows-test-certificate"
             ]
           },
           "os": { "type": "string", "enum": ["linux", "macos", "windows", "any"] },
@@ -191,7 +194,10 @@
           "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
           "size_bytes": { "type": "integer", "minimum": 1 },
           "sigstore_bundle": { "type": "string" },
-          "platform_signature_present": { "type": "boolean" }
+          "platform_signature_present": { "type": "boolean" },
+          "install_label": { "type": "string", "enum": ["not-installable-without-developer-mode"] },
+          "binaries_target": { "type": "boolean" },
+          "component": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" }
         }
       }
     },

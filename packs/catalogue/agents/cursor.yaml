@@ -38,7 +38,10 @@ routes:
   artifacts:
     skills: [.cursor/skills, $WORKSPACE/.cursor/skills]
     plugins: []
-    rules: [.cursor/rules, $WORKSPACE/.cursorrules, $WORKSPACE/.cursor/rules]
+    rules:
+      - {path: .cursor/rules, mode: files, extension: mdc}
+      - {path: $WORKSPACE/.cursorrules, mode: file}
+      - {path: $WORKSPACE/.cursor/rules, mode: files, extension: mdc}
     commands: [.cursor/commands]
     subagents: []
     transcripts: []
@@ -50,10 +53,13 @@ hook:
   root_key: hooks
   version_field: 1
   entry_style: command-item
-  events: [beforeShellExecution, preToolUse]
-  all_events: [beforeShellExecution, preToolUse, afterShellExecution, stop]
+  events: [beforeShellExecution, preToolUse, beforeReadFile, beforeMCPExecution, beforeSubmitPrompt, afterFileEdit]
+  all_events: [beforeShellExecution, preToolUse, beforeReadFile, beforeMCPExecution, beforeSubmitPrompt, afterFileEdit, afterShellExecution, stop]
   payload_session_keys: [conversation_id]
   response_format: continue-permission
+  observe_response:
+    stdout: "{}"
+    exit_code: 0
   modify_field: updated_input
   default_event: preToolUse
   event_hints: [beforeShellExecution, beforeReadFile, afterFileEdit, beforeMCPExecution, beforeSubmitPrompt, preToolUse]
@@ -62,3 +68,20 @@ hook:
   mdm_ids:
     plist_domain: com.todesktop.230313mzl4w4u92
     registry_subkey: 'Software\Policies\Cursor'
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child
+    - surface: ide
+      shared_host: cursor
+      exclusivity: shared-host
+      min_attribution_grade: 2
+      attribution_scope: instance-level
+      binding_mode: strict-k5-and-direct-child

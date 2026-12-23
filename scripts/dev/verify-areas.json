@@ -40,9 +40,9 @@
       "kind": "pnpm",
       "commands": [
         ["pnpm", "--dir", "web", "--filter", "...{pkg}", "run", "--if-present", "typecheck"],
-        ["pnpm", "--dir", "web", "exec", "tsc", "--noEmit"],
+        ["pnpm", "--dir", "web", "run", "typecheck"],
         ["pnpm", "--dir", "web", "--filter", "{pkg}", "run", "--if-present", "test"],
-        ["pnpm", "--dir", "web", "exec", "vitest", "run"]
+        ["pnpm", "--dir", "web", "run", "test"]
       ]
     },
     {
@@ -53,8 +53,8 @@
       "kind": "pnpm",
       "commands": [
         ["pnpm", "--dir", "web", "--filter", "{pkg}", "run", "typecheck"],
-        ["pnpm", "--dir", "web", "exec", "tsc", "--noEmit"],
-        ["pnpm", "--dir", "web", "exec", "vitest", "run"]
+        ["pnpm", "--dir", "web", "run", "typecheck"],
+        ["pnpm", "--dir", "web", "run", "test"]
       ]
     },
     {
@@ -73,7 +73,7 @@
       "ignore": "\\.md$",
       "kind": "rust",
       "commands": [
-        ["cargo", "test", "--locked", "-p", "grdr-core", "-p", "grdr-export", "-p", "grdr-integrations", "-p", "grdr-conformance", "-p", "grdr-identity"]
+        ["cargo", "test", "--locked", "-p", "grdr-core", "-p", "grdr-export", "-p", "grdr-integrations", "-p", "grdr-conformance", "-p", "grdr-identity", "-p", "grdr-hook-capture"]
       ]
     },
     {

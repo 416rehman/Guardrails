@@ -1,5 +1,19 @@
 # grdr-server
 
+## Suppressions and rule thresholds
+
+A suppression silences one rule for one case: a file, host, agent, group or device. It needs a
+written reason and an expiry of at most 90 days, and a rule cannot be suppressed everywhere
+(change its Mode instead). While it is active, a match records and counts but raises no Finding
+and opens no Incident. Use `CreateSuppression`, `ListSuppressions`, `RenewSuppression` and
+`DeleteSuppression`; each change is in the audit log. The Review queue's suppress decision creates
+the same record, with a 30 day expiry.
+
+A rule can declare thresholds, such as how many deletes in a minute. `ListRuleTunables` shows each
+one against its pack default and `SetRuleTunable` changes it for the organisation, a group or a
+device. A locked value cannot be loosened by a layer below it. Bounds come from
+`[detect.tuning]` in `contracts/limits.toml`.
+
 ## Policy rule history
 
 Open **Rule history** on a rule in Protect to see its changes and the signed-in
@@ -28,11 +42,13 @@ grdr server init --tls private-ca --data-dir ./grdr-data \
 grdr-server --config ./grdr-data/server.toml
 ```
 
+The Console shows one setup checklist, declared in `contracts/interface/setup.toml`. A step is done only when a stored record shows it: a machine reported its inventory, the rules reached it, the install mode was confirmed and machines report running it, a hook fired, and a passkey is enrolled. Confirming the install mode sets the organisation's target and leaves every machine's record alone.
+
 Setup writes three separate credentials and a private CA into the data directory, and an `enrol.toml` signed with the server's fleet key that names the server, its deployment ID, its CA and the enrolment key. Send each machine a copy over a trusted channel: the file is the machine's root of trust for the server, and its signature shows only that the copy is whole. Run `grdr join https://guardrails.example.com:8443 --enrol-file ./enrol.toml` on the machine. The CLI verifies the file's signature, the connection and the server's signed terms before the machine joins. Setup also prints the console certificate's fingerprint: without the file, `grdr join <server> --server-fingerprint sha256:<hex> --key-file <key>` pins that certificate key instead, and the service trusts the server by that key alone. Keep the CA signing key, HTTPS private keys, Console token and Operator token under the server account.
 
 The DEB and RPM server packages include the setup CLI. Run it as the service account before starting `grdr-server.service`.
 
-For a network deployment, point `--browser-auth-file` at your sign-in configuration and use different HTTPS hostnames for the Console and Operator Plane. Keep the Operator listener on your management network. The two hostnames have independent sessions. See [Browser sign-in](src/bff/README.md) for identity provider setup, the first Operator passkey and session management. Automation can use `--api-token`, `--operator-token` or separate principals configured in `--principals-file`. Each principal there names its `roles` from the [permission catalogue](../../contracts/access/README.md) and an optional `kind` (`service_account`, the default, or `agent_session`). The `--api-token` holds every built-in Console role and the `--operator-token` every Operator role.
+For a network deployment, point `--browser-auth-file` at your sign-in configuration and use different HTTPS hostnames for the Console and Operator Plane. Keep the Operator listener on your management network. The two hostnames have independent sessions. See [Browser sign-in](src/bff/README.md) for identity provider setup, the first Operator passkey and session management. Automation can use `--api-token`, `--operator-token` or separate principals configured in `--principals-file`. Each principal there names its `roles` from the [permission catalogue](../../contracts/access/README.md) and an optional `kind` (`service_account`, the default, or `agent_session`). To give automation a credential without editing a file or restarting, an owner creates a service account through `ServiceAccountService` instead; its token and roles are managed at run time and described in the [access catalogue](../../contracts/access/README.md). The `--api-token` holds every built-in Console role and the `--operator-token` every Operator role.
 
 ```sh
 sudo -u grdr-server /usr/libexec/grdr-server/grdr server init --tls private-ca \
@@ -69,13 +85,13 @@ web_dir = "/usr/share/grdr/operator-web"  # GRDR_OPERATOR_WEB_DIR, --operator-we
 listen = "0.0.0.0:9091"               # GRDR_MANAGEMENT_BIND, --management-bind; serves /livez and /readyz
 
 [keys]
-backend = "local"                     # GRDR_KEYS_BACKEND: local, kms or pkcs11
+config_file = "/etc/grdr/keys.json"  # GRDR_KEYS_CONFIG_FILE; Keys back end settings, unset: a local root key in the state directory
 
 [tls]
 ca_file = "/etc/grdr/certs/ca.crt"    # GRDR_TLS_CA_FILE; private CA bundle for server storage and preflight
 ```
 
-Use a distinct value for each of `GRDR_API_TOKEN`, `GRDR_OPERATOR_TOKEN` and `GRDR_ENROLL_TOKEN`. Keep these values and `GRDR_POSTGRES_DSN` in the environment, or reference secret files with `server.api.token_file`, `server.operator.token_file`, `server.enroll_token_file`, `storage.database.dsn_file` and `storage.outbox.key_file`. See the full list of keys, defaults and environment overrides in [the boot settings contract](../../contracts/server-boot.toml).
+Use a distinct value for each of `GRDR_API_TOKEN`, `GRDR_OPERATOR_TOKEN` and `GRDR_ENROLL_TOKEN`. Keep these values, `GRDR_POSTGRES_DSN` and `GRDR_OPERATOR_POSTGRES_DSN` in the environment, or reference secret files with `server.api.token_file`, `server.operator.token_file`, `server.enroll_token_file`, `storage.database.dsn_file`, `storage.database.operator_dsn_file` and `storage.outbox.key_file`. See the full list of keys, defaults and environment overrides in [the boot settings contract](../../contracts/server-boot.toml).
 
 On Unix, make secret files readable only by the owner or the server's service group, for example with mode `0600` or `0440`. Keep boot settings and CA files writable only by their owners. On Windows, restrict access to the same accounts using file ACLs.
 
@@ -83,7 +99,7 @@ Use absolute paths for files and directories read by a service. Run `grdr server
 
 Terminate external edge TLS at a reverse proxy or load balancer only on private/loopback hops; native TLS 1.3 listeners reject external Keys backends (`kms` / `pkcs11`) in this build, which accepts the `local` Keys backend.
 
-The S3 endpoint, bucket, region and path-style settings drive preflight checks. The running server uses the configured local object store directory.
+A cluster keeps its lake in `storage.object_store.dir` or in the S3-compatible bucket named by `storage.object_store.endpoint`, `bucket`, `region`, `prefix`, `path_style` and `credentials_file` (see [Keep the lake in a bucket](../../docs/product/operate/server-profiles.md#keep-the-lake-in-a-bucket)); the two are alternatives. The server refuses to start on a bucket that fails the data-plane probe, and preflight runs the same probe with `--check-object-store-data`.
 
 The server also accepts `--memory`, `--operator-cors-origins` and `--max-body-bytes` (`GRDR_MAX_BODY_BYTES`, the largest request body either API listener reads; `server.rest.max_body_bytes` in [`contracts/limits.toml`](../../contracts/limits.toml) when unset; a value below `server.rest.min_body_bytes` stops the server at startup).
 
@@ -95,11 +111,28 @@ Write each entry as an exact origin, such as `https://docs.example.com` or `http
 
 A listed page can call with `Authorization: Bearer`. It can never use a console session cookie, because the API does not allow credentials. A request from any other origin gets `403` (`GRDR-API-0024`) before authentication, and requests without an `Origin` header, such as the CLI and SDKs, are unaffected. `/mcp` accepts the same browser origins. The Operator Plane has its own `--operator-cors-origins` list and never reads this one. Browsers cache a preflight answer for `server.rest.cors_preflight_max_age_secs` in [`contracts/limits.toml`](../../contracts/limits.toml).
 
+The operator console's upgrade check lists no target until you choose a release the server knows. The server reads releases from `grdr.release-manifest.v1` files in `releases/` under its state directory (an imported offline bundle or a mirror sync puts them there), and refuses a version that is not listed. The check judges the path from the running version, any schema or wire change, and the daemon version every enrolled machine reported; each blocker names its fix. A server run with `--memory` has no state directory and knows no releases. Operator health probes write and remove a scratch file in the object store folder, so a missing folder shows as degraded. A folder holds at most `server.operator.max_release_manifests` manifests of `max_release_manifest_bytes` each ([limits](../../contracts/limits.toml)).
+
 For containers and Kubernetes see [`deploy/`](../../deploy/).
+
+## Move an organisation's policy to another server
+
+An organisation's policy can cross a network gap as one signed folder, with no connection between the two servers.
+
+1. On the server that holds the policy, call `GET /v1/policy-bundle`. The response lists every file of the policy repository (`grdr.toml`, `layers/organisation.settings.toml`, `packs/<pack>/pack.toml` and `packs/<pack>/rules/<rule>.cedar`), a signed manifest of their hashes, the policy's `effectiveHash` and a `revision`. The revision rises only when the policy changed since the last export, and the reserved `grdr.base` pack is left out. Check that the importing server will pin the exporter's key: `signerPin` is the value to give it.
+2. Carry the files across the gap. `grdr airgap build --policy-bundle <export.json> --org-trust-key <signerPin>` puts them in a signed air-gap bundle, and `grdr airgap verify --extract <dir> --org-trust-key <signerPin>` writes the folder back out, with `org-policy.import.json`, the body for step 3. The folder is ordinary files, so any Git server on your site can hold it.
+3. Start the importing server with `--trusted-org-signer <signerPin>` (`GRDR_TRUSTED_ORG_SIGNERS`, `;` between keys). Call `POST /v1/policy-bundle:import` with the `files`. The server checks the signature against the pinned keys, then every file against the manifest, then the effective hash, and refuses a revision that is not newer than the last one imported from that organisation.
+4. A verified bundle becomes a policy change, so the same rules as any other change apply. A change that only narrows what agents may do is applied. A change that widens it, promotes a rule to Ask or Block, or removes an active rule or pack waits in `AWAITING_APPROVAL` until a different person approves it. Once applied, the importing server holds the same `effectiveHash`.
+
+The import is refused with `NO_TRUSTED_ORG_SIGNER` when no key is pinned, `UNTRUSTED_BUNDLE_SIGNATURE` when the signer is not pinned or the signature fails, `BUNDLE_INTEGRITY_FAILED` when a file differs from the manifest, and `BUNDLE_REVISION_STALE` for an old or repeated revision. Agent sessions can neither export nor import.
 
 ## Token issuer and workload trust
 
 Set `server.public_url` in `server.toml`, `--public-url`, or `GRDR_PUBLIC_URL` to the externally visible HTTPS origin of the Console, such as `https://grdr.example.internal`. Setup writes this setting from `--server-origin`. Discovery, the signing-key URL, and the default token audience use this address. An embedded server with loopback HTTP uses its bound HTTP address when the setting is absent. HTTPS listeners and the `ha` and `distributed` profiles require an explicit address.
+
+### Connect page installers
+
+The Console's Connect page builds every install and join command from `server.public_url`. Without it the page says the server address is not configured and shows no commands. Set `server.release_manifest`, `--release-manifest` or `GRDR_RELEASE_MANIFEST` to the `release-manifest.json` published with your release and restart the server to list its endpoint installers: each macOS package, Windows MSI, and Linux deb or rpm package it names, with its version, download address and SHA-256. The command downloads the package, checks the digest and joins the server. Server packages and archive downloads are not listed. The server refuses to start when the manifest is unreadable or names a package whose file name, HTTPS address or digest cannot be put safely in a command. A release the manifest marks to avoid lists no installers.
 
 In Console **Settings**, organisation administrators can register and remove workload identity issuers. Each organisation starts with an empty list. For an online issuer, enter its exact HTTPS issuer URL to use OIDC discovery. The server refreshes signing keys after the configured cache lifetime and checks outbound destinations. For an offline or private-network issuer, import its public JWKS JSON file and replace it when keys rotate.
 
@@ -115,9 +148,10 @@ The defaults for device authorisation, signing-key cache lifetime, workload issu
 - Serves Activity reads (`ActivityService`: search, histograms, facets, comparisons, patterns, session summaries, tail) with Coverage on every answer, and saved views (`SavedViewService`). Reads per organisation are bounded by `[activity] concurrent_reads_per_org` and tail polls per person by `tail_min_interval_ms`; captured content (`target`, `reason`) is never returned without a content grant. Reads of events and sessions are audited as `audit.access`. Coverage reports the stretch the in-process store no longer holds as a retention gap. Saved views need `session.saved_view.write`.
 - Storage profiles: `embedded` (SQLite and local files), `ha` (PostgreSQL 18 and an object store) and `distributed` (PostgreSQL, NATS JetStream (a message-queue system) and an object store). See [Server profiles](../../docs/product/operate/server-profiles.md).
 - On Embedded servers, sends subscribed Findings, Ask escalations, decisions, and audit records through the local outbox. See [Configure an integration destination](../../docs/extending/adding-an-integration-destination.md).
-- Identity federation endpoints: OpenID Connect (OIDC) signing keys, OAuth 2.0 token exchange, SCIM v2 (the standard for provisioning users and agents from an identity provider) and Shared Signals events.
+- Identity federation endpoints: OpenID Connect (OIDC) signing keys, OAuth 2.0 token exchange, SCIM v2 (the standard for provisioning users and agents from an identity provider) and Shared Signals events. SCIM serves users, groups and agents with `filter` lookups (`eq`, `co`, `sw`, `pr`, joined by `and`), `PUT`, `PATCH` and `DELETE`, and `/ServiceProviderConfig`, `/ResourceTypes` and `/Schemas` discovery that Okta and Microsoft Entra ID read, and reports every failure in the SCIM error schema. The one definition behind discovery, filters and routes is [`contracts/scim/schema.json`](../../contracts/scim/schema.json).
 - Registers endpoint keys using expiring, usage-limited deployment keys. Check-ins and uploads prove possession of the registered device key.
 - Publishes reviewed policy packs to endpoints and signs decision receipts when it creates them. On startup, the server checks stored signatures, sets aside records it cannot verify, and reports a Finding. Policy edits that weaken protections go through a PolicyChange approval.
+- Runs the signed detection pack over every action it ingests, whatever the policy decided, and raises a Finding for each rule that matches, so Watch Mode rules show what they would have caught. See [Detections on the server](src/detect/README.md).
 - Console and Operator credentials must be distinct. A network listener requires a configured credential for its own realm. The server checks listen addresses, credentials, TLS settings, browser sign-in, the console URL, the stored federation state, the stored Operator bootstrap record, the stored device credentials when `--enroll-token` is set, and the outbox destinations, vendor hook, chat callback and poller source files, draws the Console launch link, loads the vendor hooks and chat callbacks, and opens the outbox delivery store and loads its queue, before it opens any port, so a start refused for configuration never listens. An embedded delivery store serves one organisation, so destinations and poller sources that together name more than one, or one other than the organisation the store already serves, are refused there too. Opening the delivery store also checks that a shared replica's outbox key opens the cluster's signing seed; the first replica to start stores that seed. A browser sign-in origin set in the browser auth file must name a real port: an explicit port 0, such as `http://127.0.0.1:0`, is refused. A listen hostname must resolve to only loopback or only network addresses; the checks cover every one, and the server binds the first that accepts. The server binds the Operator and management listeners before the Console, so a start refused at bind never opens the Console port.
 - Opening the outbox delivery store before bind creates the embedded outbox database, and on a shared store saves the cluster signing seed when none is saved yet. Opening the store is the last step before bind except the organisation check that needs it, so a start refused by that check, at bind or later, leaves that database, or that seed, in place; the next start reuses it.
 - After the ports open, the server registers the `--enroll-token` enrolment key, saves the declared outbox destinations, writes audited egress settings and issues the Operator bootstrap token, in that order, and starts its delivery, certificate-pin, ceiling-sync, GitOps-sweep and poller workers only once all of these have succeeded. A start refused after bind has sent no webhook and run no poll. It can be refused there only for these reasons:
@@ -140,16 +174,18 @@ Every API method declares its rate class, idempotency, etag and audit class, and
 
 - **Rate limits.** Each signed-in principal of an organisation has its own budget per rate class (`interactive`, `standard`, `critical`, `bulk`), and the organisation has one budget for all its principals, for each `server.rest.rate_limit_window_secs` window, set in `[server.rpc]` of [`contracts/limits.toml`](../../contracts/limits.toml). Responses carry `RateLimit-Policy` and `RateLimit` headers naming the budget that applies; a call over budget gets `resource_exhausted` (HTTP 429, `GRDR-API-0020`) with `Retry-After`. One organisation never uses up another's budget. Health checks and device ingest are never throttled. Each server replica counts the calls it serves.
 - **Safe retries.** Send an `Idempotency-Key` header (a UUID) on a change. A retry with the same key and the same request within 24 hours returns the first response, marked `Idempotent-Replay: true`, and does nothing twice, even when the first attempt's connection dropped. The same key with a different request is refused with `IDEMPOTENCY_KEY_REUSED` (`GRDR-API-0021`). Reads of sensitive data are never kept for replay.
-- **Concurrent edits.** Reads return an `etag`. Send it back as `If-Match` on a change: if the resource changed since you read it, the change is refused with `ETAG_MISMATCH` and nothing is written. When two people send a change with the same etag, exactly one succeeds. Etags stay valid across server restarts and replicas.
+- **Concurrent edits.** Reads return an `etag`. Send it back as `If-Match` on a change: if the resource changed since you read it, the change is refused with `ETAG_MISMATCH` and nothing is written. When two people send a change with the same etag, exactly one succeeds. Etags stay valid across server restarts and replicas. The Operator Plane keeps its retry records and its etag counters in the Operator store, apart from every organisation's, so an Operator change never reads or writes an organisation's data.
 - **Dry runs.** No method has a dry run yet: a change sent with `Grdr-Validate-Only: true` is refused with `VALIDATE_ONLY_UNSUPPORTED` and nothing is checked or written.
 - **Access history.** Reading sensitive data (users, sessions, audit exports and the like), through the API or an agent's MCP tool call, writes an `audit.access` record naming who read what, through which channel and in which request, before the data is returned; if the record cannot be written, the read is refused. These records never push administrative audit records out.
 - **Long-running work.** `OperationsService` lists the organisation's background operations newest first, returns one, waits for one to finish (`WaitOperation`, up to `server.rpc.operation_wait_max_ms`, with a few waits open at once per person and organisation), and cancels one that has not finished. Only the kinds in `server.rpc.cancellable_job_kinds` can be cancelled; audit and SIEM deliveries always run to the end. Each cancellation is recorded in the administrative audit trail.
 
 ## Device enrollment and reporting
 
-Create a deployment key in the organisation's Console or through `CreateDeploymentKey`. The key belongs to that organisation, and every machine that joins with it lands there. Set `requires_approval` to hold new machines in the admission queue until an administrator approves them (`ListDeviceAdmissions`, `ApproveDeviceAdmission`); a held machine keeps its local protection but receives no organisation packs or grants. `ReleaseDevice` lets a joined machine leave. The server keeps only a digest of each key, keyed by its `enrolment-digest.key` secret, and shows the key once when it creates it. Rotating the fleet signing key (`signing.key`) keeps outstanding deployment keys valid, whereas `enrol.toml` files signed with the old fleet key end and must be re-issued; replacing `enrolment-digest.key` invalidates outstanding deployment keys. Each use is counted atomically, so a key's `max_uses` holds under concurrent joins. The optional server startup enrollment secret registers a single-use key with the configured enrollment lifetime.
+Create a deployment key in the organisation's Console or through `CreateDeploymentKey`. The key belongs to that organisation, and every machine that joins with it lands there. Each key gets its own generated id, so two keys with one label are separate keys that revoke independently, and the key and its audit records name the administrator who acted. `install_profile` is `user` or `protected` and applies to every machine that joins with it; leave it out to take `deployment_key.default_profile` from the defaults file. Set `requires_approval` to hold new machines in the admission queue until an administrator approves them (`ListDeviceAdmissions`, `ApproveDeviceAdmission`); a held machine keeps its local protection but receives no organisation packs or grants. `ReleaseDevice` lets a joined machine leave. The server keeps only a digest of each key, keyed by its `enrolment-digest.key` secret, and shows the key once when it creates it. Rotating the fleet signing key (`signing.key` in the `embedded` profile; the Keys back end holds it in `ha` and `distributed`) keeps outstanding deployment keys valid, whereas `enrol.toml` files signed with the old fleet key end and must be re-issued; replacing `enrolment-digest.key` invalidates outstanding deployment keys. Each use is counted atomically, so a key's `max_uses` holds under concurrent joins. The optional server startup enrollment secret registers a single-use key with the configured enrollment lifetime.
 
-`RenderMdmConfig` builds the script or profile for an MDM from the same `grdr join` line the CLI parses, with the installed program's absolute path. Each MDM receives the enrolment key through its own secret channel, never inside a shared script:
+The fleet key is the `fleet` key of the online key set that `grdr server init` or `grdr server keys init --ceremony --phase place` puts in the data directory (`deployment-keys.json`). At start the server opens that set once through the Keys back end (`root.key` in the data directory, the only back end this build supports) and unseals the `fleet` key alone. That key certifies the short-lived response keys that sign check-in replies, signs `enrol.toml` and the enrolment offer, and is the first key a machine pins, with `checkin-reply` among its purposes. The server's own `signing.key` still signs packs, grants and receipts, and the offer lists it for those purposes only, so a machine opens replies under the fleet key alone. A set that is present but does not open (another root key, a different deployment id, no `fleet` key, a damaged file) stops the server with a `GRDR-KEYS` code and never falls back to `signing.key`. With no set placed, the server refuses device enrolment and check-in replies with `GRDR-KEYS-0004` (`signing.key` never stands in as the fleet key) until you place the set and restart. Placing a set changes the fleet key: reissue `enrol.toml` files and re-enrol machines that pinned an older key.
+
+`RenderMdmConfig` builds the script or profile for an MDM from the same `grdr install apply` line the CLI parses, with the installed program's absolute path. The script writes the signed `enrol.toml` and an `install.toml` (schema `grdr.install.v1alpha1`, the one install settings file the packages read) to a private folder: Protected, protect on first run, the update authority you asked for and the server to join. Each MDM receives the enrolment key through its own secret channel, never inside a shared script:
 
 | MDM | Where the key goes |
 | --- | --- |
@@ -159,6 +195,16 @@ Create a deployment key in the organisation's Console or through `CreateDeployme
 | Intune | Win32 apps have no secret parameter, so render with `enrolment_key` and the key travels inside the `.intunewin` package |
 
 Use the tenant API's HTTPS origin for `EnrolDevice`, `DeviceCheckin`, and `IngestBatch`. If TLS terminates at a reverse proxy, preserve the public Host header and request path. A joining device checks in without the enrolment key; once the signed reply says the server does not know it, the device presents the key to `EnrolDevice` (ADR-0059), which spends one use, registers the device public key and returns the organisation and admission in the signed reply. Device requests use [HTTP Message Signatures](https://www.rfc-editor.org/rfc/rfc9421.html) with the device's short-lived transport certificate and a fresh nonce. The server checks every uploaded receipt against that device's registered key. A device receives only active grants that name its ID.
+
+### Join without an administrator token
+
+Build machines, cloud workloads and machines with a hardware security chip join with an identity they already have, so no console credential is stored in a pipeline. The organisation decides in advance who qualifies: in Console **Endpoints**, **Enrolment rules** lists each rule with the machines it admitted last, and `CreateEnrolmentRule`, `ListEnrolmentRules` and `DeleteEnrolmentRule` (permissions `device.enrol` and `inventory.read`) manage them.
+
+- A workload rule names a registered issuer and one or more claim matchers, such as `repository`, `ref`, `namespace` or `service_account`. A rule must have at least one matcher, because an issuer alone would admit every workload that issuer signs for. Kubernetes-shaped subjects (`system:serviceaccount:<namespace>:<name>`), SPIFFE ids and Google service account emails are also matchable by those names.
+- A hardware rule names a vendor (`tpm2` or `apple_mda`), optionally the pinned roots and hardware models it accepts. Pin a root by registering a `hardware_ca` trust anchor with its `certificate_pem`.
+- The workload calls `EnrolWorkloadOidc` with its identity token. A machine first calls `IssueEnrolmentChallenge`, builds attestation evidence over the challenge and its new device key, and calls `EnrolAttestedHardware`. Neither call takes a bearer token, and any console credential sent with them is ignored. The organisation is the one whose trust domain the caller names. A caller that matches no rule gets `GRDR-ENROL-0011`, evidence that does not verify gets `GRDR-ENROL-0012`, and a challenge the server did not issue, or that has expired, gets `GRDR-ENROL-0013`. Each refusal after the proof verified is audited.
+- Both `EnrolWorkloadOidc` and `EnrolAttestedHardware` require `device_pop_signature_b64`: the base64 Ed25519 signature of `public_key_b64` under domain `grdr.enrol.device_pop.v1` over the enrolment binding (SHA-256 of `grdr.enrol.attestation.v1` followed by length-prefixed challenge nonce or JWT SHA-256 digest, trust domain, vendor or `workload_oidc`, and base64 device public key), checked before trust-anchor lookup or single-use consumption. A TPM 2.0 machine sends its attestation key certificate chain, a quote (`TPMS_ATTEST`), its quote signature, `TPM2_Certify` evidence (`certify_info_b64`, `certify_signature_b64`, `certified_public_b64`) proving the same attestation key (distinct from the certified key) certified a non-migratable unrestricted ECDSA P-256 signing key (`fixedTPM`, `fixedParent`, `sensitiveDataOrigin`, `userWithAuth` or `adminWithPolicy`, `sign_encrypt`, no `restricted`, `encryptedDuplication`, `decrypt`, or reserved bits) with a parent-chained `qualifiedName` over that binding, and `certified_pop_signature_b64`, a canonical DER ECDSA P-256 signature by that certified key over `grdr.enrol.tpm_key_pop.v1\0` followed by the binding. An Apple machine sends the certificate chain Apple issued (with `digitalSignature` KeyUsage, an ECDSA P-256 leaf key, the freshness code set to the SHA-256 of that binding, and valid single serial number `1.2.840.113635.100.8.9.1` and UDID `1.2.840.113635.100.8.9.2` extensions, which intentionally excludes Apple User Enrollment BYOD attestations) plus `leaf_pop_signature_b64`, a canonical DER ECDSA P-256 signature by the leaf key over `grdr.enrol.apple_leaf_pop.v1\0` followed by the binding. Chains must end at a pinned root. Verified hardware joins record `hardware_key_b64` (and keyed per-organisation HMAC digests of the Apple serial number and UDID, never raw values), while keeping `key_protection: "file"` until live RFC 9421 device authentication verifies directly against the attested P-256 hardware key. Measured boot PCR policy evaluation is not yet enforced.
+- A joined machine receives the same device credential as any machine, appears in the device list and authenticates its check-ins with its own key. Deleting a rule stops new joins; machines already enrolled stay until you revoke them. Calls are limited per client address by `server.enrolment.verify_rate_per_min_per_ip`; challenge lifetime, rule counts and evidence sizes are `server.federation` limits in `contracts/limits.toml`.
 
 Use `RotateDeviceKey` with signatures from the current and replacement device keys. To recover a device that lost its key, revoke it with `RevokeDevice`, then authorize a specific replacement key with `AllowDeviceReenrolment` before enrolling it again. Revoke a deployment key to stop further enrollments. Revoke an enrolled device to stop its reports. A Console administrator manages these operations on the tenant API origin.
 
@@ -216,15 +262,42 @@ both roles on the same database and default schema. Give the serving role schema
 Start the server with that role's DSN (`GRDR_POSTGRES_DSN`). The role must have no ownership,
 `TRUNCATE` privilege or access to roles that can bypass row-level security.
 
+The Operator Plane's records (runtime configuration, the operator audit ledger, the GitOps lock
+and operator sign-in sessions) live in the `operator_kv` table, which only a third role,
+`grdr_operator`, may read or write. Give the server its login in `GRDR_OPERATOR_POSTGRES_DSN`
+(`--operator-postgres-dsn`, or `storage.database.operator_dsn_file`); it must name the same
+database as the serving DSN with a different user. `grdr server migrate --schema` creates the
+role without a login when it is missing (the migration owner then needs `CREATEROLE`), grants it
+`operator_kv` and removes every other role's grant on that table. The server refuses to start
+when the serving role still holds any privilege on `operator_kv`, or when the operator role holds
+anything else, so a flaw in a customer-facing path cannot reach operator records.
+
 Apply HA and Distributed destination declarations in a separate server invocation with
 `--apply-outbox-config` and `GRDR_OUTBOX_DESTINATIONS_FILE` set. Use the shared server profile,
 serving DSN, and outbox key for that invocation. It exits after applying the settings.
 Serving replicas read the stored configuration. To stop sending to a destination, declare
 it with `paused: true` and apply the file.
 
+A destination's `env` secret references read variables scoped to its own organisation. To let
+named organisations share one variable, list it in a JSON file named by `GRDR_OUTBOX_ENV_GRANTS_FILE`
+(`{"grants":[{"variable":"SIEM_TOKEN","organisations":["org_a"]}]}`, same file rules as the
+destinations file). Any non-`GRDR_` process environment variable may be granted, so avoid listing
+host or runtime variables organisations should not read. Registering a destination whose reference names a variable granted only to
+other organisations fails with `GRDR-OUTBOX-0001`.
+
+Each organisation has its own list of email addresses its alerts no longer reach after a bounce or
+complaint. It is kept with the delivery queue, so it survives a restart. The Connect API reads it
+(`InventoryService/ListSuppressedAddresses`) and takes an address off it so mail is tried again
+(`InventoryService/DeleteSuppressedAddress`); the clear is audited.
+
 An embedded server with disk storage keeps its organisation's queue in SQLite. With memory storage, outbound
 delivery starts only with `--ephemeral-outbox`. This flag acknowledges that a restart drops pending
 deliveries. The health response includes the `grdr-outbox-mode` header.
+
+Delivery sink kinds are manifests, not code: `webhook_ed25519`, `webhook_hmac`, `splunk_hec`, the OTLP, Elastic, Chronicle and Sentinel kinds, syslog, object storage, chat and mail ship with the server, and
+`GRDR_OUTBOX_SINK_MANIFESTS_FILE` adds more without a release. Each HTTP destination chooses how it authenticates (`bearer`, `api_key`, `basic`, `header` or
+`oauth2_client_credentials`) with a secret reference in its `sink_kind.auth` block. See
+[Configure an integration destination](../../docs/extending/adding-an-integration-destination.md).
 
 For a Splunk Enterprise HEC token with indexer acknowledgement enabled, set `use_ack` to
 `true` in the destination's `splunk_hec` settings. Delivery stays pending until the indexer

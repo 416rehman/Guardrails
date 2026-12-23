@@ -237,3 +237,56 @@ fn parse_checkin_command(
         ..CheckInDirective::default()
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use grdr_model::{DeviceCheckinRequest, InstallProfile, InventoryDelta};
+
+    use super::*;
+
+    #[test]
+    fn the_inventory_delta_of_a_routine_check_in_reaches_the_request_the_server_gets() {
+        let command = UplinkCheckinCommand {
+            intent: CheckinIntent::Routine,
+            request: DeviceCheckinRequest {
+                device_id: Some("dev-1".to_owned()),
+                hostname: "ws-1".to_owned(),
+                os: "linux".to_owned(),
+                arch: "x86_64".to_owned(),
+                install_profile: InstallProfile::User,
+                daemon_version: "0.1.0".to_owned(),
+                hook_effective: true,
+                agents: Vec::new(),
+                mcp_servers: Vec::new(),
+                artifacts: Vec::new(),
+                user_id: None,
+                user_display: None,
+                device_public_key: None,
+                last_refusal: None,
+                server_tls: None,
+                leaving: false,
+                inventory_delta: Some(InventoryDelta {
+                    removed_item_keys: vec!["agent:gone".to_owned()],
+                    inventory_digest: "0".repeat(64),
+                }),
+            },
+        };
+        let frame = UplinkCommandFrame {
+            command_id: "ci-delta".to_owned(),
+            action: "check_in".to_owned(),
+            lane: "decision".to_owned(),
+            seq_hint: 0,
+            payload: serde_json::to_vec(&command).expect("encode"),
+        };
+        let directive =
+            parse_checkin_command(&frame, Some("https://fleet.example.test")).expect("parse");
+        let sent: serde_json::Value =
+            serde_json::from_slice(&directive.request_json).expect("request json");
+        assert_eq!(
+            sent["inventory_delta"]["removed_item_keys"][0],
+            "agent:gone"
+        );
+        assert_eq!(sent["inventory_delta"]["inventory_digest"], "0".repeat(64));
+        assert_eq!(sent["agents"], serde_json::json!([]));
+    }
+}

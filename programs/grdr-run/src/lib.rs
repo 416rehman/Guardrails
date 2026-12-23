@@ -14,8 +14,11 @@ pub mod gate;
 pub mod ipc_transport;
 pub mod linux_probe;
 pub mod linux_runtime;
+pub(crate) mod peer_channel;
 pub mod planner;
 pub mod planner_macos;
+pub mod steering;
+pub mod trust_bundle;
 
 use grdr_model::CodedError;
 
@@ -26,6 +29,7 @@ pub const CODE_RUN_FLOOR_UNTRUSTED: &str = "GRDR-RUN-0004";
 pub const CODE_RUN_SPAWN_FAILED: &str = "GRDR-RUN-0005";
 pub const CODE_RUN_SUPERVISOR_UNAVAILABLE: &str = "GRDR-RUN-0006";
 pub const CODE_RUN_INPUT_TOO_LARGE: &str = "GRDR-RUN-0007";
+pub const CODE_RUN_TRUST_BUNDLE: &str = "GRDR-RUN-0008";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RunError {
@@ -47,6 +51,10 @@ pub enum RunError {
         "GRDR-RUN-0007: the launch's decision request is {len} bytes, over the {max} byte limit policy can evaluate (endpoint.ipc.max_frame_bytes)"
     )]
     InputTooLarge { len: usize, max: usize },
+    #[error(
+        "GRDR-RUN-0008: the session cannot be handed the inspection certificate, so it does not start: {0}"
+    )]
+    TrustBundle(String),
 }
 
 impl From<RunError> for CodedError {
@@ -59,6 +67,7 @@ impl From<RunError> for CodedError {
             RunError::SpawnFailed(_) => CODE_RUN_SPAWN_FAILED,
             RunError::SupervisorUnavailable(_) => CODE_RUN_SUPERVISOR_UNAVAILABLE,
             RunError::InputTooLarge { .. } => CODE_RUN_INPUT_TOO_LARGE,
+            RunError::TrustBundle(_) => CODE_RUN_TRUST_BUNDLE,
         };
         CodedError::new(
             code,

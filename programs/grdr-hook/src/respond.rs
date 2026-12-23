@@ -4,6 +4,7 @@
 
 //! Writes the shim's answer in the agent's own hook format, and the health records that go with it.
 
+use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -11,9 +12,10 @@ use std::time::Instant;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_wire::messages::WireVerdict;
 
-use crate::dialect::{DecisionRenderExtras, HookDialect, format_dialect_decision_ext};
+use grdr_hook_capture::{HookCodecError, HookDialect};
+
+use crate::dialect::{DecisionRenderExtras, ScannedHookInput, format_dialect_decision_ext};
 use crate::floor_fallback::HookVerdictOutcome;
-use crate::json_scan::{HookCodecError, ScannedHookInput};
 use crate::offline_spool::{
     OfflineSpoolEntry, enqueue_offline_entry_within, resolve_offline_spool_dir, shim_deadline_from,
 };
@@ -77,24 +79,54 @@ pub fn emit_response(
     rule_id: &str,
     extras: DecisionRenderExtras<'_>,
 ) -> bool {
+    let stdout = std::io::stdout();
+    let stderr = std::io::stderr();
+    let mut out = stdout.lock();
+    let mut err = stderr.lock();
+    emit_response_to(
+        &mut out,
+        &mut err,
+        native_messaging,
+        dialect,
+        event_name,
+        verdict,
+        reason,
+        rule_id,
+        extras,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn emit_response_to(
+    mut out: &mut dyn Write,
+    err: &mut dyn Write,
+    native_messaging: bool,
+    dialect: Option<HookDialect>,
+    event_name: Option<&str>,
+    verdict: WireVerdict,
+    reason: &str,
+    rule_id: &str,
+    extras: DecisionRenderExtras<'_>,
+) -> bool {
     let Some(dialect) = dialect else {
         if !matches!(verdict, WireVerdict::Allow) {
-            eprintln!("{reason}");
+            let _ = writeln!(err, "{reason}");
         }
         return true;
     };
     let event_name = event_name.unwrap_or_else(|| dialect.default_event());
     let body = format_dialect_decision_ext(dialect, event_name, verdict, reason, rule_id, extras);
     if native_messaging {
-        if let Err(err) = write_native_messaging_frame(&mut std::io::stdout(), body.as_bytes()) {
-            eprintln!("native messaging stdout write failed: {err}");
+        if let Err(io_err) = write_native_messaging_frame(&mut out, body.as_bytes()) {
+            let _ = writeln!(err, "native messaging stdout write failed: {io_err}");
             return false;
         }
-    } else {
-        println!("{body}");
+    } else if let Err(io_err) = writeln!(out, "{body}").and_then(|()| out.flush()) {
+        let _ = writeln!(err, "hook stdout write failed: {io_err}");
+        return false;
     }
     if !matches!(verdict, WireVerdict::Allow) {
-        eprintln!("{reason}");
+        let _ = writeln!(err, "{reason}");
     }
     true
 }
@@ -213,7 +245,7 @@ mod tests {
         });
         ready_rx.recv().expect("held");
 
-        let scanned = crate::json_scan::scan_hook_json(
+        let scanned = crate::dialect::scan_hook_json(
             br#"{"session_id":"s-resp","tool_name":"Bash","tool_input":{"command":"echo ok"}}"#,
             "claude",
         )
@@ -245,5 +277,55 @@ mod tests {
         let _ = release_tx.send(());
         holder.join().expect("holder");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn emit_response_to_returns_false_on_stdout_write_or_flush_error() {
+        struct FailWrite {
+            fail_flush: bool,
+        }
+        impl Write for FailWrite {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if self.fail_flush {
+                    Ok(buf.len())
+                } else {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "broken pipe",
+                    ))
+                }
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                if self.fail_flush {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "flush failed",
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        let claude = HookDialect::from_cli_name("claude-code").expect("claude dialect");
+        for fail_flush in [false, true] {
+            let mut out = FailWrite { fail_flush };
+            let mut err = Vec::new();
+            assert!(!emit_response_to(
+                &mut out,
+                &mut err,
+                false,
+                Some(claude),
+                Some("PreToolUse"),
+                WireVerdict::Block,
+                "blocked",
+                "R1",
+                DecisionRenderExtras::default(),
+            ));
+            assert!(
+                String::from_utf8_lossy(&err).contains("hook stdout write failed"),
+                "{}",
+                String::from_utf8_lossy(&err)
+            );
+        }
     }
 }

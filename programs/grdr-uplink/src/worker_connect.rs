@@ -597,6 +597,7 @@ mod tests {
             )],
             tls_pins: Vec::new(),
             enrolment: None,
+            org_intel_packs: Vec::new(),
         };
         let checkin_bytes =
             serde_json::to_vec(&checkin_reply_to_proto(&checkin_resp)).expect("checkin json");
@@ -621,6 +622,7 @@ mod tests {
         let anchor = FleetTrustAnchor {
             deployment_id: "dep-live".to_owned(),
             fleet_public_keys: keys,
+            deployment_root: crate::deployment_root::DeploymentRootPin::Unpinned,
         };
         let dev_kp = SigningKeypair::generate().expect("dev kp");
         let tr_kp = SigningKeypair::generate().expect("tr kp");
@@ -691,6 +693,7 @@ mod tests {
             last_refusal: None,
             server_tls: None,
             leaving: false,
+            inventory_delta: None,
         })
         .expect("req json");
 
@@ -934,6 +937,7 @@ mod tests {
                 server_time: now_ts,
                 trusted_keys: Vec::new(),
                 tls_pins: Vec::new(),
+                org_intel_packs: Vec::new(),
                 enrolment: Some(DeviceEnrolment {
                     org_id: "org-alpha".to_owned(),
                     admission,
@@ -992,6 +996,7 @@ mod tests {
                 pinned_anchor: Some(FleetTrustAnchor {
                     deployment_id: "dep-reenrol".to_owned(),
                     fleet_public_keys: keys,
+                    deployment_root: crate::deployment_root::DeploymentRootPin::Unpinned,
                 }),
                 transport_signer: Some(signer),
                 tls_pins: crate::tls_pin::TlsPinPolicy {
@@ -1039,6 +1044,7 @@ mod tests {
                     last_refusal: None,
                     server_tls: None,
                     leaving,
+                    inventory_delta: None,
                 },
             })
             .expect("cmd json")
@@ -1271,6 +1277,7 @@ mod tests {
                     server_time: now_ts,
                     trusted_keys: Vec::new(),
                     tls_pins: Vec::new(),
+                    org_intel_packs: Vec::new(),
                     enrolment: Some(DeviceEnrolment {
                         org_id: "org-alpha".to_owned(),
                         admission: DeviceAdmission::Admitted,
@@ -1313,6 +1320,7 @@ mod tests {
                 pinned_anchor: Some(FleetTrustAnchor {
                     deployment_id: "dep-routine".to_owned(),
                     fleet_public_keys: keys,
+                    deployment_root: crate::deployment_root::DeploymentRootPin::Unpinned,
                 }),
                 transport_signer: Some(signer),
                 tls_pins: crate::tls_pin::TlsPinPolicy {
@@ -1357,6 +1365,7 @@ mod tests {
                     last_refusal: None,
                     server_tls: None,
                     leaving: false,
+                    inventory_delta: None,
                 },
             })
             .expect("cmd json")

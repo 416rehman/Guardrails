@@ -63,6 +63,7 @@ fn mcp(config_path: &str) -> McpServerEntry {
         transport: "stdio".into(),
         command: "npx".into(),
         source_agent: "Claude Code".into(),
+        source_agents: Vec::new(),
         config_path: config_path.into(),
         pinned: false,
     }
@@ -76,13 +77,14 @@ fn artifact(name: &str, path: &str) -> ArtifactEntry {
         kind_other: None,
         scope: ArtifactScope::User,
         source_agent: "Claude Code".into(),
+        source_agents: Vec::new(),
         path: path.into(),
         content_digest: "0".repeat(64),
         file_count: 1,
         total_bytes: 10,
         usage_count: 0,
         pinned: false,
-        risk_flags: Vec::new(),
+        risk_signals: Vec::new(),
         device_id: "dev-1".into(),
         device_name: "workstation".into(),
         user_id: None,
@@ -108,6 +110,7 @@ fn checkin() -> DeviceCheckinRequest {
         last_refusal: None,
         server_tls: None,
         leaving: false,
+        inventory_delta: None,
     }
 }
 
@@ -128,6 +131,7 @@ fn the_shipped_list_loads_and_every_screened_field_is_a_registered_field() {
         fields::ARTIFACT_NAME,
         fields::ARTIFACT_KIND_OTHER,
         fields::ARTIFACT_SOURCE_AGENT,
+        fields::ARTIFACT_SOURCE_AGENTS,
         fields::ARTIFACT_PATH,
         fields::ARTIFACT_DEVICE_ID,
         fields::ARTIFACT_DEVICE_NAME,
@@ -141,6 +145,7 @@ fn the_shipped_list_loads_and_every_screened_field_is_a_registered_field() {
         fields::MCP_TRANSPORT,
         fields::MCP_COMMAND,
         fields::MCP_SOURCE_AGENT,
+        fields::MCP_SOURCE_AGENTS,
         fields::MCP_CONFIG_PATH,
     ];
     for path in screened {

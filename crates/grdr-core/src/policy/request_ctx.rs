@@ -14,10 +14,20 @@ use super::entities::req_err;
 use super::request::{
     ActorKind, AssuranceHints, ContextField, CredUseMode, RequestBuildOptions, SessionFreezeState,
 };
+use super::schedule::ScheduleContext;
 use super::signals::CedarSignals;
-use crate::analyze::classify_target;
+use crate::analyze::classify_attempt_with_cwd;
 use crate::session::SessionRuleState;
 use crate::session::file_labels::is_enforcing_label;
+
+pub(crate) struct ContextSource<'a> {
+    pub(crate) attempt: &'a ActionAttempt,
+    pub(crate) command_status: CommandParseStatus,
+    pub(crate) signals: &'a CedarSignals,
+    pub(crate) session_state: Option<&'a SessionRuleState>,
+    pub(crate) opts: &'a RequestBuildOptions,
+    pub(crate) schedule: &'a ScheduleContext,
+}
 
 pub(crate) fn effective_actor_kind(opts: &RequestBuildOptions) -> ActorKind {
     if opts.attribution_grade < opts.min_attribution_grade {
@@ -53,7 +63,9 @@ pub(crate) fn populate_uncertainty(
     if matches!(
         attempt.action_class,
         ActionClass::FileRead | ActionClass::FileWrite | ActionClass::FileDelete
-    ) && target_empty
+    ) && (target_empty
+        || (attempt.action_class == ActionClass::FileRead
+            && command_status != CommandParseStatus::Resolved))
     {
         absent.insert(ContextField::PathWorkspace);
         absent.insert(ContextField::RecursiveFlag);
@@ -82,11 +94,15 @@ pub(crate) fn populate_uncertainty(
         attempt.action_class,
         ActionClass::McpConnect | ActionClass::McpCall
     ) {
-        if opts.mcp_hints.server_pinned.is_none() {
+        let mcp = opts.effective_mcp(attempt);
+        if mcp.server_pinned.is_none() {
             pending.insert(ContextField::McpServerPin);
         }
+        if mcp.server_approved.is_none() {
+            pending.insert(ContextField::McpServerApproval);
+        }
         if attempt.action_class == ActionClass::McpCall {
-            if opts.mcp_hints.tool_pinned.is_none() {
+            if mcp.tool_approved.is_none() {
                 pending.insert(ContextField::McpToolPin);
             }
             if !opts.mcp_hints.args_extracted {
@@ -103,14 +119,18 @@ pub(crate) fn populate_uncertainty(
 }
 
 pub(crate) fn build_context(
-    attempt: &ActionAttempt,
-    command_status: CommandParseStatus,
-    signals: &CedarSignals,
-    session_state: Option<&SessionRuleState>,
+    source: &ContextSource<'_>,
     grants: &BTreeSet<String>,
-    opts: &RequestBuildOptions,
     action_class: ActionClass,
 ) -> Result<Context, PolicyError> {
+    let ContextSource {
+        attempt,
+        command_status,
+        signals,
+        session_state,
+        opts,
+        schedule,
+    } = *source;
     let effective_actor = effective_actor_kind(opts);
     let agent_context = effective_actor == ActorKind::Agent
         || matches!(
@@ -119,7 +139,7 @@ pub(crate) fn build_context(
         );
     let (mut session_labels, state_epoch) = match (agent_context, session_state) {
         (true, Some(state)) => {
-            let analysis = classify_target(attempt.action_class, &attempt.target);
+            let analysis = classify_attempt_with_cwd(attempt, opts.cwd.as_deref());
             let mut labels = state.enforcing_cedar_labels_for_attempt(
                 attempt,
                 &analysis,
@@ -191,7 +211,21 @@ pub(crate) fn build_context(
             RestrictedExpression::new_bool(assurance.fail_closed),
         ),
     ])?;
-    let schedule_rec = record_expr([])?;
+    let schedule_rec = record_expr([
+        ("window_tags", set_expr(&schedule.window_tags)),
+        (
+            "utc_hour",
+            RestrictedExpression::new_long(i64::from(schedule.utc_hour)),
+        ),
+        (
+            "utc_weekday",
+            RestrictedExpression::new_long(i64::from(schedule.utc_weekday)),
+        ),
+        (
+            "in_maintenance",
+            RestrictedExpression::new_bool(schedule.in_maintenance),
+        ),
+    ])?;
 
     let mut pairs: Vec<(String, RestrictedExpression)> = vec![
         ("session".into(), session_rec),

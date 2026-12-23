@@ -4,7 +4,66 @@
 use serde::{Deserialize, Serialize};
 
 use crate::api::inventory::{DeploymentKey, InstallerSpec, IntegrationEntry, OtlpFanoutConfig};
-use crate::common::{ConfigOption, RevisionMeta, mdm_format_serde};
+use crate::common::{ConfigOption, RevisionMeta, install_profile_serde, mdm_format_serde};
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GetInventorySummaryRequest {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AgentKindCount {
+    #[prost(string, tag = "1")]
+    pub kind: String,
+    #[prost(uint64, tag = "2")]
+    pub count: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GetInventorySummaryResponse {
+    #[prost(uint64, tag = "1")]
+    #[serde(alias = "device_count")]
+    pub device_count: u64,
+    #[prost(uint64, tag = "2")]
+    #[serde(alias = "online_device_count")]
+    pub online_device_count: u64,
+    #[prost(uint64, tag = "3")]
+    #[serde(alias = "agent_count")]
+    pub agent_count: u64,
+    #[prost(uint64, tag = "4")]
+    #[serde(alias = "agent_discovery_only_count")]
+    pub agent_discovery_only_count: u64,
+    #[prost(uint64, tag = "5")]
+    #[serde(alias = "agent_hook_count")]
+    pub agent_hook_count: u64,
+    #[prost(uint64, tag = "6")]
+    #[serde(alias = "agent_sandboxed_count")]
+    pub agent_sandboxed_count: u64,
+    #[prost(uint64, tag = "7")]
+    #[serde(alias = "mcp_server_count")]
+    pub mcp_server_count: u64,
+    #[prost(uint64, tag = "8")]
+    #[serde(alias = "mcp_pinned_count")]
+    pub mcp_pinned_count: u64,
+    #[prost(uint64, tag = "9")]
+    #[serde(alias = "mcp_stdio_count")]
+    pub mcp_stdio_count: u64,
+    #[prost(uint64, tag = "10")]
+    #[serde(alias = "artifact_count")]
+    pub artifact_count: u64,
+    #[prost(uint64, tag = "11")]
+    #[serde(alias = "artifact_flagged_count")]
+    pub artifact_flagged_count: u64,
+    #[prost(uint64, tag = "12")]
+    #[serde(alias = "artifact_pinned_count")]
+    pub artifact_pinned_count: u64,
+    #[prost(message, repeated, tag = "13")]
+    #[serde(alias = "agent_kinds")]
+    pub agent_kinds: Vec<AgentKindCount>,
+    #[prost(message, optional, tag = "14")]
+    pub revision: Option<RevisionMeta>,
+}
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -51,9 +110,6 @@ pub struct CreateDeploymentKeyRequest {
     pub label: String,
     #[prost(string, tag = "2")]
     pub wave: String,
-    #[prost(string, tag = "3")]
-    #[serde(alias = "install_profile")]
-    pub install_profile: String,
     #[prost(uint32, tag = "4")]
     #[serde(alias = "max_uses")]
     pub max_uses: u32,
@@ -65,16 +121,35 @@ pub struct CreateDeploymentKeyRequest {
     pub requires_approval: bool,
     #[prost(string, repeated, tag = "7")]
     pub readers: Vec<String>,
+    #[prost(enumeration = "crate::common::InstallProfile", tag = "8")]
+    #[serde(with = "install_profile_serde", alias = "install_profile")]
+    pub install_profile: i32,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[prost(skip_debug)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateDeploymentKeyResponse {
     #[prost(message, optional, tag = "1")]
+    #[serde(default)]
     pub key: Option<DeploymentKey>,
     #[prost(string, tag = "2")]
-    #[serde(alias = "plaintext_token")]
+    #[serde(default, alias = "plaintext_token")]
     pub plaintext_token: String,
+}
+
+impl std::fmt::Debug for CreateDeploymentKeyResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateDeploymentKeyResponse")
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for CreateDeploymentKeyResponse {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.plaintext_token);
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -211,3 +286,37 @@ pub struct CheckIntegrationReadinessResponse {
     #[prost(message, optional, tag = "1")]
     pub integration: Option<IntegrationEntry>,
 }
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SuppressedAddress {
+    #[prost(string, tag = "1")]
+    pub address: String,
+    #[prost(string, tag = "2")]
+    pub reason: String,
+    #[prost(string, tag = "3")]
+    #[serde(alias = "suppressed_at")]
+    pub suppressed_at: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListSuppressedAddressesRequest {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListSuppressedAddressesResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub addresses: Vec<SuppressedAddress>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeleteSuppressedAddressRequest {
+    #[prost(string, tag = "1")]
+    pub address: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeleteSuppressedAddressResponse {}

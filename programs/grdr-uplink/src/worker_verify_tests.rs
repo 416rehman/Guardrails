@@ -18,13 +18,14 @@ fn artifact(name: &str, path: &str) -> ArtifactEntry {
         kind_other: None,
         scope: ArtifactScope::User,
         source_agent: "Claude Code".into(),
+        source_agents: Vec::new(),
         path: path.into(),
         content_digest: "0".repeat(64),
         file_count: 1,
         total_bytes: 1,
         usage_count: 0,
         pinned: false,
-        risk_flags: Vec::new(),
+        risk_signals: Vec::new(),
         device_id: "dev-1".into(),
         device_name: "host".into(),
         user_id: None,
@@ -47,6 +48,7 @@ fn report(hostname: &str) -> DeviceCheckinRequest {
             transport: "stdio".into(),
             command: "npx".into(),
             source_agent: "Claude Code".into(),
+            source_agents: Vec::new(),
             config_path: "$HOME/.claude.json".into(),
             pinned: false,
         }],
@@ -60,6 +62,7 @@ fn report(hostname: &str) -> DeviceCheckinRequest {
         last_refusal: None,
         server_tls: None,
         leaving: false,
+        inventory_delta: None,
     }
 }
 
