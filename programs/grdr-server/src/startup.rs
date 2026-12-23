@@ -23,13 +23,18 @@ use crate::auth::{AuthPlane, ServerSecurityConfig};
 use crate::bff::Bff;
 use crate::bff::config::{Listeners, console_public_url};
 use crate::listeners::ListenAddress;
+use crate::router::RouterFlags;
 use crate::store::AppState;
+use crate::targets::ListenerRole;
 use crate::tls_identity::KeyPairFiles;
 use crate::tls_listener::Transport;
 use crate::{CODE_BOOT_TRANSPORT, CODE_STARTUP_AUTH};
 pub(crate) use services::{
-    SecurityOptions, build_security_config, prepare_integrations, prepare_runtime_services,
+    IntegrationScope, RuntimeServiceScope, RuntimeServices, SecurityOptions, build_security_config,
+    prepare_integrations_for, prepare_runtime_services_for,
 };
+#[cfg(test)]
+pub(crate) use services::{prepare_integrations, prepare_runtime_services};
 
 /// Which realms offer a browser sign-in.
 #[derive(Clone, Copy)]
@@ -134,40 +139,63 @@ pub(crate) fn has_credential(security: &ServerSecurityConfig, plane: AuthPlane) 
             .any(|id| id.plane == plane)
 }
 
-/// Refuses a start whose listeners would accept callers with no way to authenticate. Runs
+/// Refuses a start whose served listeners would accept callers with no way to authenticate. Runs
 /// before any port opens, so a refused start never listens.
+#[cfg(test)]
 pub(crate) fn check_credentials(
     security: &ServerSecurityConfig,
     sign_in: SignIn,
     allows_launch: bool,
     operator_address: SocketAddr,
 ) -> Result<(), ExitCode> {
-    let console_credential = has_credential(security, AuthPlane::Console);
-    let operator_credential = has_credential(security, AuthPlane::Operator);
-    if !console_credential && !sign_in.console && !allows_launch {
-        error!(
-            code = CODE_STARTUP_AUTH,
-            "Configure --api-token or a Console principal in --principals-file to start outside embedded loopback HTTP"
-        );
-        return Err(ExitCode::FAILURE);
+    check_credentials_for(
+        security,
+        sign_in,
+        allows_launch,
+        operator_address,
+        true,
+        true,
+    )
+}
+
+pub(crate) fn check_credentials_for(
+    security: &ServerSecurityConfig,
+    sign_in: SignIn,
+    allows_launch: bool,
+    operator_address: SocketAddr,
+    serves_console: bool,
+    serves_operator: bool,
+) -> Result<(), ExitCode> {
+    if serves_console {
+        let console_credential = has_credential(security, AuthPlane::Console);
+        if !console_credential && !sign_in.console && !allows_launch {
+            error!(
+                code = CODE_STARTUP_AUTH,
+                "Configure --api-token or a Console principal in --principals-file to start outside embedded loopback HTTP"
+            );
+            return Err(ExitCode::FAILURE);
+        }
+        if security.step_up_public_keys.is_empty() {
+            tracing::warn!(
+                code = crate::step_up::CODE_STEP_UP_KEY,
+                "Step-up approvals require step_up_public_key for each approver in --principals-file."
+            );
+        }
     }
-    if !operator_credential && !sign_in.operator && !operator_address.ip().is_loopback() {
-        error!(
-            code = CODE_STARTUP_AUTH,
-            "Configure --operator-token or an Operator principal in --principals-file to start the Operator listener off loopback"
-        );
-        return Err(ExitCode::FAILURE);
-    }
-    if !operator_credential && !sign_in.operator {
-        info!(
-            "Operator sign-in is disabled. Configure --operator-token or an Operator principal in --principals-file to enable it."
-        );
-    }
-    if security.step_up_public_keys.is_empty() {
-        tracing::warn!(
-            code = crate::step_up::CODE_STEP_UP_KEY,
-            "Step-up approvals require step_up_public_key for each approver in --principals-file."
-        );
+    if serves_operator {
+        let operator_credential = has_credential(security, AuthPlane::Operator);
+        if !operator_credential && !sign_in.operator && !operator_address.ip().is_loopback() {
+            error!(
+                code = CODE_STARTUP_AUTH,
+                "Configure --operator-token or an Operator principal in --principals-file to start the Operator listener off loopback"
+            );
+            return Err(ExitCode::FAILURE);
+        }
+        if !operator_credential && !sign_in.operator {
+            info!(
+                "Operator sign-in is disabled. Configure --operator-token or an Operator principal in --principals-file to enable it."
+            );
+        }
     }
     Ok(())
 }
@@ -254,13 +282,12 @@ pub(crate) fn gate_console_transport(
         })
 }
 
-pub(crate) fn configure_transports(
+pub(crate) fn configure_console_transport(
     boot: &BootConfig,
     console_address: SocketAddr,
-    operator_address: SocketAddr,
     fips_report: &FipsSelfTestReport,
     tls_policy: &FipsTlsPolicy,
-) -> Result<(Transport, Transport), ExitCode> {
+) -> Result<Transport, ExitCode> {
     let console_name = match boot.console_tls_name() {
         Ok(name) => name,
         Err(err) => {
@@ -276,14 +303,13 @@ pub(crate) fn configure_transports(
         }
     };
     let (console_cert, console_key) = split_tls_files(&boot.tls.server);
-    let (operator_cert, operator_key) = split_tls_files(&boot.tls.operator);
     let console_transport = match Transport::configure(
         console_address,
         console_cert,
         console_key,
         None,
-        console_name.clone(),
-        operator_name.clone(),
+        console_name,
+        operator_name,
         fips_report.startup_mode,
     ) {
         Ok(transport) => transport,
@@ -292,6 +318,42 @@ pub(crate) fn configure_transports(
             return Err(ExitCode::FAILURE);
         }
     };
+    info!(
+        fips_profile = fips_report.profile.as_str(),
+        fips_state = fips_report.state.as_str(),
+        tls_suites = tls_policy.allowed_cipher_suites.len(),
+        tls_kx_groups = tls_policy.allowed_kx_groups.len(),
+        console_tls = if console_transport.is_tls() {
+            "https"
+        } else {
+            "loopback-http"
+        },
+        "Console listener transport initialized"
+    );
+    Ok(console_transport)
+}
+
+pub(crate) fn configure_operator_transport(
+    boot: &BootConfig,
+    operator_address: SocketAddr,
+    fips_report: &FipsSelfTestReport,
+    tls_policy: &FipsTlsPolicy,
+) -> Result<Transport, ExitCode> {
+    let console_name = match boot.console_tls_name() {
+        Ok(name) => name,
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Invalid Console TLS hostname");
+            return Err(ExitCode::FAILURE);
+        }
+    };
+    let operator_name = match boot.operator_tls_name() {
+        Ok(name) => name,
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Invalid Operator TLS hostname");
+            return Err(ExitCode::FAILURE);
+        }
+    };
+    let (operator_cert, operator_key) = split_tls_files(&boot.tls.operator);
     let operator_transport = match Transport::configure(
         operator_address,
         operator_cert,
@@ -312,19 +374,74 @@ pub(crate) fn configure_transports(
         fips_state = fips_report.state.as_str(),
         tls_suites = tls_policy.allowed_cipher_suites.len(),
         tls_kx_groups = tls_policy.allowed_kx_groups.len(),
-        console_tls = if console_transport.is_tls() {
-            "https"
-        } else {
-            "loopback-http"
-        },
         operator_tls = if operator_transport.is_tls() {
             "https"
         } else {
             "loopback-http"
         },
-        "Cryptographic self-test and FIPS TLS listeners initialized"
+        "Operator listener transport initialized"
     );
-    Ok((console_transport, operator_transport))
+    Ok(operator_transport)
+}
+
+/// The transport of the router listener, using its own optional TLS settings without coupling to
+/// the Operator Plane hostname. Falls back to the Console certificate only when dedicated router
+/// cert/key flags are unset.
+pub(crate) fn configure_router_transport(
+    boot: &BootConfig,
+    flags: &RouterFlags,
+    address: SocketAddr,
+    fips_report: &FipsSelfTestReport,
+    tls_policy: &FipsTlsPolicy,
+) -> Result<Transport, ExitCode> {
+    let (cert, key, host, client_ca) =
+        if flags.router_tls_cert_file.is_some() || flags.router_tls_key_file.is_some() {
+            let name = flags
+                .router_tls_host
+                .as_deref()
+                .map(grdr_server_config::tls_server_name)
+                .transpose()
+                .map_err(|err| {
+                    error!(code = %err.code, message = %err.message, "Invalid router TLS hostname");
+                    ExitCode::FAILURE
+                })?;
+            (
+                flags.router_tls_cert_file.clone(),
+                flags.router_tls_key_file.clone(),
+                name,
+                flags.router_client_ca_file.as_deref(),
+            )
+        } else {
+            let console_name = boot.console_tls_name().map_err(|err| {
+                error!(code = %err.code, message = %err.message, "Invalid Console TLS hostname");
+                ExitCode::FAILURE
+            })?;
+            let (cert, key) = split_tls_files(&boot.tls.server);
+            (cert, key, console_name, None)
+        };
+    let transport = Transport::configure(
+        address,
+        cert,
+        key,
+        client_ca,
+        host,
+        None,
+        fips_report.startup_mode,
+    )
+    .map_err(|err| {
+        error!(code = CODE_BOOT_TRANSPORT, error = %err, "Invalid router listener transport configuration");
+        ExitCode::FAILURE
+    })?;
+    info!(
+        tls_suites = tls_policy.allowed_cipher_suites.len(),
+        router_tls = if transport.is_tls() {
+            "https"
+        } else {
+            "loopback-http"
+        },
+        "Router listener transport initialized"
+    );
+    Ok(transport)
 }
 
 pub(crate) fn read_bounded_stdin(reader: impl std::io::Read) -> Result<Zeroizing<String>, String> {
@@ -451,47 +568,80 @@ pub(crate) fn preflight_contracts() -> Result<(), ExitCode> {
     Ok(())
 }
 
-pub(crate) fn build_server_routers(
+pub(crate) struct RouterBuildOptions<'a> {
+    pub(crate) serves_console: bool,
+    pub(crate) serves_operator: bool,
+    pub(crate) federation: Option<crate::federation::FederationState>,
+    pub(crate) cell_guard: Option<crate::router::CellGuard>,
+    pub(crate) layers: &'a crate::targets::TargetLayers,
+}
+
+pub(crate) fn build_server_routers_for(
     state: &AppState,
     boot: &BootConfig,
     browser: Listeners,
     security: ServerSecurityConfig,
-    federation: crate::federation::FederationState,
+    opts: RouterBuildOptions<'_>,
 ) -> Result<(Router, Router), ExitCode> {
-    let console_router = crate::routes::try_build_console_router_with_federation(
-        state.clone(),
-        boot.api.web_dir.clone(),
-        ServerSecurityConfig {
+    let console_router = if opts.serves_console {
+        let Some(federation) = opts.federation else {
+            error!(
+                code = CODE_STARTUP_AUTH,
+                "Federation state missing for Console listener"
+            );
+            return Err(ExitCode::FAILURE);
+        };
+        let console_security = ServerSecurityConfig {
+            operator_token: None,
             bff: browser.console,
+            operator_cors_origins: Vec::new(),
             ..security.clone()
-        },
-        federation,
-    )
-    .map_err(|err| {
-        error!(
-            code = crate::http_routes::CODE_API_ROUTE_TABLE,
-            error = %err,
-            "Failed building Console router"
-        );
-        ExitCode::FAILURE
-    })?;
-    let operator_router = crate::routes::try_build_operator_router_with_security(
-        state.clone(),
-        boot.operator.web_dir.clone(),
-        ServerSecurityConfig {
+        };
+        let built = crate::routes::try_build_console_router_with_cell_guard(
+            state.clone(),
+            boot.api.web_dir.clone(),
+            console_security,
+            federation,
+            opts.cell_guard,
+        )
+        .map_err(|err| {
+            error!(
+                code = crate::http_routes::CODE_API_ROUTE_TABLE,
+                error = %err,
+                "Failed building Console router"
+            );
+            ExitCode::FAILURE
+        })?;
+        opts.layers.wrap(built, ListenerRole::Api)
+    } else {
+        Router::new()
+    };
+    let operator_router = if opts.serves_operator {
+        let operator_security = ServerSecurityConfig {
+            api_token: None,
+            enroll_token: None,
+            console_launch: None,
             bff: browser.operator,
             allowed_origins: Vec::new(),
             ..security
-        },
-    )
-    .map_err(|err| {
-        error!(
-            code = crate::http_routes::CODE_API_ROUTE_TABLE,
-            error = %err,
-            "Failed building Operator router"
-        );
-        ExitCode::FAILURE
-    })?;
+        };
+        let built = crate::routes::try_build_operator_router_with_security(
+            state.clone(),
+            boot.operator.web_dir.clone(),
+            operator_security,
+        )
+        .map_err(|err| {
+            error!(
+                code = crate::http_routes::CODE_API_ROUTE_TABLE,
+                error = %err,
+                "Failed building Operator router"
+            );
+            ExitCode::FAILURE
+        })?;
+        opts.layers.wrap(built, ListenerRole::Operator)
+    } else {
+        Router::new()
+    };
     Ok((console_router, operator_router))
 }
 
