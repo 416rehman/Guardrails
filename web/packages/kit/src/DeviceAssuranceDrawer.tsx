@@ -50,6 +50,7 @@ export interface MatrixDevice {
     kind: string;
     config_path: string;
     hook_installed: boolean;
+    protection: "protected" | "needs-repair" | "not-protected" | "no-hook-format";
     assurance_level: "AL0" | "AL1" | "AL2" | "AL3" | "AL4";
     assurance: { visibility: string; control: string; on_failure: string; tamper: string };
   }>;
@@ -222,9 +223,11 @@ export function DeviceAssuranceDrawer({
                             {friendlyVisibility(agent.assurance.visibility, agent.assurance.on_failure, locale)}
                           </div>
                           <div style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-                            {agent.hook_installed
+                            {agent.protection === "protected"
                               ? t("kit.device.hook_active", undefined, locale)
-                              : t("kit.device.hook_absent", undefined, locale)}
+                              : agent.protection === "needs-repair"
+                                ? t("kit.device.hook_needs_repair", undefined, locale)
+                                : t("kit.device.hook_absent", undefined, locale)}
                           </div>
                         </td>
                         <td title={agent.config_path}>

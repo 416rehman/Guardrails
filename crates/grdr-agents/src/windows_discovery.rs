@@ -282,6 +282,7 @@ impl<S: ProcessSnapshotSource> WindowsDiscoveryTracker<S> {
                     assurance_level: assurance.level(),
                     sponsor: None,
                     detected_at: observed.first_observed_at,
+                    protection: grdr_model::HookProtection::NotProtected,
                 }
             })
             .collect()

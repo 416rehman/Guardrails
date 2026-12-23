@@ -5,6 +5,7 @@ import type { AssuranceLevel, Device } from "@grdr/api";
 import { formatOsName, presentAgentName, t } from "@grdr/i18n";
 import { AssuranceBadge, EntityLink, type EntityTarget, Quoted, ViewStateFrame } from "@grdr/kit";
 import { Badge, Card, GrdrIcon, Heading, HStack, OsIcon, StatusInline, Text, VStack } from "@grdr/ui";
+import { AgentProtectionStatus, isProtected } from "../agentProtection";
 import { ConsoleWorkspaceContext } from "../ConsoleContext";
 import { canonicalAgentSlugKey } from "../consoleState";
 
@@ -74,7 +75,7 @@ export function CoveragePage({
     x.agent.assurance.control.includes("boundary"),
   ).length;
   const blindSpots = allAgents.filter(
-    (x) => !x.agent.hook_installed || !x.device.hook_effective,
+    (x) => !isProtected(x.agent) || !x.device.hook_effective,
   );
   const coveragePct =
     allAgents.length === 0 ? 0 : Math.round((protectedCount / allAgents.length) * 100);
@@ -225,15 +226,15 @@ export function CoveragePage({
                           />
                         </td>
                         <td data-label="Hook health">
-                          <StatusInline
-                            tone={device.hook_effective && agent.hook_installed ? "allow" : "ask"}
-                            icon={<GrdrIcon name={device.hook_effective && agent.hook_installed ? "check-circle" : "alert-triangle"} size={13} />}
-                            label={
-                              device.hook_effective && agent.hook_installed
-                                ? "Hook active"
-                                : "Could not prove hook"
-                            }
-                          />
+                          {isProtected(agent) && !device.hook_effective ? (
+                            <StatusInline
+                              tone="ask"
+                              icon={<GrdrIcon name="alert-triangle" size={13} />}
+                              label="Could not prove hook"
+                            />
+                          ) : (
+                            <AgentProtectionStatus agent={agent} />
+                          )}
                         </td>
                       </tr>
                     ))}

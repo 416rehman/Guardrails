@@ -70,7 +70,7 @@ impl ProbeRoots {
         }
     }
 
-    fn dir(&self, root: ProbeRoot) -> Option<&Path> {
+    pub(crate) fn dir(&self, root: ProbeRoot) -> Option<&Path> {
         match root {
             ProbeRoot::Home => self.home.as_deref(),
             ProbeRoot::AppData => self.appdata.as_deref(),
@@ -427,6 +427,13 @@ mod tests {
     fn plan(probes: Vec<RouteProbe>) -> CatalogueRoutePlan {
         CatalogueRoutePlan {
             probes,
+            managed_hooks: Vec::new(),
+            llm_hosts: Vec::new(),
+            cmdline_markers: Vec::new(),
+        }
+    
+            probes,
+            managed_hooks: Vec::new(),
             llm_hosts: Vec::new(),
             cmdline_markers: Vec::new(),
         }

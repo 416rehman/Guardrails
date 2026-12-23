@@ -848,6 +848,7 @@ fn rest_inventory_device(
             },
             sponsor: None,
             detected_at: now,
+            protection: grdr_model::HookProtection::Protected,
         }],
         mcp_servers: vec![McpServerEntry {
             name: mcp_name,

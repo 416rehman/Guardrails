@@ -87,6 +87,7 @@ pub(crate) fn demo_devices(now: Timestamp) -> Vec<Device> {
                     assurance: assurance_al3,
                     sponsor: Some("Maya Chen".into()),
                     detected_at: add_seconds(now, -3600),
+                    protection: grdr_model::HookProtection::Protected,
                 },
                 DiscoveredAgent {
                     id: "demo-cursor".into(),
@@ -99,6 +100,7 @@ pub(crate) fn demo_devices(now: Timestamp) -> Vec<Device> {
                     assurance: assurance_al1,
                     sponsor: Some("Maya Chen".into()),
                     detected_at: add_seconds(now, -1800),
+                    protection: grdr_model::HookProtection::NotProtected,
                 },
             ],
             mcp_servers: vec![
@@ -204,6 +206,7 @@ pub(crate) fn demo_devices(now: Timestamp) -> Vec<Device> {
                 assurance: assurance_al3,
                 sponsor: Some("Devon Patel".into()),
                 detected_at: add_seconds(now, -2900),
+                protection: grdr_model::HookProtection::Protected,
             }],
             mcp_servers: vec![McpServerEntry {
                 name: "postgres".into(),
@@ -260,6 +263,7 @@ pub(crate) fn demo_devices(now: Timestamp) -> Vec<Device> {
                 assurance: assurance_al3,
                 sponsor: Some("Elena Rostova".into()),
                 detected_at: add_seconds(now, -4200),
+                protection: grdr_model::HookProtection::Protected,
             }],
             mcp_servers: vec![],
             artifacts: vec![ArtifactEntry {

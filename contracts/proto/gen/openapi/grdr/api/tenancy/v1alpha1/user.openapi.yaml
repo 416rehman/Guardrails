@@ -740,6 +740,16 @@ components:
         - ACTION_CLASS_UI_ACT
         - ACTION_CLASS_DATA_FLOW
       description: High-level agent action classification evaluated by policy (closed enum; Design 04 R-1/13).
+    grdr.common.v1alpha1.AgentProtection:
+      type: string
+      title: AgentProtection
+      enum:
+        - AGENT_PROTECTION_UNSPECIFIED
+        - AGENT_PROTECTION_PROTECTED
+        - AGENT_PROTECTION_NEEDS_REPAIR
+        - AGENT_PROTECTION_NOT_PROTECTED
+        - AGENT_PROTECTION_NO_HOOK_FORMAT
+      description: Whether Guardrails protects one discovered agent through its hook.
     grdr.common.v1alpha1.ArtifactEntry:
       type: object
       properties:
@@ -1186,6 +1196,10 @@ components:
           type: string
           title: detected_at
           description: RFC 3339 discovery timestamp.
+        protection:
+          title: protection
+          description: Whether the agent is protected, needs its hook repaired, or is not protected.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.AgentProtection'
       title: DiscoveredAgent
       additionalProperties: false
       description: AI coding agent discovered on an endpoint device.

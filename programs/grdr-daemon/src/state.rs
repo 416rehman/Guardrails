@@ -287,6 +287,7 @@ impl DaemonState {
             discovery,
             inventory: crate::inventory::InventoryState::new(
                 update_env.settings.discovery_scan_interval_s,
+                update_env.settings.discovery_hook_install,
             ),
             packs,
             grants,

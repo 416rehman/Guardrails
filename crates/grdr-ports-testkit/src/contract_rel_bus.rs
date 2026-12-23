@@ -49,6 +49,7 @@ pub fn assert_relational_store_contract(store: &impl RelationalStorePort) -> Res
             assurance_level: grdr_model::AssuranceLevel::Al2Guided,
             sponsor: None,
             detected_at: now,
+            protection: grdr_model::HookProtection::Protected,
         }],
         mcp_servers: Vec::new(),
         artifacts: Vec::new(),

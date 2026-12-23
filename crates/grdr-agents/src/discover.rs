@@ -34,6 +34,7 @@ use crate::discover_routes::{
 };
 use crate::inspection_pack::InspectionPack;
 use crate::parse::{display_path, redact_display_path, redact_executable_path};
+use crate::protection::protection_of;
 use crate::resolved_set::ResolvedSet;
 use crate::windows_process_parse::WindowsProcessEntry;
 
@@ -299,6 +300,8 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
             || running_proc.is_some();
         if match_state == Pass1MatchState::InstalledMatched || has_config_or_proc {
             let assurance = assurance_for_hook(hook_installed, profile);
+            let protection =
+                protection_of(manifest, home, hook_command, catalogue, fs, hook_installed);
             agents.push(DiscoveredAgent {
                 id: format!("agent-{}", manifest.id),
                 name: manifest.name.clone(),
@@ -310,6 +313,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
                 assurance_level: assurance.level(),
                 sponsor: None,
                 detected_at: now,
+                protection,
             });
         }
 
@@ -469,6 +473,7 @@ fn shadow_agents(
                     assurance_level: AssuranceLevel::Al0Inventoried,
                     sponsor: None,
                     detected_at: now,
+                    protection: grdr_model::HookProtection::NotProtected,
                 }
             })
         })

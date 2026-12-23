@@ -9,7 +9,7 @@ use super::enums::{
     visibility_serde,
 };
 use super::enums_ext::{
-    artifact_kind_serde, artifact_scope_serde, finding_severity_serde, provenance_source_serde,
+    agent_protection_serde, artifact_kind_serde, artifact_scope_serde, finding_severity_serde, provenance_source_serde,
     session_label_serde, span_kind_serde,
 };
 
@@ -103,6 +103,9 @@ pub struct DiscoveredAgent {
     #[prost(string, tag = "10")]
     #[serde(alias = "detected_at")]
     pub detected_at: String,
+    #[prost(enumeration = "super::enums_ext::AgentProtection", tag = "11")]
+    #[serde(with = "agent_protection_serde")]
+    pub protection: i32,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

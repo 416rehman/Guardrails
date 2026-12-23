@@ -8,7 +8,7 @@ use uuid::Uuid;
 pub use crate::api_sessions::{summarize_session_turns, summarize_sessions};
 use crate::artifacts::ArtifactEntry;
 use crate::domain::{
-    ActionClass, ApprovalGrade, AssuranceLevel, AssuranceRecord, ControlPoint, FindingLifecycle,
+    ActionClass, HookProtection, ApprovalGrade, AssuranceLevel, AssuranceRecord, ControlPoint, FindingLifecycle,
     GrantScope, InstallProfile, KillScope, KillSwitchState, Mode, SessionLabel, Verdict,
 };
 use crate::error::{CODE_INVALID_INPUT, CodedError};
@@ -41,6 +41,7 @@ pub struct DiscoveredAgent {
     pub assurance_level: AssuranceLevel,
     pub sponsor: Option<String>,
     pub detected_at: Timestamp,
+    pub protection: HookProtection,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

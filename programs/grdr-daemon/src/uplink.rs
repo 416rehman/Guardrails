@@ -1280,6 +1280,7 @@ mod tests {
             assurance_level: AssuranceLevel::Al1Observed,
             sponsor: None,
             detected_at: now,
+            protection: grdr_model::HookProtection::NotProtected,
         }];
         let bytes = reply_json(&reply);
         let sig = chain.sign(&bytes);

@@ -47,7 +47,7 @@ use crate::types::{
     Args, BindWorkspaceBaselineEnvelope, CREDIT_REPLENISH_BATCH, DAEMON_HEARTBEAT_TIMEOUT_MS,
     ERROR_CODE_INVALID_BUNDLE, ERROR_CODE_INVALID_DISCOVERY, EngineError, IntelPacksSyncEnvelope,
     LOCAL_CMD_BIND_BASELINE, LOCAL_CMD_CATALOGUE_PACKS_SYNC, LOCAL_CMD_DISCOVER,
-    LOCAL_CMD_INTEL_PACKS_SYNC, LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT,
+    LOCAL_CMD_HOOK_RECONCILE, LOCAL_CMD_INTEL_PACKS_SYNC, LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT,
     LOCAL_CMD_RECORD_MCP_OBSERVATION, LOCAL_CMD_SNAPSHOT_EXPORT, LOCAL_CMD_SNAPSHOT_SYNC,
     LOCAL_CMD_SPAWN_QUARANTINED_CHILD, LOCAL_CMD_TRUST_KEYS_SYNC, RECORD_TYPE_COMPILED_DOWN,
     RecordMcpObservationEnvelope, SnapshotRestoreEnvelope, SpawnQuarantinedChildEnvelope,
@@ -304,7 +304,9 @@ fn run_inherited_loop(
                         Err(err)
                             if matches!(
                                 req.argument.as_str(),
-                                LOCAL_CMD_CATALOGUE_PACKS_SYNC | LOCAL_CMD_DISCOVER
+                                LOCAL_CMD_CATALOGUE_PACKS_SYNC
+                                    | LOCAL_CMD_DISCOVER
+                                    | LOCAL_CMD_HOOK_RECONCILE
                             ) =>
                         {
                             (
@@ -376,6 +378,7 @@ fn handle_control_request(
         LOCAL_CMD_INTEL_PACKS_SYNC => sync_intel_packs(engine, &req.payload),
         LOCAL_CMD_CATALOGUE_PACKS_SYNC => discovery::sync_catalogue_packs(discovery, &req.payload),
         LOCAL_CMD_DISCOVER => discovery::discover(discovery, &req.payload),
+        LOCAL_CMD_HOOK_RECONCILE => discovery::hook_reconcile(discovery, &req.payload),
         LOCAL_CMD_SPAWN_QUARANTINED_CHILD => {
             let env: SpawnQuarantinedChildEnvelope =
                 serde_json::from_slice(&req.payload).map_err(|e| {

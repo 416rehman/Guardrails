@@ -6,12 +6,15 @@
 //! snapshot the server holds, which decides what the next check-in sends (design 05, DI-31).
 
 use grdr_model::discovery_probe::{AgentDrift, CatalogueRoutePlan};
-use grdr_model::{Device, DeviceCheckinRequest, DiscoveryReport, Inventory, InventoryIndex};
+use grdr_model::{
+    Device, DeviceCheckinRequest, DiscoveryReport, HookInstallMode, Inventory, InventoryIndex,
+};
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::WireActionClass;
 use serde::Serialize;
 
 use crate::catalogue_packs::safe_route_plan;
+use crate::hook_reconcile::HookStatus;
 use crate::inventory_observations::ObservationTracker;
 use crate::p8_scrub::scrub_p8_text;
 use crate::uplink::CheckinIntent;
@@ -82,6 +85,9 @@ pub(crate) enum ServerHeld {
 
 pub(crate) struct InventoryState {
     pub(crate) scan_interval_s: u64,
+    /// The operator's `[discovery] hook_install`; unset, the daemon decides by enrolment.
+    pub(crate) hook_install: Option<HookInstallMode>,
+    pub(crate) hooks: HookStatus,
     pub(crate) catalogue: CatalogueState,
     pub(crate) scan: ScanStatus,
     pub(crate) checkin: CheckinStatus,
@@ -151,9 +157,14 @@ impl CheckinStatus {
 
 impl InventoryState {
     /// `configured_interval_s` is the operator's `install.toml` value; the limits bound it.
-    pub(crate) fn new(configured_interval_s: Option<u64>) -> Self {
+    pub(crate) fn new(
+        configured_interval_s: Option<u64>,
+        hook_install: Option<HookInstallMode>,
+    ) -> Self {
         Self {
             scan_interval_s: bounded_scan_interval(configured_interval_s),
+            hook_install,
+            hooks: HookStatus::NeverRun,
             catalogue: CatalogueState::NotLoaded,
             scan: ScanStatus::NeverRun,
             checkin: CheckinStatus::NeverTried,
@@ -271,6 +282,7 @@ impl InventoryState {
                     ServerHeld::Echoed(index) => Some(index.len()),
                 },
                 "drift": self.drift,
+                "hooks": self.hooks,
             });
         }
         let redacted_scan = match self.scan.without_reasons() {
@@ -295,6 +307,7 @@ impl InventoryState {
             "catalogue_loaded": self.catalogue.plan().is_some(),
             "server_holds_items": serde_json::Value::Null,
             "drift": serde_json::json!([]),
+            "hooks": self.hooks.without_reasons(),
         })
     }
 }
@@ -395,7 +408,8 @@ mod tests {
             assurance_level: AssuranceLevel::Al1Observed,
             sponsor: None,
             detected_at: Timestamp::UNIX_EPOCH,
-        }
+        },
+        protection: grdr_model::HookProtection::NotProtected,
     }
 
     fn request(agents: Vec<DiscoveredAgent>) -> DeviceCheckinRequest {
@@ -505,15 +519,15 @@ mod tests {
     fn configured_interval_is_held_within_the_limits() {
         let limits = embedded_limits().expect("limits").discovery;
         assert_eq!(
-            InventoryState::new(None).scan_interval_s,
+            InventoryState::new(None, None).scan_interval_s,
             limits.scan_interval_default_s
         );
         assert_eq!(
-            InventoryState::new(Some(1)).scan_interval_s,
+            InventoryState::new(Some(1), None).scan_interval_s,
             limits.scan_interval_min_s
         );
         assert_eq!(
-            InventoryState::new(Some(u64::MAX)).scan_interval_s,
+            InventoryState::new(Some(u64::MAX), None).scan_interval_s,
             limits.scan_interval_max_s
         );
     }

@@ -2,11 +2,11 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_model::proto_conv::{
-    artifact_kind_to_proto, artifact_scope_to_proto, assurance_to_proto, install_profile_to_proto,
+    agent_protection_to_proto, artifact_kind_to_proto, artifact_scope_to_proto, assurance_to_proto, install_profile_to_proto,
 };
 use grdr_model::{ArtifactEntry, Device, DiscoveredAgent, McpServerEntry};
 use grdr_proto::common::{
-    ARTIFACT_KIND_VALUES, ARTIFACT_SCOPE_VALUES, ASSURANCE_LEVEL_VALUES, INSTALL_PROFILE_VALUES,
+    AGENT_PROTECTION_VALUES, ARTIFACT_KIND_VALUES, ARTIFACT_SCOPE_VALUES, ASSURANCE_LEVEL_VALUES, INSTALL_PROFILE_VALUES,
 };
 
 pub use super::collections_activity::{
@@ -110,11 +110,22 @@ pub const AGENT_FILTERS: &[FilterFieldSpec] = &[
         ty: FilterFieldType::Enum(&ASSURANCE_LEVEL_VALUES),
     },
     FilterFieldSpec {
+        name: "protection",
+        ty: FilterFieldType::Enum(&AGENT_PROTECTION_VALUES),
+    },
+    FilterFieldSpec {
         name: "detected_at",
         ty: FilterFieldType::Timestamp,
     },
 ];
-pub const AGENT_SORT: &[&str] = &["id", "name", "mcp_count", "assurance_level", "detected_at"];
+pub const AGENT_SORT: &[&str] = &[
+    "id",
+    "name",
+    "mcp_count",
+    "assurance_level",
+    "protection",
+    "detected_at",
+];
 pub const AGENT_DEFAULT_ORDER: OrderSpec = OrderSpec {
     field: "name",
     desc: false,
@@ -259,6 +270,9 @@ impl FilterRecord for AgentInventoryRow {
             "assurance_level" => Some(FilterValue::Enum(assurance_to_proto(
                 self.agent.assurance_level,
             ))),
+            "protection" => Some(FilterValue::Enum(agent_protection_to_proto(
+                self.agent.protection,
+            ))),
             "detected_at" => Some(FilterValue::Timestamp(self.agent.detected_at)),
             _ => None,
         }
@@ -279,6 +293,12 @@ impl KeysetItem for AgentInventoryRow {
             "assurance_level" => SortKeyValue::Text(
                 ASSURANCE_LEVEL_VALUES
                     .to_wire_name(assurance_to_proto(self.agent.assurance_level))
+                    .unwrap_or_default()
+                    .to_owned(),
+            ),
+            "protection" => SortKeyValue::Text(
+                AGENT_PROTECTION_VALUES
+                    .to_wire_name(agent_protection_to_proto(self.agent.protection))
                     .unwrap_or_default()
                     .to_owned(),
             ),

@@ -140,7 +140,8 @@ mod tests {
             assurance_level: level,
             sponsor: None,
             detected_at: Timestamp::UNIX_EPOCH,
-        }
+        },
+        protection: crate::HookProtection::of_hook(hook_installed),
     }
 
     fn server(transport: &str, pinned: bool) -> McpServerEntry {

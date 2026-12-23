@@ -83,6 +83,7 @@ const devicesFixture: Device[] = [
         kind: "ClaudeCode",
         config_path: "~/.claude/settings.json",
         hook_installed: false,
+        protection: "not-protected",
         mcp_count: 1,
         assurance: {
           visibility: "User hook",

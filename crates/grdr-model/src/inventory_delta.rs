@@ -295,7 +295,8 @@ mod tests {
             assurance_level: AssuranceLevel::Al1Observed,
             sponsor: None,
             detected_at: Timestamp::from_second(at).expect("timestamp"),
-        }
+        },
+        protection: crate::HookProtection::of_hook(hook),
     }
 
     fn mcp(name: &str) -> McpServerEntry {

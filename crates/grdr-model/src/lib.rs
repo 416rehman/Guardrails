@@ -37,6 +37,8 @@ pub mod deflate;
 #[cfg(feature = "runtime")]
 pub mod discovery_probe;
 #[cfg(feature = "runtime")]
+pub mod hook_reconcile;
+#[cfg(feature = "runtime")]
 pub mod domain;
 #[cfg(feature = "runtime")]
 pub mod enrolment;

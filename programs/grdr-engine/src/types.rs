@@ -31,6 +31,7 @@ pub(crate) const LOCAL_CMD_TRUST_KEYS_SYNC: &str = "trust_keys_sync";
 pub(crate) const LOCAL_CMD_INTEL_PACKS_SYNC: &str = "intel_packs_sync";
 pub(crate) const LOCAL_CMD_CATALOGUE_PACKS_SYNC: &str = "catalogue_packs_sync";
 pub(crate) const LOCAL_CMD_DISCOVER: &str = "discover";
+pub(crate) const LOCAL_CMD_HOOK_RECONCILE: &str = "hook_reconcile";
 pub(crate) const LOCAL_CMD_SPAWN_QUARANTINED_CHILD: &str = "spawn_quarantined_child";
 pub(crate) const LOCAL_CMD_BIND_BASELINE: &str = "bind_workspace_baseline";
 pub(crate) const LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT: &str = "issue_declassification_grant";

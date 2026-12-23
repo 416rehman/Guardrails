@@ -85,6 +85,17 @@ export const AGENT_LIFECYCLE_VALUES = {
   ],
 } as const satisfies ProtoEnumValueTable;
 
+export const AGENT_PROTECTION_VALUES = {
+  enumName: "AgentProtection",
+  unspecifiedName: "AGENT_PROTECTION_UNSPECIFIED",
+  entries: [
+    { number: 1, protoName: "AGENT_PROTECTION_PROTECTED", wireName: "protected" },
+    { number: 2, protoName: "AGENT_PROTECTION_NEEDS_REPAIR", wireName: "needs-repair" },
+    { number: 3, protoName: "AGENT_PROTECTION_NOT_PROTECTED", wireName: "not-protected" },
+    { number: 4, protoName: "AGENT_PROTECTION_NO_HOOK_FORMAT", wireName: "no-hook-format" },
+  ],
+} as const satisfies ProtoEnumValueTable;
+
 export const APPROVAL_GRADE_VALUES = {
   enumName: "ApprovalGrade",
   unspecifiedName: "APPROVAL_GRADE_UNSPECIFIED",
@@ -844,6 +855,7 @@ export const ENUM_VALUE_TABLES = {
   ActionPhase: ACTION_PHASE_VALUES,
   ActorKind: ACTOR_KIND_VALUES,
   AgentLifecycle: AGENT_LIFECYCLE_VALUES,
+  AgentProtection: AGENT_PROTECTION_VALUES,
   ApprovalGrade: APPROVAL_GRADE_VALUES,
   ApprovalStatus: APPROVAL_STATUS_VALUES,
   ArtifactKind: ARTIFACT_KIND_VALUES,
@@ -924,6 +936,7 @@ export const FILTERABLE_ENUM_FIELDS = [
   { message: "ArtifactEntry", field: "scope", enumName: "ArtifactScope" },
   { message: "Device", field: "install_profile", enumName: "InstallProfile" },
   { message: "DiscoveredAgent", field: "assurance_level", enumName: "AssuranceLevel" },
+  { message: "DiscoveredAgent", field: "protection", enumName: "AgentProtection" },
   { message: "Finding", field: "finding_class", enumName: "FindingClass" },
   { message: "Finding", field: "lifecycle", enumName: "FindingLifecycle" },
   { message: "Finding", field: "severity", enumName: "FindingSeverity" },

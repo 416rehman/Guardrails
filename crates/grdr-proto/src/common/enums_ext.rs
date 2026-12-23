@@ -141,6 +141,21 @@ proto_enum_codec_from_table!(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
+pub enum AgentProtection {
+    Unspecified = 0,
+    Protected = 1,
+    NeedsRepair = 2,
+    NotProtected = 3,
+    NoHookFormat = 4,
+}
+proto_enum_codec_from_table!(
+    AgentProtection,
+    agent_protection_serde,
+    super::enum_tables::AGENT_PROTECTION_VALUES
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
+#[repr(i32)]
 pub enum IdentityMode {
     Unspecified = 0,
     Named = 1,

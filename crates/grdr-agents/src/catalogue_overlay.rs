@@ -5,14 +5,19 @@
 //! probes from (`docs/design/05` section 3).
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use grdr_model::CodedError;
 use grdr_model::discovery_probe::{
-    CataloguePackKind, CatalogueRoutePlan, ProbeKind, ProbeRoot, RouteProbe,
+    CataloguePackKind, CatalogueRoutePlan, ManagedHookRoute, ProbeKind, ProbeRoot, RouteProbe,
 };
 
 use crate::artifacts::build_routes_from_catalogue;
-use crate::catalogue::{AgentCatalogue, AgentManifest, ArtifactRouteMode, cat_err};
+use crate::catalogue::{
+    AdminConfigPaths, AgentCatalogue, AgentManifest, ArtifactRouteMode, cat_err,
+};
+use crate::install::HookTargetKind;
+use crate::install_journal::state_dir_for_home;
 
 const WORKSPACE_PREFIX: &str = "$WORKSPACE/";
 const APPDATA_PREFIX: &str = "$APPDATA/";
@@ -51,6 +56,7 @@ impl AgentCatalogue {
         let mut probes = BTreeSet::new();
         let mut hosts = BTreeSet::new();
         let mut cmdline_markers = BTreeSet::new();
+        let mut managed_hooks = BTreeSet::new();
         for agent in self.agents() {
             let routes = &agent.routes;
             for rel in &routes.state_dirs {
@@ -66,6 +72,19 @@ impl AgentCatalogue {
                 if let Some(probe) = template_probe(template, ProbeKind::File) {
                     probes.insert(probe);
                 }
+            }
+            if agent.hook.supported && !agent.hook.config_rel.is_empty() {
+                let journal =
+                    HookTargetKind::from_manifest(agent).journal_path(&state_dir_for_home(Path::new("")));
+                probes.insert(home_probe(&journal.to_string_lossy().replace('\\', "/"), ProbeKind::File));
+            }
+            if agent.hook.managed_settings
+                && let Some(path) = admin_path_here(&routes.admin_config_paths)
+            {
+                managed_hooks.insert(ManagedHookRoute {
+                    agent_id: agent.id.clone(),
+                    path: path.to_owned(),
+                });
             }
             hosts.extend(
                 routes
@@ -92,10 +111,23 @@ impl AgentCatalogue {
         hosts.remove("");
         CatalogueRoutePlan {
             probes: probes.into_iter().collect(),
+            managed_hooks: managed_hooks.into_iter().collect(),
             llm_hosts: hosts.into_iter().collect(),
             cmdline_markers: cmdline_markers.into_iter().collect(),
         }
     }
+}
+
+/// The managed-settings path declared for the operating system this build runs on.
+fn admin_path_here(paths: &AdminConfigPaths) -> Option<&str> {
+    let here = if cfg!(windows) {
+        &paths.windows
+    } else if cfg!(target_os = "macos") {
+        &paths.macos
+    } else {
+        &paths.linux
+    };
+    here.as_deref()
 }
 
 fn home_probe(rel: &str, kind: ProbeKind) -> RouteProbe {

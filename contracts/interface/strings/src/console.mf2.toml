@@ -341,6 +341,12 @@ max = 32
 risk = "safety"
 msg = "Hook absent"
 
+["kit.device.hook_needs_repair"]
+desc = "Status when an agent hook is installed but out of date and needs repair"
+max = 32
+risk = "safety"
+msg = "Hook needs repair"
+
 ["kit.device.discovery_only"]
 desc = "Badge when endpoint is discovery only"
 max = 32

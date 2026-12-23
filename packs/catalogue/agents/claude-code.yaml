@@ -67,6 +67,7 @@ hook:
   timeout_ms: 5000
   timeout_unit_secs: true
   fail_mode: closed
+  managed_settings: true
   mdm_ids:
     plist_domain: com.anthropic.claude-code
     registry_subkey: 'Software\Policies\Anthropic\ClaudeCode'

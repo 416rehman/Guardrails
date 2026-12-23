@@ -33,6 +33,7 @@ mod fs_safe;
 pub mod hook_codec;
 mod hook_codec_fields;
 pub mod hook_dialects;
+pub mod hook_plan;
 mod hook_search;
 pub mod importers;
 mod inspection_engine;
@@ -53,6 +54,8 @@ pub mod lineage;
 pub mod mdm_render;
 mod parse;
 mod parse_yaml_mcp;
+mod planning_fs;
+mod protection;
 mod resolved_set;
 pub mod snapshot_fs;
 #[cfg(test)]
@@ -106,6 +109,7 @@ pub use endpoints_creds::{
 };
 pub use grdr_discover::discover::BehavioralObservation;
 pub use hook_codec::{parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect};
+pub use hook_plan::plan_hook_reconcile;
 pub use hook_dialects::{
     AUTO_DETECT_NAME, BlockSignal, CLASSIFICATION_KEYS, FIELD_SLOTS, HOOK_CLASSIFICATION_SCHEMA,
     HookDialectSpec, HookDialectTable, HookFieldKeys, HookFormatState, HookResponseFormat,

@@ -67,6 +67,16 @@ components:
         - AGENT_LIFECYCLE_SUSPENDED
         - AGENT_LIFECYCLE_RETIRED
       description: Lifecycle status of an agent instance on endpoints and registries (15-29).
+    grdr.common.v1alpha1.AgentProtection:
+      type: string
+      title: AgentProtection
+      enum:
+        - AGENT_PROTECTION_UNSPECIFIED
+        - AGENT_PROTECTION_PROTECTED
+        - AGENT_PROTECTION_NEEDS_REPAIR
+        - AGENT_PROTECTION_NOT_PROTECTED
+        - AGENT_PROTECTION_NO_HOOK_FORMAT
+      description: Whether Guardrails protects one discovered agent through its hook.
     grdr.common.v1alpha1.ApprovalGrade:
       type: string
       title: ApprovalGrade

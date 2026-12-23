@@ -20,6 +20,7 @@ import {
   UiSdkSegmentedControl,
   VStack,
 } from "@grdr/ui";
+import { isProtected } from "../agentProtection";
 import { CursorPagerBar, formatRangeLabel } from "../components/PagerBar";
 import { aipQuote, useServerPage } from "../components/useServerPage";
 import {
@@ -186,7 +187,7 @@ export function InventoryEndpointsSection({
       const fullBoundary =
         dev.agents.length > 0 &&
         dev.agents.every(
-          (a) => a.hook_installed && (a.assurance_level === "AL2" || a.assurance_level === "AL3" || a.assurance_level === "AL4"),
+          (a) => isProtected(a) && (a.assurance_level === "AL2" || a.assurance_level === "AL3" || a.assurance_level === "AL4"),
         );
       const status: FleetHexCell["status"] = !dev.online ? "blind" : dev.hook_effective && fullBoundary ? "boundary" : "partial";
       return {
@@ -417,6 +418,11 @@ export function InventoryEndpointsSection({
                         icon={<GrdrIcon name={device.hook_effective ? "check-circle" : "alert-triangle"} size={13} />}
                         label={device.hook_effective ? "Hook active" : "Discovery only"}
                       />
+                      {device.agents.some((a) => !isProtected(a) && a.protection !== "no-hook-format") ? (
+                        <Text size="sm" color="secondary">
+                          {`${device.agents.filter((a) => !isProtected(a) && a.protection !== "no-hook-format").length} of ${device.agents.length} agents not protected`}
+                        </Text>
+                      ) : null}
                     </td>
                     <td data-label="Agents / MCPs" className="tabular">{device.agents.length} / {device.mcp_servers.length}</td>
                     <td data-label="Status"><StatusInline tone={device.online ? "allow" : "neutral"} dot label={device.online ? "Online" : "Offline"} /></td>

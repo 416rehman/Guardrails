@@ -47,6 +47,7 @@ mod grant_ops;
 mod grant_signer;
 mod intel_packs;
 mod intel_packs_plan;
+mod hook_reconcile;
 mod inventory;
 mod inventory_observations;
 mod inventory_probe;

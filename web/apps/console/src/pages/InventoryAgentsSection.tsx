@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useEffect, useMemo, useState } from "react";
-import { api, ASSURANCE_LEVEL_VALUES, enumProtoValue } from "@grdr/api";
+import { AGENT_PROTECTION_VALUES, api, ASSURANCE_LEVEL_VALUES, enumProtoValue } from "@grdr/api";
 import { presentAgentName } from "@grdr/i18n";
 import { AssuranceBadge, EntityLink, type EntityTarget, Quoted } from "@grdr/kit";
 import {
@@ -11,7 +11,6 @@ import {
   GrdrSelect,
   Heading,
   HStack,
-  StatusInline,
   Text,
   TextInput,
   VStack,
@@ -19,6 +18,7 @@ import {
 import { CursorPagerBar, formatRangeLabel } from "../components/PagerBar";
 import { aipQuote, useServerPage } from "../components/useServerPage";
 import { detailText, totalText, useInventorySummary } from "../components/useInventorySummary";
+import { AgentProtectionStatus } from "../agentProtection";
 import { canonicalAgentSlugKey } from "../consoleState";
 import type { ConsoleSearchParams } from "../searchSchema";
 
@@ -141,8 +141,9 @@ export function InventoryAgentsSection({
     } else if (assuranceFilter === "observed") {
       clauses.push(`assurance_level = ${enumProtoValue(ASSURANCE_LEVEL_VALUES, "al0")}`);
     }
-    if (hookFilter === "installed") clauses.push("hook_installed = true");
-    if (hookFilter === "missing") clauses.push("hook_installed = false");
+    if (hookFilter !== "all") {
+      clauses.push(`protection = ${enumProtoValue(AGENT_PROTECTION_VALUES, hookFilter)}`);
+    }
     return clauses.join(" AND ");
   }, [combinedQuery, agentTypeFilter, normalizedAgentFilter, assuranceFilter, hookFilter]);
 
@@ -261,15 +262,16 @@ export function InventoryAgentsSection({
             onChange={(val) => setAssuranceFilter(val)}
           />
           <GrdrSelect
-            label="Filter by hook shim"
+            label="Filter by protection"
             isLabelHidden
             size="sm"
             variant="secondary"
             value={hookFilter}
             options={[
-              { value: "all", label: "Hook shim: All" },
-              { value: "installed", label: "Installed" },
-              { value: "missing", label: "Not configured" },
+              { value: "all", label: "Protection: All" },
+              { value: "protected", label: "Protected" },
+              { value: "needs-repair", label: "Needs repair" },
+              { value: "not-protected", label: "Not protected" },
             ]}
             onChange={(val) => setHookFilter(val)}
           />
@@ -321,7 +323,7 @@ export function InventoryAgentsSection({
                     <th>Agent</th>
                     <th>Endpoint</th>
                     <th>Assurance level</th>
-                    <th>Hook shim</th>
+                    <th>Protection</th>
                     <th>MCPs</th>
                     <th>Config path</th>
                   </tr>
@@ -332,12 +334,8 @@ export function InventoryAgentsSection({
                       <td data-label="Agent"><EntityLink kind="agent" id={agent.id} label={agent.name} compact onSelect={onOpenEntity} /></td>
                       <td data-label="Endpoint"><EntityLink kind="device" id={deviceId} label={deviceHostname} compact onSelect={() => onSelectDevice(deviceId)} /></td>
                       <td data-label="Assurance level"><AssuranceBadge level={agent.assurance_level} control={agent.assurance.control} /></td>
-                      <td data-label="Hook shim">
-                        <StatusInline
-                          tone={agent.hook_installed ? "allow" : "ask"}
-                          icon={<GrdrIcon name={agent.hook_installed ? "check-circle" : "alert-triangle"} size={13} />}
-                          label={agent.hook_installed ? "Installed" : "Not configured"}
-                        />
+                      <td data-label="Protection">
+                        <AgentProtectionStatus agent={agent} />
                       </td>
                       <td data-label="MCPs" className="tabular">{agent.mcp_count}</td>
                       <td data-label="Config path"><Quoted text={agent.config_path} /></td>

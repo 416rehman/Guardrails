@@ -4,6 +4,7 @@
 import { enumWireValue } from "./enum_helpers";
 import {
   ACTION_CLASS_VALUES,
+  AGENT_PROTECTION_VALUES,
   ARTIFACT_KIND_VALUES,
   ARTIFACT_SCOPE_VALUES,
   ASSURANCE_LEVEL_VALUES,
@@ -27,6 +28,7 @@ import type {
   ArtifactEntry,
   ArtifactKind,
   ArtifactRiskSignal,
+  AgentProtection,
   ArtifactScope,
   AssuranceLevel,
   DecisionReceipt,
@@ -116,6 +118,7 @@ export function normAgent(raw: RawRecord): DiscoveredAgent {
   const a = rec(raw.assurance);
   const vendor = optStr(raw.vendor);
   const iconKey = optStr(raw.iconKey ?? raw.icon_key);
+  const hookInstalled = Boolean(raw.hookInstalled ?? raw.hook_installed);
   return {
     id: str(raw.id),
     name: str(raw.name),
@@ -123,7 +126,12 @@ export function normAgent(raw: RawRecord): DiscoveredAgent {
     kind: str(raw.kind),
     ...(iconKey ? { icon_key: iconKey } : {}),
     config_path: str(raw.configPath ?? raw.config_path),
-    hook_installed: Boolean(raw.hookInstalled ?? raw.hook_installed),
+    hook_installed: hookInstalled,
+    protection: enumWireValue(
+      AGENT_PROTECTION_VALUES,
+      raw.protection,
+      hookInstalled ? "protected" : "not-protected",
+    ) as AgentProtection,
     mcp_count: num(raw.mcpCount ?? raw.mcp_count),
     assurance: {
       visibility: enumWireValue(VISIBILITY_VALUES, a.visibility, "none"),

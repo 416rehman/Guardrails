@@ -133,6 +133,67 @@ pub enum AssuranceLevel {
     Al4Enforced,
 }
 
+/// What the endpoint service does when it finds an agent without a working Guardrails hook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookInstallMode {
+    /// Install or repair the hook, and say so.
+    Auto,
+    /// Leave the agent alone and ask the person to approve the change.
+    Ask,
+    /// Only report the agent as not protected.
+    Report,
+}
+
+impl HookInstallMode {
+    /// The mode a settings value names (`auto`, `ask` or `report`, any case).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "ask" => Some(Self::Ask),
+            "report" => Some(Self::Report),
+            _ => None,
+        }
+    }
+
+    /// Whether the service may write hook files itself.
+    #[must_use]
+    pub const fn writes_hooks(self) -> bool {
+        matches!(self, Self::Auto)
+    }
+}
+
+/// Whether Guardrails protects one discovered agent through its hook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HookProtection {
+    Protected,
+    /// A hook entry is installed but out of date, for example after an upgrade.
+    NeedsRepair,
+    NotProtected,
+    /// The agent has a native hook but Guardrails has no format for it.
+    NoHookFormat,
+}
+
+impl HookProtection {
+    /// The state a plain installed-or-not answer means.
+    #[must_use]
+    pub const fn of_hook(installed: bool) -> Self {
+        if installed {
+            Self::Protected
+        } else {
+            Self::NotProtected
+        }
+    }
+
+    /// Whether a working hook is in place.
+    #[must_use]
+    pub const fn is_protected(self) -> bool {
+        matches!(self, Self::Protected)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssuranceRecord {
     pub visibility: Visibility,

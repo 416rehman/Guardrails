@@ -87,6 +87,8 @@ message DiscoveredAgent {
   optional string sponsor = 9 [(data_class) = DATA_CLASS_IDENTIFIER];
   // RFC 3339 discovery timestamp.
   string detected_at = 10 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true, (sortable) = true];
+  // Whether the agent is protected, needs its hook repaired, or is not protected.
+  AgentProtection protection = 11 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true, (sortable) = true];
   reserved 900 to 999;
 }
 

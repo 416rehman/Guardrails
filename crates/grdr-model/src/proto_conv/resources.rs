@@ -19,7 +19,9 @@ use super::enums::{
     proto_to_visibility, provenance_to_proto, span_kind_to_proto, tamper_grade_to_proto,
     validate_other_label, verdict_to_proto, visibility_to_proto,
 };
-use super::enums_ops::proto_to_artifact_risk_signals;
+use super::enums_ops::{
+    agent_protection_to_proto, proto_to_agent_protection, proto_to_artifact_risk_signals,
+};
 use super::workload::{proto_to_workload, workload_to_proto};
 use crate::{
     ActionAttempt, ActionClass, ArtifactEntry, ArtifactKind, AssuranceRecord, CheckinRefusal,
@@ -102,6 +104,7 @@ pub fn agent_to_proto(a: &DiscoveredAgent) -> pb::DiscoveredAgent {
         assurance_level: assurance_to_proto(a.assurance_level),
         sponsor: a.sponsor.clone(),
         detected_at: a.detected_at.to_string(),
+        protection: agent_protection_to_proto(a.protection),
     }
 }
 
@@ -123,6 +126,7 @@ pub fn proto_to_agent(a: pb::DiscoveredAgent) -> Result<DiscoveredAgent, String>
         assurance_level: proto_to_assurance(a.assurance_level),
         sponsor: a.sponsor,
         detected_at: parse_ts(&a.detected_at)?,
+        protection: proto_to_agent_protection(a.protection, a.hook_installed),
     })
 }
 

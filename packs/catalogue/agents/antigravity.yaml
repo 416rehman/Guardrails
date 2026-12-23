@@ -61,6 +61,7 @@ hook:
   tool_hints: [write_to_file, run_command, view_file, replace_file_content]
   timeout_ms: 250
   fail_mode: closed
+  managed_settings: true
   mdm_ids:
     plist_domain: com.google.antigravity
     registry_subkey: 'Software\Policies\Google\Antigravity'

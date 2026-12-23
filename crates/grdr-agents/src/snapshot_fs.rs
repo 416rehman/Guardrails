@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use grdr_model::discovery_probe::{DiscoveryProbeSnapshot, ProbeRoot};
 use grdr_ports::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
 
-const HOME_ROOT: &str = "$HOME";
-const APPDATA_ROOT: &str = "$APPDATA";
+pub(crate) const HOME_ROOT: &str = "$HOME";
+pub(crate) const APPDATA_ROOT: &str = "$APPDATA";
 const READ_ONLY: &str = "the probe snapshot is read-only";
 
 #[derive(Debug, Clone)]
@@ -176,7 +176,7 @@ fn insert_with_ancestors(dirs: &mut BTreeSet<String>, root: &str, full: &str) {
     }
 }
 
-fn normalise(path: &Path) -> String {
+pub(crate) fn normalise(path: &Path) -> String {
     path.to_string_lossy()
         .replace('\\', "/")
         .split('/')

@@ -8,7 +8,7 @@ use grdr_proto::common as pb;
 use crate::error::CODE_INVALID_INPUT;
 use crate::proto_conv::bounds::{check_embedded_list_len, embedded_limits};
 use crate::{
-    ArtifactKind, ArtifactRiskSignal, ArtifactScope, FindingClass, FindingLifecycle,
+    HookProtection, ArtifactKind, ArtifactRiskSignal, ArtifactScope, FindingClass, FindingLifecycle,
     FindingSeverity, MAX_OTHER_LABEL_CHARS, validate_risk_signal_id, validate_risk_signal_message,
 };
 
@@ -173,6 +173,26 @@ pub fn proto_to_artifact_scope(val: i32) -> ArtifactScope {
     }
 }
 
+pub fn agent_protection_to_proto(val: HookProtection) -> i32 {
+    match val {
+        HookProtection::Protected => pb::AgentProtection::Protected as i32,
+        HookProtection::NeedsRepair => pb::AgentProtection::NeedsRepair as i32,
+        HookProtection::NotProtected => pb::AgentProtection::NotProtected as i32,
+        HookProtection::NoHookFormat => pb::AgentProtection::NoHookFormat as i32,
+    }
+}
+
+/// An unspecified value comes from a sender that predates the field; its hook flag decides.
+pub fn proto_to_agent_protection(val: i32, hook_installed: bool) -> HookProtection {
+    match pb::AgentProtection::try_from(val).ok() {
+        Some(pb::AgentProtection::Protected) => HookProtection::Protected,
+        Some(pb::AgentProtection::NeedsRepair) => HookProtection::NeedsRepair,
+        Some(pb::AgentProtection::NotProtected) => HookProtection::NotProtected,
+        Some(pb::AgentProtection::NoHookFormat) => HookProtection::NoHookFormat,
+        Some(pb::AgentProtection::Unspecified) | None => HookProtection::of_hook(hook_installed),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
@@ -180,10 +200,29 @@ mod tests {
     use crate::proto_conv::{
         artifact_to_proto, finding_to_proto, proto_to_artifact, proto_to_finding,
     };
+    use super::{agent_protection_to_proto, proto_to_agent_protection};
     use crate::{
         ArtifactEntry, ArtifactKind, ArtifactRiskSignal, ArtifactScope, Finding, FindingClass,
         FindingLifecycle, FindingSeverity,
     };
+
+    #[test]
+    fn agent_protection_round_trips_and_falls_back_to_the_hook_flag() {
+        use crate::HookProtection;
+        for state in [
+            HookProtection::Protected,
+            HookProtection::NeedsRepair,
+            HookProtection::NotProtected,
+            HookProtection::NoHookFormat,
+        ] {
+            assert_eq!(
+                proto_to_agent_protection(agent_protection_to_proto(state), false),
+                state
+            );
+        }
+        assert_eq!(proto_to_agent_protection(0, true), HookProtection::Protected);
+        assert_eq!(proto_to_agent_protection(0, false), HookProtection::NotProtected);
+    }
 
     #[test]
     fn artifact_kind_other_lossless_round_trip() {

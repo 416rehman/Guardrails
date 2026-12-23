@@ -38,10 +38,21 @@ pub struct RouteProbe {
     pub kind: ProbeKind,
 }
 
+/// The managed-settings file an agent takes its hooks from on this operating system. The path may
+/// hold `%NAME%` environment variables, which the daemon expands.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ManagedHookRoute {
+    pub agent_id: String,
+    pub path: String,
+}
+
 /// Everything the catalogue makes worth looking at, in the form the daemon can act on.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogueRoutePlan {
     pub probes: Vec<RouteProbe>,
+    /// Agents whose hooks can go into a managed-settings file.
+    #[serde(default)]
+    pub managed_hooks: Vec<ManagedHookRoute>,
     /// Model hosts of every catalogued agent, lower case.
     pub llm_hosts: Vec<String>,
     /// Command-line markers of catalogued agents for local matching before IPC.
@@ -160,7 +171,7 @@ pub struct CataloguePacksReport {
     pub route_plan: CatalogueRoutePlan,
 }
 
-mod base64_bytes {
+pub(crate) mod base64_bytes {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use serde::{Deserialize, Deserializer, Serializer};

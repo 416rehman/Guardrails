@@ -323,6 +323,7 @@ pub(crate) fn parse_agent_map(
                 plist_domain,
                 registry_subkey,
             },
+            managed_settings: opt_bool(hook_map, "managed_settings", false, "GRDR-AGENTS-0004")?,
         },
         attribution,
     })

@@ -979,6 +979,7 @@ async fn mcp_inventory_and_coverage_isolate_tenants_and_exclude_unenrolled_devic
             assurance_level: AssuranceLevel::Al3Contained,
             sponsor: None,
             detected_at: Timestamp::now(),
+            protection: grdr_model::HookProtection::Protected,
         }],
         mcp_servers: vec![McpServerEntry {
             name: format!("mcp-{marker}"),

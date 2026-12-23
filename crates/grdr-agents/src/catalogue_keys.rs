@@ -61,7 +61,7 @@ const ARTIFACT_KEYS: [&str; 6] = [
     "subagents",
     "transcripts",
 ];
-const HOOK_KEYS: [&str; 24] = [
+const HOOK_KEYS: [&str; 25] = [
     "supported",
     "config_rel",
     "config_format",
@@ -86,6 +86,7 @@ const HOOK_KEYS: [&str; 24] = [
     "timeout_unit_secs",
     "fail_mode",
     "mdm_ids",
+    "managed_settings",
 ];
 const OBSERVE_RESPONSE_KEYS: [&str; 2] = ["stdout", "exit_code"];
 const MDM_KEYS: [&str; 2] = ["plist_domain", "registry_subkey"];

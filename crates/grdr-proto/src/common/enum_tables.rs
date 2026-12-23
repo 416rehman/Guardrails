@@ -193,6 +193,33 @@ pub static AGENT_LIFECYCLE_VALUES: EnumValueTable = EnumValueTable {
     ],
 };
 
+pub static AGENT_PROTECTION_VALUES: EnumValueTable = EnumValueTable {
+    enum_name: "AgentProtection",
+    unspecified_name: "AGENT_PROTECTION_UNSPECIFIED",
+    entries: &[
+        EnumValueEntry {
+            number: 1,
+            proto_name: "AGENT_PROTECTION_PROTECTED",
+            wire_name: "protected",
+        },
+        EnumValueEntry {
+            number: 2,
+            proto_name: "AGENT_PROTECTION_NEEDS_REPAIR",
+            wire_name: "needs-repair",
+        },
+        EnumValueEntry {
+            number: 3,
+            proto_name: "AGENT_PROTECTION_NOT_PROTECTED",
+            wire_name: "not-protected",
+        },
+        EnumValueEntry {
+            number: 4,
+            proto_name: "AGENT_PROTECTION_NO_HOOK_FORMAT",
+            wire_name: "no-hook-format",
+        },
+    ],
+};
+
 pub static APPROVAL_GRADE_VALUES: EnumValueTable = EnumValueTable {
     enum_name: "ApprovalGrade",
     unspecified_name: "APPROVAL_GRADE_UNSPECIFIED",
@@ -2060,6 +2087,7 @@ pub static COMMON_ENUM_TABLES: &[&EnumValueTable] = &[
     &ACTION_PHASE_VALUES,
     &ACTOR_KIND_VALUES,
     &AGENT_LIFECYCLE_VALUES,
+    &AGENT_PROTECTION_VALUES,
     &APPROVAL_GRADE_VALUES,
     &APPROVAL_STATUS_VALUES,
     &ARTIFACT_KIND_VALUES,
@@ -2175,6 +2203,11 @@ pub static FILTERABLE_ENUM_FIELDS: &[FilterableEnumField] = &[
         message: "DiscoveredAgent",
         field: "assurance_level",
         table: &ASSURANCE_LEVEL_VALUES,
+    },
+    FilterableEnumField {
+        message: "DiscoveredAgent",
+        field: "protection",
+        table: &AGENT_PROTECTION_VALUES,
     },
     FilterableEnumField {
         message: "Finding",

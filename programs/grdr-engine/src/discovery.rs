@@ -12,12 +12,13 @@ use grdr_agents::windows_process_parse::WindowsProcessEntry;
 use grdr_agents::{
     AgentCatalogue, AgentDeclaration, BehavioralObservation, BuildingBlockCatalogue, DiffState,
     DriftKind, FourPassDiscoveryInput, InspectionPack, ObservedProcessFacts, discover_four_pass,
-    parse_grdr_agent_toml,
+    parse_grdr_agent_toml, plan_hook_reconcile,
 };
 use grdr_model::discovery_probe::{
     AgentDrift, CataloguePackSource, CataloguePacksReport, CataloguePacksSync, DiscoveryRequest,
     DiscoveryResult, ProcessObservation, ProcessRow,
 };
+use grdr_model::hook_reconcile::HookReconcileRequest;
 use grdr_wire::limits::embedded_limits;
 
 use crate::types::EngineError;
@@ -66,7 +67,10 @@ impl DiscoveryState {
                 Err(reason) => refused.push(format!("{}: {reason}", pack.name)),
             }
         }
-        let route_plan = next.route_plan();
+        let mut route_plan = next.route_plan();
+        // A managed-settings path is written by the privileged daemon, so only the catalogue the
+        // build ships may name one; a pack cannot point the daemon at another file.
+        route_plan.managed_hooks = self.base.route_plan().managed_hooks;
         self.effective = next;
         CataloguePacksReport {
             loaded,
@@ -169,6 +173,27 @@ pub(crate) fn discover(
         result.report.agents.len(),
         result.report.mcp_servers.len(),
         result.report.artifacts.len()
+    );
+    Ok((message, encoded))
+}
+
+/// The `hook_reconcile` control command: the agents to protect and the files the daemon captured
+/// in, the hook files to write out. The engine never touches the disk; the daemon applies the plan.
+pub(crate) fn hook_reconcile(
+    state: &DiscoveryState,
+    payload: &[u8],
+) -> Result<(String, Vec<u8>), EngineError> {
+    let request: HookReconcileRequest = serde_json::from_slice(payload).map_err(|_| {
+        EngineError::InvalidDiscovery("hook_reconcile payload is malformed".to_owned())
+    })?;
+    let result = plan_hook_reconcile(&state.effective, &request, HOOK_COMMAND);
+    let encoded = serde_json::to_vec(&result).map_err(|_| {
+        EngineError::InvalidDiscovery("hook_reconcile result could not be encoded".to_owned())
+    })?;
+    let message = format!(
+        "Planned {} hook change(s) for {} agent(s).",
+        result.ops.len(),
+        result.outcomes.len()
     );
     Ok((message, encoded))
 }
@@ -388,6 +413,48 @@ mod tests {
         );
 
         let refusal = discover(&state, b"{\"snapshot\":").expect_err("garbage is refused");
+        assert!(refusal.to_string().starts_with("GRDR-ENGINE-0010"));
+    }
+
+    #[test]
+    fn hook_reconcile_plans_a_write_only_when_asked_and_refuses_garbage() {
+        use grdr_model::hook_reconcile::{
+            HookPlanOutcome, HookReconcileResult, HookTarget, PlannedOp,
+        };
+        let state = DiscoveryState::new().expect("state");
+        let discovery = request(&[(".claude/settings.json", "{}")], Vec::new());
+        let plan = |apply: bool| {
+            let payload = serde_json::to_vec(&HookReconcileRequest {
+                profile: InstallProfile::User,
+                snapshot: discovery.snapshot.clone(),
+                targets: vec![HookTarget {
+                    agent_id: "claude-code".to_owned(),
+                    managed: None,
+                }],
+                apply,
+            })
+            .expect("encode");
+            let (_, bytes) = hook_reconcile(&state, &payload).expect("plan");
+            serde_json::from_slice::<HookReconcileResult>(&bytes).expect("result")
+        };
+
+        let dry = plan(false);
+        assert!(dry.ops.is_empty());
+        assert!(matches!(
+            dry.outcomes[0].outcome,
+            HookPlanOutcome::WouldApply
+        ));
+
+        let applied = plan(true);
+        assert!(matches!(applied.outcomes[0].outcome, HookPlanOutcome::Applied));
+        assert!(
+            applied
+                .ops
+                .iter()
+                .any(|op| matches!(op, PlannedOp::Write { .. }))
+        );
+
+        let refusal = hook_reconcile(&state, b"{\"targets\":").expect_err("garbage is refused");
         assert!(refusal.to_string().starts_with("GRDR-ENGINE-0010"));
     }
 

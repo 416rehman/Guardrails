@@ -15,14 +15,14 @@ use tower::ServiceExt as _;
 use grdr_core::policy;
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, ArtifactEntry,
-    ArtifactKind, ArtifactScope, AssuranceLevel, AssuranceRecord, ControlPoint, ControlStrength,
+    HookProtection, ArtifactKind, ArtifactScope, AssuranceLevel, AssuranceRecord, ControlPoint, ControlStrength,
     Device, DiscoveredAgent, Finding, FindingClass, FindingLifecycle, FindingSeverity,
     InstallProfile, KillSwitchState, McpServerEntry, OnFailure, ProvenanceSource, SessionSummary,
     SpanKind, TamperGrade, Visibility,
 };
 use grdr_proto::common::{
     ACTION_CLASS_VALUES, APPROVAL_GRADE_VALUES, APPROVAL_STATUS_VALUES, ARTIFACT_KIND_VALUES,
-    ARTIFACT_SCOPE_VALUES, ASSURANCE_LEVEL_VALUES, FILTERABLE_ENUM_FIELDS, FINDING_CLASS_VALUES,
+    AGENT_PROTECTION_VALUES, ARTIFACT_SCOPE_VALUES, ASSURANCE_LEVEL_VALUES, FILTERABLE_ENUM_FIELDS, FINDING_CLASS_VALUES,
     FINDING_LIFECYCLE_VALUES, FINDING_SEVERITY_VALUES, INSTALL_PROFILE_VALUES, RISK_TIER_VALUES,
 };
 use grdr_proto::enum_table::EnumValueTable;
@@ -320,6 +320,12 @@ async fn seed_exhaustive_state() -> AppState {
         ArtifactScope::Workspace,
         ArtifactScope::Managed,
     ];
+    let protections = [
+        HookProtection::Protected,
+        HookProtection::NeedsRepair,
+        HookProtection::NotProtected,
+        HookProtection::NoHookFormat,
+    ];
     let mut agents = Vec::new();
     for (idx, level) in assurances.iter().enumerate() {
         let rec = sample_assurance(*level);
@@ -334,6 +340,7 @@ async fn seed_exhaustive_state() -> AppState {
             assurance: rec,
             sponsor: Some("Enum User 0".into()),
             detected_at: now,
+            protection: protections[idx % protections.len()],
         });
     }
     let mut artifacts = Vec::new();
@@ -778,6 +785,15 @@ async fn list_filters_accept_every_returned_enum_value_and_short_form() {
             id_path: &["agent", "id"],
             filter_field: "assurance_level",
             table: &ASSURANCE_LEVEL_VALUES,
+            require_every_variant: true,
+        },
+        CollectionEnumCase {
+            rpc_path: "/grdr.api.inventory.v1alpha1.InventoryService/ListAgents",
+            rows_key: "items",
+            value_path: &["agent", "protection"],
+            id_path: &["agent", "id"],
+            filter_field: "protection",
+            table: &AGENT_PROTECTION_VALUES,
             require_every_variant: true,
         },
         CollectionEnumCase {

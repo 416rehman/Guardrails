@@ -118,6 +118,7 @@ function installSurfacesMock(opts?: {
                 kind: "cli",
                 config_path: "~/.claude.json",
                 hook_installed: true,
+                protection: "protected",
                 mcp_count: 0,
                 assurance: { visibility: "full", control: "boundary", on_failure: "deny", tamper: "protected" },
                 assurance_level: "AL3",

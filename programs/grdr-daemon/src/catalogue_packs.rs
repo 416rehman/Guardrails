@@ -262,6 +262,21 @@ pub(crate) fn safe_route_plan(plan: CatalogueRoutePlan) -> CatalogueRoutePlan {
                     && validate_safe_rel_path(&probe.rel_path, false, false, false).is_ok()
             })
             .collect(),
+        managed_hooks: plan
+            .managed_hooks
+            .into_iter()
+            .filter(|route| {
+                route.path.len() <= max_rel_path
+                    && !route.path.chars().any(char::is_control)
+                    && !route.path.contains("..")
+                    && !route.agent_id.is_empty()
+                    && route.agent_id.len() <= max_rel_path
+                    && route
+                        .agent_id
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            })
+            .collect(),
         llm_hosts: plan
             .llm_hosts
             .into_iter()
@@ -386,6 +401,7 @@ mod tests {
                 probe("../etc/passwd"),
                 probe("/etc"),
             ],
+            managed_hooks: Vec::new(),
             llm_hosts: vec![
                 "API.Zephyr.Test".to_owned(),
                 "bad/host".to_owned(),

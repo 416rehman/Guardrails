@@ -946,6 +946,16 @@ max = 40
 risk = "normal"
 msg = "Hooks active (requests checked)"
 
+["ui.model.hooks_needs_repair"]
+rust_variant = "UiModelHooksNeedsRepair"
+desc = "View-model text shared by the desktop console: the hook of an agent is out of date; {agent} is the agent id in the repair command"
+max = 80
+risk = "safety"
+msg = '''
+.input {$agent :string}
+{{Hook out of date: run grdr hook install --agent {$agent} --apply}}
+'''
+
 ["ui.model.hooks_observe"]
 rust_variant = "UiModelHooksObserve"
 desc = "View-model text shared by the desktop console: hooks observe"

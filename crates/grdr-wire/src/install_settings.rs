@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use grdr_model::{InstallProfile, UpdateAuthority};
+use grdr_model::{HookInstallMode, InstallProfile, UpdateAuthority};
 use serde::{Deserialize, Serialize};
 
 use crate::data_dirs::{DirEnv, brand_data_dirs, current_platform, protected_data_dir_for};
@@ -88,6 +88,9 @@ pub struct InstallSettings {
     /// Seconds between agent inventory scans, from `[discovery] scan_interval_s`; the daemon holds
     /// it within the bounds of `endpoint.discovery` in `contracts/limits.toml`.
     pub discovery_scan_interval_s: Option<u64>,
+    /// What the service does with an agent that has no working hook, from `[discovery]
+    /// hook_install`. Unset, the daemon decides by whether the machine belongs to an organisation.
+    pub discovery_hook_install: Option<HookInstallMode>,
     pub project_root_path: Option<PathBuf>,
     pub trusted_root_path: Option<PathBuf>,
     pub pgp_keyring_path: Option<PathBuf>,
@@ -151,6 +154,9 @@ impl InstallSettings {
             discovery_scan_interval_s: higher
                 .discovery_scan_interval_s
                 .or(self.discovery_scan_interval_s),
+            discovery_hook_install: higher
+                .discovery_hook_install
+                .or(self.discovery_hook_install),
             project_root_path: higher.project_root_path.or(self.project_root_path),
             trusted_root_path: higher.trusted_root_path.or(self.trusted_root_path),
             pgp_keyring_path: higher.pgp_keyring_path.or(self.pgp_keyring_path),
@@ -767,6 +773,37 @@ mod tests {
         let junk = parse_install_toml("[discovery]\nscan_interval_s = soon\n");
         assert_eq!(junk.discovery_scan_interval_s, None);
         assert_eq!(parse_install_toml("").discovery_scan_interval_s, None);
+    }
+
+    #[test]
+    fn install_toml_sets_the_hook_install_mode_and_refuses_an_unknown_one() {
+        for (raw, mode) in [
+            ("auto", HookInstallMode::Auto),
+            ("Ask", HookInstallMode::Ask),
+            ("report", HookInstallMode::Report),
+        ] {
+            let set = parse_install_toml(&format!("[discovery]\nhook_install = \"{raw}\"\n"));
+            assert_eq!(set.discovery_hook_install, Some(mode));
+            assert_eq!(set.parse_error, None);
+        }
+        let unknown = parse_install_toml("[discovery]\nhook_install = \"always\"\n");
+        assert_eq!(unknown.discovery_hook_install, None);
+        assert!(unknown.parse_error.is_some_and(|e| e.contains("hook_install")));
+        assert_eq!(parse_install_toml("").discovery_hook_install, None);
+    }
+
+    #[test]
+    fn a_higher_settings_layer_wins_the_hook_install_mode() {
+        let low = parse_install_toml("[discovery]\nhook_install = \"auto\"\n");
+        let high = parse_install_toml("[discovery]\nhook_install = \"report\"\n");
+        assert_eq!(
+            low.clone().overlaid_with(high).discovery_hook_install,
+            Some(HookInstallMode::Report)
+        );
+        assert_eq!(
+            low.overlaid_with(InstallSettings::default()).discovery_hook_install,
+            Some(HookInstallMode::Auto)
+        );
     }
 
     #[test]

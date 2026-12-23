@@ -991,6 +991,7 @@ describe("Server-checked confirmations web client and UI", () => {
                 kind: "coding",
                 config_path: "~/.claude",
                 hook_installed: true,
+                protection: "protected",
                 mcp_count: 1,
                 assurance: {
                   visibility: "full",

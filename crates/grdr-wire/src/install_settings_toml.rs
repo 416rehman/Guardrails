@@ -7,7 +7,7 @@ use std::fs;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
-use grdr_model::{InstallProfile, UpdateAuthority};
+use grdr_model::{HookInstallMode, InstallProfile, UpdateAuthority};
 use serde::Deserialize;
 
 use crate::install_settings::{
@@ -142,6 +142,8 @@ struct RawTrustSection {
 struct RawDiscoverySection {
     #[serde(default)]
     scan_interval_s: Option<u64>,
+    #[serde(default)]
+    hook_install: Option<String>,
 }
 
 /// Parses `install.toml` strictly via the shared `toml` crate, failing closed to
@@ -262,6 +264,12 @@ pub fn parse_install_toml_strict(raw: &str) -> Result<InstallSettings, String> {
 
     if let Some(discovery) = doc.discovery {
         cfg.discovery_scan_interval_s = discovery.scan_interval_s;
+        if let Some(raw) = discovery.hook_install {
+            cfg.discovery_hook_install = Some(
+                HookInstallMode::parse(&raw)
+                    .ok_or_else(|| format!("invalid discovery.hook_install `{raw}`"))?,
+            );
+        }
     }
 
     Ok(cfg)

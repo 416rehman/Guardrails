@@ -523,6 +523,7 @@ mod tests {
                 assurance_level: AssuranceLevel::Al2Guided,
                 sponsor: None,
                 detected_at: Timestamp::UNIX_EPOCH,
+                protection: grdr_model::HookProtection::of_hook(hook_installed),
             }],
             mcp_servers: Vec::new(),
             artifacts: Vec::new(),

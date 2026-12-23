@@ -137,6 +137,16 @@ pub enum ControlMode {
     Observe,
 }
 
+/// Whether an agent's Guardrails hook is in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookState {
+    Missing,
+    Installed,
+    /// Installed but out of date, for example after an upgrade.
+    NeedsRepair,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceSurfaceState {

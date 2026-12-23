@@ -10,6 +10,7 @@ use grdr_model::{AssuranceLevel, GrantScope, Mode, Verdict};
 use grdr_store_local::daemon_codecs::decode_receipt_list_json;
 use grdr_strings::MessageKey;
 use grdr_ui_model::{
+    HookState,
     AgentScanState, AgentStatusVm, AppVm, ControlMode, InstallProfile, LiveAgentInput,
     LiveConditionInput, LiveGrantInput, LiveReceiptInput, LiveSyncInput, ModeLevel,
     NotificationCandidate, NotificationKind, OsKind, RuleRowVm, decision_code, degraded_text,
@@ -180,6 +181,13 @@ fn scan_local_agents(profile: Profile) -> (Vec<LiveAgentInput>, Vec<AgentStatusV
                     | AssuranceLevel::Al3Contained
                     | AssuranceLevel::Al4Enforced
             );
+        let hook = if entry.protection == grdr_model::HookProtection::NeedsRepair {
+            HookState::NeedsRepair
+        } else if hook_configured {
+            HookState::Installed
+        } else {
+            HookState::Missing
+        };
         let sandbox_active = matches!(
             entry.assurance_level,
             AssuranceLevel::Al3Contained | AssuranceLevel::Al4Enforced
@@ -188,10 +196,10 @@ fn scan_local_agents(profile: Profile) -> (Vec<LiveAgentInput>, Vec<AgentStatusV
             id: entry.id.clone(),
             harness_id: entry.id.clone(),
             display_name: entry.name.clone(),
-            catalogue_kind: kind,
+            catalogue_kind: kind.clone(),
             surfaces,
             assurance_level: level_code.to_owned(),
-            hook_configured,
+            hook,
             sandbox_active,
             active_sessions: 0,
         });
@@ -201,7 +209,13 @@ fn scan_local_agents(profile: Profile) -> (Vec<LiveAgentInput>, Vec<AgentStatusV
             name: entry.name,
             icon_key,
             assurance_level: level_code.to_owned(),
-            hook_health: if hook_configured {
+            hook_health: if hook == HookState::NeedsRepair {
+                say(
+                    detect_locale(),
+                    MessageKey::UiModelHooksNeedsRepair,
+                    &[("agent", &kind)],
+                )
+            } else if hook_configured {
                 say(detect_locale(), MessageKey::UiAgentHooksFoundOffline, &[])
             } else {
                 say(detect_locale(), MessageKey::UiAgentScanOnly, &[])

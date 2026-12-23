@@ -18,6 +18,7 @@ export type IdentityMode = "named" | "pseudonymous";
 export type RiskTier = "low" | "elevated" | "high" | "critical";
 export type ArtifactKind = "skill" | "rule" | "plugin" | "command" | "subagent";
 export type ArtifactScope = "user" | "workspace" | "managed";
+export type AgentProtection = "protected" | "needs-repair" | "not-protected" | "no-hook-format";
 export type SpanKind =
   | "invoke_agent"
   | "chat"
@@ -63,6 +64,7 @@ export interface DiscoveredAgent {
   icon_key?: string;
   config_path: string;
   hook_installed: boolean;
+  protection: AgentProtection;
   mcp_count: number;
   assurance: AssuranceRecord;
   assurance_level: AssuranceLevel;

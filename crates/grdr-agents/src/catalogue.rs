@@ -175,6 +175,9 @@ pub struct HookSpec {
     pub timeout_unit: TimeoutUnit,
     pub fail_mode: String,
     pub mdm_ids: MdmIds,
+    /// The hooks go into the agent's managed-settings file (`admin_config_paths`), written in the
+    /// same format as `config_rel`, so a person cannot remove them.
+    pub managed_settings: bool,
 }
 
 /// An agent's release support tier (`D-71`): tier 1 agents are tested on every release and listed
@@ -265,6 +268,7 @@ impl Default for HookSpec {
             timeout_unit: TimeoutUnit::Milliseconds,
             fail_mode: String::new(),
             mdm_ids: MdmIds::default(),
+            managed_settings: false,
         }
     }
 }

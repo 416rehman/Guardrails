@@ -69,7 +69,8 @@ fn agent(
         assurance_level: level,
         sponsor: None,
         detected_at: Timestamp::UNIX_EPOCH,
-    }
+    },
+    protection: grdr_model::HookProtection::of_hook(hook_installed),
 }
 
 fn digest_of(device: usize, slot: usize) -> String {

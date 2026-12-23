@@ -372,6 +372,20 @@ enum ArtifactScope {
   ARTIFACT_SCOPE_MANAGED = 3 [(wire_name) = "managed"];
 }
 
+// Whether Guardrails protects one discovered agent through its hook.
+enum AgentProtection {
+  // Unspecified protection state.
+  AGENT_PROTECTION_UNSPECIFIED = 0;
+  // The hook is installed and current.
+  AGENT_PROTECTION_PROTECTED = 1 [(wire_name) = "protected"];
+  // A hook is installed but out of date; repair it.
+  AGENT_PROTECTION_NEEDS_REPAIR = 2 [(wire_name) = "needs-repair"];
+  // No hook is installed for the agent.
+  AGENT_PROTECTION_NOT_PROTECTED = 3 [(wire_name) = "not-protected"];
+  // The agent has a hook but Guardrails has no format for it yet.
+  AGENT_PROTECTION_NO_HOOK_FORMAT = 4 [(wire_name) = "no-hook-format"];
+}
+
 // Organisation privacy visibility mode for developer identities (P8).
 enum IdentityMode {
   // Unspecified identity mode.

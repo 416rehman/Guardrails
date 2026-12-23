@@ -7,6 +7,7 @@
 //! process table; the engine parses them and answers with the inventory.
 
 use std::path::Path;
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use grdr_model::discovery_probe::{CatalogueRoutePlan, DiscoveryRequest, DiscoveryResult};
@@ -257,23 +258,59 @@ pub(crate) fn run_scan(state: &DaemonState) -> ScanOutcome {
         record_failure(state, NO_ENGINE_REASON);
         return ScanOutcome::EngineUnavailable;
     };
-    let ask_engine = |payload: Vec<u8>| {
-        link.send_control_request(ENGINE_CMD_DISCOVER, payload)
+    let ask_engine = |command: &str, payload: Vec<u8>| {
+        link.send_control_request(command, payload)
             .map(|(_, bytes)| bytes)
             .map_err(|err| err.to_string())
     };
     run_scan_with(state, &ProbeRoots::from_environment(), ask_engine)
 }
 
-/// One scan with the engine's answer supplied by `ask_engine`, which gets the encoded request.
-fn run_scan_with(
+/// One scan, then the hooks it shows missing are installed and the scan runs again to see them.
+/// `ask_engine` gets the control command and its encoded request.
+pub(crate) fn run_scan_with(
     state: &DaemonState,
     roots: &ProbeRoots,
-    ask_engine: impl FnOnce(Vec<u8>) -> Result<Vec<u8>, String>,
+    mut ask_engine: impl FnMut(&str, Vec<u8>) -> Result<Vec<u8>, String>,
 ) -> ScanOutcome {
     let Some(inputs) = ScanInputs::read(state) else {
         return ScanOutcome::NotReady;
     };
+    match scan_pass(state, roots, &inputs, &mut ask_engine, HookStep::Reconcile) {
+        Pass::Done(outcome) => outcome,
+        Pass::HooksWritten(managed) => {
+            match scan_pass(state, roots, &inputs, &mut ask_engine, HookStep::Done(managed)) {
+                Pass::Done(ScanOutcome::Unchanged) => ScanOutcome::Changed,
+                Pass::Done(outcome) => outcome,
+                Pass::HooksWritten(_) => ScanOutcome::Failed,
+            }
+        }
+    }
+}
+
+/// How one pass over the machine ended.
+enum Pass {
+    Done(ScanOutcome),
+    /// Hook files changed, so the result was not stored: the next pass sees them. Holds the
+    /// agents protected through a managed-settings file, which no scan can read.
+    HooksWritten(BTreeSet<String>),
+}
+
+/// What a pass does about hooks.
+enum HookStep {
+    /// Install the missing hooks, then store the result unless a file changed.
+    Reconcile,
+    /// Hooks were handled by an earlier pass; these agents are protected by managed settings.
+    Done(BTreeSet<String>),
+}
+
+fn scan_pass(
+    state: &DaemonState,
+    roots: &ProbeRoots,
+    inputs: &ScanInputs,
+    ask_engine: &mut impl FnMut(&str, Vec<u8>) -> Result<Vec<u8>, String>,
+    hook_step: HookStep,
+) -> Pass {
     let captured = capture(&inputs.plan, roots, &inputs.limits);
     let raw_processes = grdr_peer_os::process_table::list(
         inputs.process_cap,
@@ -288,7 +325,7 @@ fn run_scan_with(
         &inputs.limits,
     );
     let request = DiscoveryRequest {
-        device_name: inputs.hostname,
+        device_name: inputs.hostname.clone(),
         profile: inputs.profile,
         snapshot: captured.snapshot,
         processes,
@@ -307,10 +344,12 @@ fn run_scan_with(
                 Ok(bytes)
             }
         });
-    let reply = encoded.and_then(ask_engine).and_then(|bytes| {
-        serde_json::from_slice::<DiscoveryResult>(&bytes)
-            .map_err(|_| "the engine sent an unreadable scan result".to_owned())
-    });
+    let reply = encoded
+        .and_then(|bytes| ask_engine(ENGINE_CMD_DISCOVER, bytes))
+        .and_then(|bytes| {
+            serde_json::from_slice::<DiscoveryResult>(&bytes)
+                .map_err(|_| "the engine sent an unreadable scan result".to_owned())
+        });
     match reply {
         Ok(mut result) => {
             if captured.truncated {
@@ -319,11 +358,28 @@ fn run_scan_with(
                     .warnings
                     .push(PROBE_TRUNCATED_WARNING.to_owned());
             }
-            store_result(state, result)
+            let managed = match hook_step {
+                HookStep::Reconcile => {
+                    let reconciled = crate::hook_reconcile::reconcile(
+                        state,
+                        roots,
+                        &request.snapshot,
+                        &result.report.agents,
+                        ask_engine,
+                    );
+                    if reconciled.wrote {
+                        return Pass::HooksWritten(reconciled.managed_protected);
+                    }
+                    reconciled.managed_protected
+                }
+                HookStep::Done(managed) => managed,
+            };
+            crate::hook_reconcile::mark_managed_protected(&mut result.report.agents, &managed);
+            Pass::Done(store_result(state, result))
         }
         Err(reason) => {
             record_failure(state, &reason);
-            ScanOutcome::Failed
+            Pass::Done(ScanOutcome::Failed)
         }
     }
 }
@@ -541,7 +597,7 @@ mod tests {
         use crate::uplink::{CheckinIntent, build_checkin_payload_for};
 
         /// Stands in for the engine: one agent when its config exists, one artifact per skill.
-        fn fake_engine(payload: Vec<u8>) -> Result<Vec<u8>, String> {
+        fn fake_engine(_command: &str, payload: Vec<u8>) -> Result<Vec<u8>, String> {
             let request: DiscoveryRequest =
                 serde_json::from_slice(&payload).map_err(|err| err.to_string())?;
             let now = Timestamp::now();
@@ -565,6 +621,7 @@ mod tests {
                         assurance_level: AssuranceLevel::Al1Observed,
                         sponsor: None,
                         detected_at: now,
+                        protection: grdr_model::HookProtection::NotProtected,
                     });
                 }
                 if let Some(name) = file
@@ -680,6 +737,7 @@ mod tests {
                             kind: ProbeKind::Tree,
                         },
                     ],
+                    managed_hooks: Vec::new(),
                     llm_hosts: Vec::new(),
                     cmdline_markers: Vec::new(),
                 },
@@ -761,7 +819,7 @@ mod tests {
                 .expect("lock")
                 .inventory
                 .set_route_plan(CatalogueRoutePlan::default(), String::new());
-            let outcome = run_scan_with(&state, &ProbeRoots::default(), |_| {
+            let outcome = run_scan_with(&state, &ProbeRoots::default(), |_, _| {
                 Err("the engine refused the scan".to_owned())
             });
             assert_eq!(outcome, ScanOutcome::Failed);

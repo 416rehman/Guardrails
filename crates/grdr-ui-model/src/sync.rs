@@ -12,7 +12,7 @@ use crate::sync_project::{
 };
 use crate::{
     ActiveGrantVm, ActivityVm, AgentScanState, AgentStatusVm, AppVm, ControlMode,
-    DaemonConnectionState, FirstRunVm, HealthConditionVm, HomeVm, InstallProfile, OsKind,
+    DaemonConnectionState, FirstRunVm, HealthConditionVm, HomeVm, HookState, InstallProfile, OsKind,
     PagingStore, PauseState, Preferences, RuleRowVm, RulesVm, Screen, SettingsVm, ViewState,
 };
 use crate::{degraded_text, derive_preset, detect_locale, offline_detail, say};
@@ -25,7 +25,7 @@ pub struct LiveAgentInput {
     pub catalogue_kind: String,
     pub surfaces: Vec<String>,
     pub assurance_level: String,
-    pub hook_configured: bool,
+    pub hook: HookState,
     pub sandbox_active: bool,
     pub active_sessions: u32,
 }
@@ -247,20 +247,21 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
         .map(|a| {
             let control_mode = if a.sandbox_active {
                 ControlMode::Boundary
-            } else if a.hook_configured {
+            } else if a.hook != HookState::Missing {
                 ControlMode::Request
             } else {
                 ControlMode::Observe
             };
-            let hook_health = say(
-                locale,
-                match control_mode {
-                    ControlMode::Boundary => MessageKey::UiModelHooksBoundary,
-                    ControlMode::Request => MessageKey::UiModelHooksRequest,
-                    ControlMode::Observe => MessageKey::UiModelHooksObserve,
-                },
-                &[],
-            );
+            let hook_health = match (a.hook, control_mode) {
+                (HookState::NeedsRepair, _) => say(
+                    locale,
+                    MessageKey::UiModelHooksNeedsRepair,
+                    &[("agent", &a.catalogue_kind)],
+                ),
+                (_, ControlMode::Boundary) => say(locale, MessageKey::UiModelHooksBoundary, &[]),
+                (_, ControlMode::Request) => say(locale, MessageKey::UiModelHooksRequest, &[]),
+                (_, ControlMode::Observe) => say(locale, MessageKey::UiModelHooksObserve, &[]),
+            };
             AgentStatusVm {
                 id: a.id.clone(),
                 harness_id: a.harness_id.clone(),

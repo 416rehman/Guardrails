@@ -3,7 +3,7 @@
 
 use grdr_model::{ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, LocalApproval};
 use grdr_ui_model::{
-    AgentScanState, AppVm, ContrastMode, DaemonConnectionState, Effect, InstallProfile, Intent,
+    AgentScanState, AppVm, ContrastMode, DaemonConnectionState, Effect, HookState, InstallProfile, Intent,
     LiveAgentInput, LiveConditionInput, LiveGrantInput, LiveReceiptInput, LiveSyncInput, ModeLevel,
     MotionMode, NotificationCandidate, NotificationKind, OsKind, RulePreset, RuleRowVm,
     SetupStepState, ViewState, coalesce_notifications, reduce, resolve_agent_icon_key,
@@ -57,7 +57,7 @@ fn live_hydration_projects_agents_receipts_grants_and_view_states() {
             catalogue_kind: "cli".to_owned(),
             surfaces: vec!["terminal".to_owned()],
             assurance_level: "AL3".to_owned(),
-            hook_configured: true,
+            hook: HookState::Installed,
             sandbox_active: true,
             active_sessions: 1,
         }],
@@ -160,6 +160,13 @@ fn live_hydration_projects_agents_receipts_grants_and_view_states() {
         click_approval: grdr_model::LocalClickApproval::RequiresHigherGrade,
         requested_by: grdr_model::RequesterContainment::Contained,
     });
+    let mut repair = snapshot.clone();
+    repair.agents[0].hook = HookState::NeedsRepair;
+    let _ = reduce(&mut vm, Intent::ApplyLiveSnapshot(Box::new(repair)));
+    assert_eq!(
+        vm.home.agents[0].hook_health,
+        "Hook out of date: run grdr hook install --agent cli --apply"
+    );
     let _ = reduce(&mut vm, Intent::ApplyLiveSnapshot(Box::new(snapshot)));
     let approval = vm.home.pending_approvals.first().unwrap();
     assert_eq!(approval.id, "apr-live");
