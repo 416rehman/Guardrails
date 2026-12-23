@@ -117,7 +117,7 @@ fn a_rule_added_to_the_pack_flags_a_skill_without_any_code_change() {
 #[test]
 fn scan_code_holds_no_pattern_literals_or_path_suffix_checks() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    for file in ["artifacts.rs", "artifacts_scan.rs", "artifacts_entry.rs"] {
+    for file in ["artifacts.rs", "artifacts_scan.rs", "artifacts_hash.rs"] {
         let text = fs::read_to_string(src.join(file)).unwrap();
         let production = text.split("#[cfg(test)]").next().unwrap().to_lowercase();
         for banned in [

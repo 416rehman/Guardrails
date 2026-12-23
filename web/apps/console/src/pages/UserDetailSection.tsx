@@ -156,7 +156,7 @@ export function UserDetailSection({
                 detail.artifacts.map((art: ArtifactEntry) => (
                   <HStack key={art.id} justify="between" align="center" style={{ gap: 8, flexWrap: "wrap" }}>
                     <EntityLink
-                      kind="artifact"
+                      kind="skill"
                       id={art.id}
                       label={art.name}
                       compact

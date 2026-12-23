@@ -10,6 +10,7 @@ pub mod ai_setting;
 mod ai_tests;
 pub mod ai_verdict;
 pub mod ai_wire;
+pub mod artifact_scan;
 pub mod blob;
 pub mod bus;
 pub mod clock;
@@ -60,6 +61,11 @@ pub use ai_verdict::{
     tokenise_for_remote, verdict_strictness, verify_corroboration,
 };
 pub use ai_wire::{AnthropicMessagesWire, OpenAiCompatibleWire};
+pub use artifact_scan::{
+    CollectedFiles, MAX_ARTIFACT_WALK_DEPTH, SkillReferences, clean_display_path,
+    collect_files_bounded, collect_skill_files, extract_skill_references, find_skill_manifest,
+    is_local_non_network_path, is_root_adjacent_dir,
+};
 pub use blob::{
     BlobMetadata, BlobObject, BlobPort, BlobVersionCondition, ByteRange, CODE_BLOB_ALREADY_EXISTS,
     CODE_BLOB_INVALID_RANGE, CODE_BLOB_IO, CODE_BLOB_VERSION_CONFLICT,
@@ -94,7 +100,7 @@ pub use events::{
     LakeQueryRow, LakeRecord, LakeTimeWindow, LegalHold, LegalHoldRequest, LegalHoldScope,
     LegalHoldState, RetentionClass, SessionContentKey,
 };
-pub use fs::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
+pub use fs::{LocalFsPort, RegularEntryKind, StreamReadOutcome, validate_safe_rel_path};
 pub use hunt_sql::{HuntTable, ParsedHunt, parse_hunt_sql};
 pub use jobs::{
     CODE_JOBS_INVALID_STATE, CODE_JOBS_IO, CODE_JOBS_NOT_FOUND, CODE_JOBS_STALE_FENCE,
