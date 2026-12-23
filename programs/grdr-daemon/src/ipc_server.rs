@@ -27,6 +27,20 @@ const MAX_CONCURRENT_IPC_CLIENTS: usize = 32;
 struct ActiveWorkerPermit(Arc<AtomicUsize>);
 
 #[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AdoptedListenerOrigin {
+    Systemd,
+    #[cfg(target_os = "macos")]
+    Launchd,
+}
+
+#[cfg(unix)]
+pub(crate) struct AdoptedListener {
+    pub(crate) listener: std::os::unix::net::UnixListener,
+    pub(crate) origin: AdoptedListenerOrigin,
+}
+
+#[cfg(unix)]
 pub(crate) type PreservedUnixListeners =
     Vec<(EndpointServiceKind, std::os::unix::net::UnixListener)>;
 
@@ -193,10 +207,18 @@ fn resolve_service_endpoint(
         .map_err(|err| IpcServerError::Failed(format!("resolve endpoint: {err}")))
 }
 
+#[cfg(any(target_os = "macos", all(unix, test)))]
+fn is_absent_launchd_socket_error(detail: &str) -> bool {
+    detail
+        .rsplit_once("errno ")
+        .and_then(|(_, rest)| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .is_some_and(|code| matches!(code, "2" | "3"))
+}
+
 #[cfg(unix)]
 pub(crate) fn adopt_service_listener(
     service: EndpointServiceKind,
-) -> Result<Option<std::os::unix::net::UnixListener>, IpcServerError> {
+) -> Result<Option<AdoptedListener>, IpcServerError> {
     let (name, optional_if_absent) = match service {
         EndpointServiceKind::Decide => ("decide", false),
         EndpointServiceKind::Local => ("local", false),
@@ -204,15 +226,36 @@ pub(crate) fn adopt_service_listener(
         _ => return Ok(None),
     };
     if let Some(listener) = try_adopt_systemd_listener(name, optional_if_absent)? {
-        return Ok(Some(listener));
+        return Ok(Some(AdoptedListener {
+            listener,
+            origin: AdoptedListenerOrigin::Systemd,
+        }));
     }
-    let Some(fd) = grdr_os_service::unix_control::activate_macos_sockets(name)
-        .ok()
-        .and_then(|fds| fds.into_iter().next())
-    else {
-        return Ok(None);
-    };
-    Ok(Some(std::os::unix::net::UnixListener::from(fd)))
+    #[cfg(target_os = "macos")]
+    {
+        match grdr_os_service::unix_control::activate_macos_sockets(name) {
+            Ok(fds) => {
+                if let Some(fd) = fds.into_iter().next() {
+                    return Ok(Some(AdoptedListener {
+                        listener: std::os::unix::net::UnixListener::from(fd),
+                        origin: AdoptedListenerOrigin::Launchd,
+                    }));
+                }
+            }
+            Err(err) => {
+                let detail = err.to_string();
+                // ENOENT / ESRCH occur normally outside launchd or for unconfigured sockets.
+                if !is_absent_launchd_socket_error(&detail) {
+                    tracing::warn!(
+                        socket = name,
+                        error = %detail,
+                        "launchd socket adoption failed; falling back to direct bind"
+                    );
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(unix)]
@@ -433,5 +476,26 @@ mod tests {
             res.is_err(),
             "Protected profile must refuse sensor-ingest override"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launchd_absent_socket_check_matches_exact_errno_boundary() {
+        assert!(is_absent_launchd_socket_error(
+            "launch_activate_socket('decide') failed with errno 2"
+        ));
+        assert!(is_absent_launchd_socket_error(
+            "launch_activate_socket('local') failed with errno 3"
+        ));
+        assert!(is_absent_launchd_socket_error(
+            "launch_activate_socket('local') failed with errno 2 (ENOENT)"
+        ));
+        assert!(!is_absent_launchd_socket_error(
+            "launch_activate_socket('decide') failed with errno 22"
+        ));
+        assert!(!is_absent_launchd_socket_error(
+            "launch_activate_socket('decide') failed with errno 35"
+        ));
+        assert!(!is_absent_launchd_socket_error("unexpected launchd error"));
     }
 }

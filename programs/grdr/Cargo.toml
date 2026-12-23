@@ -72,6 +72,9 @@ uuid = { workspace = true }
 webpki-root-certs = "1.0"
 zeroize = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+grdr-sensor-windows = { workspace = true }
+
 [dev-dependencies]
 # Release Please uses the dependency key to order packages.
 grdr-test-features = { package = "grdr", path = ".", features = ["test-caller-override"] }

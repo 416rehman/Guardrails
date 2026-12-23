@@ -342,7 +342,7 @@ fn unix_path_expectation(profile: Profile) -> Result<PathExpectation, TrayError>
         } else {
             vec![0, gid]
         },
-        allow_world_writable_socket_leaf: false,
+        allow_world_writable_socket_leaf: profile == Profile::Protected,
     })
 }
 
@@ -383,4 +383,16 @@ fn client_identity_policy(profile: Profile) -> Result<ClientIdentityPolicy, Tray
         require_start_time_before_connect: true,
         require_kernel_peer_token: true,
     })
+}
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_local_endpoint_allows_world_writable_socket_leaf() {
+        let protected = unix_path_expectation(Profile::Protected).expect("protected expectation");
+        assert!(protected.allow_world_writable_socket_leaf);
+        let user = unix_path_expectation(Profile::User).expect("user expectation");
+        assert!(!user.allow_world_writable_socket_leaf);
+    }
 }

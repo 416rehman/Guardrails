@@ -16,6 +16,7 @@
 
 # Files the crates embed from outside their own folders
 !lifecycle.toml
+!schema/health.toml
 !deploy/release/dist.toml
 !deploy/docker/server.toml
 !deploy/packaging/uninstall.toml

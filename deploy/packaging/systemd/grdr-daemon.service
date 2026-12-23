@@ -37,8 +37,8 @@ RestrictSUIDSGID=true
 ReadWritePaths=/var/lib/grdr /run/guardrails
 PrivateTmp=true
 LimitNOFILE=65536
-MemoryHigh=40M
-MemoryMax=80M
+MemoryHigh=180M
+MemoryMax=250M
 
 [Install]
 WantedBy=multi-user.target

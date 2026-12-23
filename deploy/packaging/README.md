@@ -42,9 +42,13 @@ The package definitions take their inputs from environment variables, for exampl
 GRDR_VERSION=<version> GRDR_BIN_DIR=target/release NFPM_ARCH=amd64 nfpm package -f deploy/packaging/deb/nfpm.yaml -p deb
 ```
 
+To stage installer inputs from `deploy/release/components.toml` (verifying architecture and failing on any missing binary) and build `.deb`, `.rpm`, `.msi`, or `.pkg` packages deterministically, use [`package_tools.py`](package_tools.py).
+
 All endpoint packages bundle or expect the release ceremony TUF root (`deploy/release/tuf/1.root.json`) installed as `project-root.json` (`/etc/grdr/project-root.json` on deb/rpm, `C:\ProgramData\<Brand>\project-root.json` on Windows MSI, and `/Library/Application Support/grdr/project-root.json` when staging the macOS `.pkg` root).
 
-This needs [`nfpm`](https://nfpm.goreleaser.com/) and built release binaries.
+On macOS the local management socket is `0660` and belongs to the `admin` group (gid 80), so only administrators and root reach it; on Linux it belongs to the `grdr` group. The decide socket stays peer-authenticated and open to every local account.
+
+This needs [`nfpm`](https://nfpm.goreleaser.com/) (pinned in `security/supply-chain/build-tools.toml`) and built release binaries.
 
 ## Linux user install
 
