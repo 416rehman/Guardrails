@@ -210,6 +210,12 @@ mod tests {
             device_id: "dev-1".into(),
             device_name: "ws-1".into(),
             user_id: Some("usr-1".into()),
+            parent_id: None,
+            version: None,
+            source_marketplace: None,
+            enabled: None,
+            link_target: None,
+            scan_incomplete: false,
             detected_at: ts,
         };
 
@@ -287,6 +293,12 @@ mod tests {
             device_id: "dev".into(),
             device_name: "ws".into(),
             user_id: None,
+            parent_id: None,
+            version: None,
+            source_marketplace: None,
+            enabled: None,
+            link_target: None,
+            scan_incomplete: false,
             detected_at: "2026-06-01T12:00:00Z".parse::<Timestamp>().expect("ts"),
         });
         assert!(base_art.kind_other.is_none());

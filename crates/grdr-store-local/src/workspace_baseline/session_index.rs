@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use super::blobs::io_error;
 use super::error::BaselineError;
-use super::records::Lifecycle;
+use super::records::{Lifecycle, PruneReport};
 use super::store::{BLOBS_DIR, CAPTURES_DIR, SNAPSHOT_ID_PREFIX, WorkspaceBaselineStore};
 use crate::fs_hardening::is_symlink_or_reparse;
 
@@ -26,6 +26,8 @@ pub(crate) struct RecordingSnapshot {
 #[derive(Default)]
 pub(crate) struct SessionIndex {
     recording: BTreeMap<String, RecordingSnapshot>,
+    last_prune_report: Option<PruneReport>,
+    last_prune_error: Option<String>,
 }
 
 impl SessionIndex {
@@ -49,6 +51,23 @@ impl SessionIndex {
         self.recording
             .get(session_id)
             .map(|snapshot| snapshot.snapshot_id.as_str())
+    }
+
+    pub(crate) fn record_prune(&mut self, report: PruneReport) {
+        self.last_prune_report = Some(report);
+        self.last_prune_error = None;
+    }
+
+    pub(crate) fn record_prune_error(&mut self, error: String) {
+        self.last_prune_error = Some(error);
+    }
+
+    pub(crate) fn last_prune_report(&self) -> Option<PruneReport> {
+        self.last_prune_report.clone()
+    }
+
+    pub(crate) fn last_prune_error(&self) -> Option<String> {
+        self.last_prune_error.clone()
     }
 }
 
@@ -107,11 +126,19 @@ impl WorkspaceBaselineStore {
                 Err(BaselineError::Record(_)) => continue,
                 Err(err) => return Err(err),
             };
-            let lifecycle = self.read_lifecycle(&dir)?;
+            let lifecycle = match self.read_lifecycle(&dir) {
+                Ok(lifecycle) => lifecycle,
+                Err(BaselineError::Record(_)) => continue,
+                Err(err) => return Err(err),
+            };
             if lifecycle != Lifecycle::Recording {
                 continue;
             }
-            let header = self.read_header(&dir)?;
+            let header = match self.read_header(&dir) {
+                Ok(header) => header,
+                Err(BaselineError::Record(_)) => continue,
+                Err(err) => return Err(err),
+            };
             if !index.contains(&header.session_id) {
                 let (captured_files, captured_bytes) = self.captured_tally(&dir)?;
                 index.insert(
