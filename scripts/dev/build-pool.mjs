@@ -9,6 +9,7 @@ import { availableParallelism, homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { isPidAlive, resolveBuildRoot } from "./dev-roots.mjs";
 import { classifyLane, discoverRepoChanges } from "./risk-lane.mjs";
 import { formatPlan, planVerify } from "./verify-plan.mjs";
 
@@ -37,11 +38,6 @@ export function resolveRustSlotCount(env = process.env, threads = availableParal
   return threads >= 16 ? 5 : 3;
 }
 
-export function resolveBuildRoot(env = process.env) {
-  if (env.GRDR_BUILD_ROOT && env.GRDR_BUILD_ROOT.trim()) return resolve(env.GRDR_BUILD_ROOT.trim());
-  return resolve(homedir(), ".cache", "guardrails-build");
-}
-
 export function resolveKachePath(env = process.env) {
   if (env?.GRDR_NO_KACHE === "1") return "";
   if (env.RUSTC_WRAPPER && env.RUSTC_WRAPPER.trim()) return env.RUSTC_WRAPPER.trim();
@@ -66,16 +62,6 @@ export function assertMinFreeSpace(buildRoot, minGb = MIN_FREE_GB) {
     }
   } catch (err) {
     if (String(err?.message || "").includes("GRDR-DEV-0002")) throw err;
-  }
-}
-
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === "EPERM";
   }
 }
 

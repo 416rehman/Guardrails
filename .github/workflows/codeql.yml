@@ -1,9 +1,10 @@
 name: codeql
 
-# CodeQL for Rust, TypeScript and the workflows (owner instruction 22), on every pull request,
-# every push to main and weekly, since the repository is public (owner instruction 28). Pull
+# CodeQL for Rust, TypeScript and the workflows (owner instruction 22), on every push to main,
+# nightly, and on pull requests that take the full lane of scripts/dev/ci-plan.mjs (trust-core
+# or high-tier paths, ADR-0060), since the repository is public (owner instruction 28). Pull
 # requests run the fast default query suite excluding tests, fixtures and docs
-# (.github/codeql/codeql-pr.yml), while pushes to main and weekly schedules run
+# (.github/codeql/codeql-pr.yml), while pushes to main and nightly schedules run
 # security-extended across the full repository (.github/codeql/codeql-full.yml). CodeQL's terms
 # allow automated analysis only of open-source code in a public repository, and GitHub code
 # scanning is free only there, so the visibility check skips the analysis on a private copy, such
@@ -11,11 +12,11 @@ name: codeql
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled, edited]
   push:
     branches: [main]
   schedule:
-    - cron: "12 4 * * 1"
+    - cron: "12 4 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -32,7 +33,10 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      issues: read
+      pull-requests: read
     outputs:
+      lane: ${{ steps.lane.outputs.lane }}
       public: ${{ steps.plan.outputs.public }}
       has_languages: ${{ steps.plan.outputs.has_languages }}
       languages: ${{ steps.plan.outputs.languages }}
@@ -43,6 +47,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: toolchain
         uses: $/.github/actions/tree-paths
         with:
@@ -52,6 +57,11 @@ jobs:
         env:
           CHANNEL: ${{ steps.toolchain.outputs.channel }}
         run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - id: lane
+        name: Pick the lane with the base commit's planner
+        uses: $/.github/actions/ci-plan
+        with:
+          command: lane
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -100,7 +110,7 @@ jobs:
 
   analyze:
     needs: repository
-    if: needs.repository.outputs.public == 'true' && needs.repository.outputs.has_languages == 'true'
+    if: needs.repository.outputs.lane != 'scoped' && needs.repository.outputs.public == 'true' && needs.repository.outputs.has_languages == 'true'
     name: CodeQL ${{ matrix.language }}
     strategy:
       fail-fast: false

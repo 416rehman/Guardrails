@@ -75,6 +75,7 @@ CONTAINER_PINS = {
     TAKES_RUST_VERSION: ("with", "rust-version", PIN_CHANNEL),
 }
 ACTIONS = {
+    "$/.github/actions/ci-plan": None,
     "$/.github/actions/install-tool": None,
     "$/.github/actions/pins": None,
     "EmbarkStudios/cargo-deny-action": TAKES_RUST_VERSION,

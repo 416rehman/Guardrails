@@ -12,8 +12,9 @@ import { checkPrBodyAlignment } from "../../.claude/hooks/docs-check.mjs";
 import { isDevMetaOnlyFiles, loadRules } from "../../.claude/hooks/branch-findings.mjs";
 import { findCommittedScreenshots } from "../../.claude/hooks/screenshot-ban.mjs";
 import { globSpecToMatcher } from "../../.claude/hooks/security-audit-glob.mjs";
+import { fetchLatestMain } from "./git-ops.mjs";
 import { classifyLane } from "./risk-lane.mjs";
-import { fetchLatestMain, rescueWorktree } from "./worktree.mjs";
+import { rescueWorktree } from "./worktree.mjs";
 
 const D62_FORBIDDEN_RE =
   /(?:\bGHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}\b|\bCVE-\d{4}-\d+\b|\bsuspected vulnerability\b|\bsecurity advisory\b|\bexploit\b|\battack vector\b)/i;

@@ -3,11 +3,13 @@ name: helm-install
 # Installs the server chart into a kind cluster with one Secret and a hostname and waits for the
 # pod to become Ready, on every change to the chart, the image it runs or the boot settings it
 # renders. A chart that renders but whose pod exits at startup fails here, not at a customer's
-# cluster. The node image and the registry come from security/supply-chain/build-tools.toml.
+# cluster. The node image and the registry come from security/supply-chain/build-tools.toml. A
+# scoped pull request of scripts/dev/ci-plan.mjs runs it only for the images group of
+# .github/ci-jobs.json; pushes to main and full-lane pull requests always do (ADR-0060).
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled, edited]
     paths:
       - "deploy/helm/**"
       - "deploy/docker/**"
@@ -39,9 +41,44 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  plan:
+    name: Plan the run
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      images: ${{ steps.lane.outputs.images }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - id: lane
+        name: Pick the lane with the base commit's planner
+        uses: $/.github/actions/ci-plan
+        with:
+          command: lane
+
   embedded:
     name: Server chart installs and starts (embedded)
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
+    needs: plan
+    if: needs.plan.outputs.images != 'false'
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:

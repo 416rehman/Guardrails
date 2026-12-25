@@ -7,8 +7,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { fetchLatestMain } from "./git-ops.mjs";
 import { ensurePinnedTools } from "./proto-gate.mjs";
-import { fetchLatestMain } from "./worktree.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const MERGE_COMMIT = "chore: merge main and rebuild generated files";

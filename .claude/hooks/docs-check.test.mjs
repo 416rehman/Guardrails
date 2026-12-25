@@ -21,6 +21,7 @@ import {
 } from "./docs-check.mjs";
 import { isDevMetaOnlyFiles, isDevMetaPath, loadRules } from "./branch-findings.mjs";
 import { resolveFreshestBaseRef } from "./security-audit-git.mjs";
+import { globSpecToMatcher } from "./security-audit-glob.mjs";
 import "./commit-commands.test.mjs";
 
 test("isWebPackageJsonPath matches workspace manifests and excludes node_modules", () => {
@@ -261,7 +262,7 @@ test("the fast lane refuses a trust-core folder AGENTS.md and a folder CLAUDE.md
   git("init", "-b", "main");
   git("config", "user.name", "Test");
   git("config", "user.email", "test@example.com");
-  write("security/trust-core.paths", "crates/grdr-crypto/**\n");
+  write("security/trust-core.paths", "crates/grdr-crypto/**\nscripts/dev/ci-plan.mjs\n");
   git("add", ".");
   git("commit", "-m", "chore: init");
   const commitAndPush = (rel, text) => {
@@ -277,8 +278,21 @@ test("the fast lane refuses a trust-core folder AGENTS.md and a folder CLAUDE.md
   assert.deepEqual(commitAndPush("crates/grdr-crypto/CLAUDE.md", "@AGENTS.md\n"), []);
   const contract = commitAndPush("crates/grdr-crypto/AGENTS.md", "# crypto contract\n");
   assert.ok(contract.some((f) => f.includes("direct push to main is refused")), "trust-core contract needs a PR");
+  assert.deepEqual(commitAndPush("scripts/dev/ship.mjs", "export {};\n"), []);
+  const planner = commitAndPush("scripts/dev/ci-plan.mjs", "export {};\n");
+  assert.ok(planner.some((f) => f.includes("direct push to main is refused")), "a trust-core dev script needs a PR");
   const smuggled = commitAndPush("web/CLAUDE.md", "@AGENTS.md\n@../secrets.md\n");
   assert.ok(smuggled.some((f) => f.includes("direct push to main is refused")), "CLAUDE.md beyond the import needs a PR");
+
+  const prCreate = (rel) => {
+    commitAndPush(rel, "export const changed = true;\n");
+    git("switch", "-q", "-C", "chore/dev-script");
+    return evaluateHookCommand('gh pr create --base main --head chore/dev-script --title "chore: dev" --body "fast lane"', dir);
+  };
+  assert.deepEqual(prCreate("scripts/dev/ship.mjs"), [], "a dev script pull request needs no issue");
+  git("switch", "-q", "main");
+  assert.ok(prCreate("scripts/dev/ci-plan.mjs").some((f) => f.includes("accompanying GitHub issue")), "a trust-core dev script pull request needs an issue");
+  git("switch", "-q", "main");
 });
 
 test("dev_meta_paths admits folder AGENTS.md and CLAUDE.md files and agent config folders only", () => {
@@ -315,6 +329,43 @@ test("dev_meta_paths admits folder AGENTS.md and CLAUDE.md files and agent confi
   }
   assert.equal(isDevMetaOnlyFiles(["web/AGENTS.md", "web/CLAUDE.md", "AGENTS.md"], rules), true);
   assert.equal(isDevMetaOnlyFiles(["web/AGENTS.md", "web/apps/console/src/App.tsx"], rules), false);
+});
+
+test("the CI planner and merge-hold scripts of security/trust-core.paths leave the fast lane", () => {
+  const read = (rel) => readFileSync(new URL(`../../${rel}`, import.meta.url), "utf8");
+  const matchers = read("security/trust-core.paths")
+    .split(/\r?\n/)
+    .filter((line) => line.trim() && !line.trim().startsWith("#"))
+    .map(globSpecToMatcher)
+    .filter(Boolean);
+  const rules = loadRules(read(".claude/hooks/branch-rules.json"), { isTrustCore: (path) => matchers.some((m) => m.test(path)) });
+  for (const path of [
+    "scripts/dev/ci-plan.mjs",
+    "scripts/dev/risk-lane.mjs",
+    "scripts/dev/verify-plan.mjs",
+    "scripts/dev/verify-areas.json",
+    "scripts/dev/main-health.mjs",
+    "scripts/dev/merge-queue.mjs",
+    "scripts/dev/merge-train.mjs",
+    "scripts/dev/merge-train-plan.mjs",
+    "scripts/dev/resolve-generated.mjs",
+    "scripts/dev/pr-checks.mjs",
+    "scripts/dev/audit-due.mjs",
+    "scripts/dev/dev-roots.mjs",
+    "scripts/dev/git-ops.mjs",
+    "scripts/dev/proto-gate.mjs",
+    "scripts/dev/import-closure-hooks.mjs",
+    "scripts/dev/trust-core-paths.mjs",
+    "scripts/dev/ci-plan.test.mjs",
+    ".claude/risk-tiers.toml",
+    ".claude/hooks/security-audit-glob.mjs",
+  ]) {
+    assert.equal(isDevMetaPath(path, rules), false, path);
+  }
+  assert.equal(isDevMetaPath(".claude/hooks/pre-tool-use.mjs", rules), true, "a hook the planner does not read stays on the lane");
+  for (const path of ["scripts/dev/ship.mjs", "scripts/dev/worktree.mjs", "scripts/dev/batch-audit.mjs", "scripts/dev/build-pool.mjs", "scripts/dev/AGENTS.md", "scripts/dev/merge-train.test.mjs", ".claude/skills/grdr-verify/SKILL.md"]) {
+    assert.equal(isDevMetaPath(path, rules), true, path);
+  }
 });
 
 test("dev_meta_paths refuses an any-folder entry that is not a single file name", () => {

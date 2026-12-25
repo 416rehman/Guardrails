@@ -1,19 +1,22 @@
 name: verify
 
 # The quality gate: rustfmt, clippy, the tests and cargo-deny, the same commands a session runs
-# before it pushes. The repository is public, so pull requests, pushes to main, the nightly run
-# and a manual run cover Linux, macOS and Windows on GitHub's free standard runners (owner
-# instruction 28), which compiles the cfg(windows) and cfg(macos) code before it merges; a
-# private copy falls back to Linux with no nightly run, because private runner minutes are
-# limited. Until a crate lands under crates/ or programs/ the workspace has no
-# members, Cargo refuses every command, and the Rust steps are skipped. The plan job runs
+# before it pushes. scripts/dev/ci-plan.mjs, run from a pull request's base commit by
+# .github/actions/ci-plan, picks the lane (ADR-0060, D-64): pushes to main, the nightly run, a
+# manual run and pull requests that touch trust-core or high-tier paths or close a tier:high
+# issue take the full lane, every job on Linux, macOS and Windows (owner instruction 28); other
+# pull requests take the scoped lane, which tests the touched crates and their dependents on Linux and adds
+# macOS and Windows only for the platform paths of .github/ci-jobs.json. A private copy falls
+# back to Linux with no nightly run, because private runner minutes are limited. Until a crate
+# lands under crates/ or programs/ the workspace has no members, Cargo refuses every command,
+# and the Rust steps are skipped. The plan job runs
 # .github/actions/tree-paths/check_tree.py on the commit, and every job that checks out calls
 # the .github/actions/tree-paths action for the pinned toolchain. The tools job installs the
 # release-asset build tools by digest on the same systems whether or not a crate exists.
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled, edited]
   push:
     branches: [main]
   schedule:
@@ -34,7 +37,11 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      issues: read
+      pull-requests: read
     outputs:
+      lane: ${{ steps.plan.outputs.lane }}
+      fips: ${{ steps.plan.outputs.fips }}
       systems: ${{ steps.plan.outputs.systems }}
       run: ${{ steps.plan.outputs.run }}
       rust: ${{ steps.plan.outputs.rust }}
@@ -65,20 +72,11 @@ jobs:
         env:
           CHANNEL: ${{ steps.toolchain.outputs.channel }}
         run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
-      # A refused path fails this job, and every job that needs it is skipped.
-      - name: Check the paths of the commit's tree
-        run: python3 -I -B .github/actions/tree-paths/check_tree.py --rev HEAD
-      - name: Check release config, root ceremony, advisories, and support.toml CI matrix drift
-        run: |
-          python3 -I -B deploy/release/release_tools.py check-config
-          python3 -I -B deploy/release/release_tools.py support-matrix --check-workflow .github/workflows/release.yml
-          python3 -I -B deploy/release/test_release_tools.py -v
-          python3 -I -B deploy/release/test_ceremony_tools.py -v
-          python3 -I -B deploy/release/ceremony_tools.py check-committed
-          python3 -I -B deploy/release/ceremony_tools.py check-workflows
-          python3 -I -B security/advisories/generate_advisories.py --check-dir security/advisories/records
-          python3 -I -B security/advisories/test_advisories.py -v
-          python3 -I -B -m unittest discover -s .github/actions/ci-scope -p "test_*.py" -v
+      - id: lane
+        name: Pick the lane with the base commit's planner
+        uses: $/.github/actions/ci-plan
+        with:
+          command: lane
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -87,6 +85,9 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          LANE: ${{ steps.lane.outputs.lane }}
+          PLATFORM: ${{ steps.lane.outputs.platform }}
+          FIPS: ${{ steps.lane.outputs.fips }}
           LINUX: '["ubuntu-26.04"]'
           ALL_SYSTEMS: '["ubuntu-26.04", "macos-26", "windows-2025"]'
         run: |
@@ -94,8 +95,10 @@ jobs:
           if [ -z "$visibility" ]; then
             visibility=$(gh api "repos/$REPOSITORY" --jq .visibility)
           fi
+          lane="${LANE:-full}"
+          fips="${FIPS:-true}"
           systems="$LINUX"
-          if [ "$visibility" = public ]; then systems="$ALL_SYSTEMS"; fi
+          if [ "$visibility" = public ] && { [ "$lane" != scoped ] || [ "$PLATFORM" != false ]; }; then systems="$ALL_SYSTEMS"; fi
           run=true
           if [ "$EVENT" = schedule ] && [ "$visibility" != public ]; then run=false; fi
           rust=true
@@ -108,7 +111,7 @@ jobs:
           tools=true
           proto=true
           qa_e2e=true
-          if [ "$EVENT" = pull_request ]; then
+          if [ "$EVENT" = pull_request ] && [ "$lane" = scoped ]; then
             scope_out=""
             status=0
             scope_out=$(python3 -I -B .github/actions/ci-scope/ci_scope.py \
@@ -167,6 +170,8 @@ jobs:
             fi
           fi
           {
+            echo "lane=$lane"
+            echo "fips=$fips"
             echo "systems=$systems"
             echo "run=$run"
             echo "rust=$rust"
@@ -181,6 +186,21 @@ jobs:
             echo "qa_e2e=$qa_e2e"
             echo "check_release=$check_release"
           } >> "$GITHUB_OUTPUT"
+      # A refused path fails this job, and every job that needs it is skipped.
+      - name: Check the paths of the commit's tree
+        run: python3 -I -B .github/actions/tree-paths/check_tree.py --rev HEAD
+      # Pull request code from outside .github/ runs only after the steps the job outputs read.
+      - name: Check release config, root ceremony, advisories, and support.toml CI matrix drift
+        run: |
+          python3 -I -B deploy/release/release_tools.py check-config
+          python3 -I -B deploy/release/release_tools.py support-matrix --check-workflow .github/workflows/release.yml
+          python3 -I -B deploy/release/test_release_tools.py -v
+          python3 -I -B deploy/release/test_ceremony_tools.py -v
+          python3 -I -B deploy/release/ceremony_tools.py check-committed
+          python3 -I -B deploy/release/ceremony_tools.py check-workflows
+          python3 -I -B security/advisories/generate_advisories.py --check-dir security/advisories/records
+          python3 -I -B security/advisories/test_advisories.py -v
+          python3 -I -B -m unittest discover -s .github/actions/ci-scope -p "test_*.py" -v
 
   tree-paths:
     name: Tree, matcher and toolchain readers (seeded fixtures)
@@ -210,6 +230,51 @@ jobs:
         run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
       - run: python3 -I -B -m unittest discover -s .github/actions/tree-paths -p "test_*.py" -v
 
+  # full.check of .github/ci-jobs.json: the merge queue reads this check to tell a full-lane run
+  # from a scoped one when a closing issue gains a full-lane label after the run was planned.
+  full-lane:
+    needs: plan
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.lane == 'full'
+    name: Full lane
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - run: echo "The base commit's planner put this run on the full lane."
+
+  light-gates:
+    needs: plan
+    if: needs.plan.outputs.run == 'true' && github.event_name == 'pull_request'
+    name: Light gates of the changed areas
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - name: Run the light_areas gates of .github/ci-jobs.json for the changed files
+        uses: $/.github/actions/ci-plan
+        with:
+          command: light
+
   rust:
     needs: plan
     if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
@@ -232,6 +297,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ needs.plan.outputs.lane == 'scoped' && '0' || '1' }}
       - id: toolchain
         uses: $/.github/actions/tree-paths
       - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
@@ -248,30 +314,47 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - id: packages
+        name: Pick the packages to build with the base commit's planner
+        if: needs.plan.outputs.lane == 'scoped'
+        uses: $/.github/actions/ci-plan
+        with:
+          command: rust
       - run: cargo fmt --all -- --check
-      - env:
+      - if: (steps.packages.outputs.scope || 'workspace') != 'none'
+        env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
           CARGO_INCREMENTAL: "0"
-        run: cargo clippy --workspace --locked --all-targets -- -D warnings
-      - env:
+          PACKAGE_ARGS: ${{ steps.packages.outputs.args || '--workspace' }}
+        run: |
+          read -ra packages <<< "$PACKAGE_ARGS"
+          cargo clippy "${packages[@]}" --locked --all-targets -- -D warnings
+      - if: (steps.packages.outputs.scope || 'workspace') != 'none'
+        env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
           CARGO_INCREMENTAL: "0"
-        run: cargo test --workspace --locked
+          PACKAGE_ARGS: ${{ steps.packages.outputs.args || '--workspace' }}
+        run: |
+          read -ra packages <<< "$PACKAGE_ARGS"
+          cargo test "${packages[@]}" --locked
       - name: Verify grdr-kit-schema compiles for wasm32-unknown-unknown
+        if: (steps.packages.outputs.scope || 'workspace') == 'workspace' || contains(steps.packages.outputs.packages, ',grdr-kit-schema,')
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
           CARGO_INCREMENTAL: "0"
         run: cargo check --locked --target wasm32-unknown-unknown -p grdr-kit-schema
       - name: Verify contracts/upgrade-path.json matches lifecycle.toml
+        if: (steps.packages.outputs.scope || 'workspace') == 'workspace' || contains(steps.packages.outputs.packages, ',grdr-compat,')
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
           CARGO_INCREMENTAL: "0"
         run: cargo run -p grdr-compat --bin upgrade-path-gen --locked -- --check
-      - env:
+      - if: (steps.packages.outputs.scope || 'workspace') == 'workspace' || contains(steps.packages.outputs.packages, ',grdr-hook,')
+        env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
           CARGO_INCREMENTAL: "0"
@@ -279,7 +362,7 @@ jobs:
 
   rust-fips:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true' && (needs.plan.outputs.lane != 'scoped' || needs.plan.outputs.fips != 'false')
     name: FIPS crypto self-tests (${{ matrix.os }})
     strategy:
       fail-fast: false

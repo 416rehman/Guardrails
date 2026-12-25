@@ -128,6 +128,21 @@ export function loadTrustCoreMatchers(cwd = process.cwd(), ctx, headRef) {
   return matchers;
 }
 
+// The isTrustCore of branch-findings.mjs loadRules, which loads the paths only when a
+// dev_meta_trust_core_exclusions file needs them. An unreadable trust-core.paths makes every path
+// trust core, so no such file passes as dev-meta.
+export function trustCorePredicate(cwd, ctx, headRef) {
+  let matchers;
+  return (path) => {
+    try {
+      matchers ??= loadTrustCoreMatchers(cwd, ctx, headRef);
+    } catch {
+      return true;
+    }
+    return matchers.some((matcher) => matcher.test(path));
+  };
+}
+
 export function findTrustCoreFiles(files, cwd = process.cwd(), ctx, headRef) {
   const matchers = loadTrustCoreMatchers(cwd, ctx, headRef);
   if (matchers.length === 0) return [];

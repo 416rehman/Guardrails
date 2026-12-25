@@ -4,7 +4,8 @@
 // takes and in what order, which members it keeps, how it bisects and how it reads its checks.
 import { createHash } from "node:crypto";
 
-import { checkName, checkOutcome, latestChecksByKey, shouldIncludeOpenPr } from "./merge-queue.mjs";
+import { TRAIN_STATUS_CONTEXT, shouldIncludeOpenPr } from "./merge-queue.mjs";
+import { checkName, checkOutcome, latestChecksByKey, parseActionsRunUrl } from "./pr-checks.mjs";
 import { classifyConflicts } from "./resolve-generated.mjs";
 
 // fetchLatestMain tracks main, so trains build on main and only take pull requests into it.
@@ -25,7 +26,8 @@ export function priorityRank(labels) {
 }
 
 // Null for a pull request the train may take, else why it may not. `dropped` maps a pull
-// request to the head a train already failed alone, so that head is not tested again.
+// request to the head a train already failed alone, so that head is not tested again. A head a
+// train verified waits for the merge queue and never rides again.
 export function exclusionReason(pr, dropped = {}) {
   if (pr?.state !== "OPEN") return "not-open";
   if (pr.baseRefName !== BASE_BRANCH) return "other-base";
@@ -33,6 +35,7 @@ export function exclusionReason(pr, dropped = {}) {
   if (pr.mergeable !== "MERGEABLE") return `mergeable-${String(pr.mergeable).toLowerCase()}`;
   const checks = latestChecksByKey(Array.isArray(pr.statusCheckRollup) ? pr.statusCheckRollup : []);
   if (checks.some((check) => checkOutcome(check) === "failed")) return "failed-check";
+  if (checks.some((check) => check.context === TRAIN_STATUS_CONTEXT && checkOutcome(check) === "passed")) return "train-verified";
   if (dropped[pr.number] === pr.headRefOid) return "failed-in-train";
   return null;
 }
@@ -44,6 +47,24 @@ export function orderCandidates(prs, dropped = {}) {
     .map((pr) => ({ pr, rank: priorityRank(pr.labels), created: Date.parse(pr.createdAt) || 0 }))
     .sort((a, b) => a.rank - b.rank || a.created - b.created || a.pr.number - b.pr.number)
     .map(({ pr }) => ({ pr: pr.number, sha: pr.headRefOid }));
+}
+
+// The pull requests a cycle may re-run cancelled runs for: each open, ready one that rides in no
+// open train.
+export function releasablePrs(prs, riding = new Set()) {
+  return (Array.isArray(prs) ? prs : []).filter((pr) => pr?.state === "OPEN" && shouldIncludeOpenPr(pr) && !riding.has(pr.number));
+}
+
+// The Actions runs, as run id strings, behind the cancelled checks the merge gate waits on: the
+// latest check of each name, so a cancel a newer run of its workflow replaced is not among them.
+export function cancelledGateRuns(pr) {
+  const runs = new Set();
+  for (const check of latestChecksByKey(Array.isArray(pr?.statusCheckRollup) ? pr.statusCheckRollup : [])) {
+    if (check.context === TRAIN_STATUS_CONTEXT || checkOutcome(check) !== "cancelled") continue;
+    const run = parseActionsRunUrl(check.detailsUrl);
+    if (run) runs.add(String(run.runId));
+  }
+  return [...runs];
 }
 
 // tryMerge(member) returns { kind: "merged", rebuilt, tree } with the tree the train holds after
@@ -110,7 +131,7 @@ function memberRecord({ pr, sha, rebuilt, tree }) {
 export function trainBody({ id, baseSha, members }) {
   const block = JSON.stringify({ id, base: baseSha, members: members.map(memberRecord) });
   return [
-    `Merge train ${id} tests these pull requests together on \`${baseSha}\`. When its checks pass, each one is squash-merged at the commit listed; this pull request itself is never merged.`,
+    `Merge train ${id} tests these pull requests together on \`${baseSha}\`. When its checks pass, each one still at the commit listed gets a \`merge-train\` status and the merge queue merges it; this pull request itself is never merged.`,
     "",
     ...members.map((m) => `- #${m.pr} at \`${m.sha}\`${m.rebuilt ? " (generated files rebuilt in the train)" : ""}`),
     "",

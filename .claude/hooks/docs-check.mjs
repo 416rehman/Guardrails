@@ -13,7 +13,7 @@ import { actionGitContext, resolveCommandPlan } from "./command-cwd.mjs";
 import { withCommitScope } from "./commit-scope.mjs";
 import { gitContextArgs, gitOptionalBuffer, gitRequiredLinesZ, readBatchBytesForSource, resolveFreshestBaseRef, resolveRepoRoot } from "./security-audit-git.mjs";
 import { normalizeRepoRelPath } from "./security-audit-glob.mjs";
-import { loadTrustCoreMatchers } from "./security-audit-check.mjs";
+import { loadTrustCoreMatchers, trustCorePredicate } from "./security-audit-check.mjs";
 import { isFolderClaudeFile, isImportOnly } from "../../scripts/dev/agent-context.mjs";
 import {
   findThirdPartyViolation,
@@ -514,7 +514,7 @@ export function evaluateHookCommand(command, cwd = process.cwd(), options = {}) 
       found.push(...checkGitPushTokens(act.restTokens ?? [], act.targetCwd, rules, actionGitContext(act)));
     } else if (act.type === "pr_create") {
       const ctx = fromPrCreateOpts(act.headOpt, act.baseOpt, act.targetCwd);
-      found.push(...checkPrCreateRules(act.cmdTokens ?? [], act.targetCwd, rules, ctx.files));
+      found.push(...checkPrCreateRules(act.cmdTokens ?? [], act.targetCwd, { ...rules, isTrustCore: trustCorePredicate(act.targetCwd, undefined, ctx.ref) }, ctx.files));
       found.push(...findings(ctx, act.targetCwd));
     } else if (act.type === "pr_merge" && /^\d+$/.test(act.prRef ?? "")) {
       found.push(...findings(fromPrMerge(act.prRef, act.targetCwd), act.targetCwd));

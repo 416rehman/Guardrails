@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
-import { checkBatchAuditDue, collectWavePlan, markWatermark, writeWaveManifest } from "./batch-audit.mjs";
+import { checkBatchAuditDue, collectWavePlan, markWatermark } from "./audit-due.mjs";
+import { writeWaveManifest } from "./batch-audit.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 

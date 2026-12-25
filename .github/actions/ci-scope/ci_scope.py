@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import json
 import pathlib
 import sys
 import tomllib
@@ -55,24 +56,9 @@ JOB_ROOTS: dict[str, tuple[str, ...]] = {
     "fuzz": ("fuzz",),
 }
 
-# Non-Rust files read at compile time or by tests in specific packages.
-FILE_TO_PACKAGES: dict[str, tuple[str, ...]] = {
-    "lifecycle.toml": ("crates/grdr-compat",),
-    "contracts/support.toml": ("crates/grdr-compat",),
-    "contracts/upgrade-path.json": ("crates/grdr-compat",),
-    "deploy/release/dist.toml": ("crates/grdr-ports",),
-    "deploy/packaging/uninstall.toml": ("crates/grdr-schema", "programs/grdr"),
-    "deploy/packaging/wix/package.wxs": ("crates/grdr-schema",),
-    "deploy/packaging/windows/grdr-services.json": ("crates/grdr-schema",),
-    "deploy/packaging/deb/scripts/postrm.sh": ("programs/grdr",),
-    "deploy/airgap/readme.md": ("programs/grdr",),
-    "deploy/packaging/systemd/server.toml": ("crates/grdr-server-config",),
-    "deploy/docker/server.toml": ("crates/grdr-server-config",),
-    "deploy/helm/grdr-node-sensor/templates/daemonset.yaml": ("programs/grdr-daemon",),
-    "spec/hook-broker/secret-indicators.yaml": ("crates/grdr-broker",),
-    "sdk/conformance/rest-gitops-vectors.json": ("programs/grdr-server",),
-    "bpf/grdr-sensor-linux-bpf/src/hooks_inventory.rs": ("crates/grdr-sensor-linux",),
-}
+# rust.file_packages there maps the non-Rust files packages read at compile time or in tests;
+# scripts/dev/ci-plan.mjs reads the same table.
+CI_JOBS_PATH = HERE.parent.parent / "ci-jobs.json"
 
 # Explicit extra job triggers for files read directly by CI commands or tests.
 EXACT_TRIGGERS: dict[str, frozenset[str]] = {
@@ -149,6 +135,7 @@ class ClassifierError(Exception):
 class ClosureIndex:
     jobs: dict[str, frozenset[str]]
     known_packages: frozenset[str]
+    file_packages: dict[str, tuple[str, ...]]
 
 
 def _is_no_build_fetch_input(path_lower: str) -> bool:
@@ -173,6 +160,20 @@ def _read_toml(path: pathlib.Path) -> dict:
         return tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ClassifierError(f"cannot read {path}: {error}") from None
+
+
+def _read_file_packages(path: pathlib.Path = CI_JOBS_PATH) -> dict[str, tuple[str, ...]]:
+    try:
+        table = json.loads(path.read_text(encoding="utf-8"))["rust"]["file_packages"]
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError) as error:
+        raise ClassifierError(f"cannot read rust.file_packages from {path}: {error}") from None
+    valid = isinstance(table, dict) and all(
+        isinstance(packages, list) and all(isinstance(package, str) for package in packages)
+        for packages in table.values()
+    )
+    if not valid:
+        raise ClassifierError(f"{path}: rust.file_packages must map paths to lists of package directories")
+    return {file.lower(): tuple(package.lower() for package in packages) for file, packages in table.items()}
 
 
 def _collect_dep_refs(manifest: dict, manifest_dir: pathlib.Path, root: pathlib.Path) -> set[str]:
@@ -247,7 +248,7 @@ def load_job_closures(root: pathlib.Path) -> ClosureIndex:
             seen.add(current)
             stack.extend(graph.get(current, ()))
         jobs[job] = frozenset(seen)
-    return ClosureIndex(jobs=jobs, known_packages=frozenset(graph))
+    return ClosureIndex(jobs=jobs, known_packages=frozenset(graph), file_packages=_read_file_packages())
 
 
 def _package_hits(pkg: str, closures: ClosureIndex) -> set[str]:
@@ -270,8 +271,8 @@ def _classify_one(path_lower: str, closures: ClosureIndex) -> set[str]:
     if _is_no_build_fetch_input(path_lower):
         hits.add("tools")
 
-    if path_lower in FILE_TO_PACKAGES:
-        for pkg in FILE_TO_PACKAGES[path_lower]:
+    if path_lower in closures.file_packages:
+        for pkg in closures.file_packages[path_lower]:
             hits.update(_package_hits(pkg, closures))
         return hits
 
