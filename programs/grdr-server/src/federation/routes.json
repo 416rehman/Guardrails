@@ -166,6 +166,22 @@
     },
     {
       "method": "post",
+      "path": "/grdr.api.identity.v1alpha1.IdentityService/RegisterHostTrust",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.identity.v1alpha1.IdentityService/ListHostTrusts",
+      "permission": "idp.read",
+      "read_only": true
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.identity.v1alpha1.IdentityService/WithdrawHostTrust",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "post",
       "path": "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",
       "permission": "idp.manage"
     },

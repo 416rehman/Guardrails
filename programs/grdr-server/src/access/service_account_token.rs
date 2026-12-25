@@ -22,8 +22,14 @@ use crate::store::kv::{DurableKv, KvError};
 
 pub(super) const TOKEN_INDEX: &str = "access.service_account_tokens";
 
-const TOKEN_KIND: &str = "sk_";
 const PREVIEW_CHARS: usize = 8;
+
+/// The kind of bearer secret; each kind has its own prefix so a secret scanner can tell them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SecretKind {
+    ServiceAccount,
+    HostSession,
+}
 
 /// Which account a token digest belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,9 +46,18 @@ pub(super) struct MintedToken {
     pub preview: String,
 }
 
+impl SecretKind {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::ServiceAccount => "sk_",
+            Self::HostSession => "hs_",
+        }
+    }
+}
+
 /// What every token starts with: the brand's wire namespace and the kind of secret, so a secret
 /// scanner can tell whose it is.
-fn token_prefix() -> Result<String, ApiError> {
+pub(super) fn token_prefix(kind: SecretKind) -> Result<String, ApiError> {
     let manifest = grdr_schema::brand::embedded().map_err(|e| {
         refusal::internal(
             "BRAND_UNAVAILABLE",
@@ -50,11 +65,11 @@ fn token_prefix() -> Result<String, ApiError> {
             "Check the server log and restart.",
         )
     })?;
-    Ok(format!("{}_{TOKEN_KIND}", manifest.identity.namespace))
+    Ok(format!("{}_{}", manifest.identity.namespace, kind.tag()))
 }
 
-pub(super) fn mint() -> Result<MintedToken, ApiError> {
-    let prefix = token_prefix()?;
+pub(super) fn mint(kind: SecretKind) -> Result<MintedToken, ApiError> {
+    let prefix = token_prefix(kind)?;
     let mut random = Zeroizing::new([0_u8; SECRET_KEY_LEN]);
     fill_random(random.as_mut()).map_err(|e| {
         refusal::internal(
@@ -92,7 +107,7 @@ pub(crate) fn authenticate(
     token: &str,
     headers: &HeaderMap,
 ) -> Option<AuthContext> {
-    if !token.starts_with(&token_prefix().ok()?) {
+    if !token.starts_with(&token_prefix(SecretKind::ServiceAccount).ok()?) {
         return None;
     }
     let sha256 = sha256_hex(token.as_bytes());
@@ -166,11 +181,15 @@ mod tests {
 
     #[test]
     fn minted_tokens_are_distinct_and_carry_the_brand_namespace() {
-        let (a, b) = (mint().unwrap(), mint().unwrap());
+        let kind = SecretKind::ServiceAccount;
+        let (a, b) = (mint(kind).unwrap(), mint(kind).unwrap());
         assert!(*a.secret != *b.secret, "minted tokens must be distinct");
         assert!(a.secret.starts_with("grdr_sk_"));
         assert!(a.secret.starts_with(&a.preview));
         assert_eq!(a.sha256, sha256_hex(a.secret.as_bytes()));
         assert!(grdr_server_config::valid_bearer_token(&a.secret));
+        let host = mint(SecretKind::HostSession).unwrap();
+        assert!(host.secret.starts_with("grdr_hs_"));
+        assert!(!host.secret.starts_with("grdr_sk_"));
     }
 }

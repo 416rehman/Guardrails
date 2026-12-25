@@ -34,6 +34,11 @@ pub(crate) const FEDERATION_KEYS: &[&str] = &[
     "max_hardware_roots",
     "max_attestation_chain",
     "max_attestation_bytes",
+    "max_host_trusts",
+    "host_assertion_max_secs",
+    "host_session_ttl_secs",
+    "host_subject_max_chars",
+    "max_host_id_chars",
 ];
 
 /// Token service bounds and defaults.
@@ -62,6 +67,11 @@ pub struct ServerFederationLimits {
     pub max_hardware_roots: usize,
     pub max_attestation_chain: usize,
     pub max_attestation_bytes: usize,
+    pub max_host_trusts: usize,
+    pub host_assertion_max_secs: u32,
+    pub host_session_ttl_secs: u32,
+    pub host_subject_max_chars: usize,
+    pub max_host_id_chars: usize,
 }
 
 pub(crate) fn parse_federation(
@@ -101,6 +111,11 @@ pub(crate) fn parse_federation(
         max_hardware_roots: req_usize(sections, s, "max_hardware_roots")?,
         max_attestation_chain: req_usize(sections, s, "max_attestation_chain")?,
         max_attestation_bytes: req_usize(sections, s, "max_attestation_bytes")?,
+        max_host_trusts: req_usize(sections, s, "max_host_trusts")?,
+        host_assertion_max_secs: req_u32(sections, s, "host_assertion_max_secs")?,
+        host_session_ttl_secs: req_u32(sections, s, "host_session_ttl_secs")?,
+        host_subject_max_chars: req_usize(sections, s, "host_subject_max_chars")?,
+        max_host_id_chars: req_usize(sections, s, "max_host_id_chars")?,
     })
 }
 
@@ -131,6 +146,11 @@ pub(crate) fn validate_federation(federation: &ServerFederationLimits) -> Result
         || federation.max_hardware_roots == 0
         || federation.max_attestation_chain == 0
         || federation.max_attestation_bytes == 0
+        || federation.max_host_trusts == 0
+        || federation.host_assertion_max_secs == 0
+        || federation.host_session_ttl_secs == 0
+        || federation.host_subject_max_chars == 0
+        || federation.max_host_id_chars == 0
     {
         return Err(bound_err(FEDERATION_SECTION, "invalid federation limits"));
     }
@@ -165,6 +185,10 @@ mod tests {
         let mut zero_timeout = shipped();
         zero_timeout.token_use_timeout_ms = 0;
         assert!(validate_federation(&zero_timeout).is_err());
+
+        let mut no_host_lifetime = shipped();
+        no_host_lifetime.host_assertion_max_secs = 0;
+        assert!(validate_federation(&no_host_lifetime).is_err());
 
         let mut poll_ge_expiry = shipped();
         poll_ge_expiry.device_poll_interval_secs = poll_ge_expiry.device_expires_secs;

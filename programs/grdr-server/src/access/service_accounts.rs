@@ -19,7 +19,9 @@ use zeroize::Zeroizing;
 use super::audited_store::AuditedNs;
 use super::refusal;
 use super::service_account_guard::{self as guard, AccountChange, audit_entry};
-use super::service_account_token::{self as token, MintedToken, TOKEN_INDEX, TokenOwner};
+use super::service_account_token::{
+    self as token, MintedToken, SecretKind, TOKEN_INDEX, TokenOwner,
+};
 use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 use crate::store::AppState;
@@ -134,7 +136,7 @@ pub(crate) async fn create(
     let (roles, role_permissions) = guard::checked_roles(&state.kv, tenant, &draft.roles)?;
     let added = guard::authorise_binding(&state.kv, auth, &id, &[], &role_permissions)?;
     let now = token::now(&state.kv);
-    let minted = token::mint()?;
+    let minted = token::mint(SecretKind::ServiceAccount)?;
     let account = ServiceAccount {
         id,
         name,
@@ -262,7 +264,7 @@ pub(crate) async fn rotate_token(
         secret,
         sha256,
         preview,
-    } = token::mint()?;
+    } = token::mint(SecretKind::ServiceAccount)?;
     let now = token::now(&state.kv);
     let account = ServiceAccount {
         token_sha256: sha256.clone(),

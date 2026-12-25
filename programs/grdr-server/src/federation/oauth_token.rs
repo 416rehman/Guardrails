@@ -14,6 +14,9 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::access::host_identity;
+
+use super::host_exchange::exchange_host_assertion;
 use super::id_jag::handle_id_jag_grant;
 use super::issuance::{IssuanceCheck, ensure_still_issuable};
 use super::ledger_revocation::{RevokedTarget, RevokedTargetKind};
@@ -33,6 +36,7 @@ pub struct OAuthTokenRequest {
     pub client_id: Option<String>,
     pub device_code: Option<String>,
     pub subject_token: Option<String>,
+    pub subject_token_type: Option<String>,
     pub actor_token: Option<String>,
     pub assertion: Option<String>,
     pub resource: Option<String>,
@@ -68,6 +72,11 @@ pub async fn post_oauth_token(
         .map(str::to_owned);
     match req.grant_type.as_str() {
         DEVICE_CODE_GRANT => handle_device_code_token(&st, &req, dpop_hdr.as_deref()).await,
+        TOKEN_EXCHANGE_GRANT
+            if req.subject_token_type.as_deref() == Some(host_identity::ASSERTION_TOKEN_TYPE) =>
+        {
+            exchange_host_assertion(&st, &req).await
+        }
         TOKEN_EXCHANGE_GRANT => handle_token_exchange(&st, &req, dpop_hdr.as_deref()).await,
         ID_JAG_GRANT_TYPE => handle_id_jag_grant(&st, &req, dpop_hdr.as_deref()).await,
         other => Err(api_bad_request(&format!(

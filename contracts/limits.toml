@@ -378,6 +378,14 @@ enrol_challenge_ttl_secs = 300
 max_hardware_roots = 16
 max_attestation_chain = 5
 max_attestation_bytes = 65536
+# Host product trusts one organisation holds; the longest lifetime in seconds a host-signed
+# assertion may claim (an organisation may only lower it per host); seconds the console session a
+# valid assertion buys lasts; characters in a host id and in a host user id.
+max_host_trusts = 32
+host_assertion_max_secs = 300
+host_session_ttl_secs = 900
+host_subject_max_chars = 256
+max_host_id_chars = 64
 
 [server.enrolment]
 default_rate_per_hour = 6000

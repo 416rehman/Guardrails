@@ -277,6 +277,7 @@ pub struct FederationState {
     pub app: AppState,
     pub runtime: Arc<RwLock<FederationRuntime>>,
     pub ledger: TokenUseLedger,
+    pub host_keys: super::HostKeyCache,
     pub enrol_limiter: TenantRateLimiter,
     pub trusted_proxies: Arc<Vec<crate::device_auth::TrustedProxyCidr>>,
     pub state_dir: Option<PathBuf>,

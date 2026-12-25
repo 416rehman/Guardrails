@@ -391,7 +391,7 @@ pub async fn require_console_auth(
     }
 
     if let Some(ctx) =
-        crate::access::authenticate_service_account(&auth_state.app.kv, token, request.headers())
+        crate::access::authenticate_token(&auth_state.app.kv, token, request.headers())
     {
         request.extensions_mut().insert(ctx);
         return next.run(request).await;
