@@ -222,12 +222,18 @@ fn eval_compiled_predicate(pred: &CompiledPredicate, ev: &EventView<'_>) -> bool
             .expanded_values
             .first()
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
-        let present = STRUCTURAL_FIELDS.contains(&pred.field.as_str())
-            || ev.fields.contains_key(pred.field.as_str())
+        let present = (STRUCTURAL_FIELDS.contains(&pred.field.as_str())
+            && collect_event_field_values(pred.field.as_str(), ev)
+                .iter()
+                .any(|v| !v.trim().is_empty()))
+            || ev
+                .fields
+                .get(pred.field.as_str())
+                .is_some_and(|v| !v.trim().is_empty())
             || ev
                 .list_fields
                 .get(pred.field.as_str())
-                .is_some_and(|v| !v.is_empty());
+                .is_some_and(|vals| vals.iter().any(|v| !v.trim().is_empty()));
         return present == want;
     }
 

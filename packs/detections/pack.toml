@@ -136,3 +136,13 @@ data_class = "structural"
 path = "CommandLine"
 data_class = "content"
 placement = "device"
+
+[[reads]]
+path = "instruction.directive_classes"
+data_class = "derived"
+placement = "device"
+
+[[reads]]
+path = "instruction.referenced_paths"
+data_class = "derived"
+placement = "device"

@@ -18,4 +18,10 @@ labels:
   untrusted-paste: lineage
   mass-change: session
   undeclared-activity: lineage
+  workspace-poisoned: lineage
   session-local: session
+# Labels official verified detection rules may emit via x_grdr.sets_labels.
+# Sensitive enforcing labels (honeytoken-touched, mass-change, secret-read) are never listed here.
+detection_settable_labels:
+  workspace-poisoned:
+    allow_in_watch: true

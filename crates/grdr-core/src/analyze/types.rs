@@ -136,6 +136,7 @@ pub struct AnalyzeLimits {
     pub deflate_max_empty_blocks: usize,
     pub deflate_max_members: usize,
     pub content_max_scan_bytes: usize,
+    pub instruction_max_scan_bytes: usize,
     pub net_long_query_chars: usize,
     pub net_high_entropy_milli_bits: u32,
 }

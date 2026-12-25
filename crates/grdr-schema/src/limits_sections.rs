@@ -149,6 +149,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "schedule_windows_per_bundle_max",
             "org_intel_max_kb",
             "org_intel_max_files",
+            "instruction_max_scan_bytes",
         ],
     ),
     (

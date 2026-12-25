@@ -35,7 +35,7 @@ pub use crate::limits_session_join::EndpointSessionJoinLimits;
 use crate::limits_session_join::parse_session_join;
 pub use crate::limits_types::*;
 use crate::limits_updater::parse_updater;
-pub use crate::limits_validate::validate_limits;
+pub use crate::limits_validate::{MAX_INSTRUCTION_SCAN_BYTES_CAP, validate_limits};
 pub use crate::limits_workspace_baseline::{WorkspaceBaselineLimits, validate_workspace_baseline};
 
 pub const EMBEDDED_LIMITS_TOML: &str = include_str!("../../../contracts/limits.toml");
@@ -209,6 +209,7 @@ fn parse_packs(sections: &SectionMap<'_>) -> Result<PackLimits, LimitsError> {
         schedule_windows_per_bundle_max: req_usize(sections, s, "schedule_windows_per_bundle_max")?,
         org_intel_max_kb: req_u32(sections, s, "org_intel_max_kb")?,
         org_intel_max_files: req_u32(sections, s, "org_intel_max_files")?,
+        instruction_max_scan_bytes: req_usize(sections, s, "instruction_max_scan_bytes")?,
     })
 }
 
@@ -287,6 +288,7 @@ mod tests {
         assert_eq!(cfg.endpoint.enrolment.server_text_max_chars, 256);
         assert_eq!(cfg.server.enrolment.deployment_id_max_chars, 128);
         assert_eq!(cfg.packs.max_pack_bundle_mb, 32);
+        assert_eq!(cfg.packs.instruction_max_scan_bytes, 262_144);
         assert_eq!(cfg.uplink.schedule.max_batch_bytes, 262_144);
         assert_eq!(cfg.retry.uplink_reconnect.max_attempts, 16);
         assert_eq!(cfg.server.ingest.max_body_bytes, 10_485_760);
@@ -733,6 +735,19 @@ mod tests {
             parse_limits_toml(&frame_below_body),
             Err(LimitsError::InvalidBound { .. })
         ));
+    }
+
+    #[test]
+    fn instruction_max_scan_bytes_rejects_zero_and_over_cap() {
+        let mut cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        for bad in [0, 16_777_217, usize::MAX] {
+            cfg.packs.instruction_max_scan_bytes = bad;
+            assert!(matches!(
+                validate_limits(&cfg),
+                Err(LimitsError::InvalidBound { key, .. })
+                    if key == "packs.instruction_max_scan_bytes"
+            ));
+        }
     }
 
     #[test]

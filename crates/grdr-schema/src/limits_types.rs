@@ -334,6 +334,7 @@ pub struct PackLimits {
     pub schedule_windows_per_bundle_max: usize,
     pub org_intel_max_kb: u32,
     pub org_intel_max_files: u32,
+    pub instruction_max_scan_bytes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

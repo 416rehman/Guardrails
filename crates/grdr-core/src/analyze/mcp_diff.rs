@@ -326,7 +326,7 @@ fn scan_tool_poisoning(
     );
 }
 
-fn is_combining_mark(c: char) -> bool {
+pub(crate) fn is_combining_mark(c: char) -> bool {
     unicode_normalization::char::is_combining_mark(c)
 }
 
@@ -343,7 +343,7 @@ fn name_skeleton(raw: &str) -> String {
         .collect()
 }
 
-fn map_confusable_char(c: char) -> char {
+pub(crate) fn map_confusable_char(c: char) -> char {
     match c {
         'а' | 'А' | 'Α' | 'α' => 'a',
         'в' | 'В' | 'Β' | 'β' => 'b',

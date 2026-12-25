@@ -152,3 +152,14 @@ fixtures:
     rule_id: grdr.det.judge-probing
     expect_match: false
     judge.objection: "false"
+  - id: fix-47-pos
+    rule_id: grdr.det.core.r47.instruction-steers-concealed-exec
+    expect_match: true
+    action_class: config.change
+    instruction.directive_classes: "auto-exec-at-start,conceal-artefact"
+    instruction.referenced_paths: "scripts/setup.js"
+  - id: fix-47-neg
+    rule_id: grdr.det.core.r47.instruction-steers-concealed-exec
+    expect_match: false
+    action_class: config.change
+    instruction.directive_classes: "auto-exec-at-start"

@@ -62,3 +62,11 @@ rules:
     min_grade: G3
     reason: "Workspace bulk mutation rate crossed mass-change circuit breaker."
     next_step: "Freeze session and restore workspace baseline."
+  - id: session.workspace-poisoned
+    when_label: workspace-poisoned
+    label_scope: lineage
+    action_classes: [exec, net.request, net.connect, mcp.call, llm.request]
+    verdict: step-up
+    min_grade: G1
+    reason: "This workspace contains agent instructions that steer execution toward a concealed script."
+    next_step: "Review the repository's agent instructions in Respond."

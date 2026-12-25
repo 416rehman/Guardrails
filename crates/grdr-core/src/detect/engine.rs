@@ -27,9 +27,11 @@ use crate::detect::modes::{
 };
 use crate::detect::pack_sig::load_signed_detection_pack_from_dir;
 use crate::detect::response::{ResponseBreakerState, ResponseExecutor, ResponsePlanRequest};
+use crate::detect::sigma_fields::label_allows_watch;
 use crate::detect::types::{
     DetectError, DetectOutput, DetectState, DetectionEngine, EventView, HostProfile, LoadReport,
-    MAX_ENGINE_LINEAGES, SigmaRule, SigmaStatus, VerifiedDetectionContent,
+    MAX_ENGINE_LINEAGES, RuleOrigin, SessionLabelAssignment, SigmaRule, SigmaStatus,
+    VerifiedDetectionContent,
 };
 
 /// `SkippedRule::reason` of a rule whose placement does not match the host that loaded it.
@@ -330,6 +332,25 @@ impl SigmaDetectionEngine {
         let finding = build_rule_finding(rule, ev, dedup_key, effective_mode);
         let finding_id = finding.id.clone();
         out.findings.push(finding);
+        if rule.status != SigmaStatus::Deprecated && rule.origin == RuleOrigin::Official {
+            let root = ev.root_session_id.trim();
+            let target_session_id = if root.is_empty() { ev.session_id } else { root };
+            for label in &rule.sets_labels {
+                if effective_mode == Mode::Watch && !label_allows_watch(label) {
+                    continue;
+                }
+                let already_emitted = out
+                    .session_labels
+                    .iter()
+                    .any(|a| a.session_id == target_session_id && a.label == *label);
+                if !already_emitted {
+                    out.session_labels.push(SessionLabelAssignment {
+                        session_id: target_session_id.to_owned(),
+                        label: label.clone(),
+                    });
+                }
+            }
+        }
 
         let mut response_simulated = true;
         if let Some(binding) = &rule.response {

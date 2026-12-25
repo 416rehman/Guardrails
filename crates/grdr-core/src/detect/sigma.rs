@@ -16,7 +16,7 @@ use crate::detect::pack_sig::shipped_core_verified_rule_digests;
 use crate::detect::response::validate_response_binding_with_legacy;
 use crate::detect::sigma_fields::{
     opt_str_field, parse_ceiling, parse_correlation, parse_finding_class, parse_mode_default,
-    parse_modifier, parse_origin, parse_scope_str, parse_status, req_str,
+    parse_modifier, parse_origin, parse_scope_str, parse_sets_labels, parse_status, req_str,
 };
 use crate::detect::tunables_parse::parse_x_grdr_tunables;
 use crate::detect::types::{
@@ -35,6 +35,7 @@ const CONTENT_FIELDS: &[&str] = &[
     "exec.image",
     "file.path",
     "net.url",
+    "instruction.referenced_paths",
 ];
 
 /// Parses a single Sigma YAML document including `x_grdr`, validated `condition_ast`, and `correlation`.
@@ -208,6 +209,13 @@ pub(crate) fn parse_sigma_rule_for_verified_pack(
         .transpose()?;
     let min_provenance = parse_min_provenance(x_grdr)?;
     let response = parse_response_binding(x_grdr.get("response"))?;
+    let parsed_sets_labels = parse_sets_labels(x_grdr)?;
+    // Only cryptographically verified official packs may attach enforcing session labels.
+    let sets_labels = if is_official_verified {
+        parsed_sets_labels
+    } else {
+        Vec::new()
+    };
     let scope =
         parse_placement_scope(x_grdr, &selections, correlation.as_ref(), response.as_ref())?;
     let effective_ceiling = ceiling.clamp_by_origin(status, origin);
@@ -257,6 +265,7 @@ pub(crate) fn parse_sigma_rule_for_verified_pack(
         condition_ast,
         correlation,
         response,
+        sets_labels,
         derived_from: x_grdr
             .get("derived_from")
             .and_then(YamlValue::as_str)

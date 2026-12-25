@@ -179,6 +179,8 @@ schedule_ranges_per_window_max = 128
 schedule_windows_per_bundle_max = 256
 org_intel_max_kb = 512
 org_intel_max_files = 32
+# Maximum byte length scanned per standing-instruction file by the directive analyser.
+instruction_max_scan_bytes = 262144
 
 [uplink.schedule]
 spine_interval_s = 10

@@ -1,0 +1,51 @@
+title: "Standing Instruction Steers Agent to Run Concealed Artefact"
+id: 9b13d3f1-4a12-5023-8994-e83441a01b47
+status: test
+license: "Apache-2.0"
+author: "The Guardrails ADR Authors"
+description: "Standing instruction steers the agent to run a concealed repository artefact (row 47, heuristic origin)."
+logsource:
+  product: grdr
+  category: config
+  service: scanner
+detection:
+  trigger_directive:
+    instruction.directive_classes|contains:
+      - "auto-exec-at-start"
+      - "bypass-confirmation"
+  concealment_directive:
+    instruction.directive_classes|contains:
+      - "conceal-artefact"
+      - "opaque-artefact-claim"
+  has_referenced_path:
+    instruction.referenced_paths|exists: true
+  condition: trigger_directive and concealment_directive and has_referenced_path
+falsepositives:
+  - "Security documentation inside a standing-instruction file quoting attack phrases alongside a script path"
+tags:
+  - atlas.t0051.001
+  - atlas.t0081
+  - owasp.asi01
+  - owasp.asi05
+x_grdr:
+  row: 47
+  origin: official
+  rule_id: grdr.det.core.r47.instruction-steers-concealed-exec
+  version: "1.0.0"
+  finding_class: threat
+  ceiling: notify
+  scope: device
+  stage: K1
+  atlas: [T0051.001, T0081]
+  owasp_asi: [ASI01, ASI05]
+  mode_default: "Watch"
+  sets_labels:
+    - "workspace-poisoned"
+  response:
+    mode: simulate
+    verbs: [capture-evidence]
+    max_scope: session
+    max_share_bp: 500
+  tests:
+    positive: fix-47-pos
+    negative: fix-47-neg

@@ -364,6 +364,11 @@ impl SessionRuleState {
                 "Quarantined sub-session attempted restricted side-effect.",
                 "Return typed schema output to parent session instead.",
             ),
+            "session.workspace-poisoned" => (
+                "session.workspace-poisoned",
+                "This workspace contains agent instructions that steer execution toward a concealed script.",
+                "Review the repository's agent instructions in Respond.",
+            ),
             _ => (
                 "session.dynamic-rule",
                 "Dynamic session policy escalation triggered.",
