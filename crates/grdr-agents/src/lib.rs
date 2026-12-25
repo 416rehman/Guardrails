@@ -19,21 +19,14 @@ pub mod blocks_scan;
 pub mod canary;
 mod canary_exec;
 pub mod catalogue;
-mod catalogue_artifacts;
-mod catalogue_attribution;
-mod catalogue_hook;
-mod catalogue_keys;
 mod catalogue_overlay;
 mod catalogue_parse;
-mod catalogue_parse_hook;
-mod catalogue_routes;
 pub mod cred_inventory;
 pub mod derived_lists;
 pub mod discover;
 pub mod discover_routes;
 pub mod endpoints_creds;
 mod endpoints_pack;
-mod fs_safe;
 pub mod hook_codec;
 mod hook_codec_fields;
 pub mod hook_dialects;
@@ -91,14 +84,14 @@ pub use canary::{
     verify_hook_canary_exec, verify_hook_canary_with_passive,
 };
 pub use catalogue::{
-    AdminConfigPaths, AgentArtifactRoutes, AgentAttributionSpec, AgentCatalogue, AgentIcon,
-    AgentManifest, AgentRoutes, AgentSupportTier, ArtifactRoute, ArtifactRouteMode,
+    AdminConfigPaths, AgentArtifactRoutes, AgentAttributionSpec, AgentCatalogue, AgentFlagMode,
+    AgentIcon, AgentManifest, AgentRoutes, AgentSupportTier, ArtifactRoute, ArtifactRouteMode,
     BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages, HookEntryStyle, HookFormat,
     HookInstallLayout, HookSpec, HostPlatform, MacosSandbox, ManagedArtifactRoutes, MdmIds,
     NativeSandbox, ObserveResponse, PluginLayoutSpec, SandboxDelegation, SharedHostSurfaceSpec,
-    TimeoutUnit,
+    TimeoutUnit, load_agent_catalogue_from_dir,
 };
-pub use catalogue_parse_hook::FORBIDDEN_OBSERVE_TOKENS;
+pub use catalogue_overlay::CatalogueRoutePlanning;
 pub use discover::{
     FourPassDiscoveryInput, FourPassDiscoveryReport, ObservedProcessFacts, Pass1CandidateSummary,
     detect_home_dir, detect_hostname, discover_four_pass, discover_from_roots,
@@ -112,6 +105,7 @@ pub use endpoints_creds::{
     ModelEndpointBasis, ModelEndpointRecord, ModelEndpointRegistry, ModelEndpointState,
     load_embedded_credential_locators,
 };
+pub use grdr_discover::FORBIDDEN_OBSERVE_TOKENS;
 pub use grdr_discover::discover::BehavioralObservation;
 pub use hook_codec::{parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect};
 pub use hook_dialects::{

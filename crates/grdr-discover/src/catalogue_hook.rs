@@ -1,15 +1,48 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Parsing of the `hook` block fields that say how an agent loads a hook and how it is answered.
+//! Parsing and layout validation for `hook.install_layout`, `hook.script`, and `hook.all_events`.
 
 use std::collections::BTreeMap;
 
-use grdr_discover::yaml::YamlValue;
 use grdr_model::CodedError;
 
 use crate::catalogue::{HookInstallLayout, embedded_hook_script};
 use crate::catalogue_parse::{cat_err, opt_clean_str, opt_str};
+use crate::yaml::YamlValue;
+
+pub const ARGV_SHELL_PLACEHOLDER: &str = "{argv_shell}";
+pub const ARGV_JSON_PLACEHOLDER: &str = "{argv_json}";
+pub const EVENT_JSON_PLACEHOLDER: &str = "{event_json}";
+pub const TIMEOUT_MS_PLACEHOLDER: &str = "{timeout_ms}";
+pub const MANAGED_MARKER_SH: &str = "# grdr-managed-hook";
+pub const MANAGED_MARKER_JS: &str = "// grdr-managed-hook";
+
+/// Whether a script carries the ownership marker and every placeholder its layout requires.
+#[must_use]
+pub fn script_valid_for_layout(layout: HookInstallLayout, text: &str) -> bool {
+    if !has_managed_marker(text) {
+        return false;
+    }
+    match layout {
+        HookInstallLayout::PerEventExecutable => {
+            text.contains(ARGV_SHELL_PLACEHOLDER) && !text.contains("{command}")
+        }
+        HookInstallLayout::PluginModule => {
+            text.contains(ARGV_JSON_PLACEHOLDER)
+                && text.contains(EVENT_JSON_PLACEHOLDER)
+                && text.contains(TIMEOUT_MS_PLACEHOLDER)
+        }
+        HookInstallLayout::JsonFile => false,
+    }
+}
+
+/// Whether a script carries the Guardrails managed-hook marker line.
+#[must_use]
+pub fn has_managed_marker(text: &str) -> bool {
+    text.lines()
+        .any(|line| matches!(line.trim(), MANAGED_MARKER_SH | MANAGED_MARKER_JS))
+}
 
 pub(crate) fn parse_install_layout(
     hook_map: &BTreeMap<String, YamlValue>,
@@ -26,7 +59,7 @@ pub(crate) fn parse_install_layout(
     }
 }
 
-/// The script a whole-file layout writes: it must exist and say where the hook command goes.
+/// Validates a whole-file layout script exists and holds the marker and placeholders it needs.
 pub(crate) fn parse_hook_script(
     hook_map: &BTreeMap<String, YamlValue>,
     layout: HookInstallLayout,
@@ -52,7 +85,7 @@ pub(crate) fn parse_hook_script(
             format!("agent `{id}` names unknown hook.script `{name}`"),
         )
     })?;
-    if !crate::install_layout::script_valid_for_layout(layout, text) {
+    if !script_valid_for_layout(layout, text) {
         return Err(cat_err(
             "GRDR-AGENTS-0004",
             format!(

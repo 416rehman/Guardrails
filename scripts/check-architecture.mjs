@@ -152,6 +152,114 @@ export function validateArchitectureGraph(packages, archCfg, trustCoreText) {
   return errors;
 }
 
+function matchesForbiddenKitPattern(name, pattern) {
+  if (typeof pattern !== "string" || !pattern) return false;
+  if (pattern.endsWith("*")) {
+    return name.startsWith(pattern.slice(0, -1));
+  }
+  return name === pattern;
+}
+
+function loadKitTreeGraph(root) {
+  const output = execFileSync(
+    "cargo",
+    ["tree", "--locked", "-p", root, "-e", "normal,build", "--target", "all", "--all-features", "--prefix", "depth", "--format", "{p}"],
+    { cwd: ROOT, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 },
+  );
+  const pkgMap = new Map();
+  const depsById = new Map();
+  const stack = [];
+  for (const rawLine of output.split(/\r?\n/)) {
+    const m = /^(\d+)([A-Za-z0-9_-]+)\s+v/.exec(rawLine.trim());
+    if (!m) continue;
+    const depth = Number(m[1]);
+    const name = m[2];
+    if (!pkgMap.has(name)) {
+      pkgMap.set(name, { id: name, name });
+      depsById.set(name, new Set());
+    }
+    stack.length = depth;
+    if (depth > 0 && stack[depth - 1]) {
+      depsById.get(stack[depth - 1]).add(name);
+    }
+    stack[depth] = name;
+  }
+  const resolveNodes = [...depsById.entries()].map(([id, set]) => ({
+    id,
+    deps: [...set].map((pkg) => ({ pkg, dep_kinds: [{ kind: null }] })),
+  }));
+  return { packages: [...pkgMap.values()], resolveNodes };
+}
+
+export function validateKitClosure(packages, archCfg, resolveNodes = null) {
+  const errors = [];
+  const kitCfg = archCfg?.kit;
+  const roots = Array.isArray(kitCfg?.roots) ? kitCfg.roots : [];
+  const forbidden = Array.isArray(kitCfg?.forbidden) ? kitCfg.forbidden : [];
+  if (roots.length === 0) {
+    errors.push("ARCH-KIT-0002: contracts/architecture.toml [kit] must define non-empty roots");
+    return errors;
+  }
+
+  const pkgByName = new Map(packages.map((p) => [p.name, p]));
+  const pkgById = new Map(packages.filter((p) => p.id).map((p) => [p.id, p]));
+  const nodeById = resolveNodes ? new Map(resolveNodes.map((n) => [n.id, n])) : null;
+  const neighborsOf = (nodeKey) => {
+    if (nodeById) {
+      const node = nodeById.get(nodeKey);
+      if (!node) return [];
+      const out = [];
+      for (const dep of node.deps || []) {
+        const kinds = Array.isArray(dep.dep_kinds) ? dep.dep_kinds : [];
+        const active =
+          kinds.length === 0 || kinds.some((dk) => !dk.kind || dk.kind === "normal" || dk.kind === "build");
+        if (!active) continue;
+        const depPkg = pkgById.get(dep.pkg);
+        if (depPkg) out.push({ key: depPkg.id, name: depPkg.name });
+      }
+      return out;
+    }
+    const pkg = pkgByName.get(nodeKey);
+    if (!pkg) return [];
+    return (pkg.dependencies || [])
+      .filter((d) => !d.kind || d.kind === "normal" || d.kind === "build")
+      .map((d) => ({ key: d.name, name: d.name }));
+  };
+
+  for (const root of roots) {
+    const rootPkg = pkgByName.get(root);
+    if (!rootPkg) {
+      errors.push(`ARCH-KIT-0002: [kit].roots references unknown workspace package ${root}`);
+      continue;
+    }
+    if (forbidden.some((pat) => matchesForbiddenKitPattern(root, pat))) {
+      errors.push(`ARCH-KIT-0001: kit root ${root} is itself listed in [kit].forbidden via ${root}`);
+      continue;
+    }
+
+    const startKey = nodeById ? rootPkg.id : root;
+    const visited = new Set([startKey]);
+    const queue = [{ key: startKey, path: [root] }];
+    while (queue.length > 0) {
+      const { key, path } = queue.shift();
+      for (const dep of neighborsOf(key)) {
+        const nextPath = [...path, dep.name];
+        if (forbidden.some((pat) => matchesForbiddenKitPattern(dep.name, pat))) {
+          errors.push(
+            `ARCH-KIT-0001: kit root ${root} reaches forbidden crate ${dep.name} via ${nextPath.join(" -> ")}`,
+          );
+          continue;
+        }
+        if (!visited.has(dep.key)) {
+          visited.add(dep.key);
+          queue.push({ key: dep.key, path: nextPath });
+        }
+      }
+    }
+  }
+  return errors;
+}
+
 export function validatePlansConfig(plansCfg) {
   const errors = [];
   const plans = plansCfg.plans || {};
@@ -352,6 +460,65 @@ function runNegativeSelfTests(archCfg, registryCfg, brandScan) {
   const brokenBrand = validateBrandLiterals([{ file: "programs/rogue/src/main.rs", content: planted }], brandScan);
   assert.ok(brokenBrand.some((e) => e.includes("ARCH-009")), "self-test must reject a planted brand literal");
 
+  const brokenKitTransitive = validateKitClosure(
+    [
+      { name: "grdr-kit", dependencies: [{ name: "grdr-discover", kind: null }] },
+      { name: "grdr-discover", dependencies: [{ name: "grdr-core", kind: null }] },
+      { name: "grdr-core", dependencies: [] },
+    ],
+    archCfg,
+  );
+  assert.ok(
+    brokenKitTransitive.some((e) => e.includes("ARCH-KIT-0001") && e.includes("grdr-kit -> grdr-discover -> grdr-core")),
+    "self-test must reject transitive [kit] forbidden dependency with full path",
+  );
+
+  const brokenKitGlob = validateKitClosure(
+    [
+      { name: "grdr-kit", dependencies: [{ name: "grdr-bus-nats", kind: null }] },
+      { name: "grdr-bus-nats", dependencies: [] },
+    ],
+    archCfg,
+  );
+  assert.ok(
+    brokenKitGlob.some((e) => e.includes("ARCH-KIT-0001") && e.includes("grdr-kit -> grdr-bus-nats")),
+    "self-test must reject prefix glob match in [kit].forbidden",
+  );
+
+  const brokenKitExternal = validateKitClosure(
+    [
+      { id: "id-kit", name: "grdr-kit" },
+      { id: "id-schema", name: "grdr-schema" },
+      { id: "id-cedar", name: "cedar-policy" },
+    ],
+    archCfg,
+    [
+      { id: "id-kit", deps: [{ pkg: "id-schema", dep_kinds: [{ kind: null }] }] },
+      { id: "id-schema", deps: [{ pkg: "id-cedar", dep_kinds: [{ kind: null }] }] },
+      { id: "id-cedar", deps: [] },
+    ],
+  );
+  assert.ok(
+    brokenKitExternal.some((e) => e.includes("ARCH-KIT-0001") && e.includes("grdr-kit -> grdr-schema -> cedar-policy")),
+    "self-test must reject transitive external forbidden crate via resolve graph",
+  );
+
+  const brokenKitBuildDep = validateKitClosure(
+    [
+      { id: "id-kit", name: "grdr-kit" },
+      { id: "id-core", name: "cedar-policy-core" },
+    ],
+    archCfg,
+    [
+      { id: "id-kit", deps: [{ pkg: "id-core", dep_kinds: [{ kind: "build" }] }] },
+      { id: "id-core", deps: [] },
+    ],
+  );
+  assert.ok(
+    brokenKitBuildDep.some((e) => e.includes("ARCH-KIT-0001") && e.includes("cedar-policy-core")),
+    "self-test must reject forbidden build dependency via resolve graph",
+  );
+
   const brokenTier0 = validateTier0NoPort(
     { forbidden: ["grdr_lake"], handler: [{ file: "programs/rogue/src/decide.rs", name: "decide" }] },
     [{ file: "programs/rogue/src/decide.rs", content: "fn decide() {\n    grdr_lake::open();\n}\n" }],
@@ -399,7 +566,7 @@ function main() {
 
   runNegativeSelfTests(archCfg, registryCfg, brandScan);
   if (process.argv.includes("--self-test")) {
-    console.log("check-architecture self-tests: OK (16 assertions)");
+    console.log("check-architecture self-tests: OK (20 assertions)");
     return;
   }
 
@@ -424,9 +591,19 @@ function main() {
     .split(/\r?\n/)
     .filter(Boolean);
 
+  const kitErrors = [];
+  for (const root of Array.isArray(archCfg.kit?.roots) ? archCfg.kit.roots : []) {
+    if (!wsPackages.some((p) => p.name === root)) {
+      kitErrors.push(`ARCH-KIT-0002: [kit].roots references unknown workspace package ${root}`);
+      continue;
+    }
+    const { packages: treePkgs, resolveNodes } = loadKitTreeGraph(root);
+    kitErrors.push(...validateKitClosure(treePkgs, { kit: { ...archCfg.kit, roots: [root] } }, resolveNodes));
+  }
   const operatorInputs = loadOperatorNoContentInputs(ROOT, trackedFiles);
   const errors = [
     ...validateArchitectureGraph(wsPackages, archCfg, trustCoreText),
+    ...kitErrors,
     ...validateOperatorNoContent(operatorInputs.protoFiles, operatorInputs.sourceFiles, archCfg.operator_no_content),
     ...validatePlansConfig(plansCfg),
     ...validateErrorCodes([...sources, ...loadExtensionSources()], registryCfg),

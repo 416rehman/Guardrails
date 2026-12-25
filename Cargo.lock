@@ -3779,7 +3779,9 @@ version = "0.1.0"
 dependencies = [
  "grdr-crypto",
  "grdr-model",
+ "grdr-schema",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4064,6 +4066,24 @@ dependencies = [
  "grdr-wire",
  "jiff 1.1.0",
  "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "grdr-kit"
+version = "0.1.0"
+dependencies = [
+ "grdr-crypto",
+ "grdr-discover",
+ "grdr-kit-schema",
+ "grdr-model",
+ "grdr-ports",
+ "grdr-schema",
+ "jiff 1.1.0",
+ "rustix",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
  "zeroize",
 ]
 

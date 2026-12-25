@@ -23,8 +23,8 @@ GRDR-ACTIVITY-0011 = { owner = "grdr-model", file = "crates/grdr-model/src/activ
 GRDR-AGENTS-0001 = { owner = "grdr-agents", file = "crates/grdr-agents/src/install.rs" }
 GRDR-AGENTS-0002 = { owner = "grdr-agents", file = "crates/grdr-agents/src/install.rs" }
 GRDR-AGENTS-0003 = { owner = "grdr-agents", file = "crates/grdr-agents/src/json_edit.rs" }
-GRDR-AGENTS-0004 = { owner = "grdr-agents", file = "crates/grdr-agents/src/catalogue.rs" }
-GRDR-AGENTS-0005 = { owner = "grdr-agents", file = "crates/grdr-agents/src/blocks_catalogue.rs" }
+GRDR-AGENTS-0004 = { owner = "grdr-agents", file = "crates/grdr-agents/src/catalogue.rs", shared_with = ["grdr-discover"] }
+GRDR-AGENTS-0005 = { owner = "grdr-agents", file = "crates/grdr-agents/src/blocks_catalogue.rs", shared_with = ["grdr-discover"] }
 GRDR-AGENTS-0006 = { owner = "grdr-agents", file = "crates/grdr-agents/src/mdm_render.rs" }
 GRDR-AGENTS-0007 = { owner = "grdr-agents", file = "crates/grdr-agents/src/hook_dialects.rs" }
 GRDR-AGENTS-0008 = { owner = "grdr-agents", file = "crates/grdr-agents/src/hook_dialects.rs" }
@@ -462,6 +462,16 @@ GRDR-KEYS-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/keys.rs" 
 GRDR-KEYS-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/keys.rs" }
 GRDR-KEYS-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/keys.rs" }
 GRDR-KEYS-0004 = { owner = "grdr-ports", file = "crates/grdr-ports/src/keys.rs" }
+GRDR-KIT-0001 = { owner = "grdr-kit", file = "crates/grdr-kit/src/error.rs" }
+GRDR-KIT-0002 = { owner = "grdr-kit", file = "crates/grdr-kit/src/error.rs" }
+GRDR-KIT-0003 = { owner = "grdr-kit", file = "crates/grdr-kit/src/error.rs" }
+GRDR-KIT-0004 = { owner = "grdr-kit", file = "crates/grdr-kit/src/error.rs" }
+GRDR-KIT-0005 = { owner = "grdr-kit", file = "crates/grdr-kit/src/error.rs" }
+GRDR-KIT-0006 = { owner = "grdr-kit", file = "crates/grdr-kit/src/error.rs" }
+GRDR-KIT-0007 = { owner = "grdr-kit", file = "crates/grdr-kit/src/error.rs" }
+GRDR-KIT-0008 = { owner = "grdr-kit", file = "crates/grdr-kit/src/error.rs" }
+GRDR-KIT-0009 = { owner = "grdr-kit", file = "crates/grdr-kit/src/error.rs" }
+GRDR-KIT-0010 = { owner = "grdr-kit", file = "crates/grdr-kit/src/error.rs" }
 GRDR-KITSCHEMA-0001 = { owner = "grdr-kit-schema", file = "crates/grdr-kit-schema/src/lib.rs" }
 GRDR-KITSCHEMA-0002 = { owner = "grdr-kit-schema", file = "crates/grdr-kit-schema/src/lib.rs" }
 GRDR-LAKE-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/events.rs" }

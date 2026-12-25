@@ -1,53 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Runtime catalogue entries layered over the build's catalogue, and the route plan the daemon
-//! probes from (`docs/design/05` section 3).
+//! The route plan the daemon probes from (`docs/design/05` section 3).
 
 use std::collections::BTreeSet;
 
-use grdr_model::CodedError;
-use grdr_model::discovery_probe::{
-    CataloguePackKind, CatalogueRoutePlan, ProbeKind, ProbeRoot, RouteProbe,
-};
+use grdr_model::discovery_probe::{CatalogueRoutePlan, ProbeKind, ProbeRoot, RouteProbe};
 
 use crate::artifacts::{ArtifactScanRoots, build_routes_from_catalogue};
-use crate::catalogue::{AgentCatalogue, AgentManifest, ArtifactRouteMode, cat_err};
+use crate::catalogue::{AgentCatalogue, ArtifactRouteMode};
 
 const WORKSPACE_PREFIX: &str = "$WORKSPACE/";
 const APPDATA_PREFIX: &str = "$APPDATA/";
 
-impl AgentCatalogue {
-    /// This catalogue with `entries` added. An entry with an id already present replaces it only
-    /// for [`CataloguePackKind::Catalogue`]; an organisation entry that reuses an id is refused.
-    pub fn with_entry(
-        &self,
-        entry: AgentManifest,
-        kind: CataloguePackKind,
-    ) -> Result<Self, CodedError> {
-        let taken = self.agents().iter().any(|agent| agent.id == entry.id);
-        if taken && kind == CataloguePackKind::OrgCatalogue {
-            return Err(cat_err(
-                "GRDR-AGENTS-0004",
-                format!(
-                    "organisation entry `{}` reuses the id of a catalogue agent",
-                    entry.id
-                ),
-            ));
-        }
-        let mut agents: Vec<AgentManifest> = self
-            .agents()
-            .iter()
-            .filter(|agent| agent.id != entry.id)
-            .cloned()
-            .collect();
-        agents.push(entry);
-        Self::from_agents(agents)
-    }
-
+/// Route planning over a catalogue, kept here because it reads the artifact routes this crate
+/// compiles.
+pub trait CatalogueRoutePlanning {
     /// Every path and model host the catalogue makes worth looking at on a device.
     #[must_use]
-    pub fn route_plan(&self) -> CatalogueRoutePlan {
+    fn route_plan(&self) -> CatalogueRoutePlan;
+}
+
+impl CatalogueRoutePlanning for AgentCatalogue {
+    fn route_plan(&self) -> CatalogueRoutePlan {
         let mut probes = BTreeSet::new();
         let mut hosts = BTreeSet::new();
         let mut cmdline_markers = BTreeSet::new();
@@ -124,7 +99,10 @@ fn template_probe(template: &str, kind: ProbeKind) -> Option<RouteProbe> {
 
 #[cfg(test)]
 mod tests {
+    use grdr_model::discovery_probe::CataloguePackKind;
+
     use super::*;
+    use crate::catalogue::AgentManifest;
 
     const ZEPHYR: &str = include_str!("../tests/fixtures/zephyr-agent.yaml");
 

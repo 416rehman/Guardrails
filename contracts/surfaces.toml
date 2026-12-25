@@ -128,6 +128,12 @@ stability = "internal"
 publish = false
 notes = "Generated typed language token accessors from contracts/interface/."
 
+[crates.grdr-kit]
+layer = 3
+stability = "experimental"
+publish = true
+notes = "Output-only agent telemetry kit runtime with read-only discovery, P8 capture filtering, and bounded delivery queues."
+
 [crates.grdr-ui-model]
 layer = 3
 stability = "experimental"

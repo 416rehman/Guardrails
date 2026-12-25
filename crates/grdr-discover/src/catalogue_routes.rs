@@ -6,12 +6,11 @@
 
 use std::collections::BTreeMap;
 
-use grdr_discover::yaml::YamlValue;
-use grdr_model::CodedError;
+use grdr_model::{CodedError, validate_safe_rel_path};
 
 use crate::catalogue::{ArtifactRoute, ArtifactRouteMode};
 use crate::catalogue_parse::cat_err;
-use crate::fs_safe;
+use crate::yaml::YamlValue;
 
 const CODE_ROUTE: &str = "GRDR-AGENTS-0004";
 const ROUTE_KEYS: [&str; 3] = ["path", "mode", "extension"];
@@ -70,8 +69,7 @@ fn parse_route(
             ));
         }
     };
-    fs_safe::validate_safe_rel_path(&route.path, true, false, false)
-        .map_err(|e| cat_err(CODE_ROUTE, e))?;
+    validate_safe_rel_path(&route.path, true, false, false).map_err(|e| cat_err(CODE_ROUTE, e))?;
     Ok(route)
 }
 
