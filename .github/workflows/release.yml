@@ -31,6 +31,11 @@ on:
         required: false
         type: string
         default: ""
+      registry_namespace:
+        description: Publish the images and charts under this registry namespace, such as ghcr.io/<owner>/grdr-test, instead of the one in dist.toml, to dry run the release without touching the real names
+        required: false
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       channel:
@@ -51,6 +56,11 @@ on:
         default: publish
       tuf_dry_run_root_run:
         description: For a dry run, the id of the root ceremony dry run whose ceremony-output artefact holds the throwaway root
+        required: false
+        type: string
+        default: ""
+      registry_namespace:
+        description: Publish the images and charts under this registry namespace, such as ghcr.io/<owner>/grdr-test, instead of the one in dist.toml, to dry run the release without touching the real names
         required: false
         type: string
         default: ""
@@ -80,6 +90,8 @@ jobs:
       channel: ${{ steps.meta.outputs.channel }}
       source_date_epoch: ${{ steps.meta.outputs.source_date_epoch }}
       tuf_mode: ${{ steps.meta.outputs.tuf_mode }}
+      publish_oci: ${{ steps.meta.outputs.publish_oci }}
+      oci_plan: ${{ steps.meta.outputs.oci_plan }}
     steps:
       - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
@@ -103,6 +115,7 @@ jobs:
           python3 -I -B deploy/release/release_tools.py support-matrix --check-workflow .github/workflows/release.yml
           python3 -I -B deploy/release/release_tools.py check-fuzz-parity --targets security/fuzz-targets.toml --build-script .clusterfuzzlite/build.sh
           python3 -I -B deploy/release/test_release_tools.py -v
+          python3 -I -B deploy/release/test_oci_tools.py -v
           python3 -I -B deploy/qa/test_msix_hook_latency.py -v
           python3 -I -B deploy/release/test_ceremony_tools.py -v
           python3 -I -B deploy/release/test_chart_tools.py -v
@@ -150,6 +163,9 @@ jobs:
           CHANNEL: ${{ inputs.channel || 'stable' }}
           TUF_MODE: ${{ inputs.tuf_mode || 'publish' }}
           TUF_DRY_RUN_ROOT_RUN: ${{ inputs.tuf_dry_run_root_run }}
+          REGISTRY_NAMESPACE: ${{ inputs.registry_namespace }}
+          REF_NAME: ${{ github.ref }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
         run: |
           case "$TUF_MODE" in
             publish) ;;
@@ -170,6 +186,12 @@ jobs:
           tag=$(python3 -I -B deploy/release/release_tools.py bundle-tag --version "$ver")
           tag="${tag//$'\r'/}"
           epoch=$(git show -s --format=%ct HEAD)
+          # Images and charts are pushed from main of a public repository, and a TUF dry run pushes only under a test namespace.
+          publish_oci=false
+          if [ "$REF_NAME" = refs/heads/main ] && [ "$REPO_PRIVATE" = false ] && { [ "$TUF_MODE" = publish ] || [ -n "$REGISTRY_NAMESPACE" ]; }; then
+            publish_oci=true
+          fi
+          oci_plan=$(python3 -I -B deploy/release/release_tools.py oci-plan --version "$ver" --namespace "$REGISTRY_NAMESPACE")
           {
             echo "bundle_version=$ver"
             echo "bundle_tag=$tag"
@@ -177,6 +199,8 @@ jobs:
             echo "channel=$CHANNEL"
             echo "source_date_epoch=$epoch"
             echo "tuf_mode=$TUF_MODE"
+            echo "publish_oci=$publish_oci"
+            echo "oci_plan=$oci_plan"
           } >> "$GITHUB_OUTPUT"
 
   build-binaries:
@@ -496,9 +520,9 @@ jobs:
           path: kernel-object-out/
           if-no-files-found: error
 
-  containers-and-helm:
+  containerfiles:
     needs: verify-tags
-    name: Containerfiles, FIPS image scan, and Helm chart lint
+    name: Containerfiles and FIPS image scan
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     permissions:
@@ -524,7 +548,7 @@ jobs:
         with:
           tool: grype
           keys: version
-      - name: Verify standard and FIPS Containerfiles, scan FIPS SBOM, and package Helm charts
+      - name: Verify standard and FIPS Containerfiles and scan the FIPS SBOM
         env:
           BUNDLE_VER: ${{ needs.verify-tags.outputs.bundle_version }}
           GRYPE_VERSION: ${{ steps.grype-pin.outputs.version }}
@@ -545,18 +569,337 @@ jobs:
             --dest "$RUNNER_TEMP/grype-bin"
           "$RUNNER_TEMP/grype-bin/grype" "sbom:server-fips.cdx.json" -o json > grype-fips.json
           python3 -I -B deploy/release/release_tools.py check-grype-report --report grype-fips.json
-          # Lint source-tree chart defaults strictly. Once OCI image publish emits
-          # grdr-server/grdr-node-sensor digests (#1361), feed --component-digest into
-          # build-manifest and run stamp-chart-digests before packaging release charts.
-          mkdir -p helm-out
-          helm lint deploy/helm/grdr-server
-          helm lint deploy/helm/grdr-node-sensor
-          helm package deploy/helm/grdr-server --destination helm-out
-          helm package deploy/helm/grdr-node-sensor --destination helm-out
+
+  oci-build:
+    needs: [verify-tags, kernel-object]
+    name: Build ${{ matrix.image }} for ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.verify-tags.outputs.oci_plan).build_matrix }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - id: buildkit
+        uses: $/.github/actions/pins
+        with:
+          tool: buildkit
+          keys: image
+      - name: Fetch the signed kernel objects the image carries
+        if: matrix.kernel_object
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          mkdir -p kernel-object-dl kernel-object-out
+          gh run download "$RUN_ID" --pattern 'release-kernel-object-*' --dir kernel-object-dl
+          find kernel-object-dl -type f -exec mv -t kernel-object-out {} +
+      - name: Log in to the registry
+        if: needs.verify-tags.outputs.publish_oci == 'true'
+        env:
+          REGISTRY_HOST: ${{ fromJSON(needs.verify-tags.outputs.oci_plan).registry_host }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: printf '%s' "$REGISTRY_TOKEN" | docker login "$REGISTRY_HOST" --username "$REGISTRY_USER" --password-stdin
+      - name: Build the platform image natively and push it by digest
+        env:
+          BUILDKIT_IMAGE: ${{ steps.buildkit.outputs.image }}
+          PUBLISH: ${{ needs.verify-tags.outputs.publish_oci }}
+          IMAGE: ${{ matrix.image }}
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+          REPOSITORY: ${{ matrix.repository }}
+          CONTAINERFILE: ${{ matrix.containerfile }}
+        run: |
+          docker buildx create --name release --driver docker-container --driver-opt "image=$BUILDKIT_IMAGE" --use
+          mkdir -p oci-out
+          docker buildx build --builder release --platform "$PLATFORM" --file "$CONTAINERFILE" \
+            --provenance=false --sbom=false \
+            --output "type=image,name=$REPOSITORY,push-by-digest=true,name-canonical=true,push=$PUBLISH" \
+            --metadata-file oci-out/metadata.json .
+          if [ "$PUBLISH" = true ]; then
+            python3 -I -B deploy/release/release_tools.py oci-record leg \
+              --image "$IMAGE" --platform "$PLATFORM" --metadata oci-out/metadata.json \
+              --out "oci-out/$IMAGE-$ARCH.leg.json"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.verify-tags.outputs.publish_oci == 'true'
+        with:
+          name: oci-leg-${{ matrix.image }}-${{ matrix.arch }}
+          path: oci-out/${{ matrix.image }}-${{ matrix.arch }}.leg.json
+          retention-days: 1
+          if-no-files-found: error
+
+  server-images:
+    needs: [verify-tags, oci-build]
+    name: Index, sign and attest ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.verify-tags.outputs.oci_plan).image_matrix }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - id: pins
+        uses: $/.github/actions/pins
+        with:
+          tool: cosign
+          keys: version
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ steps.pins.outputs.version }}
+      - name: Log in to the registry
+        if: needs.verify-tags.outputs.publish_oci == 'true'
+        env:
+          REGISTRY_HOST: ${{ fromJSON(needs.verify-tags.outputs.oci_plan).registry_host }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: printf '%s' "$REGISTRY_TOKEN" | docker login "$REGISTRY_HOST" --username "$REGISTRY_USER" --password-stdin
+      - id: index
+        name: Merge the platform images into one tagged index and record its digest
+        if: needs.verify-tags.outputs.publish_oci == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          IMAGE: ${{ matrix.image }}
+          REPOSITORY: ${{ matrix.repository }}
+          PLATFORMS: ${{ matrix.platforms }}
+          TAGS: ${{ fromJSON(needs.verify-tags.outputs.oci_plan).tags }}
+        run: |
+          mkdir -p oci-legs-dl oci-legs oci-out
+          gh run download "$RUN_ID" --pattern "oci-leg-$IMAGE-*" --dir oci-legs-dl
+          find oci-legs-dl -type f -exec mv -t oci-legs {} +
+          sources=()
+          while IFS= read -r digest; do
+            sources+=("$REPOSITORY@$digest")
+          done < <(python3 -I -B deploy/release/release_tools.py oci-leg-digests --records-dir oci-legs --image "$IMAGE" --platforms "$PLATFORMS")
+          tag_args=()
+          for tag in $TAGS; do
+            tag_args+=(--tag "$REPOSITORY:$tag")
+          done
+          docker buildx imagetools create "${tag_args[@]}" "${sources[@]}"
+          docker buildx imagetools inspect --raw "$REPOSITORY:${TAGS%% *}" > oci-out/index.json
+          python3 -I -B deploy/release/release_tools.py oci-record image \
+            --name "$IMAGE" --repository "$REPOSITORY" --platforms "$PLATFORMS" \
+            --index oci-out/index.json --out "oci-out/$IMAGE.image.json" >> "$GITHUB_OUTPUT"
+      - name: Generate the CycloneDX SBOM of the image packages
+        if: needs.verify-tags.outputs.publish_oci == 'true'
+        env:
+          BUNDLE_VER: ${{ needs.verify-tags.outputs.bundle_version }}
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          pkg_args=()
+          for pkg in $PACKAGES; do
+            pkg_args+=(--package "$pkg")
+          done
+          python3 -I -B deploy/release/release_tools.py generate-workspace-sbom \
+            --out oci-out/image.cdx.json \
+            --version "$BUNDLE_VER" \
+            --os linux \
+            --target x86_64-unknown-linux-musl \
+            "${pkg_args[@]}"
+      - name: Sign the index, attest its SBOM and verify both against the Sigstore trusted root
+        if: needs.verify-tags.outputs.publish_oci == 'true'
+        env:
+          REPO: ${{ github.repository }}
+          REPOSITORY: ${{ matrix.repository }}
+          DIGEST: ${{ steps.index.outputs.digest }}
+        run: |
+          ref="$REPOSITORY@${DIGEST:?the index has no digest}"
+          issuer=$(python3 -I -B deploy/release/release_tools.py dist-value --key signing.sigstore_oidc_issuer)
+          cosign sign --yes "$ref"
+          cosign attest --yes --type cyclonedx --predicate oci-out/image.cdx.json "$ref"
+          for check in verify "verify-attestation --type cyclonedx"; do
+            cosign $check \
+              --trusted-root deploy/release/sigstore/trusted_root.json \
+              --certificate-oidc-issuer "$issuer" \
+              --certificate-identity-regexp "^https://github\\.com/${REPO}/\\.github/workflows/release\\.yml@refs/heads/main$" \
+              "$ref" > /dev/null
+          done
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: needs.verify-tags.outputs.publish_oci == 'true'
+        with:
+          subject-name: ${{ matrix.repository }}
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: true
+      - name: Verify the provenance of the index
+        if: needs.verify-tags.outputs.publish_oci == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REPOSITORY: ${{ matrix.repository }}
+          DIGEST: ${{ steps.index.outputs.digest }}
+        run: gh attestation verify "oci://$REPOSITORY@$DIGEST" --repo "$REPO" --signer-workflow "$REPO/.github/workflows/release.yml"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.verify-tags.outputs.publish_oci == 'true'
+        with:
+          name: oci-image-${{ matrix.image }}
+          path: oci-out/${{ matrix.image }}.image.json
+          retention-days: 1
+          if-no-files-found: error
+
+  helm-oci:
+    needs: [verify-tags, server-images]
+    name: Publish the Helm charts and render the Compose files
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - id: helm
+        uses: $/.github/actions/pins
+        with:
+          tool: helm
+          keys: version
+      - id: pins
+        uses: $/.github/actions/pins
+        with:
+          tool: cosign
+          keys: version
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ steps.pins.outputs.version }}
+      - name: Install the pinned Helm release
+        env:
+          HELM_VERSION: ${{ steps.helm.outputs.version }}
+        run: python3 -I -B deploy/release/release_tools.py install-helm --version "$HELM_VERSION" --dest "$RUNNER_TEMP/helm-bin"
+      - name: Fetch the image records
+        if: needs.verify-tags.outputs.publish_oci == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          mkdir -p image-records-dl records
+          gh run download "$RUN_ID" --pattern 'oci-image-*' --dir image-records-dl
+          find image-records-dl -type f -exec mv -t records {} +
+      - name: Log in to the registry
+        if: needs.verify-tags.outputs.publish_oci == 'true'
+        env:
+          REGISTRY_HOST: ${{ fromJSON(needs.verify-tags.outputs.oci_plan).registry_host }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$REGISTRY_TOKEN" | docker login "$REGISTRY_HOST" --username "$REGISTRY_USER" --password-stdin
+          printf '%s' "$REGISTRY_TOKEN" | "$RUNNER_TEMP/helm-bin/helm" registry login "$REGISTRY_HOST" --username "$REGISTRY_USER" --password-stdin
+      - name: Stamp the image digests, lint, package, push and sign each chart
+        if: needs.verify-tags.outputs.publish_oci == 'true'
+        env:
+          REPO: ${{ github.repository }}
+          BUNDLE_VER: ${{ needs.verify-tags.outputs.bundle_version }}
+          REGISTRY: ${{ fromJSON(needs.verify-tags.outputs.oci_plan).registry }}
+          HELM_REGISTRY: ${{ fromJSON(needs.verify-tags.outputs.oci_plan).helm_registry }}
+          CHARTS: ${{ toJSON(fromJSON(needs.verify-tags.outputs.oci_plan).charts) }}
+        run: |
+          helm="$RUNNER_TEMP/helm-bin/helm"
+          issuer=$(python3 -I -B deploy/release/release_tools.py dist-value --key signing.sigstore_oidc_issuer)
+          python3 -I -B deploy/release/release_tools.py stamp-chart-digests --records-dir records --image-registry "$REGISTRY"
+          mkdir -p helm-out oci-out
+          while read -r name path; do
+            "$helm" lint "$path"
+            "$helm" package "$path" --version "$BUNDLE_VER" --app-version "$BUNDLE_VER" --destination helm-out
+            "$helm" push "helm-out/$name-$BUNDLE_VER.tgz" "$HELM_REGISTRY" | tee "oci-out/$name.push.txt"
+            digest=$(sed -n 's/^Digest: //p' "oci-out/$name.push.txt")
+            repository="$HELM_REGISTRY/$name"
+            ref="${repository#oci://}@${digest:?helm push printed no digest}"
+            docker buildx imagetools inspect --raw "$ref" > "oci-out/$name.manifest.json"
+            python3 -I -B deploy/release/release_tools.py oci-record chart \
+              --name "$name" --repository "$repository" --version "$BUNDLE_VER" \
+              --push-output "oci-out/$name.push.txt" --manifest "oci-out/$name.manifest.json" \
+              --out "records/$name.chart.json"
+            cosign sign --yes "$ref"
+            cosign verify \
+              --trusted-root deploy/release/sigstore/trusted_root.json \
+              --certificate-oidc-issuer "$issuer" \
+              --certificate-identity-regexp "^https://github\\.com/${REPO}/\\.github/workflows/release\\.yml@refs/heads/main$" \
+              "$ref" > /dev/null
+          done < <(jq -r '.[] | "\(.name) \(.path)"' <<< "$CHARTS")
+      - name: Record every digest and render the Compose files that pull them
+        if: needs.verify-tags.outputs.publish_oci == 'true'
+        env:
+          BUNDLE_VER: ${{ needs.verify-tags.outputs.bundle_version }}
+        run: |
+          python3 -I -B deploy/release/release_tools.py oci-collect --records-dir records --version "$BUNDLE_VER" --out oci-out/oci-digests.json
+          python3 -I -B deploy/release/release_tools.py render-release-compose --digests oci-out/oci-digests.json --version "$BUNDLE_VER" --out-dir compose-out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.verify-tags.outputs.publish_oci == 'true'
         with:
           name: helm-charts
           path: helm-out/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.verify-tags.outputs.publish_oci == 'true'
+        with:
+          name: release-compose
+          path: compose-out/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.verify-tags.outputs.publish_oci == 'true'
+        with:
+          name: oci-digests
+          path: oci-out/oci-digests.json
           if-no-files-found: error
 
   rebuilder:
@@ -635,7 +978,7 @@ jobs:
           path: rebuild-out/
 
   manifest-and-advisories:
-    needs: [verify-tags, build-binaries, msix-bundle, kernel-object, containers-and-helm, rebuilder]
+    needs: [verify-tags, build-binaries, msix-bundle, kernel-object, containerfiles, helm-oci, rebuilder]
     name: Sign multi-OS release, verify attestations, and assemble manifest
     runs-on: ubuntu-26.04
     timeout-minutes: 25
@@ -721,11 +1064,20 @@ jobs:
           COMMIT_SHA: ${{ needs.verify-tags.outputs.commit }}
           CHANNEL: ${{ needs.verify-tags.outputs.channel }}
           REPO: ${{ github.repository }}
+          PUBLISH_OCI: ${{ needs.verify-tags.outputs.publish_oci }}
         run: |
+          oci_args=()
+          if [ -f dl-all/oci-digests/oci-digests.json ]; then
+            oci_args=(--oci-digests dl-all/oci-digests/oci-digests.json)
+          elif [ "$PUBLISH_OCI" = true ]; then
+            echo "::error::this run pushed images and charts but recorded no digests"
+            exit 1
+          fi
           python3 -I -B deploy/release/release_tools.py collect-artefacts \
             --dist-dir release-dist \
             --version "$BUNDLE_VER" \
             --repo "$REPO" \
+            "${oci_args[@]}" \
             --out release-bundle/artefacts.json
           python3 -I -B deploy/release/release_tools.py support-matrix --out release-bundle/support-matrix.json
           python3 -I -B deploy/release/release_tools.py build-manifest \
@@ -733,6 +1085,7 @@ jobs:
             --commit "$COMMIT_SHA" \
             --channel "$CHANNEL" \
             --artefacts-json release-bundle/artefacts.json \
+            "${oci_args[@]}" \
             --out-manifest release-bundle/release-manifest.json \
             --out-upgrade-path release-bundle/upgrade-path.json
           python3 -I -B deploy/release/release_tools.py render-user-install \

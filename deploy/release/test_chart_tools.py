@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import shutil
 import sys
@@ -19,10 +18,6 @@ import release_tools as rt
 ROOT = Path(__file__).resolve().parents[2]
 SERVER_DIGEST = "sha256:" + "a" * 64
 SENSOR_DIGEST = "sha256:" + "b" * 64
-
-
-def manifest(**components: dict) -> dict:
-    return {"components": components}
 
 
 class StampValuesTextTests(unittest.TestCase):
@@ -55,24 +50,39 @@ class StampValuesTextTests(unittest.TestCase):
                 ch.stamp_values_text('image:\n  digest: ""\n', bad)  # type: ignore[arg-type]
 
 
+class StampRegistryTextTests(unittest.TestCase):
+    def test_replaces_only_the_global_image_registry(self) -> None:
+        text = 'other:\n  imageRegistry: "keep"\nglobal:\n  imageRegistry: "ghcr.io/a" # home\n  other: 1\n'
+        self.assertEqual(
+            ch.stamp_registry_text(text, "ghcr.io/me/grdr-test"),
+            'other:\n  imageRegistry: "keep"\nglobal:\n  imageRegistry: "ghcr.io/me/grdr-test" # home\n  other: 1\n',
+        )
+
+    def test_a_values_file_without_a_global_image_registry_is_refused(self) -> None:
+        with self.assertRaisesRegex(ValueError, "global.imageRegistry"):
+            ch.stamp_registry_text('image:\n  digest: ""\n', "ghcr.io/a")
+
+    def test_a_registry_that_could_break_out_of_the_value_is_refused(self) -> None:
+        for bad in ('ghcr.io/a"\nx: y', "GHCR.io/a", "ghcr.io/a b", "", "https://ghcr.io/a"):
+            with self.subTest(registry=bad), self.assertRaises(ValueError):
+                ch.stamp_registry_text('global:\n  imageRegistry: "x"\n', bad)
+
+
 class ComponentDigestTests(unittest.TestCase):
-    def test_reads_the_component_oci_digest(self) -> None:
-        doc = manifest(**{"grdr-server": {"oci_digest": SERVER_DIGEST}})
-        self.assertEqual(ch.component_digest(doc, "grdr-server"), SERVER_DIGEST)
+    def test_reads_the_component_digest(self) -> None:
+        self.assertEqual(ch.component_digest({"grdr-server": SERVER_DIGEST}, "grdr-server"), SERVER_DIGEST)
 
     def test_missing_malformed_or_zero_digests_are_refused(self) -> None:
-        for doc in (
-            manifest(),
-            manifest(**{"grdr-server": {}}),
-            manifest(**{"grdr-server": {"oci_digest": "sha256:abc"}}),
-            manifest(**{"grdr-server": {"oci_digest": SERVER_DIGEST + "\n"}}),
-            manifest(**{"grdr-server": {"oci_digest": ch.ZERO_DIGEST}}),
-            manifest(**{"grdr-server": {"oci_digest": SERVER_DIGEST.upper()}}),
-            {"components": []},
-            [],
+        for digests in (
+            {},
+            {"grdr-server": "sha256:abc"},
+            {"grdr-server": SERVER_DIGEST + "\n"},
+            {"grdr-server": ch.ZERO_DIGEST},
+            {"grdr-server": SERVER_DIGEST.upper()},
+            {"grdr-server": None},
         ):
-            with self.subTest(doc=doc), self.assertRaises(ValueError):
-                ch.component_digest(doc, "grdr-server")  # type: ignore[arg-type]
+            with self.subTest(digests=digests), self.assertRaises(ValueError):
+                ch.component_digest(digests, "grdr-server")  # type: ignore[arg-type]
 
     def test_chart_targets_rejects_bad_types_and_duplicate_paths(self) -> None:
         for cfg in (
@@ -98,35 +108,30 @@ class StampChartDigestsTests(unittest.TestCase):
             target.mkdir(parents=True)
             shutil.copy(ROOT / "deploy/helm" / chart / "values.yaml", target / "values.yaml")
 
-    def write_manifest(self, doc: dict) -> Path:
-        path = self.root / "release-manifest.json"
-        path.write_text(json.dumps(doc), "utf-8")
-        return path
-
-    def test_both_charts_are_stamped_from_the_manifest(self) -> None:
-        path = self.write_manifest(
-            manifest(
-                **{
-                    "grdr-server": {"oci_digest": SERVER_DIGEST},
-                    "grdr-node-sensor": {"oci_digest": SENSOR_DIGEST},
-                }
-            )
-        )
-        stamped = ch.stamp_chart_digests(path, self.root)
+    def test_both_charts_are_stamped_with_their_image_digest(self) -> None:
+        stamped = ch.stamp_chart_digests({"grdr-server": SERVER_DIGEST, "grdr-node-sensor": SENSOR_DIGEST}, root=self.root)
         self.assertEqual(len(stamped), 2)
         server = (self.root / "deploy/helm/grdr-server/values.yaml").read_text("utf-8")
         sensor = (self.root / "deploy/helm/grdr-node-sensor/values.yaml").read_text("utf-8")
         self.assertIn(f'digest: "{SERVER_DIGEST}"', server)
         self.assertIn(f'digest: "{SENSOR_DIGEST}"', sensor)
+        self.assertIn('imageRegistry: "ghcr.io/416rehman"', server)
 
-    def test_a_manifest_missing_one_chart_digest_changes_neither_chart(self) -> None:
+    def test_an_image_registry_is_stamped_into_both_charts(self) -> None:
+        ch.stamp_chart_digests(
+            {"grdr-server": SERVER_DIGEST, "grdr-node-sensor": SENSOR_DIGEST}, "ghcr.io/me/grdr-test", self.root
+        )
+        for chart in ("grdr-server", "grdr-node-sensor"):
+            text = (self.root / "deploy/helm" / chart / "values.yaml").read_text("utf-8")
+            self.assertIn('imageRegistry: "ghcr.io/me/grdr-test"', text)
+
+    def test_a_missing_chart_digest_changes_neither_chart(self) -> None:
         before = {
             chart: (self.root / "deploy/helm" / chart / "values.yaml").read_text("utf-8")
             for chart in ("grdr-server", "grdr-node-sensor")
         }
-        path = self.write_manifest(manifest(**{"grdr-server": {"oci_digest": SERVER_DIGEST}}))
         with self.assertRaises(ValueError):
-            ch.stamp_chart_digests(path, self.root)
+            ch.stamp_chart_digests({"grdr-server": SERVER_DIGEST}, root=self.root)
         for chart, text in before.items():
             self.assertEqual((self.root / "deploy/helm" / chart / "values.yaml").read_text("utf-8"), text)
 
@@ -137,9 +142,8 @@ class StampChartDigestsTests(unittest.TestCase):
         )
         (self.root / "deploy/airgap").mkdir(parents=True)
         (self.root / "deploy/airgap/values.yaml").write_text('image:\n  digest: ""\n', "utf-8")
-        path = self.write_manifest(manifest(**{"grdr-server": {"oci_digest": SERVER_DIGEST}}))
         with self.assertRaisesRegex(ValueError, "deploy/helm/"):
-            ch.stamp_chart_digests(path, self.root)
+            ch.stamp_chart_digests({"grdr-server": SERVER_DIGEST}, root=self.root)
 
     def test_duplicate_aliased_chart_path_is_refused(self) -> None:
         (self.root / "deploy/release/components.toml").write_text(
@@ -148,12 +152,11 @@ class StampChartDigestsTests(unittest.TestCase):
             '[[charts]]\npath = "deploy/helm/./grdr-server"\ncomponent = "grdr-server"\n',
             "utf-8",
         )
-        path = self.write_manifest(manifest(**{"grdr-server": {"oci_digest": SERVER_DIGEST}}))
         with self.assertRaisesRegex(ValueError, "duplicate values path"):
-            ch.stamp_chart_digests(path, self.root)
+            ch.stamp_chart_digests({"grdr-server": SERVER_DIGEST}, root=self.root)
 
     def test_the_release_cli_has_the_stamp_command(self) -> None:
-        parsed = rt._build_parser().parse_args(["stamp-chart-digests", "--manifest", "m.json"])
+        parsed = rt._build_parser().parse_args(["stamp-chart-digests", "--records-dir", "records"])
         self.assertEqual(parsed.cmd, "stamp-chart-digests")
         manifest_args = rt._build_parser().parse_args([
             "build-manifest",

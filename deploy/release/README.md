@@ -11,7 +11,9 @@ Release engineers, and operators who want to know where Guardrails fetches updat
 - `release-please-config.json` and `.release-please-manifest.json`: settings for release-please, which opens a release pull request and builds the changelog and version numbers from the Conventional Commit messages on `main`. It uses the `rust` release type and tags with a `v` prefix. Before 1.0 a breaking change bumps the minor version and a feature bumps the patch version.
 - `components.toml`: the data-driven inventory of released endpoint programs, desktop app, shared libraries, server binary, archive formats (`tar.zst` on Linux and macOS, `zip` on Windows), and packaging manifest drift targets. Every asset kind says whether it is a TUF `binaries` target (`binaries_target`), and a kind that is one names its `component`; `asset_kind_tools.py` reads and checks that, and `release-manifest.json` repeats the answer for each asset.
 - `dist.toml`: the distribution registry. It lists the release download address, the update metadata and mirror addresses, the container, Helm, crate, apt, RPM, winget and Homebrew locations, the update trust mode (`tuf`) and the update authorities (`self`, `managed` or `image`). It sets `phone_home = false`.
-- `chart_tools.py`: the `stamp-chart-digests` command, which writes the release image digest of each chart listed under `[[charts]]` in `components.toml` into that chart's `values.yaml`.
+- `chart_tools.py`: the `stamp-chart-digests` command, which writes the digest of the image each chart runs, and the registry it was pushed to, into the `values.yaml` of each chart listed under `[[charts]]` in `components.toml`.
+- `oci_tools.py`, `oci_cli.py`, `oci_compose.py`: the container images (`[[images]]` in `components.toml`) and charts a release publishes. `oci-plan` turns `components.toml` and `dist.toml` into the build matrix, the tags and the registry; `oci-record`, `oci-leg-digests` and `oci-collect` write and gather the digest of each pushed image and chart; `render-release-compose` renders the Compose files; and `collect-artefacts` and `build-manifest` take the resulting `oci-digests.json` so `release-manifest.json` lists every digest.
+- `helm_tools.py`: the `install-helm` command, which installs the Helm release pinned in `security/supply-chain/build-tools.toml` after checking its archive digest.
 - `msix_tools.py`, `msix_build.py`: render the per-user MSIX manifest, install descriptor and `.appinstaller` file from [`../packaging/msix`](../packaging/msix/) (`render-msix-manifest`), pack, bundle and sign the bundle (`build-msix-bundle`) and write the release-notes label for a bundle without a platform signature (`render-install-notes`).
 - `release-manifest.schema.json`: the JSON schema of the signed release manifest that lists a release's files, digests and compatibility. A Windows bundle that has no platform signature carries `install_label: not-installable-without-developer-mode` there.
 - `ceremony_tools.py` and `workflow_checks.py`: plan the root ceremony, and check that only the workflows and jobs `ceremony.toml` lists use a custodian environment.
@@ -23,6 +25,17 @@ Each release carries the Linux kernel object for x86_64 and aarch64: `grdr-kerne
 ## Use it
 
 Nothing here is run by hand. Release engineers use the pull request that release-please opens. To check the schema, the files that refer to it and that every path in `dist.toml` exists, run `node scripts/verify-deploy-artifacts.mjs`.
+
+## Images and charts
+
+Each release publishes the `grdr-server` and `grdr-node-sensor` images as `linux/amd64` and `linux/arm64` indexes, and both Helm charts, to the registry that `[registries]` in `dist.toml` names. `[[images]]` in `components.toml` lists each image with its Containerfile, platforms and Cargo packages, and `[oci.runners]` gives the runner that builds each platform without emulation.
+
+- Each index is tagged `<version>` and `<major>.<minor>` (a prerelease only gets `<version>`), signed with Cosign by digest, and carries its CycloneDX SBOM and SLSA provenance as referrers in the registry. A chart is pushed to `[registries].helm_oci` with its version and `appVersion` set to the release version, and `image.digest` and `global.imageRegistry` set to what the release pushed. It is signed by digest.
+- `embedded.yml` and `ha.yml` of [`../compose`](../compose/) are rendered as `grdr-<version>-<name>.compose.yml` with `image:` set to the digest of the pushed image and no `build:` block. They are signed and attached to the GitHub Release.
+- Pushing runs only on `main` of a public repository, and a TUF dry run pushes only under a test namespace. To dry run it, start the workflow by hand with `registry_namespace` set, for example `ghcr.io/<owner>/grdr-test`: the images go to that namespace and the charts to `charts` beneath it, so the real names stay untouched. A partner rebuild that changes `[registries]` in its own `dist.toml` publishes to its own registry without a workflow change.
+- `release-manifest.json` lists each image and chart as a `container-image` or `helm-chart` artefact with its `oci_digest` and a `uri` that ends in `@<digest>`, and the `grdr-server` and `grdr-node-sensor` components carry the image digest. Their signatures live in the registry, so they carry no `sigstore_bundle`.
+
+To check an image: `cosign verify <registry>/grdr-server@sha256:<digest> --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity-regexp '^https://github\.com/<owner>/Guardrails/\.github/workflows/release\.yml@'`, and `gh attestation verify oci://<registry>/grdr-server@sha256:<digest> --repo <owner>/Guardrails`.
 
 ## Update records for self-updating installs
 

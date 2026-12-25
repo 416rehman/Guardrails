@@ -1,5 +1,5 @@
 # Default values for grdr-server (docs/design/24 section 6, D-70).
-# The release stamps image.digest from release-manifest.json into the packaged chart. A chart
+# The release stamps image.digest and global.imageRegistry of the image it pushed into the packaged chart. A chart
 # taken from the source tree has none: set image.digest to the digest of the release you install.
 
 global:

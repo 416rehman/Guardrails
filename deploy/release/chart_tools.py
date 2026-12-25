@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-"""Write the released image digest into each Helm chart's values."""
+"""Write the released image digest and registry into each Helm chart's values."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
 import os
 from pathlib import Path
 import re
@@ -23,9 +22,14 @@ from component_tools import ROOT, confine_repo_path, load_components_config
 
 OCI_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}\Z")
 ZERO_DIGEST = "sha256:" + "0" * 64
+REGISTRY_RE = re.compile(r"[a-z0-9]+(?:[.-][a-z0-9]+)*(?::[0-9]{1,5})?(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*\Z")
 IMAGE_BLOCK_RE = re.compile(r"^image:[ \t]*(?:#.*)?\Z")
+GLOBAL_BLOCK_RE = re.compile(r"^global:[ \t]*(?:#.*)?\Z")
 DIGEST_LINE_RE = re.compile(
     r"^(?P<indent>[ \t]+)digest:[ \t]*(?:\"[^\"]*\"|'[^']*'|[^#\s]*)[ \t]*(?P<comment>#.*)?\Z"
+)
+REGISTRY_LINE_RE = re.compile(
+    r"^(?P<indent>[ \t]+)imageRegistry:[ \t]*(?:\"[^\"]*\"|'[^']*'|[^#\s]*)[ \t]*(?P<comment>#.*)?\Z"
 )
 
 
@@ -65,22 +69,17 @@ def chart_targets(cfg: dict[str, Any]) -> list[ChartTarget]:
     return targets
 
 
-def component_digest(manifest: dict[str, Any], component: str) -> str:
-    if not isinstance(manifest, dict):
-        raise ValueError("release manifest must be a JSON object")
-    components = manifest.get("components")
-    if not isinstance(components, dict):
-        raise ValueError("release manifest components must be a JSON object")
-    entry = components.get(component)
-    if not isinstance(entry, dict):
-        raise ValueError(f"release manifest has no component {component!r}")
-    return validate_oci_digest(entry.get("oci_digest"), f"release manifest component {component!r} oci_digest")
+def component_digest(digests: dict[str, str], component: str) -> str:
+    if component not in digests:
+        raise ValueError(f"no image digest recorded for component {component!r}")
+    return validate_oci_digest(digests[component], f"image digest of component {component!r}")
 
 
-def stamp_values_text(text: str, digest: str) -> str:
-    validate_oci_digest(digest, "image.digest")
+def _stamp_key(
+    text: str, block_re: re.Pattern[str], key_re: re.Pattern[str], label: str, value: str
+) -> str:
     lines = text.splitlines(keepends=True)
-    in_image = False
+    in_block = False
     for index, raw_line in enumerate(lines):
         if raw_line.endswith("\r\n"):
             line, eol = raw_line[:-2], "\r\n"
@@ -88,17 +87,29 @@ def stamp_values_text(text: str, digest: str) -> str:
             line, eol = raw_line[:-1], "\n"
         else:
             line, eol = raw_line, ""
-        if IMAGE_BLOCK_RE.fullmatch(line):
-            in_image = True
+        if block_re.fullmatch(line):
+            in_block = True
             continue
-        if in_image and line and not line[0].isspace():
+        if in_block and line and not line[0].isspace():
             break
-        match = DIGEST_LINE_RE.fullmatch(line) if in_image else None
+        match = key_re.fullmatch(line) if in_block else None
         if match:
             comment = f" {match['comment']}" if match["comment"] else ""
-            lines[index] = f'{match["indent"]}digest: "{digest}"{comment}{eol}'
+            key = label.rsplit(".", 1)[-1]
+            lines[index] = f'{match["indent"]}{key}: "{value}"{comment}{eol}'
             return "".join(lines)
-    raise ValueError("values.yaml has no image.digest line to stamp")
+    raise ValueError(f"values.yaml has no {label} line to stamp")
+
+
+def stamp_values_text(text: str, digest: str) -> str:
+    validate_oci_digest(digest, "image.digest")
+    return _stamp_key(text, IMAGE_BLOCK_RE, DIGEST_LINE_RE, "image.digest", digest)
+
+
+def stamp_registry_text(text: str, registry: str) -> str:
+    if not REGISTRY_RE.fullmatch(registry):
+        raise ValueError(f"global.imageRegistry must be a registry host and path: {registry!r}")
+    return _stamp_key(text, GLOBAL_BLOCK_RE, REGISTRY_LINE_RE, "global.imageRegistry", registry)
 
 
 def _write_atomic(target: Path, text: str) -> None:
@@ -126,8 +137,9 @@ def _write_atomic(target: Path, text: str) -> None:
         raise
 
 
-def stamp_chart_digests(manifest_path: Path, root: Path = ROOT) -> list[Path]:
-    manifest = json.loads(manifest_path.read_text("utf-8"))
+def stamp_chart_digests(
+    digests: dict[str, str], image_registry: str | None = None, root: Path = ROOT
+) -> list[Path]:
     helm_root = (root / "deploy" / "helm").resolve()
     stamped: dict[Path, str] = {}
     for target in chart_targets(load_components_config(root)):
@@ -138,8 +150,8 @@ def stamp_chart_digests(manifest_path: Path, root: Path = ROOT) -> list[Path]:
             raise ValueError(f"chart path must stay under deploy/helm/: {target.path!r}") from err
         if values in stamped:
             raise ValueError(f"components.toml [[charts]] resolves to duplicate values path: {target.path!r}")
-        digest = component_digest(manifest, target.component)
-        stamped[values] = stamp_values_text(values.read_text("utf-8"), digest)
+        text = stamp_values_text(values.read_text("utf-8"), component_digest(digests, target.component))
+        stamped[values] = stamp_registry_text(text, image_registry) if image_registry else text
     for values, text in stamped.items():
         _write_atomic(values, text)
     return list(stamped)

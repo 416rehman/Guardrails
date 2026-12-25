@@ -22,6 +22,8 @@ The build reads only the files named in the repository's `.dockerignore`, which 
 
 The Compose files in [`../compose`](../compose/) build this image for you.
 
+Each release also publishes the server and node sensor images, signed and pinned by digest, to the registry named in [`../release/dist.toml`](../release/dist.toml). See [Images and charts](../release/README.md#images-and-charts).
+
 ## Related
 
 - [`../helm`](../helm/): runs these images on Kubernetes.

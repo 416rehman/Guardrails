@@ -22,6 +22,44 @@ component = "grdr-server"
 path = "deploy/helm/grdr-node-sensor"
 component = "grdr-node-sensor"
 
+# The container images the release publishes under [registries].container of dist.toml, and the
+# Compose files it renders to pull them by digest (docs/design/24 sections 2 and 10). A chart's
+# `component` is the `name` of its image. Each platform builds natively on its runner, and the
+# per-platform images are merged into one index. `packages` are the Cargo packages the Containerfile
+# builds, which the image's SBOM lists. `kernel_object` images need the release's signed kernel
+# objects in `kernel-object-out/`.
+[oci]
+compose_files = ["deploy/compose/embedded.yml", "deploy/compose/ha.yml"]
+
+[oci.runners]
+"linux/amd64" = "ubuntu-26.04"
+"linux/arm64" = "ubuntu-24.04-arm"
+
+[[images]]
+name = "grdr-server"
+containerfile = "deploy/docker/Containerfile.server"
+platforms = ["linux/amd64", "linux/arm64"]
+packages = ["grdr-server", "grdr"]
+kernel_object = false
+
+[[images]]
+name = "grdr-node-sensor"
+containerfile = "deploy/docker/Containerfile.node-sensor"
+platforms = ["linux/amd64", "linux/arm64"]
+packages = [
+  "grdr-daemon",
+  "grdr-engine",
+  "grdr-hook",
+  "grdr",
+  "grdr-uplink",
+  "grdr-updater",
+  "grdr-proxy",
+  "grdr-run",
+  "grdr-mcp",
+  "grdr-acp",
+]
+kernel_object = true
+
 [drift_checks]
 wix_manifests = ["deploy/packaging/wix/Package.wxs"]
 nfpm_manifests = [
@@ -86,6 +124,7 @@ sbom_suffix = ".cdx.json"
 sbom = { suffixes = [".cdx.json"], kind = "sbom", binaries_target = false }
 provenance = { suffixes = [".sigstore.json"], kind = "provenance", binaries_target = false }
 helm_chart = { suffixes = [".tgz"], kind = "helm-chart", binaries_target = false }
+compose = { suffixes = [".compose.yml"], kind = "compose-file", binaries_target = false }
 kernel_object = { suffixes = [".o"], kind = "kernel-object", binaries_target = false }
 kernel_object_manifest = { suffixes = [".o.manifest.json", ".o.manifest.sig"], kind = "kernel-object-manifest", binaries_target = false }
 checksums = { suffixes = [".bins.sha256", ".o.sha256", ".sha256"], kind = "checksums", binaries_target = false }
