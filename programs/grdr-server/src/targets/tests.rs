@@ -102,7 +102,7 @@ name = "a"
 tier = 0
 listener = "api"
 paths = ["/a"]
-tasks = ["pollers", "gitops_sweep", "storage_schema_monitor", "outbox_delivery", "operator_bootstrap", "operator_session_expiry", "operator_ceiling_sync", "operator_apply_reaper", "support_retention", "server_certificate_gate", "console_session_expiry", "federation_prune"]
+tasks = ["pollers", "gitops_sweep", "storage_schema_monitor", "outbox_delivery", "lake_store", "operator_bootstrap", "operator_session_expiry", "operator_ceiling_sync", "operator_apply_reaper", "support_retention", "server_certificate_gate", "console_session_expiry", "federation_prune"]
 "#
         )
     };
